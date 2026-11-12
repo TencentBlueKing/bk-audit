@@ -446,6 +446,11 @@
     sceneNameMap: Record<number, string>,
     systemNameMap: Record<string, string>,
     accessibleSceneIds: number[] | null,
+    singleScopeGroup?: {
+      groupKey: string,
+      groupName: string,
+      groupId: string | number,
+    } | null,
   }
 
 

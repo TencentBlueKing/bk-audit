@@ -143,11 +143,29 @@
         loadedExecuteKey = pendingExecuteKey;
         initBK(panelId.value);
       }
-      emit('executed');
+      initializing = true;
+      panelId.value = data.data.panel_id;
+      initBK(panelId.value).then(() => {
+        loadedExecuteKey = currentExecuteKey;
+      })
+        .finally(() => {
+          initializing = false;
+          isExecuting.value = false;
+          emit('executed');
+        });
     },
     onFinally: () => {
-      isExecuting.value = false;
+      if (!initializing) isExecuting.value = false;
     },
+  });
+
+  const buildExecuteKey = () => JSON.stringify({
+    uid: props.toolDetails?.uid || props.uid,
+    variables: props.searchList.map(item => ({
+      raw_name: item.raw_name,
+      value: item.value,
+    })),
+    drill: props.isDrillDownOpen ? props.drillDownItemConfig : [],
   });
 
   // 执行工具（使用 toolDetails.uid 作为真实工具uid来调用后端API）

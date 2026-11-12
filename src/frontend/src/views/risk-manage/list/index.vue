@@ -770,6 +770,16 @@
   padding-bottom: var(--bk-theme-space-32);
 }
 
+.risk-status-creating,
+.risk-status-creating__icon {
+  font-size: var(--bk-theme-font-size-base);
+  color: var(--bk-theme-color-brand-2);
+}
+
+.risk-status-creating__icon {
+  animation: spin 1s linear infinite;
+}
+
 .risk-label-status {
   padding: 1px var(--bk-theme-space-8);
   font-size: var(--bk-theme-font-size-sm);color: var(--bk-theme-status-success-text);background-color: var(--bk-theme-status-success-bg);
