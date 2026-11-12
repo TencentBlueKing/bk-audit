@@ -91,7 +91,7 @@
                             style="margin-left: var(--bk-theme-space-8)"
                             text
                             theme="primary"
-                            @click.stop="handleKVFieldDownClick(kvField, config.tool.uid)">
+                            @click.stop="handleKVFieldDownClick(kvField, config.tool.uid)" style="margin-left: var(--bk-theme-space-8)">
                             {{ t('去查看') }}
                             <audit-icon
                               class="mr-18"

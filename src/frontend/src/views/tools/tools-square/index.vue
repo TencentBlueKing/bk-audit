@@ -311,6 +311,16 @@
     };
   });
 
+  const singleScopeGroup = computed(() => {
+    const item = selectedScene.value;
+    if (!item || item.type === 'aggregate') return null;
+    return {
+      groupKey: String(item.id),
+      groupName: item.name,
+      groupId: item.id,
+    };
+  });
+
   const {
     openedTools,
     activeToolUid,
