@@ -139,7 +139,7 @@
           :disabled="formData.selectTool.length === 0"
           text
           theme="primary"
-          @click="handleOpenTool">
+          @click="handleOpenTool" style="margin-left: var(--bk-theme-space-16)">
           {{ t('去使用') }}
           <audit-icon
             class="tool-open-link-icon"
