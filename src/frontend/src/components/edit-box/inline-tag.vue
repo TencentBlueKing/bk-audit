@@ -141,6 +141,7 @@
   watch(() => props.isEditing, (editing) => {
     if (editing) {
       editValue.value = [...(props.tags || [])];
+      // 行内编辑需主动聚焦，否则标签先全量渲染再被折叠，表现为闪屏
       void focusTagInput();
     }
   }, { immediate: true });
