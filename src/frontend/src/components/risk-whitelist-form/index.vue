@@ -1568,6 +1568,10 @@
     margin-left: -1px;
   }
 
+  .duration-item + .duration-item {
+    margin-left: -1px;
+  }
+
   .duration-item:first-child {
     border-radius: var(--bk-theme-control-radius) 0 0 var(--bk-theme-control-radius);
   }
