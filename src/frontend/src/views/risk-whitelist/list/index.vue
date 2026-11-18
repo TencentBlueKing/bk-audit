@@ -744,6 +744,11 @@
     refresh(false);
   };
 
+  const handleSceneListReady = () => {
+    // 场景列表就绪后再判定权限，避免首屏用旧 scene_id 打出裸 toast
+    refresh();
+  };
+
   onMounted(() => {
     try {
       const cached = sessionStorage.getItem(NEW_ROW_STORAGE_KEY);
