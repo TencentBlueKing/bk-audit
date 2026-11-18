@@ -148,6 +148,35 @@
   const { t } = useI18n();
 
   const raw = computed(() => props.data.whitelist || props.data.extra || props.data);
+  const ticket = computed(() => {
+    const source = raw.value || {};
+    return source.process_result?.ticket
+      || props.data.process_result?.ticket
+      || {};
+  });
+
+  const joinNames = (list: unknown): string => {
+    if (!Array.isArray(list)) return '';
+    return list
+      .flatMap((item) => {
+        if (item && typeof item === 'object') {
+          const named = item as Record<string, any>;
+          const processor = named.processor;
+          if (Array.isArray(processor)) {
+            return processor.map(String);
+          }
+          if (processor !== undefined && processor !== null && String(processor).trim() !== '') {
+            return [String(processor)];
+          }
+          const label = named.name || named.display_name || named.username || named.id || '';
+          return label ? [String(label)] : [];
+        }
+        return item !== undefined && item !== null && String(item).trim() !== ''
+          ? [String(item)]
+          : [];
+      })
+      .join(', ');
+  };
 
   const MISREPORT_ACTIONS = ['MisReport', 'ConfirmAsMisreport', 'ConfirmAsMisReport'];
   /** 标记误报并同时加白仍会误报关单，info 需保留「已按误报关闭」 */
@@ -297,7 +326,7 @@
   const isPending = computed(() => statusKind.value === 'pending');
   const isRejected = computed(() => statusKind.value === 'rejected');
   const statusText = computed(() => {
-    if (isPending.value) return '审批中';
+    if (isPending.value) return '待审批';
     if (isRejected.value) return '已驳回';
     if (statusKind.value === 'approved') return '已通过';
     const display = String(record.value.statusDisplay ?? '').trim();
