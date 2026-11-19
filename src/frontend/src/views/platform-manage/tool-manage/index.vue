@@ -846,11 +846,7 @@
 <style lang="postcss" scoped>
   .report-config {
     position: relative;
-    min-height: 85vh;
-    padding: 24px;
-    background-color: #fff;
-    border-radius: 2px;
-    box-shadow: 0 2px 4px 0 rgb(25 25 41 / 5%);
+    padding: var(--bk-theme-space-24);
   }
 
   .report-config-header {
@@ -915,7 +911,6 @@
   }
 
   .report-config-content {
-    min-height: 400px;
 
     :deep(.audit-tdesign-list) {
       border: none;
