@@ -372,7 +372,6 @@
 
     .audit-side-menu {
       width: 100%;
-      padding-top: var(--bk-theme-space-16);
       overflow: hidden;
       flex: 1 1 auto;
 

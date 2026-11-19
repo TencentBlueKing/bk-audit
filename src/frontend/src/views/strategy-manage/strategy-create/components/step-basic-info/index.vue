@@ -33,7 +33,7 @@
                     class="is-required"
                     :label="t('策略名称')"
                     property="strategy_name"
-                    style="flex: 1; margin-right: var(--bk-theme-space-16)">
+                    style="flex: 1;">
                     <bk-input
                       v-model.trim="formData.strategy_name"
                       :maxlength="32"
