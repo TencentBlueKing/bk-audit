@@ -7,7 +7,7 @@
   you may not use this file except in compliance with the License.
   You may obtain a copy of the License at http://opensource.org/licenses/MIT
   Unless required by applicable law or agreed to in writing,
-  software distributed under the License is distributed on
+    10|  software distributed under the License is distributed on
   an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
   either express or implied. See the License for the
   specific language governing permissions and limitations under the License.
@@ -208,6 +208,13 @@ export const getOperatorsForField = (field?: string, fieldType?: string | null) 
   if (!meta) return ALL_OPERATOR_OPTIONS;
   return meta.operators;
 };
+
+export const getFieldMeta = (field: string) => (
+  FALLBACK_CONDITION_FIELDS.find(item => item.field === field)
+);
+
+/** V1 统一返回等于；保留方法签名便于后续放开 */
+export const getOperatorsForField = (_field?: string) => OPERATOR_OPTIONS;
 
 export const createCondition = (
   field = FALLBACK_CONDITION_FIELDS.find(item => item.field === 'raw_event_id')
