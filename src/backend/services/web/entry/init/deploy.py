@@ -39,10 +39,11 @@ from services.web.strategy_v2.models import Strategy
 class StrictSystemInit:
     """复用原初始化动作和登记，不引入另一套资源状态机。"""
 
-    def __init__(self, handler, deployment):
+    def __init__(self, handler, deployment, *, wait=None):
         self.handler = handler
         self.deployment = deployment
         self.namespace = settings.DEFAULT_NAMESPACE
+        self.wait = wait
 
     def bootstrap(self):
         """迁移后只做不依赖本次 API/Puller 的工作。"""
@@ -55,14 +56,15 @@ class StrictSystemInit:
         else:
             # 预定义 ES/Doris 已在 apply 写入本地绑定，不再次注册或修改集群。
             if self.deployment.redis:
-                self.handler.init_redis(v4_wait=V4InitWait.from_settings())
+                wait = self.wait or V4InitWait.from_settings()
+                self.handler.init_redis(v4_wait=wait)
         self.handler.init_global_meta_config()
         init_itsm_approval(self.deployment.approval)
 
     def finalize(self):
         """本次工作负载可达后推进原登记；所有 Pending 共用一次等待预算。"""
         self.deployment.apply()
-        wait = V4InitWait.from_settings()
+        wait = self.wait or V4InitWait.from_settings()
         if get_bkbase_version() == BKBaseVersion.V4:
             self.handler.init_snapshot(v4_wait=wait)
         else:

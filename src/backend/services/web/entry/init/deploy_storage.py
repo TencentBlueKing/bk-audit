@@ -303,8 +303,42 @@ class DeployStorage:
                 )
 
 
-def validate_deployment():
-    """迁移前仅校验声明；是否启用 init 也是严格入口的显式合同。"""
-    if not strtobool(os.getenv("BKAPP_INIT_SYSTEM", "False")):
-        raise invalid("BKAPP_INIT_SYSTEM", "", "enabled")
+def _validate_domestic_v4_profile():
+    """国内 V4 发布 profile 不允许因版本或多租户配置缺失而隐式降级。"""
+    required = (
+        ("BKAPP_BKBASE_API_VERSION", settings.BKBASE_API_VERSION == BKBaseVersion.V4),
+        ("BKAPP_IAM_PERMISSION_BACKEND", settings.IAM_PERMISSION_BACKEND == "v4"),
+        ("BKAPP_ENABLE_ITSM_V4", bool(settings.BKAPP_ENABLE_ITSM_V4)),
+        ("BKPAAS_MULTI_TENANT_MODE", bool(settings.BKPAAS_MULTI_TENANT_MODE)),
+        ("BKAPP_AUDIT_INSTANCE_TENANT_ID", bool(settings.AUDIT_INSTANCE_TENANT_ID)),
+        (
+            "BKAPP_BKBASE_V4_TENANT",
+            settings.BKBASE_V4_TENANT == settings.AUDIT_INSTANCE_TENANT_ID,
+        ),
+        ("BKAPP_BKBASE_V4_NAMESPACE", bool(settings.BKBASE_V4_NAMESPACE.strip())),
+        ("BKAPP_BKBASE_V4_STREAM_CLUSTER", bool(settings.BKBASE_V4_STREAM_CLUSTER.strip())),
+        ("BKAPP_BKBASE_V4_BATCH_CLUSTER", bool(settings.BKBASE_V4_BATCH_CLUSTER.strip())),
+    )
+    for env, configured in required:
+        if not configured:
+            raise invalid(env, "", "required for domestic-v4")
+
+
+def validate_deployment(*, profile=None, allow_unset_init_system=False):
+    """校验部署声明；正式入口允许旧开关缺省，但不允许显式禁用。"""
+    if profile not in (None, "domestic-v4"):
+        raise invalid("deploy_init.profile", "", "unsupported profile")
+    enabled = os.getenv("BKAPP_INIT_SYSTEM")
+    if enabled is None:
+        if not allow_unset_init_system:
+            raise invalid("BKAPP_INIT_SYSTEM", "", "enabled")
+    else:
+        try:
+            enabled = strtobool(enabled)
+        except ValueError:
+            enabled = False
+        if not enabled:
+            raise invalid("BKAPP_INIT_SYSTEM", "", "enabled")
+    if profile == "domestic-v4":
+        _validate_domestic_v4_profile()
     return DeployStorage()

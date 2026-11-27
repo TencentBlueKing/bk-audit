@@ -171,6 +171,13 @@ def adapt_auth_password(config: dict) -> None:
 
 
 class SystemInitHandler:
+    def init_deployment(self, deployment):
+        """由单次发布执行者顺序执行严格初始化的两个内部阶段。"""
+        wait = V4InitWait.from_settings() if get_bkbase_version() == BKBaseVersion.V4 else None
+        runner = StrictSystemInit(self, deployment, wait=wait)
+        runner.bootstrap()
+        runner.finalize()
+
     def init_strict(self, phase, deployment):
         """显式两段入口不改变无标志的历史初始化流程。"""
         runner = StrictSystemInit(self, deployment)
