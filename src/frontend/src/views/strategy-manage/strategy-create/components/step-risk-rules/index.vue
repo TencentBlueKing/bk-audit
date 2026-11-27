@@ -284,38 +284,49 @@
                   </div>
                 </div>
 
-                <div class="rule-section rule-section-two-col">
-                  <div class="rule-section-col">
-                    <div class="rule-section-label">
-                      {{ t('风险危害') }}
+                  <div class="rule-section rule-section-two-col">
+                    <div class="rule-section-col">
+                      <div class="rule-section-label">
+                        {{ t('风险危害') }}
+                      </div>
+                      <div class="rule-section-body">
+                        <bk-input
+                          v-model="rule.risk_hazard"
+                          class="rule-text-count"
+                          :maxlength="100"
+                          :placeholder="t('请输入')"
+                          :rows="2"
+                          show-word-limit
+                          type="textarea" />
+                      </div>
                     </div>
-                    <div class="rule-section-body">
-                      <bk-input
-                        v-model="rule.risk_hazard"
-                        class="rule-text-count"
-                        :maxlength="100"
-                        :placeholder="t('请输入')"
-                        :rows="2"
-                        show-word-limit
-                        type="textarea" />
+                    <div class="rule-section-col">
+                      <div class="rule-section-label">
+                        {{ t('处理指引') }}
+                      </div>
+                      <div class="rule-section-body">
+                        <bk-input
+                          v-model="rule.risk_guidance"
+                          class="rule-text-count"
+                          :maxlength="100"
+                          :placeholder="t('请输入')"
+                          :rows="2"
+                          show-word-limit
+                          type="textarea" />
+                      </div>
                     </div>
                   </div>
-                  <div class="rule-section-col">
-                    <div class="rule-section-label">
-                      {{ t('处理指引') }}
-                    </div>
-                    <div class="rule-section-body">
-                      <bk-input
-                        v-model="rule.risk_guidance"
-                        class="rule-text-count"
-                        :maxlength="100"
-                        :placeholder="t('请输入')"
-                        :rows="2"
-                        show-word-limit
-                        type="textarea" />
-                    </div>
+
+                  <!-- 风险处理时限：勾选展开、风险升级通知、底部实时通知预览 -->
+                  <div class="rule-section">
+                    <risk-deadline
+                      v-model="rule.deadline"
+                      :variable-groups="deadlineVariableGroups"
+                      :group-list="groupList"
+                      :check-result-map="checkResultMap"
+                      :loading="isGroupLoading"
+                      :upgrade-group-name="getDeadlineGroupName(rule.deadline)" />
                   </div>
-                </div>
               </div>
             </div>
           </template>
@@ -390,6 +401,7 @@
   import Customize from '../step1/components/customize/index.vue';
   import ReferenceModel from '../step1/components/reference-model/index.vue';
   import NoticeGroupSelect from '../step3/components/notice-group-select.vue';
+  import RiskDeadline from './risk-deadline/index.vue';
   import VariablePopover from '../step-bksec/variable-popover.vue';
   import type { VariableGroup, VariableItem } from '../step-bksec/variable-groups';
 
@@ -427,6 +439,19 @@
     follower?: Array<string | number>;
     conditions?: Record<string, any>;
     formData: Record<string, any>;
+    deadline: {
+      deadlineEnabled: boolean;
+      deadlineValue: string | number;
+      deadlineUnit: string;
+      remindInterval: string | number;
+      remindUnit: string;
+      remindCount: string | number;
+      remindUnlimited: boolean;
+      upgradeEnabled: boolean;
+      upgradeDelay: string | number;
+      upgradeUnit: string;
+      upgradeGroupIds: Array<string | number>;
+    };
   }
 
   interface Props {
@@ -574,6 +599,21 @@
     fetchTitleEventFields({ strategy_id: id });
   }, { immediate: true });
 
+  /** 时限变量范围：事件字段 + AI 变量，不含风险字段（risk.*） */
+  const deadlineVariableGroups = computed<VariableGroup[]>(() => {
+    const groups = titleVariableGroups.value.filter(group => group.key !== 'risk') as VariableGroup[];
+    return groups.map(group => ({ ...group }));
+  });
+
+  const getDeadlineGroupName = (deadline: RuleItem['deadline']) => {
+    const ids = deadline?.upgradeGroupIds ?? [];
+    if (!ids.length) return '';
+    return ids
+      .map(id => groupList.value.find((item: { id: string | number }) => String(item.id) === String(id))?.name)
+      .filter(Boolean)
+      .join('、');
+  };
+
   let ruleIdSeq = 1;
 
   const createRule = (overrides: Partial<RuleItem> = {}): RuleItem => {
@@ -596,6 +636,19 @@
       processor: [],
       follower: [],
       formData: {},
+      deadline: {
+        deadlineEnabled: false,
+        deadlineValue: 7,
+        deadlineUnit: 'day',
+        remindInterval: 1,
+        remindUnit: 'day',
+        remindCount: 7,
+        remindUnlimited: false,
+        upgradeEnabled: false,
+        upgradeDelay: 14,
+        upgradeUnit: 'day',
+        upgradeGroupIds: [],
+      },
       ...overrides,
     };
   };
@@ -693,6 +746,7 @@
       risk_guidance: source.risk_guidance,
       processor: [...(source.processor ?? [])],
       follower: [...(source.follower ?? [])],
+      deadline: _.cloneDeep(source.deadline),
       conditions: {
         where: _.cloneDeep(configs.where),
         having: _.cloneDeep(configs.having),

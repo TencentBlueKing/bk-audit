@@ -29,7 +29,7 @@
         <bk-input
           v-model="searchKey"
           class="search-input"
-          :placeholder="t('ID、通知组名称')"
+          :placeholder="t('ID、用户组名称')"
           @change="handleSearch" />
       </div>
       <render-list
@@ -46,20 +46,76 @@
   <create-group
     ref="createRef"
     @update="handleCreateUpdate" />
-  <audit-sideslider
-    ref="sidesliderRef"
-    v-model:isShow="showDetail"
-    :show-footer="false"
-    title="通知组详情"
-    :width="960">
-    <div>
-      <detail :data="groupItem" />
+  <bk-dialog
+    v-model:is-show="showDetail"
+    quick-close
+    :title="t('用户组详情')"
+    width="720">
+    <div class="notice-group-view">
+      <div class="view-row">
+        <span class="view-label">{{ t('用户组名称') }}：</span>
+        <span class="view-value">{{ groupItem.group_name || '--' }}</span>
+      </div>
+      <div class="view-row">
+        <span class="view-label">{{ t('组内成员') }}：</span>
+        <span
+          v-if="groupItem.group_member?.length"
+          class="member-tags">
+          <span
+            v-for="item in groupItem.group_member"
+            :key="item"
+            class="member-tag">{{ item }}</span>
+        </span>
+        <span
+          v-else
+          class="view-value">--</span>
+      </div>
+      <div class="view-row">
+        <span class="view-label">{{ t('通知方式') }}：</span>
+        <span
+          v-if="groupItem.notice_config?.length"
+          class="view-channels">
+          <span
+            v-for="item in groupItem.notice_config"
+            :key="item.msg_type"
+            class="view-channel">
+            <img
+              alt=""
+              height="16"
+              :src="channelIcon(item.msg_type)"
+              width="16">
+            {{ channelLabel(item.msg_type) }}
+          </span>
+        </span>
+        <span
+          v-else
+          class="view-value">--</span>
+      </div>
+      <div class="view-row">
+        <span class="view-label">{{ t('企微群 ID') }}：</span>
+        <span class="view-value">--</span>
+      </div>
+      <div class="view-row">
+        <span class="view-label">{{ t('说明') }}：</span>
+        <span class="view-value">{{ groupItem.description || '--' }}</span>
+      </div>
     </div>
-  </audit-sideslider>
+    <template #footer>
+      <auth-button
+        action-id="edit_notice_group_v2"
+        :permission="!!groupItem.permission?.edit_notice_group_v2"
+        :resource="groupItem.group_id"
+        theme="primary"
+        @click="handleEditFromDetail">
+        {{ t('编辑') }}
+      </auth-button>
+    </template>
+  </bk-dialog>
 </template>
 <script setup lang="tsx">
   import type { Column } from 'bkui-vue/lib/table/props';
   import {
+    computed,
     onMounted,
     onUnmounted,
     ref,
@@ -78,11 +134,12 @@
 
   import Tooltips from '@components/show-tooltips-text/index.vue';
 
+  import NoticeChannelSummary from '@/components/notice-channel-summary/index.vue';
+
   import CreateGroup from '../notice-group-create/index.vue';
 
-  import Detail from './components/detail.vue';
-
   import { getSceneSystemParams } from '@/utils/assist/scene-system-params';
+  import getAssetsFile from '@/utils/getAssetsFile';
 
   interface Groups {
     page: number;
@@ -106,7 +163,23 @@
   const permissionCheckData = ref<Record<string, boolean>>({
     create_notice_group_v2: false,
   });
-  const tableColumn = [
+  const moreOpenId = ref<number | null>(null);
+  const referenceSamples = [
+    { name: '账号密码登录失败监控 (146)' },
+    { name: '跨场景高危登录分派审计 (303)' },
+  ];
+  const closeMoreMenu = () => {
+    moreOpenId.value = null;
+  };
+  const handleDocumentClick = (event: MouseEvent) => {
+    if (moreOpenId.value === null) return;
+    const target = event.target as HTMLElement | null;
+    if (target?.closest?.('.notice-group-more, .bk-dropdown-menu, .tippy-box')) return;
+    closeMoreMenu();
+  };
+  const tableColumn = computed(() => {
+    void moreOpenId.value;
+    return [
     {
       label: () => 'ID',
       width: 120,
@@ -115,9 +188,9 @@
       render: ({ data }:{data: NoticeGroupsModel}) =>  `#${data.group_id}`,
     },
     {
-      label: () => t('通知组名称'),
+      label: () => t('用户组名称'),
       sort: 'custom',
-      width: 300,
+      minWidth: 220,
       field: () => 'group_name',
       render: ({ data }:{data: NoticeGroupsModel}) => (
         <a
@@ -128,56 +201,156 @@
     },
     {
       label: () => t('说明'),
+      minWidth: 160,
       showOverflowTooltip: true,
       // width: 300,
       // render: ({ data }:{data: NoticeGroupsModel}) => <Tooltips data = {data.description} />,
       render: ({ data }:{data: NoticeGroupsModel}) => data.description || '--',
     },
     {
-      label: () => t('最近更新人'),
-      // width: 180,
+      label: () => t('通知方式'),
+      minWidth: 180,
+      render: ({ data }:{data: NoticeGroupsModel}) => (
+        <NoticeChannelSummary channels={(data.notice_config || []).map(item => item.msg_type)} />
+      ),
+    },
+    {
+      label: () => t('被引用'),
+      width: 96,
+      render: () => (
+        <bk-popover
+          arrow
+          placement="top"
+          theme="light"
+          trigger="click"
+          width={408}>
+          {{
+            default: () => (
+              <bk-button
+                text
+                theme="primary">
+                --
+              </bk-button>
+            ),
+            content: () => (
+              <div class="reference-preview">
+                <bk-alert theme="info">
+                  <p>{t('用户组成员变化只影响以后创建的风险；')}</p>
+                  <p>{t('用户组被策略引用期间不能删除，请先解除引用。')}</p>
+                </bk-alert>
+                <table class="reference-table">
+                  <thead>
+                    <tr>
+                      <th>{t('类型')}</th>
+                      <th>{t('名称')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {referenceSamples.map(item => (
+                      <tr key={item.name}>
+                        <td>{t('审计策略')}</td>
+                        <td>
+                          <span class="reference-name">
+                            <span>{item.name}</span>
+                            <audit-icon type="jump-link" />
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ),
+          }}
+        </bk-popover>
+      ),
+    },
+    {
+      label: () => t('更新人'),
+      minWidth: 120,
       sort: 'custom',
       field: () => 'updated_by',
     },
     {
-      label: () => t('最近更新时间'),
-      width: 300,
+      label: () => t('更新时间'),
+      width: 180,
       sort: 'custom',
       field: () => 'updated_at',
     },
     {
       label: () => t('操作'),
-      width: '160px',
+      width: 128,
       fixed: 'right',
       render: ({ data }: {data: NoticeGroupsModel}) => (
-      <>
-        <auth-button
-          action-id="edit_notice_group_v2"
-          theme="primary"
-          resource={data.group_id}
-          text
-          permission={!!data.permission.edit_notice_group_v2}
-          onClick={() => handleEdit(data.group_id)}>
-          {t('编辑')}
-        </auth-button>
-        <audit-popconfirm
-          content={t('删除后将不可找回')}
-          title={t('确认删除通知组？')}
-          confirmHandler={() => handleRemove(data.group_id)}>
+        <div class="row-actions">
           <auth-button
-            action-id="delete_notice_group_v2"
-            class="ml8"
-            resource={data.group_id}
-            permission={!!data.permission.delete_notice_group_v2}
+            action-id="edit_notice_group_v2"
             theme="primary"
-            text>
-            {t('删除')}
+            resource={data.group_id}
+            text
+            permission={!!data.permission.edit_notice_group_v2}
+            onClick={() => handleEdit(data.group_id)}>
+            {t('编辑')}
           </auth-button>
-        </audit-popconfirm>
-      </>
+          <auth-button
+            action-id="create_notice_group_v2"
+            permission={permissionCheckData.value.create_notice_group_v2}
+            resource-is-scene
+            text
+            theme="primary"
+            onClick={() => handleClone(data.group_id)}>
+            {t('克隆')}
+          </auth-button>
+          <bk-dropdown
+            class="notice-group-more"
+            isShow={moreOpenId.value === data.group_id}
+            placement="bottom-end"
+            trigger="manual"
+            onShowChange={(show: boolean) => {
+              if (!show && moreOpenId.value === data.group_id) {
+                moreOpenId.value = null;
+              }
+            }}>
+            {{
+              default: () => (
+                <button
+                  class="more-trigger"
+                  type="button"
+                  aria-label={t('更多')}
+                  onClick={(event: MouseEvent) => {
+                    event.stopPropagation();
+                    moreOpenId.value = moreOpenId.value === data.group_id ? null : data.group_id;
+                  }}>
+                  <audit-icon type="more" />
+                </button>
+              ),
+              content: () => (
+                <bk-dropdown-menu
+                  class="notice-group-more-menu"
+                  onClick={(event: MouseEvent) => event.stopPropagation()}>
+                  <bk-dropdown-item>
+                    <audit-popconfirm
+                      content={t('删除后将不可找回')}
+                      title={t('确认删除用户组？')}
+                      confirmHandler={() => handleRemove(data.group_id)}>
+                      <auth-button
+                        action-id="delete_notice_group_v2"
+                        resource={data.group_id}
+                        permission={!!data.permission.delete_notice_group_v2}
+                        text>
+                        {t('删除')}
+                      </auth-button>
+                    </audit-popconfirm>
+                  </bk-dropdown-item>
+                </bk-dropdown-menu>
+              ),
+            }}
+          </bk-dropdown>
+        </div>
       ),
     },
   ] as Column[];
+  });
 
   // 获取权限
   useRequest(IamManageService.check, {
@@ -218,6 +391,9 @@
   const handleEdit = (id: number) => {
     createRef.value.show(id);
   };
+  const handleClone = (id: number) => {
+    createRef.value.showClone(id);
+  };
   // 清空搜索
   const handleClearSearch = () => {
     searchKey.value = '';
@@ -233,6 +409,25 @@
     groupItem.value = data;
     showDetail.value = true;
   };
+  const handleEditFromDetail = () => {
+    const id = groupItem.value.group_id;
+    showDetail.value = false;
+    handleEdit(id);
+  };
+  const channelLabel = (id: string) => {
+    const names: Record<string, string> = {
+      weixin: '企业微信',
+      wechat: '企业微信',
+      rtx: '企业微信',
+      mail: '邮件',
+      email: '邮件',
+      sms: '短信',
+      voice: '电话',
+      phone: '电话',
+    };
+    return t(names[id] || id);
+  };
+  const channelIcon = (id: string) => getAssetsFile(`${id}.svg`);
   const handleRequestSuccess = (data: Groups) => {
     const { keyword } = getSearchParams();
     if (keyword && isNeedShowDetail.value) {
@@ -252,12 +447,14 @@
       handleCreate();
     }
     listRef.value.fetchData({ keyword });
+    document.addEventListener('click', handleDocumentClick);
     setTimeout(() => {
       onEvent('scene:change', handleSceneChange);
     }, 1000);
   });
 
   onUnmounted(() => {
+    document.removeEventListener('click', handleDocumentClick);
     off('scene:change', handleSceneChange);
   });
 </script>
@@ -278,5 +475,145 @@
         margin-left: auto;
       }
     }
+  }
+
+  .notice-group-view {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .view-row {
+    display: flex;
+    gap: var(--bk-theme-space-8);
+    align-items: flex-start;
+    padding: var(--bk-theme-space-6) 0;
+    font-size: var(--bk-theme-font-size-sm);
+    line-height: 20px;
+  }
+
+  .view-label {
+    flex: 0 0 84px;
+    color: var(--bk-theme-text-default);
+    text-align: right;
+  }
+
+  .view-value {
+    flex: 1;
+    color: var(--bk-theme-text-strong);
+  }
+
+  .member-tags {
+    display: flex;
+    flex: 1;
+    flex-wrap: wrap;
+    gap: var(--bk-theme-space-8);
+  }
+
+  .member-tag {
+    display: inline-flex;
+    align-items: center;
+    height: var(--bk-theme-tag-height);
+    padding: 0 var(--bk-theme-space-8);
+    color: var(--bk-theme-text-default);
+    background: var(--bk-theme-surface-soft);
+    border-radius: var(--bk-theme-tag-radius);
+  }
+
+  .view-channels {
+    display: flex;
+    flex: 1;
+    flex-wrap: wrap;
+    gap: var(--bk-theme-space-16);
+    color: var(--bk-theme-text-strong);
+  }
+
+  .view-channel {
+    display: inline-flex;
+    gap: var(--bk-theme-space-4);
+    align-items: center;
+  }
+
+  .row-actions {
+    display: flex;
+    gap: var(--bk-theme-space-12);
+    align-items: center;
+  }
+
+  .more-trigger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    color: var(--bk-theme-text-weak);
+    cursor: pointer;
+    background: transparent;
+    border: 0;
+  }
+
+  ul.bk-dropdown-menu.notice-group-more-menu {
+    min-width: 96px;
+  }
+
+  .notice-group-more-menu .bk-dropdown-item {
+    padding: 0 var(--bk-theme-space-12);
+  }
+
+  .notice-group-more-menu :deep(.bk-button-text) {
+    justify-content: flex-start;
+    width: 100%;
+    color: var(--bk-theme-text-default);
+  }
+
+  .reference-preview {
+    display: flex;
+    flex-direction: column;
+    gap: var(--bk-theme-space-12);
+  }
+
+  .reference-preview p {
+    margin: 0;
+    font-size: var(--bk-theme-font-size-sm);
+    line-height: 20px;
+  }
+
+  .reference-table {
+    width: 100%;
+    font-size: var(--bk-theme-font-size-sm);
+    line-height: 20px;
+    border-collapse: collapse;
+  }
+
+  .reference-table th {
+    height: 32px;
+    padding: 0 var(--bk-theme-space-12);
+    font-weight: 400;
+    color: var(--bk-theme-text-weak);
+    text-align: left;
+    background: var(--bk-theme-surface-muted);
+    border-bottom: 1px solid var(--bk-theme-border-weak);
+  }
+
+  .reference-table th:first-child,
+  .reference-table td:first-child {
+    width: 108px;
+  }
+
+  .reference-table td {
+    height: 32px;
+    padding: 0 var(--bk-theme-space-12);
+    color: var(--bk-theme-text-default);
+  }
+
+  .reference-table tbody tr:nth-child(even) td {
+    background: var(--bk-theme-surface-subtle);
+  }
+
+  .reference-name {
+    display: inline-flex;
+    gap: var(--bk-theme-space-8);
+    align-items: center;
+    color: var(--bk-theme-text-strong);
   }
 </style>

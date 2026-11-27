@@ -106,7 +106,7 @@
           index="noticeGroup"
           @click="handleMenuClick('noticeGroup')">
           <span class="side-child-dot" />
-          {{ t('通知组') }}
+          {{ t('用户组') }}
         </audit-menu-item>
         <audit-menu-item
           v-if="canAccessRiskWhitelist"

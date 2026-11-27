@@ -30,7 +30,7 @@ export default {
       component: () => import('@views/notice-group/list/index.vue'),
       name: 'noticeGroupList',
       meta: {
-        title: '通知组',
+        title: '用户组',
         skeleton: 'noticeGroupList',
       },
     },

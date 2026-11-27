@@ -31,11 +31,11 @@ flowchart TD
     N2["报表 auditStatement"] --> S1["statement-manage<br/>菜单 + BKVision 渲染"]
     N3["工具广场 toolsSquare"] --> T1["tools/tools-square"]
     N4["日志检索"] --> A1["analysis-manage<br/>search-box + 结果表格/图表"]
-    N5["场景配置"] --> C1["scene-config<br/>场景信息 / 报表 / 工具管理"]
+    N5["场景配置"] --> C1["scene-config<br/>场景信息 / 报表 / 工具 / 用户组"]
     N6["系统接入"] --> Y1["new-system-manage 接入向导"]
     N6 --> Y2["system-manage 列表 / 日志上报 / 采集"]
     N6 --> Y3["storage-manage 数据存储（super_manager）"]
-    N7["平台管理"] --> PM1["platform-manage<br/>场景 / 全局报表 / 全局工具"]
+    N7["平台管理"] --> PM1["platform-manage<br/>场景 / 全局报表 / 全局工具 / 通知设置"]
 
     M1 & M2 & M3 & M4 & M5 --> D["risk-manage/detail/index.vue<br/>五视图共用详情组件"]
 ```

@@ -18,6 +18,15 @@ export interface RuleWhereDisplay {
   conditions: Array<Record<string, any>>;
 }
 
+export interface RuleDeadlineDisplay {
+  enabled: boolean;
+  valueText: string;
+  remindText: string;
+  upgradeEnabled: boolean;
+  upgradeLead: string;
+  upgradeGroupIds: Array<string | number>;
+}
+
 export interface RuleDisplayItem {
   id?: string | number;
   name: string;
@@ -28,6 +37,7 @@ export interface RuleDisplayItem {
   risk_guidance: string;
   processor: Array<string | number>;
   follower: Array<string | number>;
+  deadline: RuleDeadlineDisplay;
 }
 
 export interface ConditionDisplayRow {
@@ -37,6 +47,43 @@ export interface ConditionDisplayRow {
   operatorLabel: string;
   values: string[];
 }
+
+export const emptyDeadline = (): RuleDeadlineDisplay => ({
+  enabled: false,
+  valueText: '',
+  remindText: '',
+  upgradeEnabled: false,
+  upgradeLead: '',
+  upgradeGroupIds: [],
+});
+
+const deadlineUnitWord = (unit: unknown, t: (key: string) => string) => (
+  unit === 'hour' || unit === '小时' ? t('小时') : t('天')
+);
+
+const readRuleDeadline = (
+  rule: Record<string, any>,
+  t: (key: string) => string,
+): RuleDeadlineDisplay => {
+  const source = rule.deadline;
+  if (!source || typeof source !== 'object' || !source.deadlineEnabled) {
+    return emptyDeadline();
+  }
+  const valueUnit = deadlineUnitWord(source.deadlineUnit, t);
+  const remindUnit = deadlineUnitWord(source.remindUnit, t);
+  const upgradeUnit = deadlineUnitWord(source.upgradeUnit, t);
+  const remindText = source.remindUnlimited
+    ? `${t('每')} ${source.remindInterval} ${remindUnit}${t('提醒一次，不限次数')}`
+    : `${t('每')} ${source.remindInterval} ${remindUnit}${t('提醒一次，最多提醒')} ${source.remindCount} ${t('次')}`;
+  return {
+    enabled: true,
+    valueText: `${source.deadlineValue ?? ''}${valueUnit}`,
+    remindText,
+    upgradeEnabled: Boolean(source.upgradeEnabled),
+    upgradeLead: `${t('超过处理时限')} ${source.upgradeDelay ?? ''} ${upgradeUnit}${t('后，通知')}`,
+    upgradeGroupIds: toNoticeGroupIds(source.upgradeGroupIds),
+  };
+};
 
 export const emptyWhere = (): RuleWhereDisplay => ({
   connector: 'and',
@@ -249,20 +296,25 @@ export const useStrategyDetailRules = (data: ComputedRef<StrategyModel> | Strate
     const current = toStrategyRecord(strategyData.value);
     const parsed = parseStrategyDetailToForm(current);
     const ruleList = resolveRuleList(current, parsed);
+    const rawRules = Array.isArray(current.rules) ? current.rules : [];
     if (!ruleList.length) {
       return [];
     }
-    return ruleList.map((rule: Record<string, any>, index: number) => ({
-      id: rule.id ?? rule.rule_id ?? rule.strategy_rule_id,
-      name: rule.rule_name || rule.name || `${t('规则')}${index + 1}`,
-      where: getRuleWhere(rule),
-      risk_title: rule.risk_title ?? '',
-      risk_level: rule.risk_level ?? '',
-      risk_hazard: rule.risk_hazard ?? '',
-      risk_guidance: rule.risk_guidance ?? '',
-      processor: toNoticeGroupIds(rule.processor),
-      follower: toNoticeGroupIds(rule.follower),
-    }));
+    return ruleList.map((rule: Record<string, any>, index: number) => {
+      const raw = rawRules[index] || rule;
+      return {
+        id: rule.id ?? rule.rule_id ?? rule.strategy_rule_id,
+        name: rule.rule_name || rule.name || `${t('规则')}${index + 1}`,
+        where: getRuleWhere(rule),
+        risk_title: rule.risk_title ?? '',
+        risk_level: rule.risk_level ?? '',
+        risk_hazard: rule.risk_hazard ?? '',
+        risk_guidance: rule.risk_guidance ?? '',
+        processor: toNoticeGroupIds(rule.processor),
+        follower: toNoticeGroupIds(rule.follower),
+        deadline: readRuleDeadline(raw.deadline ? raw : rule, t),
+      };
+    });
   });
 
   return {

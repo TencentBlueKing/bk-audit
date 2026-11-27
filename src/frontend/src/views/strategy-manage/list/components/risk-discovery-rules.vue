@@ -50,6 +50,30 @@
               <span class="pre-line-text">{{ rule.risk_guidance || '--' }}</span>
             </span>
           </div>
+          <div class="rule-field-row">
+            <span class="rule-field-label">{{ t('风险处理时限') }}：</span>
+            <span class="rule-field-value">
+              <span
+                v-if="!rule.deadline.enabled"
+                class="rule-disabled-tag">{{ t('未启用') }}</span>
+              <template v-else>{{ rule.deadline.valueText }}</template>
+            </span>
+          </div>
+          <template v-if="rule.deadline.enabled">
+            <div class="rule-field-row">
+              <span class="rule-field-label">{{ t('超时催单') }}：</span>
+              <span class="rule-field-value">{{ rule.deadline.remindText }}</span>
+            </div>
+            <div class="rule-field-row">
+              <span class="rule-field-label">{{ t('风险升级通知') }}：</span>
+              <span class="rule-field-value">
+                <span
+                  v-if="!rule.deadline.upgradeEnabled"
+                  class="rule-disabled-tag">{{ t('未启用') }}</span>
+                <template v-else>{{ upgradeNoticeText(rule) }}</template>
+              </span>
+            </div>
+          </template>
           <template v-if="showRuleNoticeGroups">
             <div class="rule-field-row">
               <span class="rule-field-label">{{ t('风险单处理人') }}：</span>
@@ -225,6 +249,13 @@
     };
   }));
 
+  const upgradeNoticeText = (rule: { deadline: { upgradeLead: string; upgradeGroupIds: Array<string | number> } }) => {
+    const names = resolveNoticeGroupTags(rule.deadline.upgradeGroupIds, noticeGroupList.value)
+      .map(item => item.name)
+      .join('、');
+    return `${rule.deadline.upgradeLead}「${names || '--'}」`;
+  };
+
   const operatorMap = computed(() => (
     commonData.value.rule_audit_condition_operator || []
   ).reduce((res, item) => {
@@ -341,6 +372,18 @@
     line-height: var(--bk-theme-line-height-sm);
     color: var(--bk-theme-text-inverse);
     border-radius: var(--bk-theme-control-radius);
+  }
+
+  .rule-disabled-tag {
+    display: inline-flex;
+    align-items: center;
+    height: 22px;
+    padding: 0 var(--bk-theme-space-8);
+    font-size: var(--bk-theme-font-size-sm);
+    line-height: var(--bk-theme-line-height-sm);
+    color: var(--bk-theme-text-default);
+    background: var(--bk-theme-surface-soft);
+    border-radius: 2px;
   }
 
   .risk-discovery-rules-empty {

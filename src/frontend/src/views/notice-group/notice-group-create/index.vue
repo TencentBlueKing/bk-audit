@@ -19,49 +19,44 @@
     ref="sidesliderRef"
     v-model:isShow="showCreate"
     :show-footer="false"
-    :title="isEditMode ? t('编辑通知组') : t('新建通知组')"
+    :title="isEditMode ? t('编辑用户组') : t('新建用户组')"
     :width="960">
-    <smart-action
-      class="create-notice-group"
-      :offset-target="getSmartActionOffsetTarget">
+    <div class="create-notice-group">
       <bk-loading :loading="isEditDataLoading">
         <audit-form
           ref="formRef"
+          form-type="vertical"
           :model="formData"
-          :rules="rules"
-          :style="{'margin-left':marginOffset}">
+          :rules="rules">
           <bk-form-item
             class="is-required"
-            :label="t('通知组名称')"
-            label-width="135"
+            :label="t('用户组名称')"
             property="group_name">
             <bk-input
               v-model="formData.group_name"
-              class="form-item-common"
-              :placeholder="t('请输入通知组名称')" />
+              :maxlength="50"
+              :placeholder="t('请输入用户组名称')" />
           </bk-form-item>
           <bk-form-item
             class="is-required"
-            :label="t('通知对象')"
-            label-width="135"
+            :label="t('组内成员')"
             property="group_member">
             <audit-user-selector-tenant
               v-model="formData.group_member"
               allow-create
-              class="form-item-common"
               :multiple="multiple"
-              :placeholder="t('请输入用户名，或通过输入$使用变量')"
+              :placeholder="t('选择内置对象，或输入用户名、邮箱')"
               :user-group="variableList"
               :user-group-name="t('可使用变量')" />
             <bk-alert
-              class="form-item-common"
+              v-if="hasEmailMember"
               theme="info"
-              :title="t('处理套餐中使用了电话语音通知，拨打的顺序是按通知对象顺序依次拨打，用户组内无法保证顺序')" style="margin-top: var(--bk-theme-space-8)" />
+              :title="t('仅通过邮件通知，且无法登录审计中心')"
+              style="margin-top: var(--bk-theme-space-8)" />
           </bk-form-item>
           <bk-form-item
             class="is-required"
             :label="t('通知方式')"
-            label-width="135"
             property="notice_config">
             <div class="form-item-common">
               <table class="notice-table-content">
@@ -112,32 +107,110 @@
           </bk-form-item>
           <bk-form-item
             :label="t('说明')"
-            label-width="135">
+            property="description">
             <bk-input
               v-model="formData.description"
-              class="form-item-common"
-              :maxlength="2000"
+              :maxlength="100"
               :placeholder="t('请输入说明')"
               :rows="2"
+              show-word-limit
               type="textarea" />
           </bk-form-item>
         </audit-form>
+        <div class="form-actions">
+          <bk-button
+            class="w88"
+            :loading="isSubmiting || isEditSubmiting"
+            theme="primary"
+            @click="handleSubmit">
+            {{ t('确定') }}
+          </bk-button>
+          <bk-button
+            class="w88"
+            @click="closeDialog">
+            {{ t('取消') }}
+          </bk-button>
+        </div>
       </bk-loading>
-      <template #action>
-        <bk-button
-          class="w88"
-          :loading="isSubmiting || isEditSubmiting"
-          theme="primary"
-          @click="handleSubmit">
-          {{ isEditMode?t('保存'):t('提交') }}
-        </bk-button>
-        <bk-button
-         
-          @click="closeDialog" style="margin-left: var(--bk-theme-space-8)">
-          {{ t('取消') }}
-        </bk-button>
+    </div>
+    <bk-dialog
+      v-model:is-show="bindVisible"
+      quick-close
+      :title="t('绑定已有群')"
+      width="960">
+      <div class="bind-steps">
+        <p>
+          <span>1. </span>
+          <strong>{{ t('添加机器人：') }}</strong>
+          {{ t('在目标企微群中，点击右上角「...」→「消息推送」→「添加」，搜索并添加「蓝鲸审计中心消息通知」机器人。如果使用自己的机器人，需要替换机器人 Key（见第 2 步）') }}
+        </p>
+        <p>
+          <span>2. </span>
+          <strong>{{ t('获取机器人 Key（仅在使用自己的机器人时需要）：') }}</strong>
+          {{ t('在群内 @你的机器人，随便发送一条消息，然后点击消息上的机器人名称，就能看到它的 Webhook 地址。URL 中 key= 后面的内容就是机器人 Key。把下方「机器人 Key」的默认值替换成这个 Key 即可') }}
+        </p>
+        <p>
+          <span>3. </span>
+          <strong>{{ t('获取群 ID：') }}</strong>
+          {{ t('企业微信左侧菜单「消息」上方有「智能助手」，直接问它：企微群名为「替换为企微群名」的群 ID 是什么？') }}
+        </p>
+        <p>
+          <span>4. </span>
+          <strong>{{ t('填写群 ID：') }}</strong>
+          {{ t('将群 ID 填入下方输入框，多个群 ID 用逗号分隔。一个机器人 Key 对应一个群 ID 选项；需要使用多个机器人时，点击「添加」') }}
+        </p>
+      </div>
+      <div class="bind-labels">
+        <span>{{ t('机器人 Key') }}</span>
+        <span>{{ t('群 ID') }}</span>
+        <span class="bind-actions" />
+      </div>
+      <div
+        v-for="(row, index) in bindDraft"
+        :key="index"
+        class="bind-row">
+        <bk-input
+          v-model="row.key"
+          type="password"
+          :placeholder="t('请输入机器人 Key')" />
+        <bk-input
+          v-model="row.groupIds"
+          :placeholder="t('多个群 ID 用逗号分隔')" />
+        <span class="bind-actions">
+          <button
+            class="icon-button"
+            type="button"
+            :aria-label="t('添加')"
+            @click="addBindRow(index)">
+            <audit-icon type="plus-circle" />
+          </button>
+          <button
+            class="icon-button"
+            type="button"
+            :aria-label="t('删除')"
+            @click="removeBindRow(index)">
+            <audit-icon type="reduce-fill" />
+          </button>
+        </span>
+      </div>
+      <p
+        v-if="bindError"
+        class="bind-error">
+        {{ bindError }}
+      </p>
+      <template #footer>
+        <div class="bind-footer">
+          <bk-button
+            theme="primary"
+            @click="confirmBind">
+            {{ t('确认') }}
+          </bk-button>
+          <bk-button @click="bindVisible = false">
+            {{ t('取消') }}
+          </bk-button>
+        </div>
       </template>
-    </smart-action>
+    </bk-dialog>
   </audit-sideslider>
 </template>
 <script setup lang="ts">
@@ -156,6 +229,8 @@
   import useMessage from '@hooks/use-message';
   import useRequest from '@hooks/use-request';
 
+  import { changeConfirm } from '@utils/assist';
+
   import getAssetsFile from '@/utils/getAssetsFile';
 
 
@@ -166,11 +241,16 @@
     (e:'update'):void
   }
   interface Exposes {
-    show(id?:number):void
+    show(id?: number): void;
+    showClone(id: number): void;
   }
+  interface WecomRow {
+    key: string;
+    groupIds: string;
+  }
+  const MAIL_CHANNEL_IDS = ['mail', 'email'];
   const emits = defineEmits<Emits>();
   const { messageSuccess } = useMessage();
-  const getSmartActionOffsetTarget = () => document.querySelector('.bk-form-content');
   const isEditMode = ref(false);
   const multiple = true;
   const formData = ref({
@@ -181,29 +261,52 @@
     description: '',
   });
   const formRef = ref();
-  const noticeWay = ref<Record<string, any>>({});
-  const { t, locale } = useI18n();
+  const noticeWay = ref<string[]>([]);
+  const { t } = useI18n();
   const showCreate = ref(false);
-  const marginOffset = ref(locale.value === 'zh-CN' ?  '-25px' : '-10px');
+  const hydrating = ref(false);
+  const awaitingDetail = ref(false);
+  const cloneAfterLoad = ref(false);
+  const wecomRows = ref<WecomRow[]>([{ key: '', groupIds: '' }]);
+  const bindVisible = ref(false);
+  const bindDraft = ref<WecomRow[]>([{ key: '', groupIds: '' }]);
+  const bindError = ref('');
   const rules = {
     group_member: [
       {
-        validator: (value: Array<any>) => value.length > 0,
-        message: t('通知对象不能为空'),
+        validator: (value: Array<string>) => (value || []).length > 0 || validWecomRows().length > 0,
+        message: t('请添加组内成员或绑定企微群'),
         trigger: 'change',
       },
     ],
     group_name: [
       {
-        validator: (value: Array<any>) => !!value,
-        message: t('通知组名称不能为空'),
+        validator: (value: string) => {
+          const text = `${value || ''}`.trim();
+          return text.length >= 1 && text.length <= 50;
+        },
+        message: t('用户组名称长度为 1～50 个字符'),
         trigger: 'blur',
+      },
+    ],
+    description: [
+      {
+        validator: (value: string) => `${value || ''}`.length <= 100,
+        message: t('说明最多 100 个字符'),
+        trigger: 'change',
       },
     ],
     notice_config: [
       {
-        validator: (value: NoticeWay) => checkNoticeWay(value),
-        message: t('通知方式不能为空'),
+        validator: () => {
+          checkNoticeWay(formData.value.notice_config);
+          const members = formData.value.group_member || [];
+          if (!members.length) {
+            return true;
+          }
+          return members.every(memberHasChannel);
+        },
+        message: t('存在成员没有可用的通知渠道'),
         trigger: 'change',
       },
     ],
@@ -253,11 +356,15 @@
   } = useRequest(NoticeManageService.getGroupDetail, {
     defaultValue: new NoticeGroupsModel(),
     onSuccess: (data) => {
-      formData.value.group_id = data.group_id;
-      formData.value.group_name = data.group_name;
+      formData.value.group_id = cloneAfterLoad.value ? 0 : data.group_id;
+      formData.value.group_name = cloneAfterLoad.value
+        ? `${data.group_name}_副本`.slice(0, 50)
+        : data.group_name;
       formData.value.group_member = data.group_member;
       formData.value.notice_config = filerNoticeWay(data.notice_config);
       formData.value.description = data.description;
+      wecomRows.value = [{ key: '', groupIds: '' }];
+      cloneAfterLoad.value = false;
     },
   });
 
@@ -277,17 +384,116 @@
 
   // 校验通知方式
   const checkNoticeWay = (value: NoticeWay) => {
-    let isCheck = false;
     const list = [] as Array<string>;
-    Object.keys(value).forEach((item:string) => {
+    Object.keys(value).forEach((item: string) => {
       if (value[item]) {
         list.push(item);
       }
     });
-    isCheck = list.length > 0;
     noticeWay.value = list;
-    return isCheck;
+    return list.length > 0;
   };
+
+  const channelTitle = (item: { id: string; name: string }) => {
+    if (item.id === 'voice' || item.id === 'phone' || item.name === '语音') {
+      return t('电话');
+    }
+    return t(item.name);
+  };
+  const isEmailMember = (value: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
+  const memberHasChannel = (member: string) => {
+    const enabled = Object.keys(formData.value.notice_config).filter(id => formData.value.notice_config[id]);
+    if (isEmailMember(member)) {
+      return enabled.some(id => MAIL_CHANNEL_IDS.includes(id));
+    }
+    return enabled.length > 0;
+  };
+  const hasEmailMember = computed(() => (formData.value.group_member || []).some(isEmailMember));
+
+  const splitGroupIds = (value: string) => value.split(/[,，]/).map(item => item.trim()).filter(Boolean);
+  const validWecomRows = (rows = wecomRows.value) => rows.filter(row => row.key.trim() && splitGroupIds(row.groupIds).length);
+  const boundCount = computed(() => validWecomRows().reduce((sum, row) => sum + splitGroupIds(row.groupIds).length, 0));
+  const boundTip = computed(() => t('群 ID：{ids}', {
+    ids: validWecomRows().flatMap(row => splitGroupIds(row.groupIds)).join(', '),
+  }));
+
+  const emptyWecomRow = (): WecomRow => ({ key: '', groupIds: '' });
+  const resetForm = () => {
+    formData.value = {
+      group_id: 0,
+      group_name: '',
+      notice_config: {} as NoticeWay,
+      group_member: [] as Array<string>,
+      description: '',
+    };
+    wecomRows.value = [emptyWecomRow()];
+  };
+  const applyDefaultChannels = () => {
+    if (!Array.isArray(msgType.value)) {
+      return;
+    }
+    msgType.value.forEach((item: { id: string }) => {
+      formData.value.notice_config[item.id] = true;
+    });
+  };
+
+  const openBind = () => {
+    bindError.value = '';
+    bindDraft.value = (wecomRows.value.length ? wecomRows.value : [emptyWecomRow()])
+      .map(row => ({ key: row.key, groupIds: row.groupIds }));
+    bindVisible.value = true;
+  };
+  const addBindRow = (index: number) => {
+    bindDraft.value.splice(index + 1, 0, emptyWecomRow());
+  };
+  const removeBindRow = (index: number) => {
+    if (bindDraft.value.length === 1) {
+      bindDraft.value[0] = emptyWecomRow();
+      return;
+    }
+    bindDraft.value.splice(index, 1);
+  };
+  const confirmBind = () => {
+    const rows = bindDraft.value.map(row => ({ key: row.key.trim(), groupIds: row.groupIds.trim() }));
+    const meaningful = rows.filter(row => row.key || row.groupIds);
+    if (!meaningful.length || meaningful.some(row => !row.key || !splitGroupIds(row.groupIds).length)) {
+      bindError.value = t('请填写机器人 Key 和群 ID');
+      return;
+    }
+    const seen = new Map<string, Set<string>>();
+    const duplicated = meaningful.some((row) => {
+      const ids = seen.get(row.key) || new Set<string>();
+      const nextIds = splitGroupIds(row.groupIds);
+      if (nextIds.some(id => ids.has(id))) {
+        return true;
+      }
+      nextIds.forEach(id => ids.add(id));
+      seen.set(row.key, ids);
+      return false;
+    });
+    if (duplicated) {
+      bindError.value = t('相同机器人 Key 下群 ID 不能重复');
+      return;
+    }
+    wecomRows.value = meaningful;
+    bindError.value = '';
+    bindVisible.value = false;
+  };
+
+  watch([formData, wecomRows], () => {
+    if (showCreate.value && !hydrating.value) {
+      window.changeConfirm = true;
+    }
+  }, { deep: true });
+  watch(isEditDataLoading, (loading, wasLoading) => {
+    if (wasLoading && !loading && awaitingDetail.value) {
+      awaitingDetail.value = false;
+      nextTick(() => {
+        hydrating.value = false;
+        window.changeConfirm = 'popover';
+      });
+    }
+  });
 
   // 获取通知方式
   const hasLoadedMsgType = ref(false);
@@ -332,105 +538,214 @@
     });
   };
 
-  const closeDialog = () => {
-    showCreate.value = false;
+  const closeDialog = async () => {
+    try {
+      await changeConfirm();
+      showCreate.value = false;
+      if (window.changeConfirm === 'popover') {
+        window.changeConfirm = false;
+      }
+    } catch {
+      // 用户取消离开
+    }
+  };
+
+  const releaseHydration = () => {
+    nextTick(() => {
+      hydrating.value = false;
+      window.changeConfirm = 'popover';
+    });
   };
 
   defineExpose<Exposes>({
     show(id?: number) {
-      formData.value = {
-        group_id: 0,
-        group_name: '',
-        notice_config: {} as NoticeWay,
-        group_member: [] as Array<string>,
-        description: '',
-      };
+      hydrating.value = true;
+      cloneAfterLoad.value = false;
+      resetForm();
       showCreate.value = true;
       isEditMode.value = !!id;
       if (isEditMode.value) {
+        awaitingDetail.value = true;
         fetchRetriveGroup({
           group_id: id,
         });
+        return;
       }
+      applyDefaultChannels();
+      releaseHydration();
+    },
+    showClone(id: number) {
+      hydrating.value = true;
+      cloneAfterLoad.value = true;
+      resetForm();
+      showCreate.value = true;
+      isEditMode.value = false;
+      awaitingDetail.value = true;
+      fetchRetriveGroup({
+        group_id: id,
+      });
     },
   });
 </script>
 <style lang="postcss" scoped>
 .create-notice-group {
   padding: var(--bk-theme-space-24);
-  background-color: white;
-
-  :deep(.bk-select .bk-select-trigger .bk-select-tag-input) {
-    width: 330px;
-  }
-
-  .form-item-common {
-    width: 800px;
-  }
+  background-color: var(--bk-theme-surface-default);
 
   .w88 {
     width: 88px;
   }
+}
 
-  .ml15 {
-    margin-left: var(--bk-theme-space-16);
-  }
+.form-actions {
+  display: flex;
+  gap: var(--bk-theme-space-8);
+  margin-top: var(--bk-theme-space-24);
+}
 
-  .notice-table-content {
-    width: 100%;
-    text-align: center;
-  }
+.channel-table {
+  display: flex;
+  width: 100%;
+  overflow: hidden;
+  border: var(--bk-theme-table-frame-border);
+  border-radius: var(--bk-theme-table-frame-radius);
+}
 
-  .show-input {
-    display: flex;
-  }
+.channel-col {
+  display: flex;
+  flex-direction: column;
+  width: 140px;
+  border-right: 1px solid var(--bk-theme-border-default);
+}
 
-  .level-1 {
-    padding: 0 var(--bk-theme-space-8);color: var(--bk-theme-color-danger-2);border-left: 5px solid var(--bk-theme-color-danger-2);
-  }
+.channel-col-group {
+  flex: 1;
+  width: auto;
+  border-right: 0;
+}
 
-  .level-2 {
-    padding: 0 var(--bk-theme-space-8);color: var(--bk-theme-color-warn-2);border-left: 5px solid var(--bk-theme-color-warn-2);
-  }
+.channel-head {
+  display: flex;
+  gap: var(--bk-theme-space-8);
+  align-items: center;
+  justify-content: center;
+  height: 42px;
+  font-size: var(--bk-theme-font-size-sm);
+  color: var(--bk-theme-text-strong);
+  background: var(--bk-theme-surface-subtle);
+  border-bottom: 1px solid var(--bk-theme-border-default);
+}
 
-  .level-3 {
-    padding: 0 var(--bk-theme-space-8);
-    color: var(--bk-theme-color-brand-2);
-    border-left: 5px solid var(--bk-theme-color-brand-2);
-  }
+.channel-body {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
+  background: var(--bk-theme-surface-default);
+}
 
-  .notice-table-title {
-    height: 42px;
-    color: var(--bk-theme-text-default);
-    text-align: center;
-    background-color: var(--bk-theme-table-header-bg);
-  }
+.wecom-actions {
+  gap: var(--bk-theme-space-24);
+}
 
-  .notice-table-value {padding: var(--bk-theme-space-4) var(--bk-theme-space-12);
-    color: var(--bk-theme-text-default);
-    word-break: break-all;
-  }
+.wecom-divider {
+  width: 1px;
+  height: 16px;
+  background: var(--bk-theme-border-default);
+}
 
-  .notice-table-content tr td {
-    border-top: 1px solid var(--bk-theme-border-default);
-    border-right: 1px solid var(--bk-theme-border-default);
-    border-left: 1px solid var(--bk-theme-border-default);
-  }
+.developing-action {
+  display: inline-flex;
+  gap: var(--bk-theme-space-6);
+  align-items: center;
+  font-size: var(--bk-theme-font-size-sm);
+  line-height: 20px;
+  color: var(--bk-theme-text-disabled);
+  cursor: not-allowed;
+}
 
-  .notice-table-content .notice-table-value td {
-    padding: var(--bk-theme-space-12);
-  }
+.channel-body :deep(.bk-button-text svg path),
+.developing-action :deep(svg path) {
+  fill: currentColor;
+}
 
-  .notice-table-content tr .border-left-none {
-    border-left: none;
-  }
+.channel-body :deep(.bk-button-text) {
+  display: inline-flex;
+  gap: var(--bk-theme-space-6);
+  align-items: center;
+  height: auto;
+  font-size: var(--bk-theme-font-size-sm);
+}
 
-  .notice-table-content tr .border-bottom {
-    border-bottom: 1px solid var(--bk-theme-border-default);
-  }
+.bind-steps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--bk-theme-space-8);
+  margin-bottom: var(--bk-theme-space-16);
+  padding: var(--bk-theme-space-16);
+  font-size: var(--bk-theme-font-size-sm);
+  line-height: 20px;
+  color: var(--bk-theme-text-default);
+  background: var(--bk-theme-surface-muted);
+  border-radius: var(--bk-theme-tag-radius);
+}
 
-  .notice-table-content tr:last-child td {
-    border-bottom: 1px solid var(--bk-theme-border-default);
-  }
+.bind-steps p {
+  margin: 0;
+}
+
+.bind-labels,
+.bind-row {
+  display: flex;
+  gap: var(--bk-theme-space-16);
+  align-items: center;
+}
+
+.bind-labels {
+  margin-bottom: var(--bk-theme-space-8);
+  font-size: var(--bk-theme-font-size-sm);
+  line-height: 20px;
+  color: var(--bk-theme-text-default);
+}
+
+.bind-row {
+  margin-bottom: var(--bk-theme-space-8);
+}
+
+.bind-labels > span:not(.bind-actions),
+.bind-row :deep(.bk-input) {
+  flex: 1;
+  min-width: 0;
+}
+
+.bind-footer {
+  display: flex;
+  gap: var(--bk-theme-space-8);
+  justify-content: flex-end;
+}
+
+.bind-actions {
+  display: inline-flex;
+  flex: 0 0 56px;
+  gap: var(--bk-theme-space-8);
+  align-items: center;
+  justify-content: flex-end;
+  width: 56px;
+}
+
+.icon-button {
+  display: inline-flex;
+  padding: 0;
+  font-size: var(--bk-theme-font-size-lg);
+  color: var(--bk-theme-text-weak);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+}
+
+.bind-error {
+  margin-top: var(--bk-theme-space-4);
+  color: var(--bk-theme-status-danger-text);
 }
 </style>
