@@ -90,6 +90,35 @@ class StrictDeployInitTests(TestCase):
         with self.assertRaises(BKBaseResourceMappingError):
             self.init.ensure_plugins()
 
+    def test_plugins_pending_authorizes_retry_only_for_blocked_registered_plugin(self):
+        registered = self.plugin(701, PluginSceneChoices.COLLECTOR)
+        registered.bkbase_v4_resources = {
+            "blocked": True,
+            "clean": {"kind": "Clean", "tenant": "tenant_a", "namespace": "audit", "name": "clean_701"},
+            "storages": {
+                "main": {
+                    "kind": "DataStorage",
+                    "tenant": "tenant_a",
+                    "namespace": "audit",
+                    "name": "storage_701",
+                }
+            },
+        }
+        registered.save(update_fields=["bkbase_v4_resources"])
+        new_plugin = self.plugin(702, PluginSceneChoices.COLLECTOR)
+
+        with mock.patch(
+            "services.web.entry.init.deploy.PluginEtlHandler.create_or_update",
+            autospec=True,
+            return_value={"task_state": "running"},
+        ) as create_or_update:
+            self.init.plugins_pending([registered, new_plugin])
+
+        self.assertEqual(
+            [call.kwargs.get("retry_deploy_failed", False) for call in create_or_update.call_args_list],
+            [True, False],
+        )
+
     def test_finalize_retries_unknown_bklog_create_only_without_saved_id(self):
         with mock.patch(
             "services.web.entry.init.deploy.resource.databus.collector_plugin.create_plugin",

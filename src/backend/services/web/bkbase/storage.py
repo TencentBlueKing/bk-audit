@@ -70,6 +70,24 @@ def _request_was_not_dispatched(error):
     return (getattr(error, "http_status", None), code) == _GATEWAY_ROUTE_NOT_FOUND
 
 
+def clear_plugin_retry_marker_if_not_dispatched(owner, step, ref, error):
+    """仅确凿未发送时撤销该插件步骤的重试认领。"""
+    if not _request_was_not_dispatched(error):
+        return False
+    marker_key = f"plugin_deploy_retry_{step}"
+    marker = (owner.bkbase_v4_resources or {}).get(marker_key)
+    if not isinstance(marker, dict) or marker.get("ref") != ref:
+        return False
+    update_owner_binding(owner, {}, remove=[marker_key])
+    return True
+
+
+def plugin_retry_is_still_failed(owner, step, ref, phase):
+    """保留旧Failed作为未确认状态，等待正式状态推进而不重发。"""
+    marker = (owner.bkbase_v4_resources or {}).get(f"plugin_deploy_retry_{step}")
+    return isinstance(marker, dict) and marker.get("ref") == ref and phase == "Failed"
+
+
 def resolve_storage_cluster(context, *, audit_namespace, storage_type, legacy_cluster_id):
     """从登记映射取得同租户集群，主副用途不能猜测。"""
     mapping = GlobalMetaConfig.get(
@@ -171,6 +189,16 @@ def _refresh_event_storage_owner(context, owner, ref, rt_ref, cluster_ref, purpo
         raise BKBaseResourceMappingError(message="Event DataStorage ResultTable binding changed during initialization")
 
 
+def _refresh_plugin_storage_owner(context, owner, ref, rt_ref, cluster_ref, purpose):
+    """严格重试在资源锁内刷新登记，避免旧插件对象认领新绑定。"""
+    owner.refresh_from_db(fields=["bkbase_v4_resources"])
+    if storage_ref(context, owner, rt_ref=rt_ref, cluster_ref=cluster_ref, purpose=purpose) != ref:
+        raise BKBaseResourceMappingError(message="DataStorage binding changed while acquiring its resource lock")
+    current_rt_ref = (owner.bkbase_v4_resources or {}).get("result_table")
+    if current_rt_ref is not None and current_rt_ref != rt_ref:
+        raise BKBaseResourceMappingError(message="DataStorage ResultTable binding changed during initialization")
+
+
 def _event_create_intent(owner, ref, event_main):
     """既有写意图只能确认原引用和原目标，不能重新生成。"""
     intent = (owner.bkbase_v4_resources or {}).get(_EVENT_STORAGE_CREATE_INTENT) if event_main else None
@@ -248,6 +276,103 @@ def _storage_destination(
     return None
 
 
+def _update_existing_storage(
+    context,
+    owner,
+    *,
+    purpose,
+    ref,
+    params,
+    old,
+    desired,
+    rt_ref,
+    cluster_ref,
+    preserve_existing_retention,
+    retry_failed,
+    retry_existing,
+):
+    """仅更新已验证归属的 DataStorage，并返回是否写入及是否已重试。"""
+    table = old["spec"].get("tableInfo", {})
+    if table.get("source") != rt_ref or table.get("storage") != cluster_ref:
+        raise BKBaseResourceMappingError(message="DataStorage ownership mismatch")
+    if preserve_existing_retention:
+        desired["tableInfo"].pop("expire", None)
+    merged = _merge_spec(old["spec"], desired)
+    phase = (old.get("status") or {}).get("phase")
+    changed = merged != old["spec"]
+    retry_decision = None
+    if retry_existing is not None:
+        if old.get("kind") != "DataStorage" or any(
+            old.get("metadata", {}).get(key) != value for key, value in params.items()
+        ):
+            raise BKBaseResourceMappingError(message="Existing DataStorage resource identity mismatch")
+        retry_decision = retry_existing(old)
+        if retry_decision is True:
+            retry_failed = True
+        elif retry_decision is False and phase == "Ok" and changed:
+            raise BKBaseResourceMappingError(message="Existing DataStorage configuration differs during plugin retry")
+    retrying_failed = retry_failed and phase == "Failed"
+    if not (retrying_failed or (retry_decision is None and changed)):
+        return old, False, False
+    retried_plugin = retry_existing is not None and retrying_failed
+    try:
+        result = api.bk_base_v4.data_storage_update(
+            **params, metadata=deepcopy(old["metadata"]), spec=merged, status=None
+        )
+    except Exception as error:
+        if retried_plugin:
+            clear_plugin_retry_marker_if_not_dispatched(owner, purpose, ref, error)
+        raise
+    return result, True, retried_plugin
+
+
+def _create_storage(
+    context,
+    owner,
+    *,
+    purpose,
+    ref,
+    params,
+    desired,
+    cluster_ref,
+    preserve_existing_retention,
+    event_main,
+    physical,
+    retry_existing,
+):
+    """首建 DataStorage；事件主表先持久化请求意图再 POST。"""
+    storage_managed_retention = (
+        isinstance(owner, CollectorPlugin)
+        and owner.plugin_scene == PluginSceneChoices.COLLECTOR
+        and purpose == "replica"
+        and cluster_ref["kind"] == "Doris"
+        and "expire" not in desired["tableInfo"]
+    )
+    if preserve_existing_retention and not storage_managed_retention:
+        expire = desired["tableInfo"].get("expire")
+        if not isinstance(expire, int) or isinstance(expire, bool) or (expire <= 0 and expire != -1):
+            raise BKBaseResourceMappingError(message="V4 plugin storage creation requires an explicit valid retention")
+    if retry_existing is not None and retry_existing(None) is False:
+        raise BKBaseResourceMappingError(message="Previous DataStorage creation is still unconfirmed")
+    if event_main:
+        update_owner_binding(
+            owner,
+            {_EVENT_STORAGE_CREATE_INTENT: {"ref": deepcopy(ref), "physical_table_name": physical}},
+        )
+    try:
+        return api.bk_base_v4.data_storage_create(
+            tenant=params["tenant"],
+            namespace=params["namespace"],
+            metadata={key: ref[key] for key in ("tenant", "namespace", "name")},
+            spec=desired,
+            status=None,
+        )
+    except Exception as error:
+        if event_main and _request_was_not_dispatched(error):
+            update_owner_binding(owner, {}, remove=[_EVENT_STORAGE_CREATE_INTENT])
+        raise
+
+
 def ensure_storage(
     context,
     owner,
@@ -278,6 +403,8 @@ def ensure_storage(
     with resource_lock(context, ref):
         if event_main:
             _refresh_event_storage_owner(context, owner, ref, rt_ref, cluster_ref, purpose)
+        elif _retry_existing is not None and isinstance(owner, CollectorPlugin):
+            _refresh_plugin_storage_owner(context, owner, ref, rt_ref, cluster_ref, purpose)
         old = get_resource_or_none(api.bk_base_v4.data_storage_get, **params)
         if old is None:
             _check_missing_storage(owner, purpose, event_main)
@@ -306,73 +433,35 @@ def ensure_storage(
         if _before_write is not None:
             _before_write(ref, desired, old)
         if old is not None:
-            table = old["spec"].get("tableInfo", {})
-            if table.get("source") != rt_ref or table.get("storage") != cluster_ref:
-                raise BKBaseResourceMappingError(message="DataStorage ownership mismatch")
-            if preserve_existing_retention:
-                desired["tableInfo"].pop("expire", None)
-            merged = _merge_spec(old["spec"], desired)
-            phase = (old.get("status") or {}).get("phase")
-            changed = merged != old["spec"]
-            if _retry_existing is not None:
-                if old.get("kind") != "DataStorage" or any(
-                    old.get("metadata", {}).get(k) != v for k, v in params.items()
-                ):
-                    raise BKBaseResourceMappingError(message="Existing DataStorage resource identity mismatch")
-                _retry_failed = _retry_existing(old)
-                if not _retry_failed and phase == "Ok" and changed:
-                    raise BKBaseResourceMappingError(
-                        message="Existing DataStorage configuration differs during plugin retry"
-                    )
-            retrying_failed = _retry_failed and phase == "Failed"
-            if not (retrying_failed or (_retry_existing is None and changed)):
-                result = old
-            else:
-                wrote = True
-                retried_plugin = _retry_existing is not None and retrying_failed
-                result = api.bk_base_v4.data_storage_update(
-                    **params, metadata=deepcopy(old["metadata"]), spec=merged, status=None
-                )
-        else:
-            # 普通插件副Doris不声明新建周期，由存储侧维护；其他来源仍需有效周期。
-            storage_managed_retention = (
-                isinstance(owner, CollectorPlugin)
-                and owner.plugin_scene == PluginSceneChoices.COLLECTOR
-                and purpose == "replica"
-                and cluster_ref["kind"] == "Doris"
-                and "expire" not in desired["tableInfo"]
+            result, wrote, retried_plugin = _update_existing_storage(
+                context,
+                owner,
+                purpose=purpose,
+                ref=ref,
+                params=params,
+                old=old,
+                desired=desired,
+                rt_ref=rt_ref,
+                cluster_ref=cluster_ref,
+                preserve_existing_retention=preserve_existing_retention,
+                retry_failed=_retry_failed,
+                retry_existing=_retry_existing,
             )
-            if preserve_existing_retention and not storage_managed_retention:
-                expire = desired["tableInfo"].get("expire")
-                if not isinstance(expire, int) or isinstance(expire, bool) or (expire <= 0 and expire != -1):
-                    raise BKBaseResourceMappingError(
-                        message="V4 plugin storage creation requires an explicit valid retention"
-                    )
-            if _retry_existing is not None and not _retry_existing(None):
-                raise BKBaseResourceMappingError(message="Previous DataStorage creation is still unconfirmed")
-            if event_main:
-                update_owner_binding(
-                    owner,
-                    {
-                        _EVENT_STORAGE_CREATE_INTENT: {
-                            "ref": deepcopy(ref),
-                            "physical_table_name": physical,
-                        }
-                    },
-                )
+        else:
             wrote = True
-            try:
-                result = api.bk_base_v4.data_storage_create(
-                    tenant=params["tenant"],
-                    namespace=params["namespace"],
-                    metadata={k: ref[k] for k in ("tenant", "namespace", "name")},
-                    spec=desired,
-                    status=None,
-                )
-            except Exception as error:
-                if event_main and _request_was_not_dispatched(error):
-                    update_owner_binding(owner, {}, remove=[_EVENT_STORAGE_CREATE_INTENT])
-                raise
+            result = _create_storage(
+                context,
+                owner,
+                purpose=purpose,
+                ref=ref,
+                params=params,
+                desired=desired,
+                cluster_ref=cluster_ref,
+                preserve_existing_retention=preserve_existing_retention,
+                event_main=event_main,
+                physical=physical,
+                retry_existing=_retry_existing,
+            )
         if _bind_owner:
             binding = {"storages": {purpose: ref}}
             if physical is not None:
@@ -382,7 +471,11 @@ def ensure_storage(
     if physical is not None:
         observed["physical_table_name"] = physical
     # 插件显式重试以之后的正式 GET 为准，PUT 回执可能仍携带旧失败。
-    if retried_plugin or (wrote and observed["task_state"] != TaskState.FAILED):
+    if (
+        retried_plugin
+        or plugin_retry_is_still_failed(owner, purpose, ref, observed["resource_phase"])
+        or (wrote and observed["task_state"] != TaskState.FAILED)
+    ):
         observed["task_state"] = None
     return observed
 

@@ -70,9 +70,10 @@ class StrictSystemInit:
         self.handler.init_system()
         self.handler.init_asset(strict=True)
         plugins = self.ensure_plugins()
+        retry_candidates = self.plugin_retry_candidates(plugins)
 
         def advance():
-            pending = self.plugins_pending(plugins)
+            pending = self.plugins_pending(plugins, retry_candidates=retry_candidates)
             pending.update(self.assets_pending())
             # Flow 可启动的依赖只看事件入库和手工快照，不强求无关资产抢先完成。
             pending.update(self.rule_pending())
@@ -114,13 +115,27 @@ class StrictSystemInit:
         return [regular[0], events[0]]
 
     @staticmethod
-    def plugins_pending(plugins):
+    def plugin_retry_candidates(plugins):
+        """冻结本轮可检查的已绑定失败插件；真正授权仍在资源锁内回读。"""
+        return {
+            plugin.pk
+            for plugin in plugins
+            if (plugin.bkbase_v4_resources or {}).get("blocked") is True
+            and ((plugin.bkbase_v4_resources or {}).get("clean") or (plugin.bkbase_v4_resources or {}).get("storages"))
+        }
+
+    @staticmethod
+    def plugins_pending(plugins, *, retry_candidates=None):
         """使用原清洗入库推进，但明确错误向部署命令传播，不等成超时。"""
+        if retry_candidates is None:
+            retry_candidates = StrictSystemInit.plugin_retry_candidates(plugins)
         pending = {}
         for original in plugins:
             plugin = CollectorPlugin.objects.get(pk=original.pk)
             handler = EventCollectorEtlHandler if plugin.plugin_scene == PluginSceneChoices.EVENT else PluginEtlHandler
-            observed = handler(plugin=plugin).create_or_update(raise_errors=True)
+            observed = handler(plugin=plugin).create_or_update(
+                raise_errors=True, retry_deploy_failed=plugin.pk in retry_candidates
+            )
             plugin.refresh_from_db()
             if observed and observed.get("task_state") == TaskState.FAILED:
                 raise BKBaseResourceMappingError(message=f"Collector plugin {plugin.collector_plugin_id} failed")
