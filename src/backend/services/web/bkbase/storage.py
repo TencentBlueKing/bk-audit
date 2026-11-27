@@ -36,6 +36,7 @@ from services.web.bkbase.common import (
     update_owner_binding,
 )
 from services.web.bkbase.constants import (
+    BKBASE_V4_FLOW_CONFIG,
     BKBASE_V4_REDIS_BINDING,
     BKBASE_V4_STORAGE_CLUSTER_KINDS,
     BKBASE_V4_STORAGE_CLUSTER_MAP,
@@ -53,6 +54,20 @@ from services.web.databus.models import CollectorPlugin, RedisConfig
 
 # 网关找不到接口时不会转发 POST；普通 404、超时或 BKBase 业务报错都不能证明这一点。
 _GATEWAY_ROUTE_NOT_FOUND = (404, "1640401")
+_EVENT_STORAGE_CREATE_INTENT = "event_storage_create_intent"
+
+
+def _request_was_not_dispatched(error):
+    """只信任初始化 deadline 和已知网关“路由不存在”这两类明确未转发证据。"""
+    if is_init_deadline_before_send(error):
+        return True
+    if not isinstance(error, APIRequestError):
+        return False
+    detail = getattr(error, "data", {})
+    code = getattr(error, "gateway_error_code", "")
+    if not code and isinstance(detail, dict):
+        code = str(detail.get("code", ""))
+    return (getattr(error, "http_status", None), code) == _GATEWAY_ROUTE_NOT_FOUND
 
 
 def resolve_storage_cluster(context, *, audit_namespace, storage_type, legacy_cluster_id):
@@ -144,6 +159,95 @@ def normalize_physical_table_name(storage_type, value):
     return value
 
 
+def _refresh_event_storage_owner(context, owner, ref, rt_ref, cluster_ref, purpose):
+    """拿到资源锁后重新核对曾用于选择锁的入库和结果表引用。"""
+    owner.refresh_from_db(fields=["bkbase_v4_resources", "has_storage"])
+    if storage_ref(context, owner, rt_ref=rt_ref, cluster_ref=cluster_ref, purpose=purpose) != ref:
+        raise BKBaseResourceMappingError(
+            message="Event DataStorage binding changed while acquiring its resource lock; retry initialization"
+        )
+    current_rt_ref = (owner.bkbase_v4_resources or {}).get("result_table")
+    if current_rt_ref is not None and current_rt_ref != rt_ref:
+        raise BKBaseResourceMappingError(message="Event DataStorage ResultTable binding changed during initialization")
+
+
+def _event_create_intent(owner, ref, event_main):
+    """既有写意图只能确认原引用和原目标，不能重新生成。"""
+    intent = (owner.bkbase_v4_resources or {}).get(_EVENT_STORAGE_CREATE_INTENT) if event_main else None
+    if intent is None:
+        return None
+    if not isinstance(intent, dict) or intent.get("ref") != ref:
+        raise BKBaseResourceMappingError(message="Event DataStorage creation intent identity mismatch")
+    target = intent.get("physical_table_name")
+    if not isinstance(target, str) or not target:
+        raise BKBaseResourceMappingError(message="Event DataStorage creation intent has no physical target")
+    return target
+
+
+def _check_missing_storage(owner, purpose, event_main):
+    """已建立的入库消失时阻断，不能当作新建。"""
+    if (owner.bkbase_v4_resources or {}).get("storages", {}).get(purpose) is not None:
+        raise BKBaseResourceMappingError(message="The established V4 DataStorage is missing; cannot recreate it")
+    if event_main and owner.has_storage:
+        raise BKBaseResourceMappingError(message="The established V4 event DataStorage is missing; cannot recreate it")
+
+
+def _new_event_doris_destination(context, owner, cluster_ref, table_name):
+    """仅为新建事件入库从既有 Flow 配置解析正式 Doris Ref 的库名。"""
+    flow_config = (
+        GlobalMetaConfig.get(
+            config_key=BKBASE_V4_FLOW_CONFIG,
+            config_level=ConfigLevelChoices.NAMESPACE.value,
+            instance_key=getattr(owner, "namespace", None) or context["namespace"],
+            default={},
+        )
+        or {}
+    )
+    databases = flow_config.get("doris_databases") if isinstance(flow_config, dict) else None
+    database = databases.get(cluster_ref["name"]) if isinstance(databases, dict) else None
+    if not isinstance(database, str) or not database:
+        raise BKBaseResourceMappingError(
+            message=(
+                f"Missing Doris database mapping for Ref {cluster_ref.get('name')} "
+                f"in {BKBASE_V4_FLOW_CONFIG}.doris_databases"
+            )
+        )
+    return normalize_physical_table_name("doris", f"{database}.{table_name}")
+
+
+def _storage_destination(
+    context, owner, *, cluster_ref, purpose, ref, old, desired, event_main, intent_target, new_doris_table_name
+):
+    """优先确认已有物理表，只有明确新建事件入库才生成完整表名。"""
+    storage_type = {"Doris": "doris", "ElasticSearch": "es"}.get(cluster_ref["kind"])
+    if storage_type:
+        saved = (owner.bkbase_v4_resources or {}).get("physical_targets", {}).get(purpose)
+        existing = (old or {}).get("spec", {}).get("tableInfo", {}).get("physical_table_name")
+        requested = desired["tableInfo"].get("physical_table_name")
+        targets = [
+            normalize_physical_table_name(storage_type, value)
+            for value in (saved, existing, requested, intent_target)
+            if value is not None
+        ]
+        if targets:
+            if any(value != targets[0] for value in targets):
+                raise BKBaseResourceMappingError(message="V4 storage destination conflicts with its saved target")
+            return targets[0]
+    if old is None and intent_target is not None:
+        return None
+    if old is None and new_doris_table_name is not None:
+        if storage_type != "doris":
+            raise BKBaseResourceMappingError(message="A new Doris table name requires a Doris storage Ref")
+        return _new_event_doris_destination(context, owner, cluster_ref, new_doris_table_name)
+    if old is None and event_main:
+        raise BKBaseResourceMappingError(message="Event DataStorage creation requires a confirmed Doris destination")
+    if event_main and storage_type == "doris":
+        raise BKBaseResourceMappingError(
+            message=f"Existing DataStorage {ref['name']} has no confirmed Doris destination"
+        )
+    return None
+
+
 def ensure_storage(
     context,
     owner,
@@ -152,6 +256,7 @@ def ensure_storage(
     cluster_ref,
     purpose,
     config,
+    new_doris_table_name: str | None = None,
     preserve_existing_retention=False,
     _before_write=None,
     _bind_owner=True,
@@ -159,33 +264,45 @@ def ensure_storage(
     _retry_existing=None,
 ):
     """复用共享入库；初始编排可先认领写意图，再独立确认绑定。"""
+    event_main = (
+        isinstance(owner, CollectorPlugin) and owner.plugin_scene == PluginSceneChoices.EVENT and purpose == "main"
+    )
+    if new_doris_table_name is not None and not event_main:
+        raise BKBaseResourceMappingError(message="A new Doris table name is supported only for event main storage")
+    if event_main:
+        owner.refresh_from_db(fields=["bkbase_v4_resources", "has_storage"])
     ref = storage_ref(context, owner, rt_ref=rt_ref, cluster_ref=cluster_ref, purpose=purpose)
     params = resource_params(context, ref, kind="DataStorage")
     wrote = False
     retried_plugin = False
     with resource_lock(context, ref):
+        if event_main:
+            _refresh_event_storage_owner(context, owner, ref, rt_ref, cluster_ref, purpose)
         old = get_resource_or_none(api.bk_base_v4.data_storage_get, **params)
-        bound = (owner.bkbase_v4_resources or {}).get("storages", {}).get(purpose)
-        if old is None and bound is not None:
-            raise BKBaseResourceMappingError(message="The established V4 DataStorage is missing; cannot recreate it")
+        if old is None:
+            _check_missing_storage(owner, purpose, event_main)
         desired = deepcopy(config)
         desired.setdefault("tableInfo", {}).update(source=rt_ref, storage=cluster_ref)
-        physical = None
-        storage_type = {"Doris": "doris", "ElasticSearch": "es"}.get(cluster_ref["kind"])
-        if storage_type:
-            saved = (owner.bkbase_v4_resources or {}).get("physical_targets", {}).get(purpose)
-            existing = (old or {}).get("spec", {}).get("tableInfo", {}).get("physical_table_name")
-            requested = desired["tableInfo"].get("physical_table_name")
-            targets = [
-                normalize_physical_table_name(storage_type, value)
-                for value in (saved, existing, requested)
-                if value is not None
-            ]
-            if targets:
-                physical = targets[0]
-                if any(value != physical for value in targets):
-                    raise BKBaseResourceMappingError(message="V4 storage destination conflicts with its saved target")
-                desired["tableInfo"]["physical_table_name"] = physical
+        intent_target = _event_create_intent(owner, ref, event_main)
+        physical = _storage_destination(
+            context,
+            owner,
+            cluster_ref=cluster_ref,
+            purpose=purpose,
+            ref=ref,
+            old=old,
+            desired=desired,
+            event_main=event_main,
+            intent_target=intent_target,
+            new_doris_table_name=new_doris_table_name,
+        )
+        if physical is not None:
+            desired["tableInfo"]["physical_table_name"] = physical
+        if old is None and intent_target is not None:
+            return {
+                "task_state": None,
+                "message": "Event DataStorage creation is unconfirmed; observing without resending",
+            }
         if _before_write is not None:
             _before_write(ref, desired, old)
         if old is not None:
@@ -233,19 +350,34 @@ def ensure_storage(
                     )
             if _retry_existing is not None and not _retry_existing(None):
                 raise BKBaseResourceMappingError(message="Previous DataStorage creation is still unconfirmed")
+            if event_main:
+                update_owner_binding(
+                    owner,
+                    {
+                        _EVENT_STORAGE_CREATE_INTENT: {
+                            "ref": deepcopy(ref),
+                            "physical_table_name": physical,
+                        }
+                    },
+                )
             wrote = True
-            result = api.bk_base_v4.data_storage_create(
-                tenant=params["tenant"],
-                namespace=params["namespace"],
-                metadata={k: ref[k] for k in ("tenant", "namespace", "name")},
-                spec=desired,
-                status=None,
-            )
+            try:
+                result = api.bk_base_v4.data_storage_create(
+                    tenant=params["tenant"],
+                    namespace=params["namespace"],
+                    metadata={k: ref[k] for k in ("tenant", "namespace", "name")},
+                    spec=desired,
+                    status=None,
+                )
+            except Exception as error:
+                if event_main and _request_was_not_dispatched(error):
+                    update_owner_binding(owner, {}, remove=[_EVENT_STORAGE_CREATE_INTENT])
+                raise
         if _bind_owner:
             binding = {"storages": {purpose: ref}}
             if physical is not None:
                 binding["physical_targets"] = {purpose: physical}
-            update_owner_binding(owner, binding)
+            update_owner_binding(owner, binding, remove=[_EVENT_STORAGE_CREATE_INTENT] if event_main else [])
     observed = operation_result(result, ref, "configure")
     if physical is not None:
         observed["physical_table_name"] = physical
@@ -346,6 +478,7 @@ def configure_storage(
     *,
     purpose="main",
     update=False,
+    new_doris_table_name: str | None = None,
     preserve_existing_retention=False,
     _before_write=None,
     _bind_owner=True,
@@ -383,6 +516,8 @@ def configure_storage(
     if "auto_offset_reset" not in params:
         config.pop("autoOffsetReset", None)
     intent = {}
+    if new_doris_table_name is not None:
+        intent["new_doris_table_name"] = new_doris_table_name
     if _before_write is not None:
         intent.update(_before_write=_before_write, _bind_owner=_bind_owner, _retry_failed=_retry_failed)
     if _retry_existing is not None:

@@ -1047,13 +1047,17 @@ def _configure_plugin(handler):
         update_owner_binding(plugin, {"result_table": rt_ref})
     if plugin.plugin_scene == PluginSceneChoices.EVENT:
         main, replica = handler.build_event_storage_config(), None
+        # 仅真正新建 DataStorage 时使用；ensure_storage 在锁内 GET 后才解析目标数据库。
+        new_doris_table_name = handler.get_physical_table_name().replace(".", "_")
     else:
         main, replica = handler.build_storage_config()
+        new_doris_table_name = None
     preserve_retention = plugin.plugin_scene == PluginSceneChoices.COLLECTOR
     main_result = storage_service.configure_storage(
         plugin,
         main,
         purpose="main",
+        new_doris_table_name=new_doris_table_name,
         preserve_existing_retention=preserve_retention and "expires" not in main,
         **_retry_plugin_resource(plugin, "main"),
     )
