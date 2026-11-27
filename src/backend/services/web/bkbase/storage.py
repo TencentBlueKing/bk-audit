@@ -57,7 +57,7 @@ _GATEWAY_ROUTE_NOT_FOUND = (404, "1640401")
 _EVENT_STORAGE_CREATE_INTENT = "event_storage_create_intent"
 
 
-def _request_was_not_dispatched(error):
+def request_was_not_dispatched(error):
     """只信任初始化 deadline 和已知网关“路由不存在”这两类明确未转发证据。"""
     if is_init_deadline_before_send(error):
         return True
@@ -72,7 +72,7 @@ def _request_was_not_dispatched(error):
 
 def clear_plugin_retry_marker_if_not_dispatched(owner, step, ref, error):
     """仅确凿未发送时撤销该插件步骤的重试认领。"""
-    if not _request_was_not_dispatched(error):
+    if not request_was_not_dispatched(error):
         return False
     marker_key = f"plugin_deploy_retry_{step}"
     marker = (owner.bkbase_v4_resources or {}).get(marker_key)
@@ -177,21 +177,10 @@ def normalize_physical_table_name(storage_type, value):
     return value
 
 
-def _refresh_event_storage_owner(context, owner, ref, rt_ref, cluster_ref, purpose):
-    """拿到资源锁后重新核对曾用于选择锁的入库和结果表引用。"""
-    owner.refresh_from_db(fields=["bkbase_v4_resources", "has_storage"])
-    if storage_ref(context, owner, rt_ref=rt_ref, cluster_ref=cluster_ref, purpose=purpose) != ref:
-        raise BKBaseResourceMappingError(
-            message="Event DataStorage binding changed while acquiring its resource lock; retry initialization"
-        )
-    current_rt_ref = (owner.bkbase_v4_resources or {}).get("result_table")
-    if current_rt_ref is not None and current_rt_ref != rt_ref:
-        raise BKBaseResourceMappingError(message="Event DataStorage ResultTable binding changed during initialization")
-
-
-def _refresh_plugin_storage_owner(context, owner, ref, rt_ref, cluster_ref, purpose):
-    """严格重试在资源锁内刷新登记，避免旧插件对象认领新绑定。"""
-    owner.refresh_from_db(fields=["bkbase_v4_resources"])
+def _refresh_plugin_storage_owner(context, owner, ref, rt_ref, cluster_ref, purpose, *, event_main):
+    """资源锁内刷新登记，避免旧插件对象认领新绑定。"""
+    fields = ["bkbase_v4_resources", "has_storage"] if event_main else ["bkbase_v4_resources"]
+    owner.refresh_from_db(fields=fields)
     if storage_ref(context, owner, rt_ref=rt_ref, cluster_ref=cluster_ref, purpose=purpose) != ref:
         raise BKBaseResourceMappingError(message="DataStorage binding changed while acquiring its resource lock")
     current_rt_ref = (owner.bkbase_v4_resources or {}).get("result_table")
@@ -199,17 +188,17 @@ def _refresh_plugin_storage_owner(context, owner, ref, rt_ref, cluster_ref, purp
         raise BKBaseResourceMappingError(message="DataStorage ResultTable binding changed during initialization")
 
 
-def _event_create_intent(owner, ref, event_main):
+def _storage_create_intent(owner, ref, key):
     """既有写意图只能确认原引用和原目标，不能重新生成。"""
-    intent = (owner.bkbase_v4_resources or {}).get(_EVENT_STORAGE_CREATE_INTENT) if event_main else None
+    intent = (owner.bkbase_v4_resources or {}).get(key) if key else None
     if intent is None:
         return None
     if not isinstance(intent, dict) or intent.get("ref") != ref:
-        raise BKBaseResourceMappingError(message="Event DataStorage creation intent identity mismatch")
+        raise BKBaseResourceMappingError(message="DataStorage creation intent identity mismatch")
     target = intent.get("physical_table_name")
-    if not isinstance(target, str) or not target:
+    if key == _EVENT_STORAGE_CREATE_INTENT and not target:
         raise BKBaseResourceMappingError(message="Event DataStorage creation intent has no physical target")
-    return target
+    return intent
 
 
 def _check_missing_storage(owner, purpose, event_main):
@@ -244,7 +233,7 @@ def _new_event_doris_destination(context, owner, cluster_ref, table_name):
 
 
 def _storage_destination(
-    context, owner, *, cluster_ref, purpose, ref, old, desired, event_main, intent_target, new_doris_table_name
+    context, owner, *, cluster_ref, purpose, old, desired, event_main, intent_target, new_doris_table_name
 ):
     """优先确认已有物理表，只有明确新建事件入库才生成完整表名。"""
     storage_type = {"Doris": "doris", "ElasticSearch": "es"}.get(cluster_ref["kind"])
@@ -269,10 +258,6 @@ def _storage_destination(
         return _new_event_doris_destination(context, owner, cluster_ref, new_doris_table_name)
     if old is None and event_main:
         raise BKBaseResourceMappingError(message="Event DataStorage creation requires a confirmed Doris destination")
-    if event_main and storage_type == "doris":
-        raise BKBaseResourceMappingError(
-            message=f"Existing DataStorage {ref['name']} has no confirmed Doris destination"
-        )
     return None
 
 
@@ -290,11 +275,15 @@ def _update_existing_storage(
     preserve_existing_retention,
     retry_failed,
     retry_existing,
+    observe_create=False,
 ):
     """仅更新已验证归属的 DataStorage，并返回是否写入及是否已重试。"""
     table = old["spec"].get("tableInfo", {})
     if table.get("source") != rt_ref or table.get("storage") != cluster_ref:
         raise BKBaseResourceMappingError(message="DataStorage ownership mismatch")
+    if observe_create:
+        _assert_storage_identity(old, params)
+        return old, False, False
     if preserve_existing_retention:
         desired["tableInfo"].pop("expire", None)
     merged = _merge_spec(old["spec"], desired)
@@ -302,11 +291,9 @@ def _update_existing_storage(
     changed = merged != old["spec"]
     retry_decision = None
     if retry_existing is not None:
-        if old.get("kind") != "DataStorage" or any(
-            old.get("metadata", {}).get(key) != value for key, value in params.items()
-        ):
-            raise BKBaseResourceMappingError(message="Existing DataStorage resource identity mismatch")
         retry_decision = retry_existing(old)
+        if retry_decision is not None:
+            _assert_storage_identity(old, params)
         if retry_decision is True:
             retry_failed = True
         elif retry_decision is False and phase == "Ok" and changed:
@@ -326,6 +313,12 @@ def _update_existing_storage(
     return result, True, retried_plugin
 
 
+def _assert_storage_identity(resource, params):
+    metadata = resource.get("metadata") or {}
+    if resource.get("kind") != "DataStorage" or any(metadata.get(key) != value for key, value in params.items()):
+        raise BKBaseResourceMappingError(message="Existing DataStorage resource identity mismatch")
+
+
 def _create_storage(
     context,
     owner,
@@ -336,11 +329,11 @@ def _create_storage(
     desired,
     cluster_ref,
     preserve_existing_retention,
-    event_main,
+    intent_key,
     physical,
     retry_existing,
 ):
-    """首建 DataStorage；事件主表先持久化请求意图再 POST。"""
+    """插件首建入库先持久化写入意图，周期任务也可据此只读续跑。"""
     storage_managed_retention = (
         isinstance(owner, CollectorPlugin)
         and owner.plugin_scene == PluginSceneChoices.COLLECTOR
@@ -354,10 +347,10 @@ def _create_storage(
             raise BKBaseResourceMappingError(message="V4 plugin storage creation requires an explicit valid retention")
     if retry_existing is not None and retry_existing(None) is False:
         raise BKBaseResourceMappingError(message="Previous DataStorage creation is still unconfirmed")
-    if event_main:
+    if intent_key:
         update_owner_binding(
             owner,
-            {_EVENT_STORAGE_CREATE_INTENT: {"ref": deepcopy(ref), "physical_table_name": physical}},
+            {intent_key: {"ref": deepcopy(ref), "physical_table_name": physical}},
         )
     try:
         return api.bk_base_v4.data_storage_create(
@@ -368,8 +361,8 @@ def _create_storage(
             status=None,
         )
     except Exception as error:
-        if event_main and _request_was_not_dispatched(error):
-            update_owner_binding(owner, {}, remove=[_EVENT_STORAGE_CREATE_INTENT])
+        if intent_key and request_was_not_dispatched(error):
+            update_owner_binding(owner, {}, remove=[intent_key])
         raise
 
 
@@ -392,6 +385,7 @@ def ensure_storage(
     event_main = (
         isinstance(owner, CollectorPlugin) and owner.plugin_scene == PluginSceneChoices.EVENT and purpose == "main"
     )
+    intent_key = _plugin_storage_intent_key(owner, purpose, event_main)
     if new_doris_table_name is not None and not event_main:
         raise BKBaseResourceMappingError(message="A new Doris table name is supported only for event main storage")
     if event_main:
@@ -401,34 +395,31 @@ def ensure_storage(
     wrote = False
     retried_plugin = False
     with resource_lock(context, ref):
-        if event_main:
-            _refresh_event_storage_owner(context, owner, ref, rt_ref, cluster_ref, purpose)
-        elif _retry_existing is not None and isinstance(owner, CollectorPlugin):
-            _refresh_plugin_storage_owner(context, owner, ref, rt_ref, cluster_ref, purpose)
+        if intent_key:
+            _refresh_plugin_storage_owner(context, owner, ref, rt_ref, cluster_ref, purpose, event_main=event_main)
         old = get_resource_or_none(api.bk_base_v4.data_storage_get, **params)
         if old is None:
             _check_missing_storage(owner, purpose, event_main)
         desired = deepcopy(config)
         desired.setdefault("tableInfo", {}).update(source=rt_ref, storage=cluster_ref)
-        intent_target = _event_create_intent(owner, ref, event_main)
+        intent = _storage_create_intent(owner, ref, intent_key)
         physical = _storage_destination(
             context,
             owner,
             cluster_ref=cluster_ref,
             purpose=purpose,
-            ref=ref,
             old=old,
             desired=desired,
             event_main=event_main,
-            intent_target=intent_target,
+            intent_target=(intent or {}).get("physical_table_name"),
             new_doris_table_name=new_doris_table_name,
         )
         if physical is not None:
             desired["tableInfo"]["physical_table_name"] = physical
-        if old is None and intent_target is not None:
+        if old is None and intent is not None:
             return {
                 "task_state": None,
-                "message": "Event DataStorage creation is unconfirmed; observing without resending",
+                "message": "DataStorage creation is unconfirmed; observing without resending",
             }
         if _before_write is not None:
             _before_write(ref, desired, old)
@@ -446,6 +437,7 @@ def ensure_storage(
                 preserve_existing_retention=preserve_existing_retention,
                 retry_failed=_retry_failed,
                 retry_existing=_retry_existing,
+                observe_create=intent is not None,
             )
         else:
             wrote = True
@@ -458,7 +450,7 @@ def ensure_storage(
                 desired=desired,
                 cluster_ref=cluster_ref,
                 preserve_existing_retention=preserve_existing_retention,
-                event_main=event_main,
+                intent_key=intent_key,
                 physical=physical,
                 retry_existing=_retry_existing,
             )
@@ -466,7 +458,10 @@ def ensure_storage(
             binding = {"storages": {purpose: ref}}
             if physical is not None:
                 binding["physical_targets"] = {purpose: physical}
-            update_owner_binding(owner, binding, remove=[_EVENT_STORAGE_CREATE_INTENT] if event_main else [])
+            if intent_key and (intent or old is None):
+                update_owner_binding(owner, binding, remove=[intent_key])
+            else:
+                update_owner_binding(owner, binding)
     observed = operation_result(result, ref, "configure")
     if physical is not None:
         observed["physical_table_name"] = physical
@@ -478,6 +473,14 @@ def ensure_storage(
     ):
         observed["task_state"] = None
     return observed
+
+
+def _plugin_storage_intent_key(owner, purpose, event_main):
+    if event_main:
+        return _EVENT_STORAGE_CREATE_INTENT
+    if isinstance(owner, CollectorPlugin):
+        return f"plugin_storage_create_{purpose}"
+    return None
 
 
 def set_storage_state(context, storage_ref, *, running):

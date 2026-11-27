@@ -9,6 +9,7 @@ from apps.meta.utils.builtin_assets import (
     get_builtin_asset_system_id,
 )
 from apps.permission.handlers.resource_types import ResourceEnum
+from services.web.bkbase.clean import plugin_deploy_retry_steps
 from services.web.bkbase.common import get_bkbase_version
 from services.web.bkbase.constants import BKBaseVersion, TaskState
 from services.web.bkbase.exceptions import BKBaseResourceMappingError
@@ -118,12 +119,11 @@ class StrictSystemInit:
 
     @staticmethod
     def plugin_retry_candidates(plugins):
-        """冻结本轮可检查的已绑定失败插件；真正授权仍在资源锁内回读。"""
+        """冻结原登记且每步只授权一次；真正失败仍在资源锁内确认。"""
         return {
-            plugin.pk
+            plugin.pk: steps
             for plugin in plugins
-            if (plugin.bkbase_v4_resources or {}).get("blocked") is True
-            and ((plugin.bkbase_v4_resources or {}).get("clean") or (plugin.bkbase_v4_resources or {}).get("storages"))
+            if (steps := plugin_deploy_retry_steps(plugin.bkbase_v4_resources or {})) is not None
         }
 
     @staticmethod
@@ -136,7 +136,7 @@ class StrictSystemInit:
             plugin = CollectorPlugin.objects.get(pk=original.pk)
             handler = EventCollectorEtlHandler if plugin.plugin_scene == PluginSceneChoices.EVENT else PluginEtlHandler
             observed = handler(plugin=plugin).create_or_update(
-                raise_errors=True, retry_deploy_failed=plugin.pk in retry_candidates
+                raise_errors=True, deploy_retry_steps=retry_candidates.get(plugin.pk)
             )
             plugin.refresh_from_db()
             if observed and observed.get("task_state") == TaskState.FAILED:

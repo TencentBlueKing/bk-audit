@@ -653,10 +653,12 @@ def ensure_clean(
                     message="Collector Clean binding changed while acquiring its resource lock"
                 )
             binding = deepcopy(owner.bkbase_v4_resources or {})
-            _require_existing = _require_existing or bool(binding.get("clean"))
+            _require_existing = bool(binding.get("clean") and not binding.get("clean_pending_create"))
         old = get_resource_or_none(api.bk_base_v4.clean_get, **params)
         if old is None and _require_existing:
             raise BKBaseResourceMappingError(message="The established V4 Clean is missing; cannot recreate it")
+        if old is None and _retry_existing is not None and binding.get("clean_pending_create"):
+            return {"task_state": None, "message": "Clean creation is unconfirmed; observing without resending"}
         if old is None and _retry_existing is not None and _retry_existing(None) is False:
             raise BKBaseResourceMappingError(message="Previous Clean creation is still unconfirmed")
         if old is not None:
@@ -688,13 +690,7 @@ def ensure_clean(
                 deploy_revision=revision if publish else 0,
                 desired_status=CleanState.RUNNING if publish else CleanState.STOPPED,
             )
-            result = api.bk_base_v4.clean_create(
-                tenant=params["tenant"],
-                namespace=params["namespace"],
-                metadata={k: ref[k] for k in ("tenant", "namespace", "name")},
-                spec=spec,
-                status=None,
-            )
+            result = _create_clean(owner, ref, params, spec)
         else:
             desired = deepcopy(old["spec"])
             desired.update(spec)
@@ -748,6 +744,22 @@ def ensure_clean(
     return observed
 
 
+def _create_clean(owner, ref, params, spec):
+    """只在确凿未下发时撤销首建登记，让下次部署可继续。"""
+    try:
+        return api.bk_base_v4.clean_create(
+            tenant=params["tenant"],
+            namespace=params["namespace"],
+            metadata={key: ref[key] for key in ("tenant", "namespace", "name")},
+            spec=spec,
+            status=None,
+        )
+    except Exception as error:
+        if storage_service.request_was_not_dispatched(error):
+            update_owner_binding(owner, {}, remove=["clean", "clean_pending_create"])
+        raise
+
+
 def declared_result_table_id(params):
     """按 Clean 请求生成逻辑输出，不生成 ResultTable Ref。"""
     if "result_table_id" in params:
@@ -779,7 +791,16 @@ def build_clean_spec(params, *, data_ref, logical_id, rt_owner, _legacy_json_dec
     return spec
 
 
-def configure_clean(owner, params, *, rt_owner=False, publish=True, _locked_clean_ref=None, _retry_existing=None):
+def configure_clean(
+    owner,
+    params,
+    *,
+    rt_owner=False,
+    publish=True,
+    _locked_clean_ref=None,
+    _retry_existing=None,
+    _allow_unbound_result_table=False,
+):
     """统一现有插件/采集项清洗入口，V4不覆盖旧版资源ID。"""
     if get_bkbase_version() == BKBaseVersion.V3:
         field = "processing_id" if hasattr(owner, "processing_id") else "bkbase_processing_id"
@@ -815,9 +836,15 @@ def configure_clean(owner, params, *, rt_owner=False, publish=True, _locked_clea
         binding = owner.bkbase_v4_resources or {}
         if binding.get("clean"):
             rt_id = _logical_table_id(binding.get("result_table_id"))
+            defer_lookup = (
+                _allow_unbound_result_table
+                or binding.get("clean_pending_create")
+                or PLUGIN_RETRY_STEPS in binding
+                or "plugin_deploy_retry_clean" in binding
+            )
             rt_ref = (
                 _verified_result_table_ref(context, binding, rt_id)
-                if binding.get("result_table") or (_retry_existing is None and not binding.get("clean_pending_create"))
+                if binding.get("result_table") or not defer_lookup
                 else None
             )
         else:
@@ -1020,7 +1047,31 @@ def pending_plugins(queryset):
     )
 
 
-def _retry_plugin_resource(plugin, step, *, retry_deploy_failed=False):
+def plugin_deploy_retry_steps(binding):
+    """从发布开始时的原登记取得逐步骤、单次使用的重试资格。"""
+    if not binding.get("blocked"):
+        return None
+    steps = deepcopy(binding.get("storages") or {})
+    if binding.get("clean") and not binding.get("clean_pending_create"):
+        steps["clean"] = deepcopy(binding["clean"])
+    return steps or None
+
+
+def _assert_plugin_resource_ref(resource, registered):
+    if resource is None:
+        return
+    metadata = resource.get("metadata") or {}
+    observed_ref = {
+        "kind": resource.get("kind"),
+        "tenant": metadata.get("tenant"),
+        "namespace": metadata.get("namespace"),
+        "name": metadata.get("name"),
+    }
+    if observed_ref != registered:
+        raise BKBaseResourceMappingError(message="Registered plugin resource identity mismatch")
+
+
+def _retry_plugin_resource(plugin, step, *, deploy_retry_steps=None):
     """把单次显式资格交给资源锁内的读回；先记录已检查再允许发请求。"""
     marker_key = f"plugin_deploy_retry_{step}"
 
@@ -1034,49 +1085,41 @@ def _retry_plugin_resource(plugin, step, *, retry_deploy_failed=False):
         if marker is not None:
             if not isinstance(marker, dict) or marker.get("ref") != registered or registered is None:
                 raise BKBaseResourceMappingError(message="Plugin deploy retry identity mismatch")
-            phase = (resource or {}).get("status", {}).get("phase")
+            _assert_plugin_resource_ref(resource, registered)
+            phase = ((resource or {}).get("status") or {}).get("phase")
             if phase in _DEPLOY_RETRY_PROGRESS_PHASES:
                 update_owner_binding(plugin, {}, remove=[marker_key])
             return False
+
+        if deploy_retry_steps is not None:
+            if registered is None:
+                # 下游未登记仍有正常首建资格，不消耗其他资源的重试资格。
+                return None if resource is None else False
+            original_ref = deploy_retry_steps.get(step)
+            if original_ref is not None and registered != original_ref:
+                raise BKBaseResourceMappingError(message="Plugin binding changed during deployment retry")
+            _assert_plugin_resource_ref(resource, registered)
+            if original_ref is None or ((resource or {}).get("status") or {}).get("phase") != "Failed":
+                return False
+            update_owner_binding(plugin, {marker_key: {"ref": deepcopy(registered)}})
+            del deploy_retry_steps[step]
+            return True
 
         if PLUGIN_RETRY_STEPS in binding:
             remaining = binding[PLUGIN_RETRY_STEPS]
             if not isinstance(remaining, list):
                 raise BKBaseResourceMappingError(message="Invalid plugin retry steps")
             if step not in remaining:
-                return None if retry_deploy_failed and registered is None else False
+                return False
             update_owner_binding(plugin, {PLUGIN_RETRY_STEPS: [name for name in remaining if name != step]})
             return resource is None or (resource.get("status") or {}).get("phase") == "Failed"
 
-        if not retry_deploy_failed:
-            return None
-        if registered is None:
-            # 下游尚未登记的首次写仍按原流程执行；它不是恢复候选。
-            return None if resource is None else False
-        if not isinstance(registered, dict) or registered.get("kind") != (
-            "Clean" if step == "clean" else "DataStorage"
-        ):
-            raise BKBaseResourceMappingError(message="Invalid registered plugin resource reference")
-        if resource is None:
-            return False
-        metadata = resource.get("metadata") or {}
-        observed_ref = {
-            "kind": resource.get("kind"),
-            "tenant": metadata.get("tenant"),
-            "namespace": metadata.get("namespace"),
-            "name": metadata.get("name"),
-        }
-        if observed_ref != registered:
-            raise BKBaseResourceMappingError(message="Registered plugin resource identity mismatch")
-        if binding.get("blocked") is not True or (resource.get("status") or {}).get("phase") != "Failed":
-            return False
-        update_owner_binding(plugin, {marker_key: {"ref": deepcopy(registered)}})
-        return True
+        return None
 
     return {"_retry_existing": claim}
 
 
-def _configure_plugin(handler, *, retry_deploy_failed=False):
+def _configure_plugin(handler, *, deploy_retry_steps=None):
     """插件级共享RT及主副入库按顺序推进，后续周期任务负责等待。"""
     if get_bkbase_version() == BKBaseVersion.V3:
         handler.create_or_update_clean()
@@ -1099,7 +1142,8 @@ def _configure_plugin(handler, *, retry_deploy_failed=False):
         plugin,
         handler.build_clean_config(),
         rt_owner=True,
-        **_retry_plugin_resource(plugin, "clean", retry_deploy_failed=retry_deploy_failed),
+        _allow_unbound_result_table=deploy_retry_steps is not None,
+        **_retry_plugin_resource(plugin, "clean", deploy_retry_steps=deploy_retry_steps),
     )
     if result["task_state"] != TaskState.RUNNING:
         return result
@@ -1111,7 +1155,9 @@ def _configure_plugin(handler, *, retry_deploy_failed=False):
     if plugin.plugin_scene == PluginSceneChoices.EVENT:
         main, replica = handler.build_event_storage_config(), None
         # 仅真正新建 DataStorage 时使用；ensure_storage 在锁内 GET 后才解析目标数据库。
-        new_doris_table_name = handler.get_physical_table_name().replace(".", "_")
+        new_doris_table_name = (
+            handler.get_physical_table_name().replace(".", "_") if "physical_table_name" not in main else None
+        )
     else:
         main, replica = handler.build_storage_config()
         new_doris_table_name = None
@@ -1122,7 +1168,7 @@ def _configure_plugin(handler, *, retry_deploy_failed=False):
         purpose="main",
         new_doris_table_name=new_doris_table_name,
         preserve_existing_retention=preserve_retention and "expires" not in main,
-        **_retry_plugin_resource(plugin, "main", retry_deploy_failed=retry_deploy_failed),
+        **_retry_plugin_resource(plugin, "main", deploy_retry_steps=deploy_retry_steps),
     )
     if main_result["task_state"] == TaskState.FAILED:
         return main_result
@@ -1134,7 +1180,7 @@ def _configure_plugin(handler, *, retry_deploy_failed=False):
                 replica,
                 purpose="replica",
                 preserve_existing_retention=preserve_retention,
-                **_retry_plugin_resource(plugin, "replica", retry_deploy_failed=retry_deploy_failed),
+                **_retry_plugin_resource(plugin, "replica", deploy_retry_steps=deploy_retry_steps),
             )
         )
     failed = next((result for result in results if result["task_state"] == TaskState.FAILED), None)
@@ -1198,7 +1244,7 @@ def record_plugin_failure(plugin, error, *, poll_count=None):
     )
 
 
-def configure_plugin(handler, *, raise_errors=False, retry_deploy_failed=False):
+def configure_plugin(handler, *, raise_errors=False, deploy_retry_steps=None):
     """插件初始化逐次推进，有界重试并隔离单插件错误。"""
     if get_bkbase_version() == BKBaseVersion.V3:
         return _configure_plugin(handler)
@@ -1211,7 +1257,7 @@ def configure_plugin(handler, *, raise_errors=False, retry_deploy_failed=False):
     count = (plugin.bkbase_v4_resources or {}).get("poll_count", 0) + 1
     message, failed = "", False
     try:
-        result = _configure_plugin(handler, retry_deploy_failed=retry_deploy_failed)
+        result = _configure_plugin(handler, deploy_retry_steps=deploy_retry_steps)
         failed = result and result["task_state"] == TaskState.FAILED
         message = result.get("message", "") if result else ""
     except PLUGIN_OPERATION_EXCEPTIONS as error:

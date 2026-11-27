@@ -115,8 +115,14 @@ class StrictDeployInitTests(TestCase):
             self.init.plugins_pending([registered, new_plugin])
 
         self.assertEqual(
-            [call.kwargs.get("retry_deploy_failed", False) for call in create_or_update.call_args_list],
-            [True, False],
+            [call.kwargs["deploy_retry_steps"] for call in create_or_update.call_args_list],
+            [
+                {
+                    "clean": registered.bkbase_v4_resources["clean"],
+                    "main": registered.bkbase_v4_resources["storages"]["main"],
+                },
+                None,
+            ],
         )
 
     def test_finalize_retries_unknown_bklog_create_only_without_saved_id(self):

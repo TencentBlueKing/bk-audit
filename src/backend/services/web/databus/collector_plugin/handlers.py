@@ -72,9 +72,9 @@ class PluginEtlHandler:
         self.plugin: CollectorPlugin = plugin
         self.bkbase_labels: List[str] = []
 
-    def create_or_update(self, *, raise_errors=False, retry_deploy_failed: bool = False) -> None:
+    def create_or_update(self, *, raise_errors=False, deploy_retry_steps: dict | None = None) -> None:
         """由Service推进清洗和入库，受理与运行分别处理。"""
-        return bkbase_clean.configure_plugin(self, raise_errors=raise_errors, retry_deploy_failed=retry_deploy_failed)
+        return bkbase_clean.configure_plugin(self, raise_errors=raise_errors, deploy_retry_steps=deploy_retry_steps)
 
     def create_or_update_storage(self) -> None:
         main_storage_params, replica_storage_params = self.build_storage_config()
