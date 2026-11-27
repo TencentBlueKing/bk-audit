@@ -18,7 +18,7 @@
 
 启动前的 pre-install Job 不能依赖本次 Release 尚未启动的 Pod。接入新入口时，目标环境必须移除 API、Puller 及相关 Worker 对旧业务 init Job 完成结果的 `check-init-job` 等待，仅保留迁移依赖；否则发布会等待一个必须等 API/Puller 可用后才能执行的初始化，形成循环依赖。发布编排需在服务启动后用独立于旧 init Job 的证据确认回调路由可达和 Worker 就绪。`/ping/` 只用于探活，不能替代回调可达性检查。该依赖判断由发布编排统一完成，不能复制进每个 API/Puller 副本、`postStart` 或 Web 启动钩子，也不要再加一个必跑初始化 Job。
 
-将旧 hook 接入新流程时，只替换旧 `init_system` 的业务初始化职责；迁移等待继续保留。`init_fields` 会重置内置字段 marker 以强制刷新，`sync_apigw` 仍由原发布职责维护，不能因替换业务 init 而整段删除。新入口本身不发布共享 IAM/APIGW，不做 ITSM 远端试单或 SOPS 流程预检；ITSM 初始化只校验配置并确保本地默认套餐绑定。
+将旧 hook 接入新流程时，只替换旧 `init_system` 的业务初始化职责；迁移等待继续保留。`init_fields` 会重置内置字段 marker 以强制刷新，`sync_apigw` 仍由原发布职责维护，不能因替换业务 init 而整段删除。新入口本身不发布共享 IAM/APIGW，也不将 ITSM 套餐或 SOPS 流程作为部署前置条件；ITSM/SOPS 仍按运行时用户选择的套餐使用，不创建或改绑默认套餐。
 
 ## 调用与严格校验
 
@@ -36,8 +36,9 @@ python manage.py deploy_init --profile domestic-v4
 所有正式配置仍由部署配置/密钥管理提供，不放进命令行参数。至少要有：
 
 - 每个部署空间的 `BKAPP_INIT_STRATEGY_STORAGE_CONFIG` 中，Kafka 与 HDFS 写端都声明 `cluster_id`；BKBase V4 还必须带与租户、namespace 和 kind 匹配的正式 Ref。Kafka 消费端连接参数由 `BKAPP_INIT_KAFKA_CONFIG` 独立提供。
-- `BKAPP_INIT_ES_CONFIG`、`BKAPP_INIT_DORIS_CONFIG`、`BKAPP_INIT_REDIS_CONFIG` 和 `BKAPP_ASSET_RT_STORAGE_CLUSTER` 等当前版本所需存储声明。V4 的 `BKAPP_INIT_BKBASE_V4_CONFIG` 为正式 Ref/Flow 配置来源；事件 Doris 首装数据库优先复用已确认 Doris Ref 在 `doris_databases` 中的配置，不要求人工填写物理表名。
-- ITSM V4 启用时，`BKAPP_INIT_ITSM_APPROVAL_CONFIG` 的字段与本地绑定必须合法；远端流程发布、SOPS 可用性和真实工单审批回写需另在放量前现场验收，不由 init 试单。
+- `BKAPP_INIT_ES_CONFIG`、`BKAPP_INIT_DORIS_CONFIG` 和 `BKAPP_ASSET_RT_STORAGE_CLUSTER` 等当前版本所需存储声明。V4 的 `BKAPP_INIT_BKBASE_V4_CONFIG` 为正式 Ref/Flow 配置来源；事件 Doris 首装数据库优先复用已确认 Doris Ref 在 `doris_databases` 中的配置，不要求人工填写物理表名。
+- Redis 按实际版本和快照状态处理：V3 保持原有声明校验；已有同租户、同项目的 V4 IAM 快照登记继续使用原 Redis；只有实际新建的类型才需要显式 Redis Ref 或唯一的本地 Redis 候选。显式 `--check-only --first-install` 按空库做静态检查，普通 `--check-only` 不读数据库或平台。
+- ITSM V4 启用不要求 `BKAPP_INIT_ITSM_APPROVAL_CONFIG`、审批套餐 UUID、SOPS 模板 ID 或 workflow key；严格初始化不创建/绑定默认套餐。已存在的套餐及 ITSM/SOPS 运行时行为保持原样。仅在环境实际启用对应工单审批或 SOPS 处置动作时，才需在放量前现场验收远端流程、SOPS 执行及真实审批回写；init 不试单。
 
 以下 JSON 仅展示 Kafka/HDFS 写端的最小结构，值均为占位符，不能直接用于环境：
 

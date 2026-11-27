@@ -26,7 +26,6 @@ from services.web.databus.constants import (
 )
 from services.web.databus.models import CollectorPlugin, Snapshot
 from services.web.entry.constants import INIT_SYSTEM_RULE_AUDIT_STRATEGY_ID_KEY
-from services.web.entry.init.itsm_approval import init_itsm_approval
 from services.web.entry.init.v4_wait import V4InitWait
 from services.web.risk.handlers import EventHandler
 from services.web.strategy_v2.constants import (
@@ -60,7 +59,6 @@ class StrictSystemInit:
                 wait = self.wait or V4InitWait.from_settings()
                 self.handler.init_redis(v4_wait=wait)
         self.handler.init_global_meta_config()
-        init_itsm_approval(self.deployment.approval)
 
     def finalize(self):
         """本次工作负载可达后推进原登记；所有 Pending 共用一次等待预算。"""

@@ -27,7 +27,6 @@ from services.web.databus.constants import (
     DEFAULT_STORAGE_CONFIG_KEY,
 )
 from services.web.databus.storage.serializers import CreateRedisRequestSerializer
-from services.web.entry.init.itsm_approval import validate_itsm_approval
 from services.web.entry.init.strategy_storage import (
     ENV_KEY,
     STORAGE_CONFIG,
@@ -78,10 +77,9 @@ class DeployStorage:
         self.v4_config = get_secret_json(V4_ENV_KEY, {}) if self.v4 else {}
         if self.v4:
             self._validate_v4()
-        self.approval = validate_itsm_approval()
 
-    def _validate_redis(self, declarations):
-        """Redis 只登记声明空间；快照已有显式 Ref 时无需额外的默认候选。"""
+    def _validate_redis(self, declarations, *, require_fallback=False):
+        """Redis 声明只做本地结构校验；首装静态预检才要求新建快照的 fallback 候选。"""
         for config in declarations:
             if config["namespace"] not in self.spaces:
                 raise invalid("BKAPP_INIT_REDIS_CONFIG", config["namespace"], "namespace")
@@ -93,14 +91,17 @@ class DeployStorage:
         if settings.SNAPSHOT_USERINFO_RESOURCE_URL:
             kinds.append("user")
         fallback = False
+        context = get_bkbase_context()
         for kind in kinds:
             try:
-                explicit = _create_config(kind, get_bkbase_context())
+                explicit = _create_config(kind, context)
             except BKBaseResourceMappingError:
                 raise invalid(
                     "BKAPP_BKBASE_V4_SYSTEM_SNAPSHOT_CREATE", settings.DEFAULT_NAMESPACE, f"{kind}.redis"
                 ) from None
-            fallback = fallback or explicit is None
+            if explicit is not None:
+                continue
+            fallback = fallback or require_fallback
         candidates = {
             config["redis_name_en"] for config in declarations if config["namespace"] == settings.DEFAULT_NAMESPACE
         }
@@ -231,6 +232,7 @@ class DeployStorage:
 
     def check_first_install(self):
         """空库前校验正式存储 Ref 和内置实时 Flow 的集群，不查数据库或平台。"""
+        self._validate_redis(self.redis, require_fallback=True)
         if self.v4:
             for space in sorted(self.spaces):
                 self._check_required_refs(space, self._declared_refs(space))

@@ -1,18 +1,18 @@
 """正式部署入口始终严格，且只在一次发布调用中顺序执行两阶段。"""
-import json
 import os
 from types import SimpleNamespace
 from unittest import mock
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.test import SimpleTestCase, override_settings
+from django.test import TestCase, override_settings
 
 from services.web.bkbase.exceptions import BKBaseResourceMappingError
 from services.web.entry.init.base import SystemInitHandler
 from services.web.entry.init.deploy import StrictSystemInit
 from services.web.entry.init.deploy_storage import validate_deployment
 from services.web.entry.init.v4_wait import BKBaseV4InitTimeout
+from services.web.risk.models import ProcessApplication
 from tests.test_entry.test_deploy_storage import deployment_env
 
 
@@ -29,19 +29,9 @@ from tests.test_entry.test_deploy_storage import deployment_env
     BKBASE_V4_BATCH_CLUSTER="batch/audit/primary",
     ASSET_RT_STORAGE_CLUSTER="hdfs",
 )
-class DeployInitCommandTests(SimpleTestCase):
+class DeployInitCommandTests(TestCase):
     def setUp(self):
         self.env = deployment_env()
-        self.env["BKAPP_INIT_ITSM_APPROVAL_CONFIG"] = json.dumps(
-            {
-                "default_package": {
-                    "uuid": "11111111-1111-4111-8111-111111111111",
-                    "name": "deployment default",
-                    "sops_template_id": 7,
-                    "workflow_key": "deployment-default",
-                }
-            }
-        )
         self.enterContext(mock.patch.dict(os.environ, self.env))
         self.enterContext(
             mock.patch("requests.sessions.Session.request", side_effect=AssertionError("Unexpected HTTP"))
@@ -81,6 +71,29 @@ class DeployInitCommandTests(SimpleTestCase):
         self.assertEqual(calls[1][1].wait, wait)
         make_wait.assert_called_once_with()
 
+    def test_formal_bootstrap_with_itsm_v4_needs_no_package_or_sops_declaration(self):
+        os.environ.pop("BKAPP_INIT_ITSM_APPROVAL_CONFIG", None)
+        existing = ProcessApplication.objects.create(
+            uniq_id="11111111-1111-4111-8111-111111111111",
+            name="existing package",
+            sops_template_id=7,
+            approve_service_id="existing-workflow",
+            approve_config={"risk_level": {"value": "high"}},
+        )
+        with mock.patch.object(SystemInitHandler, "init_standard_fields"), mock.patch.object(
+            SystemInitHandler, "init_redis"
+        ), mock.patch.object(SystemInitHandler, "init_global_meta_config"), mock.patch.object(
+            StrictSystemInit, "finalize"
+        ):
+            call_command("deploy_init")
+
+        existing.refresh_from_db()
+        self.assertEqual(ProcessApplication.objects.count(), 1)
+        self.assertEqual(existing.name, "existing package")
+        self.assertEqual(existing.sops_template_id, 7)
+        self.assertEqual(existing.approve_service_id, "existing-workflow")
+        self.assertEqual(existing.approve_config, {"risk_level": {"value": "high"}})
+
     def test_domestic_requires_enabled_versions_and_both_compute_clusters(self):
         failures = (
             ({"BKBASE_API_VERSION": "v3"}, "BKAPP_BKBASE_API_VERSION"),
@@ -103,10 +116,9 @@ class DeployInitCommandTests(SimpleTestCase):
 
     def test_bootstrap_does_not_wait_for_its_own_callback(self):
         wait = mock.Mock()
-        deployment = SimpleNamespace(apply=mock.Mock(), redis=[{}], approval={})
+        deployment = SimpleNamespace(apply=mock.Mock(), redis=[{}])
         handler = mock.Mock()
-        with mock.patch("services.web.entry.init.deploy.init_itsm_approval"):
-            StrictSystemInit(handler, deployment, wait=wait).bootstrap()
+        StrictSystemInit(handler, deployment, wait=wait).bootstrap()
 
         handler.init_redis.assert_called_once_with(v4_wait=wait)
         handler.init_snapshot.assert_not_called()
@@ -115,13 +127,11 @@ class DeployInitCommandTests(SimpleTestCase):
         wait.until_ready.assert_not_called()
 
     def test_legacy_v3_bootstrap_does_not_construct_v4_wait(self):
-        deployment = SimpleNamespace(apply=mock.Mock(), redis=[], approval={})
+        deployment = SimpleNamespace(apply=mock.Mock(), redis=[])
         with override_settings(BKBASE_API_VERSION="v3"), mock.patch(
             "services.web.entry.init.v4_wait.V4InitWait.from_settings",
             side_effect=AssertionError("V3 bootstrap must not read the V4 wait setting"),
-        ), mock.patch("services.web.entry.init.deploy.init_itsm_approval"), mock.patch.object(
-            SystemInitHandler, "init_standard_fields"
-        ), mock.patch.object(
+        ), mock.patch.object(SystemInitHandler, "init_standard_fields"), mock.patch.object(
             SystemInitHandler, "init_es"
         ), mock.patch.object(
             SystemInitHandler, "init_doris"

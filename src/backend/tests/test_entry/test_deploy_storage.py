@@ -10,6 +10,7 @@ from django.test import SimpleTestCase, TestCase, override_settings
 
 from apps.meta.models import GlobalMetaConfig, Namespace
 from services.web.bkbase.exceptions import BKBaseResourceMappingError
+from services.web.risk.models import ProcessApplication
 
 
 def deployment_env(version="v4"):
@@ -199,7 +200,7 @@ class StrictDeployPreflightTests(SimpleTestCase):
             with self.assertRaises(CommandError):
                 call_command("init_system", strict=True, check_only=True)
 
-    def test_redis_outside_declared_spaces_and_missing_fallback_candidate_are_rejected(self):
+    def test_redis_outside_declared_spaces_are_rejected(self):
         redis = json.loads(self.env["BKAPP_INIT_REDIS_CONFIG"])
         redis[0]["namespace"] = "outside"
         os.environ["BKAPP_INIT_REDIS_CONFIG"] = json.dumps(redis)
@@ -222,8 +223,9 @@ class StrictDeployPreflightTests(SimpleTestCase):
         redis = json.loads(self.env["BKAPP_INIT_REDIS_CONFIG"])
         redis[0]["namespace"] = "other"
         os.environ["BKAPP_INIT_REDIS_CONFIG"] = json.dumps(redis)
-        with self.assertRaises(CommandError):
-            call_command("init_system", strict=True, check_only=True)
+        # Static preflight cannot inspect persisted registrations and therefore does not
+        # require a candidate that may only be needed by a new snapshot.
+        call_command("init_system", strict=True, check_only=True)
         ref = {"kind": "Redis", "tenant": "tenant_a", "namespace": "clusters", "name": "redis"}
         with override_settings(
             BKBASE_V4_SYSTEM_SNAPSHOT_CREATE={"action": {"redis": ref}, "resource_type": {"redis": ref}},
@@ -236,8 +238,9 @@ class StrictDeployPreflightTests(SimpleTestCase):
             BKBASE_V4_SYSTEM_SNAPSHOT_CREATE={"action": {"redis": ref}, "resource_type": {"redis": ref}},
             SNAPSHOT_USERINFO_RESOURCE_URL="https://users.example",
         ):
+            call_command("init_system", strict=True, check_only=True)
             with self.assertRaises(CommandError):
-                call_command("init_system", strict=True, check_only=True)
+                call_command("init_system", "--strict", "--check-only", "--first-install")
         with override_settings(
             BKBASE_V4_SYSTEM_SNAPSHOT_CREATE={kind: {"redis": ref} for kind in ("action", "resource_type", "user")},
             SNAPSHOT_USERINFO_RESOURCE_URL="https://users.example",
@@ -251,6 +254,17 @@ class StrictDeployPreflightTests(SimpleTestCase):
         os.environ["BKAPP_INIT_REDIS_CONFIG"] = json.dumps(redis)
         with override_settings(BKBASE_API_VERSION="v3"):
             call_command("init_system", strict=True, check_only=True)
+
+    def test_explicit_snapshot_redis_ref_from_another_tenant_is_rejected(self):
+        ref = {"kind": "Redis", "tenant": "other", "namespace": "audit", "name": "redis"}
+        with override_settings(BKBASE_V4_SYSTEM_SNAPSHOT_CREATE={"action": {"redis": ref}}):
+            with self.assertRaisesRegex(CommandError, "BKAPP_BKBASE_V4_SYSTEM_SNAPSHOT_CREATE"):
+                call_command("init_system", strict=True, check_only=True)
+
+    def test_first_install_requires_redis_fallback_candidate(self):
+        os.environ["BKAPP_INIT_REDIS_CONFIG"] = "[]"
+        with self.assertRaisesRegex(CommandError, "unique Redis fallback candidate"):
+            call_command("init_system", "--strict", "--check-only", "--first-install")
 
 
 @override_settings(
@@ -274,6 +288,32 @@ class DeployStorageImportTests(TestCase):
 
     def read(self, key):
         return GlobalMetaConfig.get(key, config_level="namespace", instance_key="default", default=None)
+
+    @override_settings(BKAPP_ENABLE_ITSM_V4=True)
+    def test_itsm_v4_does_not_require_deployment_package_declaration(self):
+        os.environ.pop("BKAPP_INIT_ITSM_APPROVAL_CONFIG", None)
+
+        from services.web.entry.init.deploy_storage import validate_deployment
+
+        deployment = validate_deployment()
+
+        self.assertTrue(deployment.v4)
+        self.assertFalse(ProcessApplication.objects.exists())
+
+    def test_v4_preflight_does_not_require_redis_candidate(self):
+        from services.web.entry.init.deploy_storage import validate_deployment
+
+        os.environ["BKAPP_INIT_REDIS_CONFIG"] = "[]"
+        deployment = validate_deployment()
+
+        self.assertEqual(deployment.redis, [])
+
+    def test_first_install_still_requires_redis_for_unregistered_snapshot(self):
+        from services.web.entry.init.deploy_storage import validate_deployment
+
+        os.environ["BKAPP_INIT_REDIS_CONFIG"] = "[]"
+        with self.assertRaisesRegex(BKBaseResourceMappingError, "unique Redis fallback candidate"):
+            validate_deployment().check_first_install()
 
     def test_complete_storage_input_adds_no_remote_probes(self):
         self.apply()
