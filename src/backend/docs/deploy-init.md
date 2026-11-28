@@ -16,7 +16,7 @@
 Chart MR 只改三处：
 
 1. 把现有业务 init Job 的 Helm hook 改成 `post-install,post-upgrade`；数据库和缓存迁移仍在原前置 hook 执行。
-2. API、Puller、Worker 及其他使用同一等待块的 Pod（含 Web）只等迁移 Job：保留 `check-migrate-job`，移除对后置 init 的 `check-init-job`，否则 Pod 与 Job 会互等。发布使用 Helm 的 `--wait`（或既有等效选项），让 post hook 等原有 readiness；`readinessProbe` 须使用 `/ping/` 或 TCP，**不可使用 `/healthz/`**（空库初始化前 `/healthz/` 查 ES 会返回 500，导致 Pod 永不就绪并卡死 post hook）。不另写探测或控制器。
+2. API、Puller、Worker 等 Pod（含 Web）只等迁移 Job：保留 `check-migrate-job`，移除对后置 init 的 `check-init-job`，否则 Pod 与 Job 会互等。发布用 Helm `--wait` 等现有 readiness：API 用 `/ping/`，Web 保留 `/`，Puller 只在 `domestic-v4` 下新增 TCP readiness（`http` 端口）。**不要用 `/healthz/` 做 readiness**：它会检查 ES 等业务依赖，空库初始化前可能失败，卡住 post hook。不另写探测或控制器。
 3. Job 命令改为 `python manage.py deploy_init --profile domestic-v4 && python manage.py init_fields`；仅 system 实例在两步成功后执行 `python manage.py sync_apigw`。不同租户不能重复发布共享网关。
 
 新入口只检查配置、初始化业务资源并等待资源 Pending 结束，不在 Python 内探测 API 或 Puller 回调。V4 业务初始化的等待预算由 `BKAPP_BKBASE_V4_INIT_TIMEOUT_SECONDS` 控制（默认 300 秒）；Helm 外层超时须为工作负载 readiness 和 Hook 预留足够时间。Helm readiness 和 Job 成功不能替代真实租户回调或数据流验收。共享 IAM V4 模型按既有环境级流程单独维护；新入口不发布共享 IAM/APIGW，不创建或改绑 ITSM 默认套餐，不以 SOPS 模板作为发布门槛。
@@ -34,7 +34,7 @@ python manage.py deploy_init --profile domestic-v4
 
 `--profile domestic-v4` 适用于国内多租户 V4 发布，要求 BKBase V4、IAM V4、ITSM V4、有效的实例租户绑定及匹配的 BKBase tenant/namespace；实时和离线计算集群 `BKAPP_BKBASE_V4_STREAM_CLUSTER`、`BKAPP_BKBASE_V4_BATCH_CLUSTER` 均为必填，重复部署也会校验。选 profile 不能代替实际环境配置。
 
-所有正式配置仍由部署配置/密钥管理提供，不放进命令行参数。至少要有：
+所有正式配置仍由部署配置/密钥管理提供，不放进命令行参数。Chart 中业务 Pod 和 Job 共用的环境变量填在目标租户 values 的顶层 `extraEnvVars`，不要只填 `api.extraEnvVars`；发布前渲染确认两个 Job 都拿到所需变量和实例租户 ID。至少要有：
 
 - 每个部署空间的 `BKAPP_INIT_STRATEGY_STORAGE_CONFIG` 中，Kafka 与 HDFS 写端都声明 `cluster_id`；BKBase V4 还必须带与租户、namespace 和 kind 匹配的正式 Ref。Kafka 消费端连接参数由 `BKAPP_INIT_KAFKA_CONFIG` 独立提供。
 - `BKAPP_INIT_ES_CONFIG`、`BKAPP_INIT_DORIS_CONFIG` 和 `BKAPP_ASSET_RT_STORAGE_CLUSTER` 等当前版本所需存储声明。V4 的 `BKAPP_INIT_BKBASE_V4_CONFIG` 为正式 Ref/Flow 配置来源；事件 Doris 首装数据库优先复用已确认 Doris Ref 在 `doris_databases` 中的配置，不要求人工填写物理表名。

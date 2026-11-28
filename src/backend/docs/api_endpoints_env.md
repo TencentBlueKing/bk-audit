@@ -39,7 +39,7 @@
     - `BKAPP_CMSI_ESB_NAME` = `cmsi`
 
 - 直接 URL 覆盖（存在时优先生效）
-    - `BKAPP_LOG_API_URL`（单租户）
+    - `BKAPP_LOG_API_URL`（仅单租户启用 APIGW 时）
     - `BKAPP_CMSI_URL`（单租户）
     - `BKAPP_BASE_API_URL`（单租户）
     - `BKAPP_BK_VISION_API_URL`（单租户）
@@ -54,7 +54,7 @@
 - BK IAM（权限中心）：`BK_IAM_API_URL` 用 `BKAPP_BK_IAM_APIGW_NAME` 构造；多租户固定 `prod`，单租户生产 `prod`、非生产 `stage`。
 - 日志平台：`BK_LOG_API_URL`：
     - 多租户固定 APIGW `api_name`=`BKAPP_LOG_APIGW_NAME`，`stage="prod"`（忽略 `BKAPP_LOG_API_URL` 和 ESB）
-    - 单租户优先 `BKAPP_LOG_API_URL`；否则 `BKAPP_USE_APIGW=True` 用 APIGW `api_name`=`BKAPP_LOG_APIGW_NAME`，否则用 ESB `api_name`=`BKAPP_BK_LOG_ESB_NAME`
+    - 单租户 `BKAPP_USE_APIGW=True` 时，优先使用 `BKAPP_LOG_API_URL`，未填则按 `BKAPP_LOG_APIGW_NAME` 构造 APIGW 地址；关闭 APIGW 时走 `BKAPP_BK_LOG_ESB_NAME`，不读该 URL 覆盖。
 - PaaS：`BK_PAAS_API_URL` = APIGW，`api_name`=`BKAPP_BK_PAAS_APIGW_NAME`，`stage="prod"`
 - 用户管理、CMSI、SOPS、ITSM V4 和 BKSEC：见下表的租户选路。
 - BkBase：`BK_BASE_API_URL`：
