@@ -31,6 +31,8 @@ from tests.test_entry.test_deploy_storage import deployment_env
     BKBASE_API_VERSION="v4",
     BKBASE_V4_TENANT="tenant_a",
     BKBASE_V4_NAMESPACE="audit",
+    BKBASE_V4_STREAM_CLUSTER="StreamCluster/audit/primary",
+    BKBASE_V4_BATCH_CLUSTER="BatchCluster/audit/primary",
     ASSET_RT_STORAGE_CLUSTER="hdfs",
     BKAPP_ENABLE_ITSM_V4=False,
 )

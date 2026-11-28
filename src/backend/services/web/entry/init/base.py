@@ -23,6 +23,7 @@ from typing import Dict, Type
 
 from bk_resource import resource
 from django.conf import settings
+from django.db import transaction
 from django.utils.translation import gettext_lazy
 
 from apps.bk_crypto.crypto import asymmetric_cipher
@@ -405,15 +406,16 @@ class SystemInitHandler:
         if self.pre_check(INIT_FIELDS_FINISHED_KEY):
             return
         print("[InitStandardFields] Start")
-        Field.objects.filter(is_built_in=True).delete()
-        fields = Field.objects.bulk_create(STANDARD_FIELDS)
+        with transaction.atomic():
+            Field.objects.filter(is_built_in=True).delete()
+            fields = Field.objects.bulk_create(STANDARD_FIELDS)
+            self.post_init(INIT_FIELDS_FINISHED_KEY)
         print(
             "[InitStandardFields] Count => {}; FieldNames => {};".format(
                 len(fields), ", ".join([field.field_name for field in fields])
             )
         )
         print("[InitStandardFields] End")
-        self.post_init(INIT_FIELDS_FINISHED_KEY)
 
     def init_event(self):
         if self.pre_check(INIT_EVENT_FINISHED_KEY):

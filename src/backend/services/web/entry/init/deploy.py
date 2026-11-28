@@ -35,6 +35,8 @@ from services.web.strategy_v2.constants import (
 )
 from services.web.strategy_v2.models import Strategy
 
+DEFAULT_FINALIZE_WAIT_SECONDS = 300
+
 
 class StrictSystemInit:
     """复用原初始化动作和登记，不引入另一套资源状态机。"""
@@ -70,8 +72,9 @@ class StrictSystemInit:
     def finalize(self):
         """本次工作负载可达后推进原登记；所有 Pending 共用一次等待预算。"""
         self.apply_deployment()
-        wait = self.wait or V4InitWait.from_settings()
-        if get_bkbase_version() == BKBaseVersion.V4:
+        is_v4 = get_bkbase_version() == BKBaseVersion.V4
+        wait = self.wait or (V4InitWait.from_settings() if is_v4 else V4InitWait(DEFAULT_FINALIZE_WAIT_SECONDS))
+        if is_v4:
             self.handler.init_snapshot(v4_wait=wait)
         else:
             self.handler.init_snapshot()

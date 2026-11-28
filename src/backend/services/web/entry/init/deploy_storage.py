@@ -54,6 +54,8 @@ class DeployStorage:
 
     def __init__(self):
         self.v4 = get_bkbase_version() == BKBaseVersion.V4
+        if self.v4:
+            self._validate_v4_settings()
         self.strategy = get_secret_json(ENV_KEY, {})
         self.entries = _validated_entries(self.strategy)
         self.spaces = set(self.strategy) | {settings.DEFAULT_NAMESPACE}
@@ -169,10 +171,24 @@ class DeployStorage:
                 if not isinstance(config.get(key), str) or not config[key].strip():
                     raise invalid(env, "", key)
 
+    @staticmethod
+    def _validate_v4_settings():
+        if settings.BKPAAS_MULTI_TENANT_MODE:
+            if not settings.AUDIT_INSTANCE_TENANT_ID:
+                raise invalid("BKAPP_AUDIT_INSTANCE_TENANT_ID", "", "required")
+            if settings.BKBASE_V4_TENANT != settings.AUDIT_INSTANCE_TENANT_ID:
+                raise invalid("BKAPP_BKBASE_V4_TENANT", "", "must match instance tenant")
+        if not isinstance(settings.BKBASE_V4_NAMESPACE, str) or not settings.BKBASE_V4_NAMESPACE.strip():
+            raise invalid("BKAPP_BKBASE_V4_NAMESPACE", "", "namespace")
+        for env, value in (
+            ("BKAPP_BKBASE_V4_STREAM_CLUSTER", settings.BKBASE_V4_STREAM_CLUSTER),
+            ("BKAPP_BKBASE_V4_BATCH_CLUSTER", settings.BKBASE_V4_BATCH_CLUSTER),
+        ):
+            if not isinstance(value, str) or not value.strip():
+                raise invalid(env, "", "required")
+
     def _validate_v4(self):
         context = get_bkbase_context()
-        if not context["namespace"]:
-            raise invalid("BKAPP_BKBASE_V4_NAMESPACE", "", "namespace")
         if not isinstance(self.v4_config, dict) or set(self.v4_config) - self.spaces:
             raise invalid(V4_ENV_KEY, "", "spaces")
         for space in self.spaces:
@@ -346,31 +362,8 @@ class DeployStorage:
                 )
 
 
-def _validate_domestic_v4_profile():
-    """国内 V4 发布 profile 不允许因版本或多租户配置缺失而隐式降级。"""
-    required = (
-        ("BKAPP_BKBASE_API_VERSION", settings.BKBASE_API_VERSION == BKBaseVersion.V4),
-        ("BKAPP_IAM_PERMISSION_BACKEND", settings.IAM_PERMISSION_BACKEND == "v4"),
-        ("BKAPP_ENABLE_ITSM_V4", bool(settings.BKAPP_ENABLE_ITSM_V4)),
-        ("BKPAAS_MULTI_TENANT_MODE", bool(settings.BKPAAS_MULTI_TENANT_MODE)),
-        ("BKAPP_AUDIT_INSTANCE_TENANT_ID", bool(settings.AUDIT_INSTANCE_TENANT_ID)),
-        (
-            "BKAPP_BKBASE_V4_TENANT",
-            settings.BKBASE_V4_TENANT == settings.AUDIT_INSTANCE_TENANT_ID,
-        ),
-        ("BKAPP_BKBASE_V4_NAMESPACE", bool(settings.BKBASE_V4_NAMESPACE.strip())),
-        ("BKAPP_BKBASE_V4_STREAM_CLUSTER", bool(settings.BKBASE_V4_STREAM_CLUSTER.strip())),
-        ("BKAPP_BKBASE_V4_BATCH_CLUSTER", bool(settings.BKBASE_V4_BATCH_CLUSTER.strip())),
-    )
-    for env, configured in required:
-        if not configured:
-            raise invalid(env, "", "required for domestic-v4")
-
-
-def validate_deployment(*, profile=None, allow_unset_init_system=False):
-    """校验部署声明；正式入口允许旧开关缺省，但不允许显式禁用。"""
-    if profile not in (None, "domestic-v4"):
-        raise invalid("deploy_init.profile", "", "unsupported profile")
+def validate_deployment(*, allow_unset_init_system=False):
+    """按已启用的能力开关校验部署声明；正式入口允许旧开关缺省，但不允许显式禁用。"""
     enabled = os.getenv("BKAPP_INIT_SYSTEM")
     if enabled is None:
         if not allow_unset_init_system:
@@ -382,6 +375,4 @@ def validate_deployment(*, profile=None, allow_unset_init_system=False):
             enabled = False
         if not enabled:
             raise invalid("BKAPP_INIT_SYSTEM", "", "enabled")
-    if profile == "domestic-v4":
-        _validate_domestic_v4_profile()
     return DeployStorage()

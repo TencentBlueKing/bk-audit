@@ -7,7 +7,10 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import TestCase, override_settings
 
+from apps.meta.models import Field, GlobalMetaConfig
+from apps.meta.utils.fields import STANDARD_FIELDS
 from services.web.bkbase.exceptions import BKBaseResourceMappingError
+from services.web.entry.constants import INIT_FIELDS_FINISHED_KEY
 from services.web.entry.init.base import SystemInitHandler
 from services.web.entry.init.deploy import StrictSystemInit
 from services.web.entry.init.deploy_storage import validate_deployment
@@ -42,9 +45,9 @@ class DeployInitCommandTests(TestCase):
         calls = []
         wait = object()
 
-        def validate(*, profile=None, allow_unset_init_system=False):
-            calls.append(("validate", profile, allow_unset_init_system))
-            return validate_deployment(profile=profile, allow_unset_init_system=allow_unset_init_system)
+        def validate(*, allow_unset_init_system=False):
+            calls.append(("validate", allow_unset_init_system))
+            return validate_deployment(allow_unset_init_system=allow_unset_init_system)
 
         def bootstrap(runner):
             calls.append(("bootstrap", runner))
@@ -65,7 +68,7 @@ class DeployInitCommandTests(TestCase):
         ):
             call_command("deploy_init")
 
-        self.assertEqual(calls[0], ("validate", None, True))
+        self.assertEqual(calls[0], ("validate", True))
         self.assertEqual([item[0] for item in calls], ["validate", "bootstrap", "finalize"])
         self.assertIs(calls[1][1], calls[2][1])
         self.assertEqual(calls[1][1].wait, wait)
@@ -94,12 +97,8 @@ class DeployInitCommandTests(TestCase):
         self.assertEqual(existing.approve_service_id, "existing-workflow")
         self.assertEqual(existing.approve_config, {"risk_level": {"value": "high"}})
 
-    def test_domestic_requires_enabled_versions_and_both_compute_clusters(self):
+    def test_v4_requires_tenant_alignment_and_both_compute_clusters(self):
         failures = (
-            ({"BKBASE_API_VERSION": "v3"}, "BKAPP_BKBASE_API_VERSION"),
-            ({"IAM_PERMISSION_BACKEND": "v3"}, "BKAPP_IAM_PERMISSION_BACKEND"),
-            ({"BKAPP_ENABLE_ITSM_V4": False}, "BKAPP_ENABLE_ITSM_V4"),
-            ({"BKPAAS_MULTI_TENANT_MODE": False}, "BKPAAS_MULTI_TENANT_MODE"),
             ({"AUDIT_INSTANCE_TENANT_ID": ""}, "BKAPP_AUDIT_INSTANCE_TENANT_ID"),
             ({"BKBASE_V4_TENANT": "other"}, "BKAPP_BKBASE_V4_TENANT"),
             ({"BKBASE_V4_NAMESPACE": ""}, "BKAPP_BKBASE_V4_NAMESPACE"),
@@ -109,10 +108,35 @@ class DeployInitCommandTests(TestCase):
         for settings_overrides, field in failures:
             with self.subTest(field=field), override_settings(**settings_overrides):
                 with self.assertRaisesRegex(BKBaseResourceMappingError, field):
-                    validate_deployment(profile="domestic-v4", allow_unset_init_system=True)
+                    validate_deployment(allow_unset_init_system=True)
 
-        deployment = validate_deployment(profile="domestic-v4", allow_unset_init_system=True)
+        # 单租户开启 BKBase V4 不要求实例租户绑定，但仍校验命名空间与实时/离线双集群。
+        with override_settings(BKPAAS_MULTI_TENANT_MODE=False, AUDIT_INSTANCE_TENANT_ID=""):
+            deployment = validate_deployment(allow_unset_init_system=True)
+            self.assertTrue(deployment.v4)
+
+        deployment = validate_deployment(allow_unset_init_system=True)
         self.assertTrue(deployment.v4)
+
+    def test_init_standard_fields_replaces_builtin_fields_atomically(self):
+        GlobalMetaConfig.set(INIT_FIELDS_FINISHED_KEY, False)
+        Field.objects.filter(is_built_in=True).delete()
+        Field.objects.create(
+            field_name="legacy_builtin_field",
+            field_type="string",
+            alias_name="legacy",
+            is_built_in=True,
+        )
+        with mock.patch.object(Field.objects, "bulk_create", side_effect=RuntimeError("db write failed")):
+            with self.assertRaisesRegex(RuntimeError, "db write failed"):
+                SystemInitHandler().init_standard_fields()
+        self.assertTrue(Field.objects.filter(field_name="legacy_builtin_field", is_built_in=True).exists())
+        self.assertFalse(GlobalMetaConfig.get(INIT_FIELDS_FINISHED_KEY, default=False))
+
+        SystemInitHandler().init_standard_fields()
+        self.assertFalse(Field.objects.filter(field_name="legacy_builtin_field", is_built_in=True).exists())
+        self.assertEqual(Field.objects.filter(is_built_in=True).count(), len(STANDARD_FIELDS))
+        self.assertTrue(GlobalMetaConfig.get(INIT_FIELDS_FINISHED_KEY, default=False))
 
     def test_bootstrap_does_not_wait_for_its_own_callback(self):
         wait = mock.Mock()
@@ -128,9 +152,9 @@ class DeployInitCommandTests(TestCase):
 
     def test_legacy_v3_bootstrap_does_not_construct_v4_wait(self):
         deployment = SimpleNamespace(apply=mock.Mock(), redis=[])
-        with override_settings(BKBASE_API_VERSION="v3"), mock.patch(
+        with override_settings(BKBASE_API_VERSION="v3", BKBASE_V4_INIT_TIMEOUT_SECONDS=""), mock.patch(
             "services.web.entry.init.v4_wait.V4InitWait.from_settings",
-            side_effect=AssertionError("V3 bootstrap must not read the V4 wait setting"),
+            side_effect=AssertionError("V3 must not read the V4 wait setting"),
         ), mock.patch.object(SystemInitHandler, "init_standard_fields"), mock.patch.object(
             SystemInitHandler, "init_es"
         ), mock.patch.object(
@@ -141,6 +165,31 @@ class DeployInitCommandTests(TestCase):
             SystemInitHandler, "init_global_meta_config"
         ):
             SystemInitHandler().init_strict("bootstrap", deployment)
+
+        runner = StrictSystemInit(mock.Mock(), deployment)
+        with override_settings(BKBASE_API_VERSION="v3", BKBASE_V4_INIT_TIMEOUT_SECONDS=""), mock.patch(
+            "services.web.entry.init.v4_wait.V4InitWait.from_settings",
+            side_effect=AssertionError("V3 finalize must not read the V4 wait setting"),
+        ), mock.patch.object(runner, "ensure_plugins", return_value=[]), mock.patch.object(
+            runner, "plugin_retry_candidates", return_value={}
+        ), mock.patch.object(
+            runner, "plugins_pending", return_value={}
+        ), mock.patch.object(
+            runner, "assets_pending", return_value={}
+        ), mock.patch.object(
+            runner, "rule_pending", return_value={}
+        ):
+            runner.finalize()
+
+    def test_sync_apigw_strict_rejects_missing_release_settings_while_legacy_skips(self):
+        with override_settings(
+            BKAUDIT_API_HOST="", BKAUDIT_API_STAG_HOST="", BKAUDIT_API_RELEASE_STAGES=[]
+        ), mock.patch("services.web.entry.management.commands.sync_apigw.call_command") as run_cmd:
+            call_command("sync_apigw")
+            run_cmd.assert_not_called()
+            with self.assertRaisesRegex(CommandError, "BKAUDIT_API_HOST"):
+                call_command("sync_apigw", "--strict")
+            run_cmd.assert_not_called()
 
     def test_finalize_failure_or_timeout_is_nonzero(self):
         deployment = object()

@@ -75,6 +75,7 @@ def deployment_env(version="v4"):
     BKBASE_V4_TENANT="tenant_a",
     BKBASE_V4_NAMESPACE="audit",
     BKBASE_V4_STREAM_CLUSTER="StreamCluster/audit/primary",
+    BKBASE_V4_BATCH_CLUSTER="BatchCluster/audit/primary",
     ASSET_RT_STORAGE_CLUSTER="hdfs",
     BKAPP_ENABLE_ITSM_V4=False,
 )
@@ -151,11 +152,16 @@ class StrictDeployPreflightTests(SimpleTestCase):
         os.environ["BKAPP_INIT_BKBASE_V4_CONFIG"] = json.dumps(config)
         call_command("init_system", "--strict", "--check-only", "--first-install")
 
-    @override_settings(BKBASE_V4_STREAM_CLUSTER="")
-    def test_first_install_requires_stream_cluster_before_db(self):
-        with self.assertRaisesRegex(CommandError, "BKAPP_BKBASE_V4_STREAM_CLUSTER"):
-            call_command("init_system", "--strict", "--check-only", "--first-install")
-        call_command("init_system", "--strict", "--check-only")
+    def test_v4_requires_both_compute_clusters_on_every_strict_check(self):
+        for setting, env in (
+            ("BKBASE_V4_STREAM_CLUSTER", "BKAPP_BKBASE_V4_STREAM_CLUSTER"),
+            ("BKBASE_V4_BATCH_CLUSTER", "BKAPP_BKBASE_V4_BATCH_CLUSTER"),
+        ):
+            with self.subTest(env=env), override_settings(**{setting: ""}):
+                with self.assertRaisesRegex(CommandError, env):
+                    call_command("init_system", "--strict", "--check-only")
+                with self.assertRaisesRegex(CommandError, env):
+                    call_command("init_system", "--strict", "--check-only", "--first-install")
 
     @override_settings(BKBASE_V4_STREAM_CLUSTER="")
     def test_first_install_rejects_declared_legacy_stream_cluster_without_environment(self):
@@ -302,6 +308,8 @@ class StrictDeployPreflightTests(SimpleTestCase):
     BKBASE_API_VERSION="v4",
     BKBASE_V4_TENANT="tenant_a",
     BKBASE_V4_NAMESPACE="audit",
+    BKBASE_V4_STREAM_CLUSTER="StreamCluster/audit/primary",
+    BKBASE_V4_BATCH_CLUSTER="BatchCluster/audit/primary",
     ASSET_RT_STORAGE_CLUSTER="hdfs",
     BKAPP_ENABLE_ITSM_V4=False,
 )
