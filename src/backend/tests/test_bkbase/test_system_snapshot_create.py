@@ -315,16 +315,16 @@ class SystemSnapshotCreationTests(SimpleTestCase):
         self.assertEqual(fresh["operation_id"], second_id)
         stem = f"iam_rtype_{first_id}"
         resources = (
-            ("connection", "DataConn", "_conn", 31),
-            ("data_source", "DataSource", "_source", 33),
-            ("clean", "Clean", "_clean", 32),
-            ("storage", "DataStorage", "_redis", 32),
+            ("connection", "DataConn", f"{stem}_conn", 31),
+            ("data_source", "DataSource", f"{stem}_source", 33),
+            ("clean", "Clean", f"c_47_{stem}", 31),
+            ("storage", "DataStorage", f"{stem}_redis", 32),
         )
-        for (observed_kind, post), (key, kind, suffix, size) in zip(self.posts, resources, strict=True):
+        for (observed_kind, post), (key, kind, expected_name, size) in zip(self.posts, resources, strict=True):
             with self.subTest(kind=kind):
                 self.assertEqual(observed_kind, kind)
                 self.assertEqual(len(post["metadata"]["name"]), size)
-                ref = {"kind": kind, "tenant": "default", "namespace": "audit", "name": stem + suffix}
+                ref = {"kind": kind, "tenant": "default", "namespace": "audit", "name": expected_name}
                 self.assertEqual(creation["refs"][key], ref)
                 self.assertEqual(post["metadata"]["name"], ref["name"])
                 self.assertEqual(post["metadata"]["annotations"]["bkaudit_iam_operation"], first_id)
@@ -345,19 +345,18 @@ class SystemSnapshotCreationTests(SimpleTestCase):
         self.assertEqual(creation["operation_id"], operation_id)
         self.assertTrue(creation["name"].endswith("_" + operation_id))
         self.assertEqual(creation["logical_id"], "47_" + creation["name"])
-        suffixes = {
-            "connection": "_conn",
-            "data_source": "_source",
-            "clean": "_clean",
-            "storage": "_redis",
+        expected = {
+            "connection": f"{creation['name']}_conn",
+            "data_source": f"{creation['name']}_source",
+            "clean": f"c_{creation['logical_id']}",
+            "storage": f"{creation['name']}_redis",
         }
-        for key, suffix in suffixes.items():
+        for key, expected_name in expected.items():
             name = creation["refs"][key]["name"]
             with self.subTest(key=key):
                 self.assertRegex(name, r"^[_A-Za-z0-9][_A-Za-z0-9-]*$")
                 self.assertLessEqual(len(name), 50)
-                self.assertTrue(name.endswith(suffix))
-                self.assertEqual(name[: -len(suffix)], creation["name"])
+                self.assertEqual(name, expected_name)
         self.assertEqual(len(creation["refs"]["data_source"]["name"]), 50)
 
     def test_pending_long_resource_type_claim_keeps_original_ref_without_repost(self):
@@ -424,9 +423,9 @@ class SystemSnapshotCreationTests(SimpleTestCase):
     def test_three_schemas_create_once_and_use_formal_refs_and_binding(self):
         operation_id = "0123456789abcdef"
         expected_lengths = {
-            "action": (32, 34, 33, 33),
-            "resource_type": (31, 33, 32, 32),
-            "user": (30, 32, 31, 31),
+            "action": (32, 34, 32, 33),
+            "resource_type": (31, 33, 31, 32),
+            "user": (30, 32, 30, 31),
         }
         for kind in ("action", "resource_type", "user"):
             with self.subTest(kind=kind):
@@ -442,18 +441,17 @@ class SystemSnapshotCreationTests(SimpleTestCase):
                 name_kind = "rtype" if kind == "resource_type" else kind
                 stem = f"iam_{name_kind}_{operation_id}"
                 self.assertEqual(record["creation"]["operation_id"], operation_id)
-                for (key, resource_kind, suffix), expected_length, (posted_kind, post) in zip(
+                for (key, resource_kind, expected_name), expected_length, (posted_kind, post) in zip(
                     (
-                        ("connection", "DataConn", "_conn"),
-                        ("data_source", "DataSource", "_source"),
-                        ("clean", "Clean", "_clean"),
-                        ("storage", "DataStorage", "_redis"),
+                        ("connection", "DataConn", f"{stem}_conn"),
+                        ("data_source", "DataSource", f"{stem}_source"),
+                        ("clean", "Clean", f"c_47_{stem}"),
+                        ("storage", "DataStorage", f"{stem}_redis"),
                     ),
                     expected_lengths[kind],
                     self.posts[before : before + 4],
                     strict=True,
                 ):
-                    expected_name = stem + suffix
                     with self.subTest(resource_kind=resource_kind):
                         self.assertEqual(posted_kind, resource_kind)
                         self.assertEqual(record["creation"]["refs"][key]["name"], expected_name)
@@ -473,6 +471,7 @@ class SystemSnapshotCreationTests(SimpleTestCase):
                 clean = self.posts[before + 2][1]["spec"]
                 self.assertEqual(clean["result_table_id"], logical_id)
                 self.assertEqual(clean["result_table_source"], "new")
+                self.assertEqual(self.posts[before + 2][1]["metadata"]["name"], f"c_{logical_id}")
                 self.assertEqual(
                     self.posts[before + 3][1]["spec"]["tableInfo"]["source"]["name"],
                     "actual-cr-" + self.posts[before + 2][1]["metadata"]["name"],
@@ -548,6 +547,41 @@ class SystemSnapshotCreationTests(SimpleTestCase):
         self.assertEqual(source_value["spec"]["report_config"]["data_path"], ".data.results")
         self.assertEqual(len([r for r in clean_value["spec"]["rules"] if r["operator"]["type"] == "json_de"]), 1)
         self.assertEqual([kind for kind, _ in self.posts], ["DataConn", "DataSource", "Clean", "DataStorage"])
+
+    def test_existing_iam_clean_claim_is_observed_at_its_original_ref(self):
+        kind = "action"
+        for expected in ("DataConn", "DataSource", "Clean"):
+            self.assertEqual(provision.ensure_system_snapshot(kind), expected)
+            self._settle()
+
+        config_key = bindings.SYSTEM_SNAPSHOT_KEYS[kind][0]
+        record = self.rows[config_key].config_value["bkbase_v4"]["default"]["audit"]
+        clean_ref = record["creation"]["refs"]["clean"]
+        value = self.resources.pop(("Clean", clean_ref["name"]))
+        old_name = f"{record['creation']['name']}_clean"
+        clean_ref["name"] = old_name
+        value["metadata"]["name"] = old_name
+        self.resources[("Clean", old_name)] = value
+
+        self._complete(kind)
+
+        final = self.rows[config_key].config_value["bkbase_v4"]["default"]["audit"]
+        self.assertEqual(final["clean"]["name"], old_name)
+        self.assertEqual([key for key, _ in self.posts].count("Clean"), 1)
+
+    def test_legacy_iam_plan_without_clean_claim_can_use_canonical_name(self):
+        kind = "action"
+        context = bindings._system_context()
+        record = provision._new_record(kind, context, provision._create_config(kind, context))
+        operation = record["creation"]
+        operation["refs"]["clean"]["name"] = f"{operation['name']}_clean"
+        config_key = bindings.SYSTEM_SNAPSHOT_KEYS[kind][0]
+        self.rows[config_key] = mock.Mock(config_value={"bkbase_v4": {"default": {"audit": record}}})
+
+        self._complete(kind)
+
+        [payload] = [payload for resource_kind, payload in self.posts if resource_kind == "Clean"]
+        self.assertEqual(payload["metadata"]["name"], f"c_{operation['logical_id']}")
 
     def test_unknown_post_is_only_observed_and_never_repeated(self):
         create = self._creator("DataConn")

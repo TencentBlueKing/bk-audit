@@ -29,6 +29,7 @@ from iam.contrib.django.dispatcher.dispatchers import fail_response, success_res
 from iam.contrib.django.dispatcher.exceptions import KeywordTooShortException
 from iam.resource.utils import get_filter_obj, get_page_obj
 
+from apps.permission.constants import RESOURCE_PRECHECK_HEADER
 from apps.permission.handlers.backends import CallbackAuthUnavailable, is_iam_v4_backend
 
 RESOURCE_CALLBACK_PROTOCOL_V3 = "v3"
@@ -174,6 +175,9 @@ class BkAuditResourceApiDispatcher(DjangoBasicResourceApiDispatcher):
             return self._fail_response(404, "unsupported method: {}".format(method), request_id, protocol)
 
         logger.info("resource request(%s) with filter: %s, page: %s", request_id, data.get("filter"), data.get("page"))
+        request._bk_audit_fetch_precheck = (
+            method == "fetch_instance_list" and request.headers.get(RESOURCE_PRECHECK_HEADER) == "1"
+        )
         try:
             response = processor(request, data, request_id)
         except InvalidPageException as e:
@@ -192,6 +196,13 @@ class BkAuditResourceApiDispatcher(DjangoBasicResourceApiDispatcher):
             f"RequestID => {request_id}"
         )
         return response
+
+    def _get_options(self, request):
+        """将当前取数预检的可选计数提示交给 provider。"""
+        options = super()._get_options(request)
+        if getattr(request, "_bk_audit_fetch_precheck", False):
+            options["count_total"] = False
+        return options
 
     def _dispatch_list_instance(self, request, data, request_id):
         if data.pop("_use_v4_keyword_search", False):

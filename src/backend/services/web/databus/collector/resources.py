@@ -54,6 +54,7 @@ from apps.meta.constants import ConfigLevelChoices
 from apps.meta.models import GlobalMetaConfig, ResourceType, System
 from apps.meta.permissions import SystemPermissionHandler
 from apps.meta.utils.saas import get_saas_url
+from apps.permission.constants import RESOURCE_PRECHECK_HEADER
 from apps.permission.handlers.actions import ActionEnum
 from core.cache import CacheType
 from core.tenant import TENANT_ID_HEADER
@@ -497,16 +498,20 @@ class CollectorEtlResource(CollectorMeta, ModelResource):
     action = "retrieve"
     model = CollectorConfig
     RequestSerializer = CreateCollectorEtlRequestSerializer
+    bind_request = True
 
     def perform_request(self, validated_request_data):
         # 创建更新清洗规则
         collector_config_id = validated_request_data["collector_config_id"]
         etl_storage: EtlClean = EtlClean.get_instance(validated_request_data["etl_config"])
+        request = validated_request_data.get("_request")
+        retry = {"retry_rejected_create": True} if getattr(request, "_collector_etl_user_save", False) is True else {}
         etl_storage.update_or_create(
             collector_config_id=collector_config_id,
             etl_params=validated_request_data["etl_params"],
             fields=validated_request_data["fields"],
             namespace=validated_request_data["namespace"],
+            **retry,
         )
 
 
@@ -555,15 +560,14 @@ class ToggleJoinDataResource(CollectorMeta):
         system = System.objects.get(system_id=system_id)
         resource_type = ResourceType.objects.get(system_id=system_id, resource_type_id=resource_type_id)
         pull_handler = HttpPullHandler(system, resource_type, Snapshot(), join_data_type)
-        # 触发url校验
-        _ = pull_handler.url
-        headers = pull_handler.callback_headers
+        callback_url = pull_handler.url
+        headers = {**pull_handler.callback_headers, RESOURCE_PRECHECK_HEADER: "1"}
         # 自身共享回调不跟随跳转，防止实例租户头被带到第三方；其他路径保持原行为。
         request_options = {"allow_redirects": False} if TENANT_ID_HEADER in headers else {}
         web = requests.session()
         try:
             resp = web.post(
-                pull_handler.url,
+                callback_url,
                 json=body,
                 headers=headers,
                 timeout=PULL_HANDLER_PRE_CHECK_TIMEOUT,

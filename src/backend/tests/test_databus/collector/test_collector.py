@@ -18,15 +18,18 @@ to the current version of the project delivered to anyone in the future.
 
 from unittest import mock
 from unittest.mock import Mock
+from urllib.parse import urlsplit
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import ProhibitNullCharactersValidator
+from django.test import SimpleTestCase, override_settings
 
 from api.bk_log.serializers import GetCollectorTailLogResponseSerializer
 from apps.exceptions import JoinDataPreCheckFailed, SnapshotPreparingException
 from apps.meta.constants import ConfigLevelChoices
 from apps.meta.models import GlobalMetaConfig, ResourceType, System
+from services.web.databus.collector.resources import ToggleJoinDataResource
 from services.web.databus.constants import (
     COLLECTOR_PLUGIN_ID,
     DEFAULT_REPLICA_WRITE_STORAGE_CONFIG_KEY,
@@ -85,6 +88,59 @@ from tests.test_databus.collector.constants import (
     ErrorSessionMock,
     SessionMock,
 )
+
+
+@override_settings(
+    BK_IAM_SYSTEM_ID="bk-audit",
+    BK_IAM_RESOURCE_API_HOST="https://audit.example.test",
+    BK_BACKEND_URL="https://audit.example.test",
+)
+class TestJoinDataPrecheck(SimpleTestCase):
+    def test_all_callbacks_receive_the_same_precheck_and_errors_block_enable(self):
+        for system_id, url, status, result in (
+            ("bk-audit", "https://audit.example.test/api/v1/iam/resources/", 200, True),
+            ("bk-audit", "https://audit.example.test/api/v1/iam/resources/", 200, False),
+            ("bk-audit", "https://audit.example.test/api/v1/iam/resources/", 503, True),
+            ("bk-audit", "https://external.example.test/api/v1/iam/resources/", 200, None),
+            ("bk-audit", "https://audit.example.test/other/callback/", 200, True),
+            ("external", "https://audit.example.test/api/v1/iam/resources/", 200, True),
+        ):
+            with self.subTest(system_id=system_id, url=url, status=status, result=result):
+                target = urlsplit(url)
+                system = System(
+                    system_id=system_id, callback_url=f"{target.scheme}://{target.netloc}", auth_token="test-token"
+                )
+                resource_type = ResourceType(resource_type_id="ticket_node", path=target.path)
+                with (
+                    mock.patch.object(System.objects, "get", return_value=system),
+                    mock.patch.object(ResourceType.objects, "get", return_value=resource_type),
+                    mock.patch("services.web.databus.collector.resources.requests.session") as session,
+                ):
+                    post = session.return_value.post
+                    post.return_value.status_code = status
+                    response = {"data": {"results": []}}
+                    if result is not None:
+                        response["result"] = result
+                    post.return_value.json.return_value = response
+                    pre_check = ToggleJoinDataResource().pre_check
+                    if status == 200 and result is not False:
+                        pre_check(system_id, "ticket_node", JoinDataType.ASSET)
+                    else:
+                        with self.assertRaises(JoinDataPreCheckFailed):
+                            pre_check(system_id, "ticket_node", JoinDataType.ASSET)
+
+                request = post.call_args.kwargs
+                self.assertEqual(post.call_args.args, (url,))
+                self.assertEqual(
+                    request["headers"],
+                    {"Authorization": system.base64_token, "X-Bk-Audit-Resource-Precheck": "1"},
+                )
+                self.assertEqual(request["timeout"], 30)
+                self.assertEqual(request["json"]["type"], "ticket_node")
+                self.assertEqual(request["json"]["method"], "fetch_instance_list")
+                self.assertEqual(request["json"]["filter"]["start_time"], 0)
+                self.assertGreater(request["json"]["filter"]["end_time"], 0)
+                self.assertEqual(request["json"]["page"], {"offset": 0, "limit": 1})
 
 
 class CollectorTest(TestCase):

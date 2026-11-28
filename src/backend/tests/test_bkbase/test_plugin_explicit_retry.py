@@ -462,18 +462,19 @@ class PluginExplicitRetryTests(SimpleTestCase):
         self.plugin.refresh_from_db = mock.Mock()
         self.remote["clean"] = None
         with mock.patch.object(clean, "CollectorPlugin", SimpleNamespace), mock.patch.object(
-            clean, "owner_clean_ref", return_value=self.clean_ref
-        ), mock.patch.object(
             clean.api.bk_base_v4, "clean_create", side_effect=InitDeadlineBeforeSend("not sent")
         ) as create:
             with self.assertRaises(InitDeadlineBeforeSend):
                 clean.configure_plugin(self.handler, raise_errors=True)
-            create.side_effect = None
-            create.return_value = self.resource(self.clean_ref, {})
-            create.return_value["status"]["phase"] = "Pending"
+            create.side_effect = lambda **request: {
+                "kind": "Clean",
+                "metadata": request["metadata"],
+                "status": {"phase": "Pending"},
+            }
             clean.configure_plugin(self.handler, raise_errors=True)
 
         self.assertEqual(create.call_count, 2)
+        self.assertEqual(create.call_args_list[0].kwargs["metadata"], create.call_args_list[1].kwargs["metadata"])
 
     def test_deploy_retry_does_not_write_pending_or_running_bound_storage(self):
         self.plugin.bkbase_v4_resources["storages"] = {"main": self.ref("DataStorage", "main")}

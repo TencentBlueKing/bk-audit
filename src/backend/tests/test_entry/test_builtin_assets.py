@@ -210,7 +210,7 @@ class BuiltinAssetCallbackTests(TestCase):
             ToggleJoinDataResource().pre_check(system_id, resource_id, join_data_type)
             self.assertEqual(
                 session.return_value.post.call_args.kwargs["headers"],
-                {"Authorization": system.base64_token, **expected_headers},
+                {"Authorization": system.base64_token, "X-Bk-Audit-Resource-Precheck": "1", **expected_headers},
             )
             if expected_headers:
                 self.assertIs(session.return_value.post.call_args.kwargs.get("allow_redirects", True), False)
