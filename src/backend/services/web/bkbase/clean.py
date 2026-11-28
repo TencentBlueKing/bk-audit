@@ -1219,7 +1219,7 @@ def reset_plugin_operation(plugin, *, retry_failed=None):
 
         binding = plugin.bkbase_v4_resources or {}
         patch = {"poll_count": 0, "blocked": False}
-        remove = []
+        remove = [key for key in binding if key.startswith("plugin_deploy_retry_")]
         if retry_failed is False:
             patch["ready"] = False
             remove.append(PLUGIN_RETRY_STEPS)

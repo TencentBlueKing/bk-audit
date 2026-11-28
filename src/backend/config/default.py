@@ -407,7 +407,7 @@ BK_IAM_SYSTEM_ID = os.getenv("BKAPP_IAM_SYSTEM_ID", "bk-audit")
 BUILTIN_ASSET_SYSTEM_ID = os.getenv("BKAPP_BUILTIN_ASSET_SYSTEM_ID", "")
 BK_IAM_SYSTEM_NAME = os.getenv("BKAPP_IAM_SYSTEM_NAME", "审计中心")
 BK_IAM_USE_APIGATEWAY = True
-BK_IAM_APIGATEWAY_URL = (os.getenv("BKAPP_BK_IAM_APIGATEWAY_URL") or "").strip()
+BK_IAM_APIGATEWAY_URL = os.getenv("BKAPP_BK_IAM_APIGATEWAY_URL", "").strip()
 BK_IAM_RESOURCE_API_HOST = (os.getenv("BKAPP_BK_IAM_RESOURCE_API_HOST") or "").strip()
 # 权限主链路后端：v3 使用现有 IAM V3 SDK，v4 使用审计中心 IAM V4 兼容层。
 IAM_PERMISSION_BACKEND = os.getenv("BKAPP_IAM_PERMISSION_BACKEND", "v3")
@@ -662,15 +662,8 @@ BK_TENANT_ID = (
 )
 BKBASE_V4_TENANT = os.getenv("BKAPP_BKBASE_V4_TENANT", BK_TENANT_ID if BKPAAS_MULTI_TENANT_MODE else "default")
 
-# 租户前缀（共享资源命名空间化：队列/索引名等）
-# 非多租户模式为空字符串
-AUDIT_TENANT_PREFIX = f"{AUDIT_INSTANCE_TENANT_ID}_" if AUDIT_INSTANCE_TENANT_ID else ""
-
 # 非多租户模式下的应用态默认用户名（get_admin_username 回退）
 COMMON_USERNAME = os.getenv("BKAPP_COMMON_USERNAME", "admin")
-
-# 多租户 IAM 网关地址（覆盖默认 BK_IAM_API_URL）
-BK_IAM_APIGATEWAY_URL = os.getenv("BKAPP_BK_IAM_APIGATEWAY_URL", "").strip()
 
 # APP_ID
 APP_ID = os.getenv("APP_ID", "")

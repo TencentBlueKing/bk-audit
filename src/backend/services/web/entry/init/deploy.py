@@ -44,10 +44,17 @@ class StrictSystemInit:
         self.deployment = deployment
         self.namespace = settings.DEFAULT_NAMESPACE
         self.wait = wait
+        self._deployment_applied = False
+
+    def apply_deployment(self):
+        """同一正式执行只导入一次，独立阶段仍各自校验并导入。"""
+        if not self._deployment_applied:
+            self.deployment.apply()
+            self._deployment_applied = True
 
     def bootstrap(self):
         """迁移后只做不依赖本次 API/Puller 的工作。"""
-        self.deployment.apply()
+        self.apply_deployment()
         self.handler.init_standard_fields()
         if get_bkbase_version() == BKBaseVersion.V3:
             self.handler.init_es()
@@ -62,7 +69,7 @@ class StrictSystemInit:
 
     def finalize(self):
         """本次工作负载可达后推进原登记；所有 Pending 共用一次等待预算。"""
-        self.deployment.apply()
+        self.apply_deployment()
         wait = self.wait or V4InitWait.from_settings()
         if get_bkbase_version() == BKBaseVersion.V4:
             self.handler.init_snapshot(v4_wait=wait)

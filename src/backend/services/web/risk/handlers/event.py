@@ -77,7 +77,9 @@ class EventHandler(ElasticHandler):
     @transaction.atomic()
     def update_or_create_rt(self) -> None:
         # 获取结果表
-        collector_plugin = CollectorPlugin.objects.filter(plugin_scene=PluginSceneChoices.EVENT.value).first()
+        collector_plugin = CollectorPlugin.objects.filter(
+            plugin_scene=PluginSceneChoices.EVENT.value, namespace=settings.DEFAULT_NAMESPACE
+        ).first()
         if collector_plugin is not None:
             self.update_result_table(collector_plugin)
             return
@@ -210,7 +212,9 @@ class EventHandler(ElasticHandler):
 
     @classmethod
     def get_table_id(cls) -> str:
-        collector_plugin = CollectorPlugin.objects.filter(plugin_scene=PluginSceneChoices.EVENT.value).first()
+        collector_plugin = CollectorPlugin.objects.filter(
+            plugin_scene=PluginSceneChoices.EVENT.value, namespace=settings.DEFAULT_NAMESPACE
+        ).first()
         return CollectorPlugin.make_table_id(collector_plugin.bkdata_biz_id, collector_plugin.collector_plugin_name_en)
 
     @classmethod

@@ -63,7 +63,7 @@ def deployment_env(version="v4"):
                         "es": {"es": ref("ElasticSearch", "es")},
                         "doris": {"doris": ref("Doris", "doris")},
                     },
-                    "flow_config": {"operation_config": {}},
+                    "flow_config": {"operation_config": {}, "doris_databases": {"doris": "audit_events"}},
                 }
             }
         ),
@@ -88,6 +88,37 @@ class StrictDeployPreflightTests(SimpleTestCase):
 
     def test_check_only_does_not_read_db_or_call_platform(self):
         call_command("init_system", strict=True, check_only=True)
+
+    def test_first_install_requires_database_for_actual_event_doris_ref_name(self):
+        for databases in (None, {}, {"doris": ""}, {"doris": "  "}, {"doris": 1}, {"cluster_alias": "audit"}):
+            with self.subTest(databases=databases):
+                config = json.loads(self.env["BKAPP_INIT_BKBASE_V4_CONFIG"])
+                config["default"]["flow_config"]["doris_databases"] = databases
+                os.environ["BKAPP_INIT_BKBASE_V4_CONFIG"] = json.dumps(config)
+                with self.assertRaisesRegex(CommandError, r"flow_config\.doris_databases\.doris"):
+                    call_command("init_system", "--strict", "--check-only", "--first-install")
+                call_command("init_system", strict=True, check_only=True)
+
+    def test_first_install_uses_ref_name_not_local_cluster_alias_for_database(self):
+        config = json.loads(self.env["BKAPP_INIT_BKBASE_V4_CONFIG"])
+        config["default"]["storage_refs"]["doris"]["doris"]["name"] = "actual-doris"
+        config["default"]["flow_config"]["doris_databases"] = {"actual-doris": "events"}
+        os.environ["BKAPP_INIT_BKBASE_V4_CONFIG"] = json.dumps(config)
+        call_command("init_system", "--strict", "--check-only", "--first-install")
+
+    def test_first_install_requires_event_database_only_in_event_space(self):
+        strategy = json.loads(self.env["BKAPP_INIT_STRATEGY_STORAGE_CONFIG"])
+        strategy["other"] = deepcopy(strategy["default"])
+        os.environ["BKAPP_INIT_STRATEGY_STORAGE_CONFIG"] = json.dumps(strategy)
+        for env in ("BKAPP_INIT_ES_CONFIG", "BKAPP_INIT_DORIS_CONFIG"):
+            values = json.loads(self.env[env])
+            values.append({**deepcopy(values[0]), "namespace": "other"})
+            os.environ[env] = json.dumps(values)
+        config = json.loads(self.env["BKAPP_INIT_BKBASE_V4_CONFIG"])
+        config["other"] = deepcopy(config["default"])
+        config["other"]["flow_config"].pop("doris_databases")
+        os.environ["BKAPP_INIT_BKBASE_V4_CONFIG"] = json.dumps(config)
+        call_command("init_system", "--strict", "--check-only", "--first-install")
 
     def test_first_install_requires_refs_in_declaration_before_db(self):
         for kind, cluster_id in (("es", "es"), ("doris", "doris"), ("hdfs", "asset-hdfs")):
@@ -114,9 +145,9 @@ class StrictDeployPreflightTests(SimpleTestCase):
         with override_settings(ASSET_RT_STORAGE_CLUSTER="asset-hdfs"):
             call_command("init_system", "--strict", "--check-only", "--first-install")
 
-    def test_first_install_uses_stream_environment_without_flow_profile(self):
+    def test_first_install_uses_stream_environment_without_operation_config(self):
         config = json.loads(self.env["BKAPP_INIT_BKBASE_V4_CONFIG"])
-        del config["default"]["flow_config"]
+        del config["default"]["flow_config"]["operation_config"]
         os.environ["BKAPP_INIT_BKBASE_V4_CONFIG"] = json.dumps(config)
         call_command("init_system", "--strict", "--check-only", "--first-install")
 
@@ -321,9 +352,21 @@ class DeployStorageImportTests(TestCase):
         self.assertEqual(self.read("default_queue_storage_cluster"), "queue")
         self.assertEqual(self.read("default_hdfs_storage_cluster"), "hdfs")
         self.assertEqual(self.read("default_replica_write_cluster_id"), {"bkbase_cluster_id": "doris"})
-        self.assertEqual(self.read("bkbase_v4_flow_config"), {"operation_config": {}})
+        self.assertEqual(
+            self.read("bkbase_v4_flow_config"),
+            {"operation_config": {}, "doris_databases": {"doris": "audit_events"}},
+        )
         self.assertEqual(self.read("bkbase_v4_storage_clusters")["es"]["es"]["name"], "es")
         self.assertTrue(Namespace.objects.filter(namespace="default").exists())
+
+    def test_missing_fresh_event_database_rolls_back_local_declaration_import(self):
+        config = json.loads(os.environ["BKAPP_INIT_BKBASE_V4_CONFIG"])
+        config["default"]["flow_config"].pop("doris_databases")
+        os.environ["BKAPP_INIT_BKBASE_V4_CONFIG"] = json.dumps(config)
+        before = list(GlobalMetaConfig.objects.values_list("pk", "config_value"))
+        with self.assertRaisesRegex(BKBaseResourceMappingError, r"flow_config\.doris_databases\.doris"):
+            self.apply()
+        self.assertEqual(list(GlobalMetaConfig.objects.values_list("pk", "config_value")), before)
 
     def test_same_storage_refs_reused_and_conflicts_rollback(self):
         self.apply()
@@ -350,6 +393,9 @@ class DeployStorageImportTests(TestCase):
 
     def test_redeploy_without_flow_profile_preserves_registered_configuration(self):
         self.apply()
+        GlobalMetaConfig.set(
+            "doris_event_physical_table_name", "legacy_event_table", config_level="namespace", instance_key="default"
+        )
         legacy = {"operation_config": {"stream_sql_deploy_config": {"cluster": "StreamCluster/audit/legacy"}}}
         GlobalMetaConfig.set("bkbase_v4_flow_config", legacy, config_level="namespace", instance_key="default")
         os.environ.pop("BKAPP_INIT_BKBASE_V4_CONFIG")

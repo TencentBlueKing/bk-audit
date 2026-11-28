@@ -117,6 +117,20 @@ class TestBkAuditResourceApiDispatcher(SimpleTestCase):
             {"bk_app_code": "audit-app", "bk_app_secret": "fake-application-secret"},
         )
 
+    @override_settings(IAM_PERMISSION_BACKEND="v4", BKPAAS_MULTI_TENANT_MODE=True, BK_TENANT_ID="tencent")
+    def test_v4_multi_tenant_callback_rejects_missing_or_mismatching_tenant_before_dispatch(self):
+        provider = FakeResourceProvider()
+        dispatcher = self.make_dispatcher()
+        dispatcher.register("scene", provider)
+
+        for tenant_id in ("", "other-tenant"):
+            with self.subTest(tenant_id=tenant_id):
+                response = dispatcher._dispatch(self.callback_request(IAM_AUTH, tenant_id=tenant_id))
+
+                self.assertEqual(response.status_code, 403)
+                self.assertEqual(json.loads(response.content)["error"]["code"], "403")
+                self.assertEqual(provider.list_pages, [])
+
     @override_settings(
         IAM_PERMISSION_BACKEND="v4",
         BK_IAM_V4_SYSTEM_DETAIL_ACTION="/api/v1/open/rbac/share/model/systems/{system_id}/",
@@ -230,6 +244,19 @@ class TestBkAuditResourceApiDispatcher(SimpleTestCase):
         self.assertTrue(data["result"])
         self.assertEqual(data["data"]["count"], 100)
         self.assertEqual(data["data"]["results"][0]["id"], "0")
+
+    @override_settings(BKPAAS_MULTI_TENANT_MODE=True, BK_TENANT_ID="tencent")
+    def test_v3_callback_behavior_is_unchanged_for_a_different_tenant_header(self):
+        iam_client = mock.MagicMock()
+        iam_client.is_basic_auth_allowed.return_value = True
+        provider = FakeResourceProvider()
+        dispatcher = self.make_dispatcher(iam_client)
+        dispatcher.register("scene", provider)
+
+        response = dispatcher._dispatch(self.callback_request(IAM_AUTH, tenant_id="other-tenant"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(provider.list_pages), 1)
 
     def test_dispatch_v3_invalid_json_uses_v3_envelope(self):
         iam_client = mock.MagicMock()

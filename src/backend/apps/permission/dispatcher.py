@@ -19,6 +19,7 @@ to the current version of the project delivered to anyone in the future.
 import json
 
 from blueapps.utils.logger import logger
+from django.conf import settings
 from django.http import JsonResponse
 from iam.contrib.django.dispatcher import (
     DjangoBasicResourceApiDispatcher,
@@ -130,6 +131,14 @@ class BkAuditResourceApiDispatcher(DjangoBasicResourceApiDispatcher):
         if not auth_allowed:
             logger.error("resource request(%s) basic auth failed", request_id)
             return self._fail_response(401, "basic auth failed", request_id, protocol)
+
+        if (
+            protocol == RESOURCE_CALLBACK_PROTOCOL_V4
+            and settings.BKPAAS_MULTI_TENANT_MODE
+            and request.META.get("HTTP_X_BK_TENANT_ID", "") != settings.BK_TENANT_ID
+        ):
+            logger.warning("resource request(%s) rejected because tenant header does not match instance", request_id)
+            return self._fail_response(403, "tenant header does not match instance", request_id, protocol)
 
         if data is None:
             logger.error("resource request(%s) failed with invalid body: %s", request_id, request.body)

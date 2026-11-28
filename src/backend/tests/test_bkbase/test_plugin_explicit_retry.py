@@ -318,6 +318,21 @@ class PluginExplicitRetryTests(SimpleTestCase):
         clean.configure_plugin(self.handler)
         self.assertEqual(self.writes, ["main"])
 
+    def test_reset_clears_plugin_deploy_retry_markers_before_ordinary_maintenance(self):
+        marker = {"ref": self.clean_ref}
+        self.plugin.bkbase_v4_resources["blocked"] = False
+        self.plugin.bkbase_v4_resources.update(
+            plugin_deploy_retry_clean=marker,
+            plugin_deploy_retry_main={"ref": self.ref("DataStorage", "main")},
+            plugin_retry_steps=["replica"],
+        )
+
+        clean.reset_plugin_operation(self.plugin)
+
+        self.assertFalse(any(key.startswith("plugin_deploy_retry_") for key in self.plugin.bkbase_v4_resources))
+        self.assertEqual(self.plugin.bkbase_v4_resources["plugin_retry_steps"], ["replica"])
+        self.assertEqual(self.plugin.bkbase_v4_resources["clean"], self.clean_ref)
+
     def retry_deployment(self, *, raise_errors=False):
         steps = clean.plugin_deploy_retry_steps(self.plugin.bkbase_v4_resources)
         return clean.configure_plugin(self.handler, raise_errors=raise_errors, deploy_retry_steps=steps)

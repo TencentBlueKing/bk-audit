@@ -25,7 +25,10 @@ from services.web.databus.collector.snapshot.system.provision import _create_con
 from services.web.databus.constants import (
     DEFAULT_REPLICA_WRITE_STORAGE_CONFIG_KEY,
     DEFAULT_STORAGE_CONFIG_KEY,
+    DORIS_EVENT_PHYSICAL_TABLE_NAME_KEY,
+    PluginSceneChoices,
 )
+from services.web.databus.models import CollectorPlugin
 from services.web.databus.storage.serializers import CreateRedisRequestSerializer
 from services.web.entry.init.strategy_storage import (
     ENV_KEY,
@@ -237,8 +240,44 @@ class DeployStorage:
             for space in sorted(self.spaces):
                 self._check_required_refs(space, self._declared_refs(space))
             space = settings.DEFAULT_NAMESPACE
+            self._check_event_database(self._declared_refs(space), self.v4_config.get(space, {}).get("flow_config"))
             # 复用运行时的选择规则；内置策略不需要离线集群。
             _new_deployment("StreamNode", space)
+
+    def _check_event_database(self, mapping, profile):
+        """事件新建仅按真实 Doris Ref.name 解析目标库，不接受本地别名。"""
+        space = settings.DEFAULT_NAMESPACE
+        cluster_id = self.doris[space]["pre_defined_extra_config"]["bkbase_cluster_id"]
+        name = mapping["doris"][cluster_id]["name"]
+        databases = profile.get("doris_databases") if isinstance(profile, dict) else None
+        database = databases.get(name) if isinstance(databases, dict) else None
+        if not isinstance(database, str) or not database.strip():
+            raise invalid(V4_ENV_KEY, space, f"flow_config.doris_databases.{name}")
+
+    def _check_new_event_database(self, mapping):
+        """已有物理目标或入库登记不补映射；未知创建意图仍按原登记续跑。"""
+        space = settings.DEFAULT_NAMESPACE
+        physical = GlobalMetaConfig.get(
+            DORIS_EVENT_PHYSICAL_TABLE_NAME_KEY, config_level="namespace", instance_key=space, default=None
+        )
+        if physical is not None:
+            return
+        event = CollectorPlugin.objects.filter(namespace=space, plugin_scene=PluginSceneChoices.EVENT).first()
+        if event is not None:
+            resources = event.bkbase_v4_resources or {}
+            if (
+                event.has_storage
+                or (resources.get("storages") or {}).get("main") is not None
+                or (resources.get("physical_targets") or {}).get("main") is not None
+                or resources.get("event_storage_create_intent") is not None
+            ):
+                return
+        profile = GlobalMetaConfig.get(
+            BKBASE_V4_FLOW_CONFIG, config_level="namespace", instance_key=space, default=None
+        )
+        if profile is None:
+            profile = self.v4_config.get(space, {}).get("flow_config")
+        self._check_event_database(mapping, profile)
 
     @staticmethod
     def _put(key, value, space=None):
@@ -291,6 +330,8 @@ class DeployStorage:
                         else:
                             saved[cluster_id] = ref
                 self._check_required_refs(space, mapping)
+                if space == settings.DEFAULT_NAMESPACE:
+                    self._check_new_event_database(mapping)
                 row.config_value = mapping
                 row.save(update_fields=["config_value"])
                 if profile := self.v4_config.get(space, {}).get("flow_config"):

@@ -128,27 +128,6 @@ def resolve_tenant_id(request) -> Optional[str]:
     return settings.BK_TENANT_ID
 
 
-# --- 共享资源命名工具 ---
-
-
-def tenant_key(domain: str, *parts) -> str:
-    """Redis key 前缀化（备选路径/双保险用）"""
-    prefix = getattr(settings, "AUDIT_TENANT_PREFIX", "")
-    return f"{prefix}{domain}:{':'.join(parts)}"
-
-
-def tenant_queue(name: str) -> str:
-    """Celery 队列名前缀化（备选 vhost 方案）"""
-    prefix = getattr(settings, "AUDIT_TENANT_PREFIX", "")
-    return f"{prefix}{name}" if prefix else name
-
-
-def tenant_index(name: str) -> str:
-    """ES index / 索引集 / 插件名前缀化"""
-    prefix = getattr(settings, "AUDIT_TENANT_PREFIX", "")
-    return f"{prefix}{name}" if prefix else name
-
-
 def get_bk_tenant_id() -> str:
     """获取当前实例绑定的租户 ID"""
     return getattr(settings, "BK_TENANT_ID", "")
