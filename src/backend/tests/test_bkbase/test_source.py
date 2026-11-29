@@ -87,7 +87,7 @@ class SourceTests(SimpleTestCase):
     def test_stop_passes_wire_state_through_resource_serializer(self):
         ref = {"kind": "DataSource", "tenant": "tenant_a", "namespace": "audit", "name": "source_a"}
         resource = DataSourceUpdate()
-        response = mock.Mock()
+        response = mock.Mock(status_code=200, history=[])
         response.raise_for_status.return_value = None
         response.json.return_value = {
             "result": True,
