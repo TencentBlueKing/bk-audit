@@ -1565,11 +1565,108 @@ class SnapshotRestoreTests(TestCase):
     def test_restore_accepts_server_rewritten_source_updater(self):
         self.downstream_running()
         self.resources["source"]["spec"]["updated_by"] = "initial_operator"
+        self.resources["source"]["metadata"]["annotations"]["bk_username"] = "initial_operator"
         self.enable()
+        self.resources["source"]["metadata"]["annotations"]["bk_username"] = "latest_operator"
         self.on_put = lambda: self.resources["source"]["spec"].update(updated_by="restore_operator")
         self.advance()
+        self.assertEqual(self.puts()[0][1]["metadata"]["annotations"]["bk_username"], "latest_operator")
         self.ready("source")
+        self.resources["source"]["metadata"]["annotations"]["bk_username"] = "restore_operator"
         self.advance(SnapshotRunningStatus.RUNNING)
+        self.assertEqual(len(self.puts()), 1)
+
+    def test_asset_restore_accepts_operator_annotation_added_by_get_without_resending(self):
+        self.downstream_running()
+        before = deepcopy(self.resources["source"])
+        self.enable()
+        self.advance()
+        ((name, payload),) = self.puts()
+        self.assertEqual(name, "source")
+        self.assertEqual(payload["metadata"]["annotations"], before["metadata"]["annotations"])
+        self.assertEqual(payload["spec"]["report_config"]["history_data"]["start_time"], "0")
+        write = self.operation()["writes"]["data_source"]
+        self.assertTrue(write["accepted"])
+        self.ready("source")
+        self.resources["source"]["metadata"]["annotations"]["bk_username"] = "platform_operator"
+        self.assertEqual(self.resources["source"]["status"]["history_id"], write["history_id"])
+
+        self.advance(SnapshotRunningStatus.RUNNING)
+
+        self.assertEqual(len(self.puts()), 1)
+        self.assertEqual(self.operation()["writes"]["data_source"]["observed"], "running")
+
+    def _persist_legacy_source_plan(self):
+        source_value = deepcopy(self.resources["source"])
+        target = snapshot_restore._desired(source_value)
+        source_value["spec"]["desired_status"] = "stopped"
+        target["spec"]["desired_status"] = "running"
+        operation = self.operation()
+        step = operation["plan"]["data_source"]
+        step.update(
+            baseline=source._replay_resource_digest(source_value),
+            target=source._replay_resource_digest(target),
+        )
+        self.snapshot.save(update_fields=["bkbase_v4_resources"])
+        return deepcopy(step)
+
+    def test_legacy_asset_restore_without_operator_resumes_the_same_accepted_write(self):
+        self.downstream_running()
+        self.enable()
+        legacy_step = self._persist_legacy_source_plan()
+        self.advance()
+        with mock.patch.object(snapshot_restore, "BKBASE_V4_MAX_POLLS", 1):
+            self.advance(SnapshotRunningStatus.FAILED)
+        self.ready("source")
+        self.resources["source"]["metadata"]["annotations"]["bk_username"] = "platform_operator"
+
+        self.enable()
+        self.advance(SnapshotRunningStatus.RUNNING)
+
+        self.assertEqual(self.operation()["plan"]["data_source"], legacy_step)
+        self.assertEqual([name for name, _ in self.puts()], ["source"])
+
+    def test_legacy_asset_restore_with_matching_operator_digest_still_advances(self):
+        self.downstream_running()
+        self.resources["source"]["metadata"]["annotations"]["bk_username"] = "previous_operator"
+        self.enable()
+        legacy_step = self._persist_legacy_source_plan()
+        self.advance()
+        self.ready("source")
+
+        self.advance(SnapshotRunningStatus.RUNNING)
+
+        self.assertEqual(self.operation()["plan"]["data_source"], legacy_step)
+        self.assertEqual([name for name, _ in self.puts()], ["source"])
+
+    def test_legacy_asset_restore_cannot_verify_target_with_rewritten_original_operator(self):
+        self.downstream_running()
+        self.resources["source"]["metadata"]["annotations"]["bk_username"] = "previous_operator"
+        self.enable()
+        legacy_step = self._persist_legacy_source_plan()
+        self.advance()
+        self.ready("source")
+        self.resources["source"]["metadata"]["annotations"]["bk_username"] = "different_operator"
+
+        self.advance(SnapshotRunningStatus.FAILED)
+
+        self.assertEqual(self.operation()["plan"]["data_source"], legacy_step)
+        self.assertEqual([name for name, _ in self.puts()], ["source"])
+
+    def test_asset_restore_rejects_a_changed_replay_window_even_if_the_operator_changed(self):
+        self.downstream_running()
+        self.resources["source"]["metadata"]["annotations"]["bk_username"] = "previous_operator"
+        self.enable()
+        self.advance()
+        ((_, payload),) = self.puts()
+        self.assertEqual(payload["metadata"]["annotations"]["bk_username"], "previous_operator")
+        self.ready("source")
+        self.resources["source"]["metadata"]["annotations"]["bk_username"] = "different_operator"
+        self.resources["source"]["spec"]["report_config"]["history_data"]["start_time"] = "456"
+
+        self.advance(SnapshotRunningStatus.FAILED)
+
+        self.assertEqual(len(self.puts()), 1)
 
     def test_restore_still_detects_changed_nested_source_field(self):
         self.downstream_running()
@@ -1577,8 +1674,20 @@ class SnapshotRestoreTests(TestCase):
         self.enable()
         self.advance()
         self.ready("source")
+        self.resources["source"]["metadata"]["annotations"]["bk_username"] = "platform_operator"
         self.resources["source"]["spec"]["report_config"]["updated_by"] = "changed_value"
         self.advance(SnapshotRunningStatus.FAILED)
+
+    def test_asset_restore_still_detects_changes_to_other_source_annotations(self):
+        self.downstream_running()
+        self.enable()
+        self.advance()
+        self.ready("source")
+        self.resources["source"]["metadata"]["annotations"].update(bk_username="operator", keep="changed")
+
+        self.advance(SnapshotRunningStatus.FAILED)
+
+        self.assertEqual([name for name, _ in self.puts()], ["source"])
 
     @override_settings(BKBASE_API_VERSION="v3")
     def test_v3_toggle_and_task_retain_legacy_storage_start(self):
@@ -1598,6 +1707,7 @@ class SnapshotRestoreTests(TestCase):
         self.assertEqual([key for key, _ in self.puts()], ["source"])
         updated_status = self.resources["source"]["status"]
         self.resources["source"]["status"] = baseline_status
+        self.resources["source"]["metadata"]["annotations"]["bk_username"] = "platform_operator"
         self.advance()
         self.resources["source"]["status"] = updated_status
         self.ready("source")
@@ -1611,6 +1721,7 @@ class SnapshotRestoreTests(TestCase):
         self.timeout = "source"
         self.enable()
         self.advance()
+        self.resources["source"]["metadata"]["annotations"]["bk_username"] = "platform_operator"
         self.advance()
         self.assertEqual([key for key, _ in self.puts()], ["source"])
         self.assertTrue(self.operation()["outcome_unknown"])
