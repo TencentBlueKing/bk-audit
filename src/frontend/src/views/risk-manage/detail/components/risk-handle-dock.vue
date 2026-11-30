@@ -26,26 +26,17 @@
       }"
       :style="dockStyle">
       <div
-
         v-if="isExpanded"
-
         class="risk-handle-dock__resize-zone"
-
+        @click.stop
         @mousedown.prevent.stop="handleResizeStart"
-
         @mouseenter="showResizeBar = true"
-
         @mouseleave="showResizeBar = false">
         <div
-
           class="risk-handle-dock__resize-line"
-
           :class="{ 'is-visible': showResizeBar || isResizing }" />
-
         <div
-
           class="risk-handle-dock__resize-handle"
-
           :class="{ 'is-visible': showResizeBar || isResizing }" />
       </div>
 
@@ -212,41 +203,6 @@
     return Math.max(MIN_EXPANDED_HEIGHT, maxHeight);
   };
 
-  const fitPanelToContent = () => {
-    if (!isExpanded.value || isResizing.value || isEditorBoosted.value || !dockRootRef.value) {
-      return;
-    }
-    const body = dockRootRef.value.querySelector('.risk-handle-dock__body') as HTMLElement | null;
-    if (!body) {
-      return;
-    }
-    let contentHeight = 0;
-    Array.from(body.children).forEach((child) => {
-      const el = child as HTMLElement;
-      const style = getComputedStyle(el);
-      contentHeight += el.getBoundingClientRect().height
-        + (parseFloat(style.marginTop) || 0)
-        + (parseFloat(style.marginBottom) || 0);
-    });
-    if (contentHeight <= 0) {
-      return;
-    }
-    const bodyStyle = getComputedStyle(body);
-    const dockBox = getComputedStyle(dockRootRef.value);
-    const border = dockBox.boxSizing === 'border-box'
-      ? (parseFloat(dockBox.borderTopWidth) || 0) + (parseFloat(dockBox.borderBottomWidth) || 0)
-      : 0;
-    const fitted = HEADER_HEIGHT
-      + (parseFloat(bodyStyle.paddingTop) || 0)
-      + contentHeight
-      + (parseFloat(bodyStyle.paddingBottom) || 0)
-      + border;
-    const nextHeight = Math.min(Math.max(Math.round(fitted), MIN_EXPANDED_HEIGHT), getMaxPanelHeight());
-    if (panelHeight.value !== nextHeight) {
-      panelHeight.value = nextHeight;
-    }
-  };
-
   const handleEditorExpandChange = (expanded: boolean) => {
     if (expanded) {
       if (!isExpanded.value) {
@@ -265,7 +221,6 @@
       panelHeight.value = panelHeightBeforeBoost.value;
       panelHeightBeforeBoost.value = null;
     }
-    nextTick(() => fitPanelToContent());
   };
 
   const collapseDock = () => {
@@ -352,7 +307,7 @@
     isExpanded.value = !isExpanded.value;
 
     if (!wasExpanded && isExpanded.value) {
-      nextTick(() => fitPanelToContent());
+      panelHeight.value = getDefaultExpandedHeight();
       return;
     }
 
@@ -447,28 +402,10 @@
   }, 50);
 
 
-  let contentResizeObserver: ResizeObserver | null = null;
-
-  const observeDockContent = () => {
-    const body = dockRootRef.value?.querySelector('.risk-handle-dock__body');
-    if (!body || !contentResizeObserver) {
-      return;
-    }
-    contentResizeObserver.disconnect();
-    Array.from(body.children).forEach(child => contentResizeObserver?.observe(child));
-  };
-
   onMounted(() => {
     isDockActive.value = true;
     updateDockPosition();
-    contentResizeObserver = new ResizeObserver(() => {
-      fitPanelToContent();
-    });
-    nextTick(() => {
-      hideInactiveDocks();
-      observeDockContent();
-      fitPanelToContent();
-    });
+    nextTick(hideInactiveDocks);
 
     window.addEventListener('resize', handleResize);
 
@@ -511,9 +448,6 @@
 
     window.removeEventListener('resize', handleResize);
 
-    contentResizeObserver?.disconnect();
-    contentResizeObserver = null;
-
     layoutObserver?.disconnect();
 
     layoutObserver = null;
@@ -548,7 +482,8 @@
   bottom: 0;
   z-index: 1998;
   display: flex;
-  overflow: hidden;
+  /* 允许顶边把手略微探出；内容裁切交给 body */
+  overflow: visible;
   flex-direction: column;
   background: var(--bk-theme-surface-default);
   box-shadow: 0 -4px 8px 0 rgb(0 0 0 / 10%);
@@ -573,13 +508,13 @@
 
 .risk-handle-dock__resize-zone {
   position: absolute;
-  top: -8px;
+  /* 热区落在顶边内侧，避免 overflow 裁切导致仅剩 1px 可点，并与标题行错开命中 */
+  top: 0;
   right: 0;
   left: 0;
-  z-index: 3;
-  height: 8px;
+  z-index: 5;
+  height: 10px;
   cursor: var(--dock-resize-cursor, ns-resize);
-
 }
 
 
