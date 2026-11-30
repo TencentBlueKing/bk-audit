@@ -74,7 +74,8 @@
           </template>
           <div
             v-else
-            style="display: flex; align-items: center;">
+            class="field-key-editor">
+            <div style="display: flex; align-items: center;">
             <span>{{ nodeData.name }}</span>
             <span style="margin: 0 5px;">/</span>
             <!-- 多级字段输入 -->
@@ -85,7 +86,8 @@
                 v-model="item.field"
                 autofocus
                 :placeholder="t('请输入')"
-                style="width: 115px;" />
+                style="width: 115px;"
+                @input="fieldKeyError[nodeData.id] = ''" />
               <audit-icon
                 v-if="index === fieldTypeValue[nodeData.id].length - 1"
                 v-bk-tooltips="t('添加下级字段')"
@@ -114,6 +116,12 @@
                 type="close"
                 @click.stop="handleAddFieldClose(nodeData)" />
             </div>
+            </div>
+            <p
+              v-if="fieldKeyError[nodeData.id]"
+              class="field-key-error">
+              {{ fieldKeyError[nodeData.id] }}
+            </p>
           </div>
         </template>
       </bk-tree>
@@ -131,6 +139,8 @@
   import { useI18n } from 'vue-i18n';
 
   import type { IFieldConfig } from '../render-field-config/config';
+
+  import { hasUnsupportedLogJsonKeyChar, LOG_JSON_KEY_MESSAGE } from '../../utils/log-json-key';
 
   interface CascaderItem {
     allow_operators: string[]
@@ -191,6 +201,7 @@
 
   const selectedItems = ref<Array<CascaderItem>>([]);
   const fieldTypeValue = ref<Record<string, Record<string, any>[]>>({});
+  const fieldKeyError = ref<Record<string, string>>({});
 
   const sortSelectableFirst = (nodes: CascaderItem[]): CascaderItem[] => {
     const next = nodes.map(node => ({
@@ -280,6 +291,11 @@
     if (customFields.some(field => !field.field)) {
       return;
     }
+    if (customFields.some(field => hasUnsupportedLogJsonKeyChar(String(field.field)))) {
+      fieldKeyError.value[node.id] = t(LOG_JSON_KEY_MESSAGE);
+      return;
+    }
+    delete fieldKeyError.value[node.id];
     const newIdArray = [node.id, ...customFields.map(item => item.field)];
     const newNameStr = `${node.name}/${customFields.map(item => item.field).join('/')}`;
     // eslint-disable-next-line no-param-reassign
@@ -294,6 +310,7 @@
 
   const handleAddFieldClose = (node: CascaderItem) => {
     delete fieldTypeValue.value[node.id];
+    delete fieldKeyError.value[node.id];
     const nodeId = node.id;
     const parentNode = localData.value.find(item => item.id === nodeId);
     if (parentNode) {
@@ -395,6 +412,13 @@
 
   .add-search-tree .add-other-condition-icon {
     margin-right: var(--bk-theme-space-4);
+  }
+
+  .add-search-tree-pop .field-key-error {
+    margin: 0;
+    font-size: 12px;
+    line-height: 20px;
+    color: #ea3636;
   }
 
   .add-search-tree-pop {

@@ -511,11 +511,11 @@
   };
   const handleSettingChange = (setting: ISettings) => {
     const nextCount = countCheckedColumns(setting);
-    const shouldRemount = visibleColumnCount.value > 0 && nextCount < visibleColumnCount.value;
+    const shouldRemount = visibleColumnCount.value > 0 && nextCount !== visibleColumnCount.value;
     visibleColumnCount.value = nextCount;
     emits('onSettingChange', setting);
-    // 列变少时 bk-table 只改 col 宽度，滚动容器仍保持变少前的宽度，要滚一下才重排。
-    // 设置面板在抛出事件前已关闭，这里重挂表格，按当前容器宽度重新布局。
+    // 列数变化时 bk-table 不按新列宽重排，滚动容器仍停在上一次宽度，列会被挤成窄条或留出空白。
+    // 设置面板在抛出事件前已关闭，这里重挂表格，按当前列宽重新布局。
     if (shouldRemount) {
       tableRenderKey.value += 1;
     }
@@ -581,9 +581,10 @@
   };
   // 切换每页条数
   const handlePageLimitChange = (pageLimit: number) => {
-    // 用户手动选择分页大小，设置标志
+    // 用户手动选择分页大小，设置标志。条数变化后旧页码可能越界，回到第 1 页再请求
     isUserSelectedPageSize.value = true;
     pagination.limit = pageLimit;
+    pagination.current = 1;
     isUnload.value = false;
     isLoading.value = true;
     fetchListData();

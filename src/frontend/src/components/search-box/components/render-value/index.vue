@@ -58,6 +58,7 @@
   interface Emits {
     (e: 'update:modelValue', value: Record<string, any>): void;
     (e: 'submit'): void;
+    (e: 'clear'): void;
   }
 
   const props = defineProps<Props>();
@@ -87,11 +88,9 @@
     emits('submit');
   };
 
-  // 移除所有
+  // 与空列表「清空搜索条件」同一条路径：回到默认时间，而不是把时间删掉
   const handleValueClear = () => {
-    const result = { };
-    emits('update:modelValue', result);
-    emits('submit');
+    emits('clear');
   };
 </script>
 <style lang="postcss">

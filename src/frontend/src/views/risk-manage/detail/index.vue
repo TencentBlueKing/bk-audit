@@ -111,6 +111,7 @@
     nextTick,
     onBeforeUnmount,
     onMounted,
+    provide,
     ref,
     watch,
   } from 'vue';
@@ -255,12 +256,13 @@
   // 列表「处理」入口带 tab=handleRisk，进入详情时默认展开工单处理
   const shouldExpandHandleDock = computed(() => route.query.tab === 'handleRisk');
 
-  // 仅首次进入详情展示全页 loading；后续刷新（添加事件/报告）不再盖一层，避免与子模块 loading 叠两层
+  // 仅首次进入详情展示全页 loading；这段时间子模块不再各自转圈，避免同时出现两个 loading
   const pageLoading = computed(() => (
     (!riskData.value.risk_id && loading.value)
     || strategyLoading.value
     || statusLoading.value
   ));
+  provide('riskDetailPageLoading', pageLoading);
 
   const refreshLinkEventList = () => {
     nextTick(() => {

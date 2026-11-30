@@ -49,13 +49,25 @@
   const emits = defineEmits<Emits>();
   const localValue = ref(props.model.datetime_origin);
 
+  const sameRange = (left: unknown, right: unknown) => Array.isArray(left)
+    && Array.isArray(right)
+    && left.length === right.length
+    && left.every((item, index) => item === right[index]);
+
   const handleChange = (value: [string|number, string|number]) => {
-    // 更新datetime_origin，用于刷新页面正确填充对应格式日期
-    emits('change', 'datetime_origin', value.map(item => (typeof item === 'number'
-      ? dayjs(item).format('YYYY-MM-DD HH:mm:ss') : item)) as Props['defaultValue']);
+    const origin = value.map(item => (typeof item === 'number'
+      ? dayjs(item).format('YYYY-MM-DD HH:mm:ss') : item)) as Props['defaultValue'];
+    // 展示用的 datetime 和回填用的 datetime_origin 一起写，收起后不用刷新就能看到刚选的时间
+    emits('change', 'datetime_origin', origin);
+    if (!origin) return;
+    const date = new DateRange(origin, 'YYYY-MM-DD HH:mm:ss', window.timezone);
+    if (date.startDisplayText && date.endDisplayText) {
+      emits('change', props.name, [date.startDisplayText, date.endDisplayText]);
+    }
   };
 
   watch(() => props.model.datetime_origin, (date) => {
+    if (sameRange(date, localValue.value)) return;
     localValue.value = date;
   });
 

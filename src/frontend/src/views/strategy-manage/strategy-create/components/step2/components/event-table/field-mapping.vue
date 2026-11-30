@@ -15,7 +15,9 @@
   to the current version of the project delivered to anyone in the future.
 -->
 <template>
-  <div class="field-mapping">
+  <div
+    ref="mappingRef"
+    class="field-mapping">
     <!-- 必填 -->
     <select-verify
       v-if="isRequired && eventItemKey === 'event_basic_field_configs' && localEventItem.map_config"
@@ -25,6 +27,7 @@
       theme="background">
       <bk-select
         v-model="localEventItem.map_config.source_field"
+        v-bk-tooltips="selectTooltip"
         @select="handleSelect">
         <bk-option
           v-for="(selectItem, index) in selectOptions"
@@ -41,6 +44,7 @@
     <bk-select
       v-else-if="isOptional && eventItemKey === 'event_basic_field_configs' && localEventItem.map_config"
       v-model="localEventItem.map_config.source_field"
+      v-bk-tooltips="selectTooltip"
       style="width: 100%;"
       @select="handleSelect">
       <bk-option
@@ -54,18 +58,22 @@
     </bk-select>
 
     <!-- 无需配置 -->
-    <template v-else>
-      <span class="no-config">{{ t('无需配置') }}</span>
-    </template>
+    <tooltips
+      v-else
+      class="no-config"
+      :data="t('无需配置')"
+      :line="1" />
   </div>
 </template>
 
 <script setup lang="ts">
-  import { computed, ref, watch } from 'vue';
+  import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
   import { useI18n } from 'vue-i18n';
 
   import DatabaseTableFieldModel from '@model/strategy/database-table-field';
   import StrategyFieldEvent from '@model/strategy/strategy-field-event';
+
+  import Tooltips from '@components/show-tooltips-text/index.vue';
 
   // import SelectVerify from '@views/link-data-manage/link-data-create/components/components/select-verify.vue';
   import CustomConstantInput from './custom-constant-input.vue';
@@ -89,8 +97,19 @@
   const { t } = useI18n();
 
   const selectVerifyRef = ref();
+  const mappingRef = ref<HTMLElement>();
+  const selectOverflow = ref(false);
+  let selectObserver: ResizeObserver | null = null;
 
   const localEventItem = ref(props.eventItem);
+  const selectTooltip = computed(() => ({
+    content: localEventItem.value.map_config?.source_field || '',
+    disabled: !localEventItem.value.map_config?.source_field || !selectOverflow.value,
+  }));
+  const measureSelectOverflow = () => {
+    const text = mappingRef.value?.querySelector<HTMLElement>('.bk-input--text');
+    selectOverflow.value = !!text && text.scrollWidth > text.clientWidth + 1;
+  };
 
   const isRequired = computed(() => props.requiredFields.includes(localEventItem.value.field_name));
   const isOptional = computed(() => props.optionalFields.includes(localEventItem.value.field_name));
@@ -106,6 +125,25 @@
 
   watch(props.eventItem, (value) => {
     localEventItem.value = value;
+  });
+
+  watch(() => localEventItem.value.map_config?.source_field, () => {
+    nextTick(measureSelectOverflow);
+  });
+
+  onMounted(() => {
+    nextTick(() => {
+      measureSelectOverflow();
+      const text = mappingRef.value?.querySelector<HTMLElement>('.bk-input--text');
+      if (text && typeof ResizeObserver !== 'undefined') {
+        selectObserver = new ResizeObserver(measureSelectOverflow);
+        selectObserver.observe(text);
+      }
+    });
+  });
+
+  onBeforeUnmount(() => {
+    selectObserver?.disconnect();
   });
 
   defineExpose({
@@ -151,6 +189,9 @@
 
   :deep(.bk-select .bk-input--text),
   :deep(.bk-select .bk-input--suffix-icon) {
+    overflow: hidden;
+    font-size: var(--bk-theme-font-size-sm);
+    text-overflow: ellipsis;
     background-color: transparent;
   }
 
@@ -171,14 +212,12 @@
 }
 
 .no-config {
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
   width: 100%;
-  height: 100%;
+  min-width: 0;
   padding: 0 var(--bk-theme-space-12);
   box-sizing: border-box;
-  font-size: inherit;
+  font-size: var(--bk-theme-font-size-sm);
+  line-height: 42px;
   color: inherit;
 }
 </style>
