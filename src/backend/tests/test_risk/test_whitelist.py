@@ -495,6 +495,34 @@ class WhitelistTicketCreateTests(SimpleTestCase):
         operate.assert_not_called()
         apply_result.assert_not_called()
 
+    @patch("services.web.risk.whitelist.service.apply_whitelist_result")
+    @patch("services.web.risk.whitelist.service.operate_itsm")
+    @patch("services.web.risk.whitelist.service.is_platform_admin", return_value=True)
+    @patch("services.web.risk.whitelist.service._has_manage_scene", return_value=True)
+    @patch("services.web.risk.whitelist.service.is_scene_admin", return_value=False)
+    def test_platform_admin_with_manage_scene_stays_pending(
+        self, is_admin, has_manage, is_platform, operate, apply_result
+    ):
+        # 平台管理员隐式拥有 MANAGE_SCENE，不在 Scene.managers → 不自动通过
+        from services.web.risk.whitelist.service import _pass_if_admin
+
+        rule = SimpleNamespace(id=1, scene_id=3, itsm_ticket_id="ticket-1", status=WhitelistStatus.PENDING)
+        _pass_if_admin(rule, "root")
+        operate.assert_not_called()
+        apply_result.assert_not_called()
+
+    @patch("services.web.risk.whitelist.service.is_platform_admin", return_value=True)
+    @patch("services.web.risk.whitelist.service._has_manage_scene", return_value=True)
+    @patch("services.web.risk.whitelist.service.is_scene_admin", return_value=False)
+    def test_platform_admin_with_manage_scene_excluded_from_approvers(self, is_admin, has_manage, is_platform):
+        # 平台管理员隐式拥有 MANAGE_SCENE，但不在 Scene.managers → 不列入审批人
+        from services.web.risk.whitelist.service import _whitelist_approvers
+
+        with patch("services.web.risk.whitelist.service._scene_admin_usernames", return_value=["alice"]), patch(
+            "services.web.risk.whitelist.service.get_request_username", return_value="root"
+        ):
+            self.assertEqual(_whitelist_approvers(3), ["alice"])
+
     def test_batch_requires_same_strategy_and_scene(self):
         risks = [
             SimpleNamespace(strategy_id=9, raw_event_id="evt-1", risk_id="risk-1", scene_id=3),
@@ -995,11 +1023,12 @@ class WhitelistFlowTests(SimpleTestCase):
     @patch("services.web.risk.whitelist.service._close_source_risk")
     @patch("services.web.risk.whitelist.service.transaction.atomic", _noop_atomic)
     def test_callback_keeps_updated_by_in_terminal_status(self, close_risk, refresh_nodes, ticket_logs):
-        # 回调入口没有登录用户：终态只写状态、理由和时间，更新人保留申请人，不能被写成空
+        # 回调入口没有登录用户：更新人只能取工单日志里的审批人，绝不能落驳回理由
         ticket_logs.return_value = {
             "items": [
                 {
                     "action": "refuse",
+                    "operator": "reviewer",
                     "extra": [{"type": "name_value", "name": "审批意见", "value": "不是误报"}],
                 }
             ]
@@ -1033,12 +1062,13 @@ class WhitelistFlowTests(SimpleTestCase):
                 for fields in saved:
                     self.assertIn("updated_at", fields)
                 if approve_result:
-                    # 通过：拿不到审批人，完全不更新该列，更新人停在申请人
+                    # 通过：日志里没有审批动作的操作人，完全不更新该列，更新人停在申请人
                     self.assertEqual(rule.updated_by, "applicant")
                 else:
-                    # 驳回：ITSM 回调没有审批人用户名，退回审批意见记录，且必须真的落库
+                    # 驳回：更新人取日志 refuse 记录的 operator（驳回人展示口径），不是审批意见
                     self.assertIn("updated_by", saved[-1])
-                    self.assertEqual(rule.updated_by, "不是误报")
+                    self.assertEqual(rule.updated_by, "reviewer")
+                    self.assertEqual(rule.reject_reason, "不是误报")
                 saved.clear()
             # 轮询入口同样无登录用户，且没有审批意见可退回：只写终态，更新人不动
             rule = _Rule(
@@ -1072,6 +1102,36 @@ class WhitelistFlowTests(SimpleTestCase):
                 self.assertNotIn("updated_by", fields)
             self.assertEqual(rule.updated_by, "applicant")
             self.assertEqual(rule.status, WhitelistStatus.REJECTED)
+
+    @patch("services.web.risk.whitelist.service.api.bk_itsm_v4.ticket_logs")
+    @patch("services.web.risk.whitelist.service.refresh_whitelist_nodes")
+    @patch("services.web.risk.whitelist.service._close_source_risk")
+    @patch("services.web.risk.whitelist.service.transaction.atomic", _noop_atomic)
+    def test_callback_reject_without_log_operator_keeps_updated_by(self, close_risk, refresh_nodes, ticket_logs):
+        # 日志里没有操作人：更新人不更新（停在申请人），也绝不写驳回理由
+        ticket_logs.return_value = {
+            "items": [{"action": "refuse", "extra": [{"type": "name_value", "name": "审批意见", "value": "不是误报"}]}]
+        }
+        saved = []
+        rule = _Rule(status=WhitelistStatus.PENDING, callback_token="token", risk_id="risk-1", updated_by="applicant")
+        rule.itsm_ticket_id = "ticket-1"
+        rule.save = lambda update_record=True, update_fields=None, _f=saved: _f.append(set(update_fields or []))
+        manager = _WhitelistManager()
+        manager.rules.append(rule)
+        with patch("services.web.risk.whitelist.service.get_request_username", return_value=""), patch.object(
+            RiskWhitelist, "objects", manager
+        ):
+            RiskWhitelistCallback().perform_request(
+                {
+                    "callback_token": "token",
+                    "ticket": {"id": "ticket-1", "status": "finished", "approve_result": False},
+                }
+            )
+        self.assertTrue(saved)
+        for fields in saved:
+            self.assertNotIn("updated_by", fields)
+        self.assertEqual(rule.updated_by, "applicant")
+        self.assertEqual(rule.reject_reason, "不是误报")
 
     @patch("services.web.risk.whitelist.service.refresh_whitelist_nodes")
     @patch("services.web.risk.whitelist.service._close_source_risk")
@@ -1403,7 +1463,7 @@ class WhitelistListQueryTests(SimpleTestCase):
             saved["update_fields"] = set(update_fields or [])
 
         rule.save = save
-        # 回调没有登录用户，也没指定更新人：排除 updated_by，UPDATE 不含该列，保住 DB 原值
+        # 回调没有登录用户，也没指定更新人：排除 updated_by，UPDATE 不含该列，保住 DB 原值（不是写空）
         with patch("services.web.risk.whitelist.service.get_request_username", return_value=""):
             _save_rule(rule, ["status"])
         self.assertNotIn("updated_by", saved["update_fields"])

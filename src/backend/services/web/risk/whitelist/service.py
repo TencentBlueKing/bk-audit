@@ -667,7 +667,6 @@ def apply_whitelist_result(rule: RiskWhitelist, ticket: dict) -> RiskWhitelist:
             return current
         fields = ["status", "reject_reason"]
         updated_by = str((ticket or {}).get("operator") or "") or get_request_username()
-        updated_by = updated_by or (comment if status == WhitelistStatus.REJECTED else "")
         _save_rule(current, fields, updated_by=updated_by or None)
     current.refresh_from_db()
     refresh_whitelist_nodes(current, ticket)
@@ -736,16 +735,16 @@ def _scene_admin_usernames(scene_id) -> list:
 
 
 def _whitelist_approvers(scene_id) -> list:
-    """审批人 = 场景管理员（DB managers）+ 对该场景有 MANAGE_SCENE 的当前用户，去重。
+    """审批人 = 场景管理员（DB managers）+ 对该场景有 MANAGE_SCENE 的非平台管理员用户，去重。
 
     当前用户已在 managers 中则不重复加；不在 managers 但有该场景 MANAGE_SCENE 实例权限
-    （能进来建单的场景管理员）时补进去，保证本人可作为审批人。
-    平台管理员能否放行看 can_access_whitelist / review_whitelist，不列进建单 approver。
+    且不是平台管理员时补进去，保证本人可作为审批人。
+    平台管理员不列进建单 approver：即使 IAM 隐式拥有 MANAGE_SCENE，也不作为审批人。
     """
 
     approvers = _scene_admin_usernames(scene_id)
     username = get_request_username()
-    if username and username not in approvers and _has_manage_scene(username, scene_id):
+    if username and username not in approvers and _is_effective_scene_admin(username, scene_id):
         approvers.append(username)
     return approvers
 
@@ -824,10 +823,25 @@ def submitted_at_of(rule: RiskWhitelist) -> str:
     return _format_dt(created_at)
 
 
-def _pass_if_admin(rule: RiskWhitelist, username: str) -> None:
-    """场景管理员创建白名单直接本地生效。"""
+def _is_effective_scene_admin(username: str, scene_id) -> bool:
+    """判断用户是否为该场景的实际管理员（可自动审批、列入审批人）。
 
-    if not (is_scene_admin(username, rule.scene_id) or _has_manage_scene(username, rule.scene_id)):
+    DB managers 中的人直接认可；不在 managers 但 IAM 有 MANAGE_SCENE 的人也认可
+    （覆盖只在 IAM 授权的场景管理员）。但纯平台管理员（不在 managers 里）排除，
+    因为平台管理员隐式拥有所有场景 MANAGE_SCENE，不应因此获得自动通过/审批人资格。
+    """
+
+    if is_scene_admin(username, scene_id):
+        return True
+    if is_platform_admin(username):
+        return False
+    return _has_manage_scene(username, scene_id)
+
+
+def _pass_if_admin(rule: RiskWhitelist, username: str) -> None:
+    """场景管理员创建白名单直接本地生效。平台管理员不自动通过。"""
+
+    if not _is_effective_scene_admin(username, rule.scene_id):
         return
     if hasattr(rule, "refresh_from_db"):
         rule.refresh_from_db()
@@ -1031,20 +1045,35 @@ def prepare_callback_ticket(ticket: dict) -> dict:
     ticket["approve_result"] = parsed["approve_result"]
     terminal = parsed["status"] in {ITSMV4TicketStatus.FINISHED, ITSMV4TicketStatus.TERMINATION}
     if terminal and not parsed["approve_result"]:
-        ticket["comment"] = _callback_reject_reason(ticket) or ticket.get("comment") or ""
+        # 驳回理由与驳回人同源，工单日志只查一次；回调体的 operator 是申请人，不能当驳回人
+        logs = _callback_ticket_logs(str(ticket.get("id") or ""))
+        ticket["comment"] = _extract_reject_reason_from_logs(logs) or ticket.get("comment") or ""
+        ticket["operator"] = _reject_operator_from_logs(logs)
     return ticket
 
 
-def _callback_reject_reason(ticket: dict) -> str:
-    ticket_id = str((ticket or {}).get("id") or "")
+def _reject_operator_from_logs(logs: dict) -> str:
+    """ITSM 回调体不带审批人用户名，从拒绝 / 终止记录取操作人。
+
+    驳回人展示口径是白名单的 updated_by（见 _node_payload）：无登录用户入口取不到审批人时
+    既不能写空（时间线没有驳回人），也不能退回审批意见（会把理由当人名展示）。
+    """
+
+    for log_item in reversed((logs or {}).get("items") or []):
+        if log_item.get("action") in ("refuse", "terminate"):
+            return str(log_item.get("operator") or "").strip()
+    return ""
+
+
+def _callback_ticket_logs(ticket_id: str) -> dict:
     if not ticket_id:
-        return ""
+        return {}
     try:
         logs = api.bk_itsm_v4.ticket_logs(ticket_id=ticket_id) or {}
     except Exception:
         logger.exception("[RiskWhitelist] callback ticket_logs failed, ticket_id=%s", ticket_id)
-        return ""
-    return _extract_reject_reason_from_logs(logs if isinstance(logs, dict) else {})
+        return {}
+    return logs if isinstance(logs, dict) else {}
 
 
 def _ticket_from_logs(rule: RiskWhitelist):
