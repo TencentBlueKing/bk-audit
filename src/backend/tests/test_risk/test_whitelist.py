@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from django.db.models import Q
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 from rest_framework.exceptions import ValidationError
 
 from services.web.risk.resources.whitelist import (
@@ -32,6 +32,7 @@ from services.web.risk.whitelist.service import (
     format_snapshot_value,
     get_rule_for_admin,
     intercept_whitelist,
+    operate_itsm,
     renew_whitelist,
     resolve_duration,
     resolve_expire_at,
@@ -437,6 +438,27 @@ class WhitelistTicketCreateTests(SimpleTestCase):
         _submit_itsm_ticket(rule, operator="bob", callback_token="token")
         form_data = ticket_create.call_args.kwargs["form_data"]
         self.assertEqual(form_data["match_scope"], "a = 1 AND b = 2")
+
+    @patch("services.web.risk.whitelist.service._whitelist_approvers", return_value=[])
+    @patch("services.web.risk.whitelist.service._scene_display", return_value="梯阵(4)")
+    @patch("services.web.risk.whitelist.service.RISK_WHITELIST_WORKFLOW_KEY", "workflow-key")
+    @patch("services.web.risk.whitelist.service.api.bk_itsm_v4.ticket_create", return_value={"id": "ticket-1"})
+    def test_ticket_create_uses_configured_portal(self, ticket_create, _display, _approvers):
+        # 门户 ID 由部署配置决定：非默认门户的部署下建单必须落到该门户，否则会建到 DEFAULT 门户找不到流程
+        rule = SimpleNamespace(
+            id=4,
+            scene_id=4,
+            whitelist_type=WhitelistType.FALSE_POSITIVE,
+            reason="误报",
+            match_scope=_scope(),
+            risk_id="risk-4",
+            created_by="bob",
+            is_permanent=True,
+            expire_at=None,
+        )
+        with override_settings(ITSM_V4_WORKFLOW_PORTAL_ID="portal-x"):
+            _submit_itsm_ticket(rule, operator="bob", callback_token="token")
+        self.assertEqual(ticket_create.call_args.kwargs["portal"], "portal-x")
 
     @patch("services.web.risk.whitelist.service.apply_whitelist_result")
     @patch("services.web.risk.whitelist.service.operate_itsm")
@@ -2192,6 +2214,17 @@ class WhitelistReviewTests(SimpleTestCase):
         self.assertFalse(apply_result.call_args.args[1]["approve_result"])
         self.assertEqual(apply_result.call_args.args[1]["comment"], "不准")
         self.assertEqual(ticket_handle.call_count, 2)
+
+    @patch(
+        "services.web.risk.whitelist.service.api.bk_itsm_v4.ticket_handle",
+        return_value={"success": True, "message": "操作成功"},
+    )
+    def test_operate_itsm_uses_configured_portal(self, ticket_handle):
+        # 受理（审批/驳回/终止）与建单必须同门户，否则在非默认门户的部署下会找不到工单
+        rule = SimpleNamespace(id=1, itsm_ticket_id="ticket-1", scene_id=3)
+        with override_settings(ITSM_V4_WORKFLOW_PORTAL_ID="portal-x"):
+            operate_itsm(rule, "approve", "alice")
+        self.assertEqual(ticket_handle.call_args.kwargs["portal_id"], "portal-x")
 
     @patch("services.web.risk.whitelist.service.is_scene_admin", return_value=True)
     @patch("services.web.risk.whitelist.service.apply_whitelist_result")

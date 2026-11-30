@@ -9,6 +9,7 @@ import uuid
 
 from bk_resource import api
 from dateutil.relativedelta import relativedelta
+from django.conf import settings
 from django.db import transaction
 from django.db.models import Case, IntegerField, Q, Value, When
 from django.utils import timezone
@@ -620,7 +621,7 @@ def operate_itsm(rule: RiskWhitelist, method: str, operator: str):
         ticket_id=rule.itsm_ticket_id,
         action={"method": method, "params": {}},
         operator=operator,
-        portal_id="DEFAULT",
+        portal_id=settings.ITSM_V4_WORKFLOW_PORTAL_ID,
         form_data={},
         options={},
     )
@@ -797,7 +798,7 @@ def _submit_itsm_ticket(
             is_submit=True,
             callback_url=RISK_WHITELIST_CALLBACK_URL,
             callback_token=callback_token,
-            portal="DEFAULT",
+            portal=settings.ITSM_V4_WORKFLOW_PORTAL_ID,
         )
     except Exception as exc:
         logger.exception("[RiskWhitelist] ticket_create failed, id=%s", rule.id)

@@ -13,8 +13,9 @@ from services.web.strategy_v2.handlers.dispatch import (
 )
 
 # 事件标准字段的类型 / 中文名缓存，首次使用时经 _event_standard_fields() 灌入（见其循环依赖说明）
-_EVENT_FIELD_TYPES: dict = {}
 _EVENT_STANDARD_FIELDS: "list | None" = None
+_EVENT_FIELD_TYPES: "dict | None" = None
+# 白名单条件允许的操作符 / 连接符，与审计策略条件、筛选连接符同源
 WHITELIST_OPERATORS = {op.value for op in RuleAuditConditionOperator}
 WHITELIST_CONNECTORS = {c.value for c in FilterConnector}
 
@@ -190,8 +191,8 @@ def scope_field_options(scope: dict) -> "list[tuple[str, str]]":
     """列出实际带值的条件字段的 (field, field_name) 配对，供“包含条件”下拉枚举。"""
 
     pairs: "list[tuple[str, str]]" = []
+    fallbacks = _fallback_field_names()
     if _is_group_scope(scope):
-        fallbacks = _fallback_field_names()
         for group in scope.get("groups") or []:
             for item in group.get("conditions") or []:
                 if item.get("field") and item.get("value") not in (None, "", []):
@@ -200,7 +201,6 @@ def scope_field_options(scope: dict) -> "list[tuple[str, str]]":
                     field_name = display if display and display != field else (fallbacks.get(field) or field)
                     pairs.append((field, field_name))
         return _dedupe_field_options(pairs)
-    fallbacks = _fallback_field_names()
     try:
         for condition in _leaves(to_condition_tree(scope)):
             field = condition.field
@@ -251,8 +251,7 @@ OPERATOR_DISPLAY = {
 
 
 def _operator_key(operator) -> str:
-    key = getattr(operator, "value", None) or str(operator or "")
-    return key
+    return str(getattr(operator, "value", None) or operator or "")
 
 
 def _display_operator(operator) -> str:
@@ -283,17 +282,25 @@ def _event_standard_fields() -> list:
     return _EVENT_STANDARD_FIELDS
 
 
+def _event_field_types() -> dict:
+    """事件标准字段的 {字段名: 数据类型} 缓存，与 _event_standard_fields 同样懒加载。"""
+
+    global _EVENT_FIELD_TYPES
+
+    if _EVENT_FIELD_TYPES is None:
+        _EVENT_FIELD_TYPES = {
+            f.field_name: getattr(f.field_type, "value", None) or str(f.field_type) for f in _event_standard_fields()
+        }
+    return _EVENT_FIELD_TYPES
+
+
 def event_field_type(raw_name: str) -> str:
     """事件标准字段的数据类型，口径与标准事件字段定义同源。
 
     未收录的字段（自定义字段、历史快照里的旧字段名）按字符串处理，保持既有匹配与求值行为不变。
     """
 
-    if not _EVENT_FIELD_TYPES:
-        _EVENT_FIELD_TYPES.update(
-            {f.field_name: getattr(f.field_type, "value", None) or str(f.field_type) for f in _event_standard_fields()}
-        )
-    return _EVENT_FIELD_TYPES.get(raw_name) or "string"
+    return _event_field_types().get(raw_name) or "string"
 
 
 def _fallback_field_names() -> dict:
@@ -466,25 +473,6 @@ def match_scope(scope: dict, event: dict) -> bool:
     data = _event_data(event)
     _alias_condition_keys(node, event, data)
     return evaluate(node, {"event_data": data})
-
-
-NUMERIC_FIELD_TYPES = {"int", "long", "float", "double", "timestamp"}
-STRING_LIKE_FIELD_TYPES = {"string", "text"}
-
-
-def allowed_operators(field_type) -> set:
-    """字段类型可用的运算符集合，与审计策略条件操作符同源（RuleAuditConditionOperator）。"""
-
-    from core.sql.constants import Operator
-    from services.web.strategy_v2.constants import RuleAuditConditionOperator
-
-    allowed = set(RuleAuditConditionOperator.values)
-    key = getattr(field_type, "value", None) or str(field_type or "")
-    if key not in NUMERIC_FIELD_TYPES:
-        allowed -= {Operator.GT.value, Operator.LT.value, Operator.GTE.value, Operator.LTE.value}
-    if key not in STRING_LIKE_FIELD_TYPES:
-        allowed -= {Operator.LIKE.value, Operator.NOT_LIKE.value}
-    return allowed
 
 
 def _validate_strategy_condition(condition, operator_cls) -> "str | None":
