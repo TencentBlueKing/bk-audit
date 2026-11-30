@@ -2368,9 +2368,15 @@ class WhitelistCreateRiskLabelTests(SimpleTestCase):
     @patch("services.web.risk.resources.whitelist.Risk.objects.filter")
     @patch("services.web.risk.resources.whitelist.get_request_username", return_value="handler")
     def test_apply_whitelist_with_risk_is_open_application(self, _username, risk_filter, *_mocks):
-        # 带 risk_id 申请加白只是发起审批申请：不再做确认人 / 场景管理鉴权，任何登录用户都可提交
+        # 带 risk_id 申请加白仍只是发起审批申请：不校验场景管理权限（生效由工单审批把关），
+        # 但发起口径对齐「确认误报」，需通过确认人 / 平台管理员校验。
         risk = SimpleNamespace(
-            risk_id="apply_risk", strategy_id=9, raw_event_id="evt", scene_id=1, current_operator=["handler"]
+            risk_id="apply_risk",
+            strategy_id=9,
+            raw_event_id="evt",
+            scene_id=1,
+            current_operator=["handler"],
+            confirmer=["handler"],
         )
         risk_filter.return_value = [risk]
         rule = self._rule()
@@ -2379,7 +2385,9 @@ class WhitelistCreateRiskLabelTests(SimpleTestCase):
             "services.web.risk.whitelist.service.is_scene_admin", return_value=False
         ), patch("services.web.risk.whitelist.service._has_manage_scene", return_value=False), patch(
             "services.web.risk.resources.whitelist.assert_can_manage_scene"
-        ) as assert_scene:
+        ) as assert_scene, patch(
+            "services.web.risk.permissions.user_may_confirm_risk", return_value=True
+        ):
             CreateRiskWhitelist().request(
                 {
                     "risk_id": risk.risk_id,
@@ -2388,7 +2396,7 @@ class WhitelistCreateRiskLabelTests(SimpleTestCase):
                     "reason": "处理人申请加白",
                 }
             )
-        # 带 risk_id 创建走开放申请：既不校验确认人，也不校验场景管理权限，正常落库建单
+        # 带 risk_id 创建：不校验场景管理权限，正常落库建单，能否生效由工单审批环节把关
         assert_scene.assert_not_called()
 
     @patch("services.web.risk.whitelist.service._pass_if_admin")
@@ -2398,8 +2406,11 @@ class WhitelistCreateRiskLabelTests(SimpleTestCase):
     @patch("services.web.risk.whitelist.service.Scene.objects.filter")
     @patch("services.web.risk.resources.whitelist.Risk.objects.filter")
     @patch("services.web.risk.resources.whitelist.get_request_username", return_value="outsider")
-    def test_apply_whitelist_allows_non_confirmer(self, _username, risk_filter, *_mocks):
-        # 非确认人 / 非平台管理员提交带 risk_id 的加白：按申请放行，正常建单，不再抛确认权限异常
+    def test_apply_whitelist_denies_non_confirmer(self, _username, risk_filter, *_mocks):
+        # 非确认人 / 非平台管理员提交带 risk_id 的加白：口径对齐「确认误报」，
+        # 在建单前抛确认权限异常，不落库。
+        from services.web.risk.exceptions import RiskConfirmPermissionDenied
+
         risk = SimpleNamespace(
             risk_id="apply_risk", strategy_id=9, raw_event_id="evt", scene_id=1, current_operator=["handler"]
         )
@@ -2409,16 +2420,17 @@ class WhitelistCreateRiskLabelTests(SimpleTestCase):
         with patch("services.web.risk.whitelist.service.RiskWhitelist.objects.create", return_value=rule) as create:
             with patch("services.web.risk.whitelist.service.is_scene_admin", return_value=False), patch(
                 "services.web.risk.whitelist.service._has_manage_scene", return_value=False
-            ):
-                CreateRiskWhitelist().request(
-                    {
-                        "risk_id": risk.risk_id,
-                        "match_scope": _scope(),
-                        "whitelist_type": WhitelistType.RISK_ACCEPTANCE,
-                        "reason": "非确认人申请加白",
-                    }
-                )
-        create.assert_called_once()
+            ), patch("services.web.risk.permissions.user_may_confirm_risk", return_value=False):
+                with self.assertRaises(RiskConfirmPermissionDenied):
+                    CreateRiskWhitelist().request(
+                        {
+                            "risk_id": risk.risk_id,
+                            "match_scope": _scope(),
+                            "whitelist_type": WhitelistType.RISK_ACCEPTANCE,
+                            "reason": "非确认人申请加白",
+                        }
+                    )
+        create.assert_not_called()
 
     def test_confirm_permission_denied_is_400_without_apply_url(self):
         # 确认误报 / 确认风险 / 申请加白共用：非确认人非平台管理员按 400 返回，且不带权限申请链接

@@ -2445,7 +2445,9 @@ def _apply_whitelist_after_misreport(
                 {"risk_id": item.get("risk_id", ""), "reason": gettext("加白失败：") + str(item.get("error", ""))}
             )
     else:
-        succeeded = submitted or []
+        # 单条加白时 submit_whitelist 直接返回单个 rule 对象，需归一成列表再计数，
+        # 与 BatchCreateRiskWhitelist 的兜底口径保持一致，避免 len(对象) TypeError。
+        succeeded = submitted if isinstance(submitted, list) else ([submitted] if submitted else [])
     result["whitelist_success_count"] = len(succeeded)
     return result
 

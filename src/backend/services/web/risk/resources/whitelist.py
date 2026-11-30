@@ -25,6 +25,7 @@ from apps.audit.resources import AuditMixinResource
 from core.exceptions import ValidationError
 from core.models import get_request_username
 from services.web.risk.models import Risk
+from services.web.risk.permissions import ensure_user_may_confirm_risk
 from services.web.risk.whitelist.constants import DELETABLE_STATUS, WhitelistStatus
 from services.web.risk.whitelist.match import (
     scope_field_names,
@@ -236,8 +237,8 @@ class CreateRiskWhitelist(RiskWhitelistMeta):
     """新建白名单。
 
     菜单直接新建（只带 scene_id，不关联风险）：建的是场景级规则，限场景管理员。
-    风险详情「申请加白」（带 risk_id，不标误报）：风险处理人即可发起，口径同「确认误报」，
-    提交后仍走 ITSM / 场景管理员审批，故放开到风险处理权限；批量入口仍限场景管理员。
+    风险详情「申请加白」（带 risk_id，不标误报）：限该风险确认人或平台管理员发起，口径同「确认误报」，
+    提交后仍走 ITSM / 场景管理员审批；批量入口仍限场景管理员。
     """
 
     name = gettext_lazy("新建风险白名单")
@@ -253,8 +254,10 @@ class CreateRiskWhitelist(RiskWhitelistMeta):
             if not risks:
                 raise ValidationError(gettext("风险单不存在"))
             scene_id = risks[0].scene_id
-            # 风险处理人申请加白：创建白名单只是发起审批申请，不做确认人 / 平台管理员鉴权，
-            # 能否生效由场景管理员在工单审批环节把关。
+            # 风险详情申请加白：建单只是发起审批申请，能否生效由场景管理员在工单审批环节把关，
+            # 但发起入口口径对齐「确认误报」，限该风险确认人或平台管理员，避免任意人代他人风险发起加白。
+            for risk in risks:
+                ensure_user_may_confirm_risk(username, risk)
         else:
             if not scene_id:
                 raise ValidationError(gettext("需要 scene_id"))
