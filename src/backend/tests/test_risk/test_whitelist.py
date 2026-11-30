@@ -545,6 +545,38 @@ class WhitelistTicketCreateTests(SimpleTestCase):
         ):
             self.assertEqual(_whitelist_approvers(3), ["alice"])
 
+    @patch("services.web.risk.resources.whitelist._is_effective_scene_admin", return_value=True)
+    @patch("services.web.risk.resources.whitelist.get_request_username", return_value="alice")
+    def test_approve_preflight_returns_true_for_scene_admin(self, _username, _effective):
+        from services.web.risk.resources.whitelist import WhitelistApprovePreflight
+
+        self.assertEqual(WhitelistApprovePreflight().perform_request({"scene_id": 3}), {"can_auto_approve": True})
+
+    @patch("services.web.risk.resources.whitelist._is_effective_scene_admin", return_value=False)
+    @patch("services.web.risk.resources.whitelist.get_request_username", return_value="root")
+    def test_approve_preflight_returns_false_for_platform_admin(self, _username, _effective):
+        # 平台管理员不在 Scene.managers：预检返回不可立刻通过，前端据此走 ITSM 审批
+        from services.web.risk.resources.whitelist import WhitelistApprovePreflight
+
+        self.assertEqual(WhitelistApprovePreflight().perform_request({"scene_id": 3}), {"can_auto_approve": False})
+
+    @patch("services.web.risk.whitelist.service.is_scene_admin", return_value=True)
+    def test_approve_preflight_resource_scene_admin_true(self, _is_scene_admin):
+        # 端到端（含真实 _is_effective_scene_admin 口径）：场景管理员可立刻通过
+        from services.web.risk.resources.whitelist import WhitelistApprovePreflight
+
+        with patch("services.web.risk.resources.whitelist.get_request_username", return_value="alice"):
+            self.assertTrue(WhitelistApprovePreflight().perform_request({"scene_id": 3})["can_auto_approve"])
+
+    def test_approve_preflight_requires_scene_id(self):
+        from services.web.risk.whitelist.serializers import (
+            WhitelistApprovePreflightReqSerializer,
+        )
+
+        serializer = WhitelistApprovePreflightReqSerializer(data={})
+        self.assertFalse(serializer.is_valid())
+        self.assertIn("scene_id", serializer.errors)
+
     def test_batch_requires_same_strategy_and_scene(self):
         risks = [
             SimpleNamespace(strategy_id=9, raw_event_id="evt-1", risk_id="risk-1", scene_id=3),

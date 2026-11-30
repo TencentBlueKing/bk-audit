@@ -45,10 +45,13 @@ from services.web.risk.whitelist.serializers import (
     RiskWhitelistCallbackReqSerializer,
     RiskWhitelistIdReqSerializer,
     UpdateRiskWhitelistReqSerializer,
+    WhitelistApprovePreflightReqSerializer,
+    WhitelistApprovePreflightRespSerializer,
 )
 from services.web.risk.whitelist.service import (
     _bind_ticket,
     _format_dt,
+    _is_effective_scene_admin,
     _load_ticket_detail,
     _save_rule,
     apply_whitelist_result,
@@ -512,3 +515,20 @@ class RiskWhitelistCallback(RiskWhitelistMeta):
         elif rule.status in {WhitelistStatus.ACTIVE, WhitelistStatus.REJECTED}:
             refresh_whitelist_nodes(rule, ticket)
         return {"result": True, "message": "success", "status": rule.status}
+
+
+class WhitelistApprovePreflight(RiskWhitelistMeta):
+    """审批预检：当前用户在该场景建单 / 续期时能否立刻通过白名单。
+
+    口径与 _pass_if_admin 一致（_is_effective_scene_admin）：场景管理员可本地直接生效；
+    纯平台管理员即便 IAM 隐式拥有 MANAGE_SCENE 也不算，前端据此决定建单后是否走 ITSM 审批。
+    """
+
+    name = gettext_lazy("白名单审批预检")
+    RequestSerializer = WhitelistApprovePreflightReqSerializer
+    ResponseSerializer = WhitelistApprovePreflightRespSerializer
+
+    def perform_request(self, validated_request_data):
+        return {
+            "can_auto_approve": _is_effective_scene_admin(get_request_username(), validated_request_data["scene_id"])
+        }

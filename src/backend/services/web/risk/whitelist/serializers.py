@@ -158,3 +158,15 @@ class FetchWhitelistHitEventReqSerializer(RiskWhitelistIdReqSerializer):
 class RiskWhitelistCallbackReqSerializer(serializers.Serializer):
     callback_token = serializers.CharField(label=gettext_lazy("回调鉴权Token"))
     ticket = serializers.DictField(label=gettext_lazy("工单详情"))
+
+
+class WhitelistApprovePreflightReqSerializer(serializers.Serializer):
+    """审批预检入参：按场景判断当前用户能否立刻通过白名单。"""
+
+    scene_id = serializers.IntegerField(label=gettext_lazy("场景ID"))
+
+
+class WhitelistApprovePreflightRespSerializer(serializers.Serializer):
+    """审批预检出参：can_auto_approve 表示建单 / 续期时是否本地直接生效。"""
+
+    can_auto_approve = serializers.BooleanField(label=gettext_lazy("是否可立刻通过"))

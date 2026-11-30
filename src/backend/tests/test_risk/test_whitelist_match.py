@@ -207,7 +207,8 @@ class WhitelistMatchTests(SimpleTestCase):
         self.assertNotIn("raw_event_id", _operators(scope))
 
     def test_mixed_connector_within_group_rejected(self):
-        # 组内混合连接符无法用两层条件树表达（求值只认组 connector），创建入口前置拒绝
+        # 组内同时出现 and 与 or 两种连接符（首位无上一条被忽略），无法用两层条件树表达
+        # （求值只认组 connector），创建入口前置拒绝。
         scope = {
             "connector": "and",
             "groups": [
@@ -216,7 +217,7 @@ class WhitelistMatchTests(SimpleTestCase):
                     "conditions": [
                         {"field": "strategy_id", "operator": "eq", "value": "9", "connector": "or"},
                         {"field": "operator", "operator": "eq", "value": "alice", "connector": "and"},
-                        {"field": "operator", "operator": "eq", "value": "bob", "connector": "and"},
+                        {"field": "operator", "operator": "eq", "value": "bob", "connector": "or"},
                     ],
                 }
             ],
@@ -225,6 +226,28 @@ class WhitelistMatchTests(SimpleTestCase):
             validate_match_scope(scope, WhitelistType.RISK_ACCEPTANCE),
             "匹配范围同一分组内不支持混合使用“且 / 或”连接符",
         )
+
+    def test_or_group_with_default_and_leaf_accepted(self):
+        # 前端只有组级连接符开关，叶子 connector 多为默认 'and'。
+        # 组选 'or' 表达 A OR B 时，首叶默认 connector 不应被当成“混用”拒绝（用户复现样例）。
+        scope = {
+            "connector": "and",
+            "groups": [
+                {
+                    "connector": "or",
+                    "conditions": [
+                        {"field": "strategy_id", "operator": "eq", "value": "313", "connector": "and"},
+                        {"field": "raw_event_id", "operator": "eq", "value": "山地车", "connector": "or"},
+                    ],
+                }
+            ],
+        }
+        self.assertEqual(validate_match_scope(scope, WhitelistType.FALSE_POSITIVE), "")
+        # 组 connector 为 or：命中任一条件即可
+        self.assertTrue(match_scope(scope, {"strategy_id": "313", "raw_event_id": "其它"}))
+        self.assertTrue(match_scope(scope, {"strategy_id": "其它", "raw_event_id": "山地车"}))
+        # 两条都不命中
+        self.assertFalse(match_scope(scope, {"strategy_id": "其它", "raw_event_id": "其它"}))
 
     def test_uniform_connector_group_flat_match(self):
         # 组内统一连接符：正常按组 connector 求值（正反例）

@@ -628,6 +628,8 @@ class RiskWhitelistsViewSet(ResourceViewSet):
         ResourceRoute("POST", resource.risk.retrieve_risk_whitelist, endpoint="detail_info"),
         ResourceRoute("POST", resource.risk.create_risk_whitelist),
         ResourceRoute("POST", resource.risk.batch_create_risk_whitelist, endpoint="batch"),
+        # 审批预检：前端建单前查询当前用户能否立刻通过（场景管理员口径，平台管理员不算），只读无副作用不拦权限
+        ResourceRoute("GET", resource.risk.whitelist_approve_preflight, endpoint="approve_preflight"),
         ResourceRoute("PUT", resource.risk.update_risk_whitelist, pk_field="id"),
         ResourceRoute("DELETE", resource.risk.delete_risk_whitelist, pk_field="id"),
         ResourceRoute("GET", resource.risk.list_whitelist_hit_records, pk_field="id", endpoint="hit_records"),

@@ -96,7 +96,8 @@ def _group_subtrees(leaves: list, group_connector: str) -> list:
     聚合子节点，叶子自身 connector 不参与求值。组内一旦混入与组不同的连接符，无法用一棵两层
     树表达，按组 connector 求值必然与“叶子声明的连接符”语义不符（如组=and、叶子 a and b or c
     会被求成 a and b and c，丢掉 or）。因此这里忽略叶子 connector，统一按组 connector 折叠成扁平段；
-    混合连接符由 validate_match_scope 在创建入口前置拒绝，不会走到求值，匹配与工单展示口径一致。
+    真正的连接符混用（相邻叶子显式声明且互异）由 validate_match_scope 在创建入口前置拒绝；
+    叶子默认值与组 connector 不一致不属于混用，按组 connector 折叠，匹配与工单展示口径一致。
     """
 
     for leaf in leaves:
@@ -105,19 +106,20 @@ def _group_subtrees(leaves: list, group_connector: str) -> list:
 
 
 def _group_connector_conflict(group: dict) -> bool:
-    """组内是否存在与组 connector 不一致的叶子连接符。
+    """组内是否真正混用了两种连接符。
 
-    叶子 connector 表达“与下一叶子的连接符”，末位叶子 connector 无实际作用，忽略。
-    命中即说明组内混合了 and/or，两层条件树无法表达（见 _group_subtrees）。
+    前端只有一个组级连接符开关，叶子级 connector 多为表单默认值（'and'）：
+      组=or + 叶子[and, or] —— 用户切到 or 时，前端把“和下一条的连接符”写到非末位
+        叶子上，所以首叶=or 末位=and 是默认值；这种情况按组 connector 求值即
+        表达 A or B，应放行。
+      组=or + 叶子[or, and] / [and, or] 同义，都只表达一种用户选择。
+      组=or + 叶子[and, or, and] 或 [or, and, or] —— 用户确实在组内既选了 and
+        又选了 or，无法用一棵两层树表达（求值只认组 connector），应拒绝。
+    判定口径：忽略首位（无上一条），其余若同时出现 and 与 or 两种 connector 即冲突。
     """
 
-    group_connector = group.get("connector") or "and"
-    conditions = group.get("conditions") or []
-    for item in conditions[:-1]:
-        connector = item.get("connector") or group_connector
-        if connector != group_connector:
-            return True
-    return False
+    connectors = {item.get("connector") for item in (group.get("conditions") or [])[1:] if item.get("connector")}
+    return "and" in connectors and "or" in connectors
 
 
 def _group_leaves(group: dict) -> list:
