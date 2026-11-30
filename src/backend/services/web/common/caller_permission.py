@@ -328,25 +328,37 @@ def validate_tool_variables_with_risk(
                     match_result.append(False)
                     continue
             elif rule["type"] == TargetValueTypeEnum.FIELD.value:
-                # 根据 target_field_type 决定取顶层事件字段还是嵌套的 event_data 字段
+                # 取值来源顺序（对齐前端 bk-vision-result 的取值口径）：
+                # - 显式 basic：仅顶层事件字段（前端 basic 按根对象取值）
+                # - 显式其他来源：仅嵌套 event_data 字段
+                # - 未声明（配置端"单入参工具自动引用当前字段"流程不填该字段，前端空类型
+                #   同样按根对象取值）：先顶层，无值再回退嵌套
                 tft = (rule.get("target_field_type") or "").lower()
+                target = rule["target"]
                 if tft == StrategyFieldSourceEnum.BASIC.value:
-                    expected = event_record.get(rule["target"])
+                    lookup_orders = (False,)
+                elif tft:
+                    lookup_orders = (True,)
                 else:
-                    expected = event_record.get("event_data", {}).get(rule["target"])
-                # 风险详情入口的字段引用可指向风险元字段（如 risk_level），此类字段不在事件记录中，
-                # 事件记录取不到时从风险对象/风险快照补取，对齐前端取数口径
-                if not expected:
-                    risk_value = _get_risk_field_value(
-                        risk, rule["target"], nested=tft != StrategyFieldSourceEnum.BASIC.value
+                    lookup_orders = (False, True)
+
+                expected = None
+                for from_nested in lookup_orders:
+                    expected = (
+                        event_record.get("event_data", {}).get(target) if from_nested else event_record.get(target)
                     )
-                    if isinstance(risk_value, datetime):
-                        # 时间字段：生成常见序列化表示（epoch 毫秒/秒、常规字符串、ISO8601），
-                        # 兼容前端不同传值格式（均为同一时刻的不同表示，不构成校验放宽）
-                        expected = {collection_to_tuple(v) for v in _datetime_value_candidates(risk_value)}
-                    elif risk_value is not None and risk_value != "" and risk_value != []:
-                        expected = {collection_to_tuple(risk_value)}
-                # 事件记录与快照均无该字段值时按不匹配处理（正常拒绝），
+                    # 事件记录取不到时从风险对象/风险快照补取（风险元字段不在事件记录中）
+                    if not expected:
+                        risk_value = _get_risk_field_value(risk, target, nested=from_nested)
+                        if isinstance(risk_value, datetime):
+                            # 时间字段：生成常见序列化表示（epoch 毫秒/秒、常规字符串、ISO8601），
+                            # 兼容前端不同传值格式（均为同一时刻的不同表示，不构成校验放宽）
+                            expected = {collection_to_tuple(v) for v in _datetime_value_candidates(risk_value)}
+                        elif risk_value is not None and risk_value != "" and risk_value != []:
+                            expected = {collection_to_tuple(risk_value)}
+                    if expected:
+                        break
+                # 各来源均无值时按不匹配处理（正常拒绝），
                 # 避免 expected=None 在后续遍历中抛 TypeError（接口 500 而非 403）
                 expected = expected or set()
                 value_to_match = collection_to_tuple(value)

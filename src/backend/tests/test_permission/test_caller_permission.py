@@ -1001,6 +1001,54 @@ class TestDrillSourceValidation(TestCase):
             self.assertTrue(should_skip_permission_from(data, username="u1"))
 
     @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
+    def test_field_ref_empty_type_top_level_hit(self, _):
+        """FIELD 引用未声明 target_field_type（配置端自动引用流程）：先按顶层事件字段查找（对齐前端取值口径）"""
+        _, risk = self._create_drill_env(
+            strategy_configs={
+                "risk_meta_field_config": [
+                    self._field_config(
+                        "client_ip",
+                        self.TOOL_UID,
+                        [{"source_field": "ip", "target_value_type": "field", "target_value": "client_ip"}],
+                    )
+                ]
+            },
+            risk_kwargs={"event_data": {}},
+        )
+        # 前端对空 target_field_type 按根对象取值：mock 事件顶层含该字段
+        mocked_event = {"operator": "someone", "client_ip": "top-mock", "event_data": {"other": "x"}}
+        with mock.patch(
+            "services.web.common.caller_permission.resource.risk.list_event",
+            return_value={"page": 1, "num_pages": 1, "total": 1, "results": [mocked_event]},
+        ):
+            data = self._build_request(risk, "client_ip", [{"raw_name": "ip", "value": "top-mock"}])
+            self.assertTrue(should_skip_permission_from(data, username="u1"))
+
+    @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
+    def test_field_ref_empty_type_nested_fallback(self, _):
+        """FIELD 引用未声明 target_field_type：顶层无值时回退事件扩展数据查找"""
+        _, risk = self._create_drill_env(
+            strategy_configs={
+                "risk_meta_field_config": [
+                    self._field_config(
+                        "client_ip",
+                        self.TOOL_UID,
+                        [{"source_field": "ip", "target_value_type": "field", "target_value": "client_ip"}],
+                    )
+                ]
+            },
+            risk_kwargs={"event_data": {}},
+        )
+        # 顶层无该字段、嵌套 event_data 有 → 空类型回退嵌套查找
+        mocked_event = {"operator": "someone", "event_data": {"client_ip": "nested-mock"}}
+        with mock.patch(
+            "services.web.common.caller_permission.resource.risk.list_event",
+            return_value={"page": 1, "num_pages": 1, "total": 1, "results": [mocked_event]},
+        ):
+            data = self._build_request(risk, "client_ip", [{"raw_name": "ip", "value": "nested-mock"}])
+            self.assertTrue(should_skip_permission_from(data, username="u1"))
+
+    @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
     def test_field_ref_missing_value_rejected_not_500(self, _):
         """FIELD 引用的字段在事件记录与风险快照均无值：正常拒绝（而非 expected=None 遍历 TypeError）"""
         _, risk = self._create_drill_env(
