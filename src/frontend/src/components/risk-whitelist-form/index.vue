@@ -565,10 +565,27 @@
     };
   };
 
+  /** 从条件组自身的命中策略 + 事件字段缓存解析 field_type（提交时必须带上，否则 number 操作符会被打回 eq） */
+  const resolveFieldTypeFromGroup = (group: MatchGroup, field: string): string | null | undefined => {
+    if (field === 'strategy_id') return undefined;
+    const meta = FALLBACK_CONDITION_FIELDS.find(item => item.field === field);
+    if (meta?.field_group === 'risk') return undefined;
+    const strategy = group.conditions.find(item => item.field === 'strategy_id' && item.value);
+    const strategyId = strategy ? String(strategy.value) : '';
+    if (!strategyId) return undefined;
+    const list = eventFieldsCache.value[strategyId];
+    if (!list) return undefined;
+    const found = list.find(item => item.field_name === field);
+    if (!found) return undefined;
+    return found.field_type ?? null;
+  };
+
   const normalizeScope = (input: MatchScope): MatchScope => ({
     groups: (input.groups || []).map(group => ({
       ...group,
-      conditions: (group.conditions || []).map(condition => normalizeCondition(condition)),
+      conditions: (group.conditions || []).map(condition => (
+        normalizeCondition(condition, resolveFieldTypeFromGroup(group, condition.field))
+      )),
     })),
   });
 
