@@ -56,9 +56,9 @@
             :base-config="localFiledConfig"
             class="box-column"
             :model="localSearchModel"
-            :name="fieldName"
-            @change="handleChange"
-            @delete-field="handleDeleteField" />
+          :name="fieldName"
+          @change="handleChange"
+          @delete-field="handleDeleteField" />
         </template>
       </div>
       <!-- 新版查询不支持此参数 -->
@@ -200,6 +200,7 @@
 
   import AccountModel from '@model/account/account';
 
+  import { conditionKeyHasUnsupportedJsonKey, LOG_JSON_KEY_MESSAGE } from '../utils/log-json-key';
   import DataExport from './data-export/index.vue';
   import filedConfig from './render-field-config/config';
   import RenderFieldConfig from './render-field-config/index.vue';
@@ -475,6 +476,15 @@
     return key;
   };
 
+  const markUnsupportedJsonKey = (key: string) => {
+    const config = localFiledConfig.value[key];
+    if (!config || !conditionKeyHasUnsupportedJsonKey(key)) {
+      return;
+    }
+    config.message = LOG_JSON_KEY_MESSAGE;
+    config.validator = () => false;
+  };
+
   const getConditionFieldKey = (condition: UrlCondition) => {
     const { raw_name: rawName, keys = [] } = condition.field || {};
     if (keys.length) {
@@ -546,6 +556,7 @@
       } else if (localFiledConfig.value[key].customField) {
         localFiledConfig.value[key].label = label;
       }
+      markUnsupportedJsonKey(key);
       const node = ensureUrlCustomNodeInList(key, localFiledConfig.value[key].label);
       if (node && !selectedNodes.some(item => item.id === key)) {
         selectedNodes.push(node);
@@ -588,6 +599,7 @@
             customField: true,
             operator: 'like', // 默认like
           };
+          markUnsupportedJsonKey(item.id);
         }
       }
     });
@@ -716,6 +728,7 @@
             isFavourite: true,
             operator: 'like', // 默认like
           };
+          markUnsupportedJsonKey(key);
         }
       });
     }
@@ -752,6 +765,7 @@
   // 提交搜索
   const handleSubmit = () => {
     localQueryLoading.value = true;
+    Object.keys(localFiledConfig.value).forEach(markUnsupportedJsonKey);
     const getValues = fieldConfigRef.value.map((item: any) => item.getValue());
     Promise.all(getValues).then(() => {
       emits('update:modelValue', localSearchModel.value);

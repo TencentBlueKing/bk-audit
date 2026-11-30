@@ -539,7 +539,7 @@
 
 .risk-handle-dock__resize-handle {
   position: absolute;
-  top: -2px;
+  top: 0;
   left: 50%;
   width: 40px;
   height: 6px;

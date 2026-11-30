@@ -59,6 +59,7 @@
   import useRequest from '@hooks/use-request';
 
   import filedConfig from '@views/analysis-manage/list/components/search-box/components/render-field-config/config';
+  import { conditionKeyHasUnsupportedJsonKey } from '@views/analysis-manage/list/components/search-box/utils/log-json-key';
 
   import ShowTooltipsText from '@components/show-tooltips-text/index.vue';
 
@@ -311,6 +312,9 @@
     };
     // 将查询参数添加到 conditions 数组中
     Object.entries(filter).forEach(([k, v]) => {
+      if (conditionKeyHasUnsupportedJsonKey(k)) {
+        return;
+      }
       const config = filedConfig[k];
       if (config && config.operator) {
         let value: Array<string> = [];
@@ -378,6 +382,18 @@
   };
 
   /** 自定义列单元格文案：对象需 stringify，避免 overflow tip 把 JSON 当 HTML 渲染成空白 */
+  /** 后台只认 0 个人账号、1 平台账号；-1 等其余值按无有效类型展示 */
+  const formatUserIdentifyType = (value: unknown): string => {
+    const text = value === undefined || value === null ? '' : String(value);
+    if (text === '0' || text === '个人账号') {
+      return t('个人账号');
+    }
+    if (text === '1' || text === '平台账号') {
+      return t('平台账号');
+    }
+    return '--';
+  };
+
   const formatCustomFieldCell = (value: unknown): string => {
     if (value === undefined || value === null || value === '') {
       return '--';
@@ -426,9 +442,12 @@
           showOverflowTooltip: false,
           render: ({ data }: { data: SearchModel }) => {
             const value = getValueFromPath(data, item.field_name);
+            const text = item.field_name === 'user_identify_type'
+              ? formatUserIdentifyType(value)
+              : formatCustomFieldCell(value);
             return (
               <ShowTooltipsText
-                data={formatCustomFieldCell(value)}
+                data={text}
                 maxWidth={480} />
             );
           },
@@ -481,11 +500,16 @@
     tableColumn.value = tableColumn.value?.map((item) => {
       if (item.filter) {
         const values = data.map(obj => getValueFromPath(obj, item.field as string));
-        const lists = [...new Set(values)].map(value => ({
-          label: value === undefined ? '--' : value,
-          text: value === undefined ? '--' : value,
-          value,
-        }));
+        const lists = [...new Set(values)].map(value => {
+          const label = item.field === 'user_identify_type'
+            ? formatUserIdentifyType(value)
+            : (value === undefined ? '--' : value);
+          return {
+            label,
+            text: label,
+            value,
+          };
+        });
         // eslint-disable-next-line no-param-reassign
         item.filter = {
           list: lists,
@@ -544,6 +568,13 @@
 .search-result-list {
   position: relative;
   margin-top: var(--bk-theme-space-4);
+}
+
+/* 筛选弹层挂在 body 上。选项不足 5 个时组件仍保留 2 行高度，超过 5 个则把最小高度撑到 maxHeight。 */
+.bk-popover.bk-table-head-filter .content-items {
+  height: auto !important;
+  min-height: 0 !important;
+  max-height: 192px !important;
 }
 
 .highlight-cell {

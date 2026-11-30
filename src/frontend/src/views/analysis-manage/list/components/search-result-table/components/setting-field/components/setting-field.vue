@@ -78,7 +78,8 @@
                         v-model="item.field"
                         autofocus
                         :placeholder="t('请输入')"
-                        style="width: 85px;" />
+                        style="width: 85px;"
+                        @input="fieldKeyError[data.field_name] = ''" />
                       <audit-icon
                         v-if="index === fieldTypeValue[data.field_name].length - 1"
                         v-bk-tooltips="t('添加下级字段')"
@@ -109,6 +110,11 @@
                         @click.stop="handleAddFieldClose(data)" />
                     </span>
                   </scroll-faker>
+                  <p
+                    v-if="fieldKeyError[data.field_name]"
+                    class="field-key-error">
+                    {{ fieldKeyError[data.field_name] }}
+                  </p>
                 </div>
               </template>
             </template>
@@ -221,6 +227,8 @@
   import EsQueryService from '@service/es-query';
   import MetaManageService from '@service/meta-manage';
 
+  import { hasUnsupportedLogJsonKeyChar, LOG_JSON_KEY_MESSAGE } from '@views/analysis-manage/list/components/search-box/utils/log-json-key';
+
   import useRequest from '@hooks/use-request';
 
   interface CascaderNode {
@@ -251,6 +259,7 @@
   const targetList = ref<CascaderNode[]>([]);
   const isSearching = ref(false);
   const fieldTypeValue = ref<Record<string, Record<string, any>[]>>({});
+  const fieldKeyError = ref<Record<string, string>>({});
 
   const initList = [
     { field_name: 'start_time', description: '操作起始时间' },
@@ -492,6 +501,11 @@
     if (customFields.some(field => !field.field)) {
       return;
     }
+    if (customFields.some(field => hasUnsupportedLogJsonKeyChar(String(field.field)))) {
+      fieldKeyError.value[node.field_name] = t(LOG_JSON_KEY_MESSAGE);
+      return;
+    }
+    delete fieldKeyError.value[node.field_name];
     const newIdArray = [node.field_name, ...customFields.map(item => item.field)];
     const newNameStr = `${node.description}/${customFields.map(item => item.field).join('/')}`;
     // eslint-disable-next-line no-param-reassign
@@ -506,6 +520,7 @@
 
   const handleAddFieldClose = (node: CascaderNode) => {
     delete fieldTypeValue.value[node.field_name];
+    delete fieldKeyError.value[node.field_name];
     const nodeFieldName = node.field_name;
     const parentNode = sourceList.value.find(item => item.field_name === nodeFieldName);
     if (parentNode) {
@@ -719,5 +734,12 @@
     display: flex;
     min-width: 88px;
   }
+}
+
+.field-key-error {
+  margin: 0;
+  font-size: 12px;
+  line-height: 20px;
+  color: #ea3636;
 }
 </style>

@@ -122,12 +122,12 @@
             <span
               v-else-if="row.editable"
               class="user-info">
-              {{ row.value }}
+              {{ displayText(row.value) }}
               <audit-icon
                 v-if="canEdit && savingField !== row.key"
                 class="edit-icon"
                 type="edit-fill"
-                @click="handleEdit(row.key, row.value)" />
+                @click="handleEdit(row.key, row.value ?? '')" />
               <audit-icon
                 v-else-if="savingField === row.key"
                 class="edit-loading"
@@ -135,7 +135,7 @@
             </span>
             <!-- 普通字段 -->
             <template v-else>
-              {{ row.value }}
+              {{ displayText(row.value) }}
             </template>
           </td>
         </tr>
@@ -237,6 +237,10 @@
       editable: false,
     },
   ]);
+  const displayText = (value: unknown) => {
+    if (value === null || value === undefined || value === '') return '--';
+    return String(value);
+  };
   const editingField = ref('');
   const editValue = ref('');
   const editUserValue = ref<string[]>([]);

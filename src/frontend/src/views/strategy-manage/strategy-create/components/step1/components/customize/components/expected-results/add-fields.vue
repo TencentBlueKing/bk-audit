@@ -132,7 +132,7 @@
             <table class="field-pop-radio-table-head">
               <thead class="field-pop-radio-table-head">
                 <tr>
-                  <th style="width: 181px;">
+                  <th>
                     <span>{{ t('字段名') }}</span>
                   </th>
                   <th>
@@ -173,7 +173,7 @@
                       </div>
                     </div>
                   </th>
-                  <th style="width: 250px;">
+                  <th>
                     <span
                       v-bk-tooltips="{
                         content: t('字段别名类似 SQL 中的 `字段名 AS 字段别名`，设置后将改变数据入库后的原始字段名，请谨慎使用')
@@ -221,7 +221,7 @@
                             :value="aggItem.value" />
                         </bk-select>
                       </td>
-                      <td class="field-edit-cell" style="width: 250px;">
+                      <td class="field-edit-cell">
                         <bk-input
                           v-model="item.display_name"
                           behavior="simplicity"
@@ -797,7 +797,7 @@
     }
 
     .field-pop-radio {
-      flex: 1;
+      flex: none;
       padding: var(--bk-theme-space-16);
       background: var(--bk-theme-surface-subtle);
 
@@ -987,6 +987,36 @@
   border: 1px solid var(--bk-theme-border-default);
   border-radius: var(--bk-theme-overlay-radius);
   box-shadow: var(--bk-theme-shadow-popover) !important;
+
+  /* 浮层挂到 body，scoped 宽度带不上。右侧保持原来的列宽总和，三列均分，不再跟着页面拉满。 */
+  .add-field-pop-content {
+    width: max-content;
+    max-width: none;
+  }
+
+  .field-pop-select {
+    flex: none;
+    width: auto;
+    min-width: 350px;
+  }
+
+  .field-pop-radio {
+    flex: none;
+    box-sizing: border-box;
+    width: 563px;
+  }
+
+  .field-pop-radio-table-head,
+  .field-pop-radio-table-body {
+    width: 100%;
+    table-layout: fixed;
+    border-collapse: collapse;
+  }
+
+  .field-pop-radio-table-head th,
+  .field-pop-radio-table-body td {
+    width: 33.33%;
+  }
 }
 
 .bk-popover.bk-pop2-content.comm-agg-pop[data-theme^='light'] {

@@ -46,11 +46,9 @@
   } from 'tippy.js';
   import {
     computed,
-    nextTick,
     onBeforeUnmount,
     onMounted,
     ref,
-    watch,
     type CSSProperties,
   } from 'vue';
 
@@ -74,7 +72,7 @@
     theme: 'dark',
     placement: 'top',
     isShow: true,
-    maxWidth: 'none',
+    maxWidth: 350,
     tooltipMaxHeight: '90vh',
     tooltipContentClass: '',
     line: 1,
@@ -104,6 +102,8 @@
         ? { maxWidth: typeof maxWidth === 'number' ? `${maxWidth}px` : maxWidth }
         : {}),
       overflow: 'auto',
+      fontSize: 'var(--bk-theme-font-size-sm)',
+      lineHeight: 'var(--bk-theme-line-height-sm)',
       wordBreak: 'break-all',
       whiteSpace: 'pre-wrap',
     };
@@ -118,91 +118,109 @@
     return props.data;
   });
 
-  let tippyIns: Instance;
-  let resizeObserver: ResizeObserver | null = null;
+  let tippyIns: Instance | undefined;
 
-  const initTippy = () => {
-    nextTick(() => {
-      if (tippyIns) {
-        tippyIns.hide();
-        tippyIns.destroy();
-      }
-      const template = templateRef.value;
-      if (handleIsShowTippy() && template && props.isShow) {
-        tippyIns = tippy(rootRef.value as SingleTarget, {
-          content: template.innerHTML,
-          placement: props.placement as Placement || 'top',
-          allowHTML: true,
-          appendTo: () => document.body,
-          theme: props.theme || 'dark',
-          maxWidth: resolvedMaxWidth.value,
-          interactive: true,
-          arrow: true,
-          offset: [0, 8],
-          zIndex: 999999,
-          hideOnClick: true,
-          popperOptions: {
-            modifiers: [
-              {
-                name: 'flip',
-                enabled: props.flip,
-              },
-              {
-                // 避免长内容 tip 顶部被视口裁切（placement=top 且空间不足时）
-                name: 'preventOverflow',
-                options: {
-                  padding: 8,
-                  boundary: 'viewport',
-                  altAxis: true,
-                },
-              },
-            ],
-          },
-        });
-      }
-    });
+  const measureTextWidth = (span: Element) => {
+    const clone = span.cloneNode(true) as HTMLElement;
+    clone.style.position = 'fixed';
+    clone.style.left = '-9999px';
+    clone.style.top = '0';
+    clone.style.visibility = 'hidden';
+    clone.style.display = 'inline-block';
+    clone.style.width = 'auto';
+    clone.style.maxWidth = 'none';
+    clone.style.whiteSpace = 'nowrap';
+    document.body.appendChild(clone);
+    const width = clone.getBoundingClientRect().width;
+    clone.remove();
+    return width;
   };
 
-  watch(() => [
-    props.data,
-    props.maxWidth,
-    props.tooltipMaxHeight,
-    props.tooltipContentClass,
-    props.placement,
-    props.flip,
-  ], () => {
-    initTippy();
-  }, {
-    deep: true,
-    immediate: true,
-  });
-  onMounted(() => {
-    if (rootRef.value && typeof ResizeObserver !== 'undefined') {
-      resizeObserver = new ResizeObserver(() => {
-        initTippy();
-      });
-      resizeObserver.observe(rootRef.value);
-    }
-  });
-  // 当文本溢出省略号或有自定义 tip 时 hover 显示提示
+  const visibleText = () => {
+    const root = rootRef.value as HTMLElement | undefined;
+    return root?.querySelector(':scope > span')?.textContent || String(displayText.value ?? '');
+  };
+
+  // 按当前画面上的文字宽度判断，悬停时再算，避免只在数据变化时量一次
   const handleIsShowTippy = () => {
-    // 有自定义 tip 时始终显示
     if (props.tip) {
       return true;
     }
-    const { clientWidth, clientHeight } = rootRef.value;
-    const { scrollWidth, scrollHeight } = rootRef.value;
-    // 多行溢出判断：宽度或高度超出都显示tooltip
-    if (scrollWidth > clientWidth || scrollHeight > clientHeight) {
-      return true;
+    const root = rootRef.value as HTMLElement | undefined;
+    if (!root) {
+      return false;
     }
-    return false;
+    const span = root.querySelector(':scope > span');
+    if (span) {
+      const style = window.getComputedStyle(root);
+      const pad = (value: string) => Number.parseFloat(value) || 0;
+      const contentWidth = root.clientWidth - pad(style.paddingLeft) - pad(style.paddingRight);
+      const contentHeight = root.clientHeight - pad(style.paddingTop) - pad(style.paddingBottom);
+      const textWidth = measureTextWidth(span);
+      if (props.line === 1) {
+        return textWidth > contentWidth + 1;
+      }
+      const range = document.createRange();
+      range.selectNodeContents(span);
+      const textRect = range.getBoundingClientRect();
+      return textWidth > contentWidth + 1 || textRect.height > contentHeight + 1;
+    }
+    return root.scrollWidth > root.clientWidth || root.scrollHeight > root.clientHeight;
   };
-  onBeforeUnmount(() => {
-    if (resizeObserver && rootRef.value) {
-      resizeObserver.unobserve(rootRef.value);
-      resizeObserver.disconnect();
+
+  const syncTippyContent = () => {
+    const template = templateRef.value;
+    const contentEl = template?.querySelector('.show-tooltips-text-template');
+    if (contentEl) {
+      contentEl.textContent = props.tip || visibleText();
     }
+    return template?.innerHTML || props.tip || visibleText();
+  };
+
+  onMounted(() => {
+    const root = rootRef.value as HTMLElement | undefined;
+    if (!root || !props.isShow) {
+      return;
+    }
+    tippyIns = tippy(root as SingleTarget, {
+      content: syncTippyContent(),
+      placement: props.placement as Placement || 'top',
+      allowHTML: true,
+      appendTo: () => document.body,
+      theme: props.theme || 'dark',
+      maxWidth: resolvedMaxWidth.value,
+      interactive: true,
+      arrow: true,
+      offset: [0, 8],
+      zIndex: 999999,
+      hideOnClick: true,
+      onShow(instance) {
+        instance.setContent(syncTippyContent());
+        if (!handleIsShowTippy()) {
+          return false;
+        }
+        return undefined;
+      },
+      popperOptions: {
+        modifiers: [
+          {
+            name: 'flip',
+            enabled: props.flip,
+          },
+          {
+            name: 'preventOverflow',
+            options: {
+              padding: 8,
+              boundary: 'viewport',
+              altAxis: true,
+            },
+          },
+        ],
+      },
+    });
+  });
+
+  onBeforeUnmount(() => {
     if (tippyIns) {
       tippyIns.hide();
       tippyIns.unmount();
@@ -219,10 +237,18 @@
 
     &.single-line {
       display: block;
+      max-width: 100%;
       text-overflow: ellipsis;
       word-break: normal;
       white-space: nowrap;
     }
+  }
+
+  .show-tooltips-text-template {
+    font-size: var(--bk-theme-font-size-sm);
+    line-height: var(--bk-theme-line-height-sm);
+    word-break: break-all;
+    white-space: pre-wrap;
   }
 
   .text-content {

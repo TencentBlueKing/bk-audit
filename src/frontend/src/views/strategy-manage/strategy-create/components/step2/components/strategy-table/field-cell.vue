@@ -17,20 +17,16 @@
 <template>
   <div class="field-cell">
     <!-- 字段名 -->
-    <template v-if="fieldKey === 'field_name'">
-      <span
-        style="margin-left: var(--bk-theme-space-8)">
-        {{ localEventItem.field_name }}
-      </span>
-    </template>
+    <tooltips
+      v-if="fieldKey === 'field_name'"
+      :data="localEventItem.field_name"
+      :line="1" />
 
     <!-- 字段显示名 -->
-    <template v-else-if="fieldKey === 'display_name'">
-      <span
-        style="margin-left: var(--bk-theme-space-8)">
-        {{ localEventItem.display_name }}
-      </span>
-    </template>
+    <tooltips
+      v-else-if="fieldKey === 'display_name'"
+      :data="localEventItem.display_name"
+      :line="1" />
 
 
     <!-- 是否重点展示 -->
@@ -54,7 +50,9 @@
         class="field-cell-div"
         style="color: #c4c6cc;"
         @click="() => handleClick()">
-        {{ t('请点击配置') }}
+        <tooltips
+          :data="t('请点击配置')"
+          :line="1" />
       </div>
       <div
         v-else
@@ -150,11 +148,10 @@
       :show-word-limit="false" /> -->
 
     <!-- 仅查看 -->
-    <span
+    <tooltips
       v-else
-      style="margin-left: var(--bk-theme-space-8)">
-      {{ localEventItem[fieldKey] }}
-    </span>
+      :data="textValue(localEventItem[fieldKey])"
+      :line="1" />
   </div>
 </template>
 
@@ -165,6 +162,8 @@
   import { useRoute } from 'vue-router';
 
   import ToolDetailModel from '@model/tool/tool-detail';
+
+  import Tooltips from '@components/show-tooltips-text/index.vue';
 
   import type StrategyFieldEvent from '@/domain/model/strategy/strategy-field-event';
   import FieldReference from '@/views/scene-config/tool-manege/create-tool/components/data-search/components/field-reference/index.vue';
@@ -221,6 +220,16 @@
   }] as Column[];
 
   const disabledList = ['risk_level', 'status', 'current_operator'];
+
+  const textValue = (value: unknown) => {
+    if (value === null || value === undefined || value === '') {
+      return '';
+    }
+    if (typeof value === 'string' || typeof value === 'number') {
+      return value;
+    }
+    return '';
+  };
 
   const toolMaxVersionMap = computed(() => props.allToolsData.reduce((res, item) => {
     res[item.uid] = item.version;
@@ -309,9 +318,20 @@
 <style lang="postcss" scoped>
 .field-cell {
   display: flex;
-  width: 100%;
+  flex: 1 1 0%;
+  width: auto;
+  min-width: 0;
   height: 100%;
+  overflow: hidden;
+  font-size: var(--bk-theme-font-size-sm);
+  line-height: var(--bk-theme-line-height-sm);
   align-items: center;
+
+  :deep(.show-tooltips-text) {
+    width: 100%;
+    min-width: 0;
+    font-size: var(--bk-theme-font-size-sm);
+  }
 
   :deep(.bk-input) {
     height: 40px;
@@ -339,7 +359,11 @@
     }
 
     .field-cell-text {
+      flex: 1 1 auto;
       min-width: 0;
+      max-width: 100%;
+      overflow: hidden;
+      font-size: var(--bk-theme-font-size-sm);
     }
 
     .field-cell-actions {

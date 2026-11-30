@@ -16,7 +16,12 @@
 -->
 <template>
   <div class="render-info-item">
-    <span class="info-label">{{ label }}：</span>
+    <span
+      v-bk-tooltips="labelTip"
+      class="info-label"
+      :class="{ 'is-limit': labelLimit }">
+      <span class="info-label-text">{{ label }}</span><span class="info-label-colon">：</span>
+    </span>
     <span
       v-bk-tooltips="{
         content,
@@ -30,14 +35,23 @@
   </div>
 </template>
 <script setup lang="ts">
-  import { ref } from 'vue';
+  import { computed, ref } from 'vue';
 
-  defineProps({
+  const props = defineProps({
     label: {
       type: String,
       default: () => '',
     },
+    labelLimit: {
+      type: Boolean,
+      default: false,
+    },
   });
+
+  const labelTip = computed(() => ({
+    content: props.label,
+    disabled: !props.labelLimit || [...props.label].length <= 5,
+  }));
 
   let hasToolTips = false;
   const content = ref('');
@@ -59,6 +73,28 @@
       text-align: right;
       white-space: nowrap;
       flex: 0 0 auto;
+    }
+
+    .info-label.is-limit {
+      display: inline-flex;
+      align-items: center;
+      justify-content: flex-end;
+      width: calc(5.5em + 1em);
+      min-width: calc(5.5em + 1em);
+      white-space: nowrap;
+      flex: 0 0 calc(5.5em + 1em);
+    }
+
+    .info-label.is-limit .info-label-text {
+      min-width: 0;
+      max-width: 5.5em;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .info-label-colon {
+      flex: none;
     }
 
     .info-value {

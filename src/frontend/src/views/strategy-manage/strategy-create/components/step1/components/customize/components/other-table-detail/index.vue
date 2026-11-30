@@ -28,26 +28,74 @@
     </bk-button>
     <div class="detail-form">
       <div class="detail-row">
-        <span class="detail-label">{{ t('数据名称') }}：</span>
-        <span class="detail-value">{{ rtMeta.result_table_name || '-' }}</span>
+        <span
+          class="detail-label"
+          v-bk-tooltips="labelTip(t('数据名称'))">
+          <span class="detail-label-text">{{ t('数据名称') }}</span><span class="detail-label-colon">：</span>
+        </span>
+        <span class="detail-value">
+          <audit-skeleton
+            v-if="rtMetaLoading"
+            :height="16"
+            :width="220" />
+          <template v-else>{{ rtMeta.result_table_name || '-' }}</template>
+        </span>
       </div>
       <div class="detail-row">
-        <span class="detail-label">{{ t('数据ID') }}：</span>
-        <span class="detail-value">{{ rtMeta.result_table_id || '-' }}</span>
+        <span
+          class="detail-label"
+          v-bk-tooltips="labelTip(t('数据ID'))">
+          <span class="detail-label-text">{{ t('数据ID') }}</span><span class="detail-label-colon">：</span>
+        </span>
+        <span class="detail-value">
+          <audit-skeleton
+            v-if="rtMetaLoading"
+            :height="16"
+            :width="260" />
+          <template v-else>{{ rtMeta.result_table_id || '-' }}</template>
+        </span>
       </div>
       <div class="detail-row">
-        <span class="detail-label">{{ t('中文名称') }}：</span>
-        <span class="detail-value">{{ rtMeta.result_table_name_alias || '-' }}</span>
+        <span
+          class="detail-label"
+          v-bk-tooltips="labelTip(t('中文名称'))">
+          <span class="detail-label-text">{{ t('中文名称') }}</span><span class="detail-label-colon">：</span>
+        </span>
+        <span class="detail-value">
+          <audit-skeleton
+            v-if="rtMetaLoading"
+            :height="16"
+            :width="180" />
+          <template v-else>{{ rtMeta.result_table_name_alias || '-' }}</template>
+        </span>
       </div>
       <div class="detail-row">
-        <span class="detail-label">{{ t('数据管理员') }}：</span>
-        <span class="detail-value">{{ rtMeta.managers?.join(',') || '-' }}</span>
+        <span
+          class="detail-label"
+          v-bk-tooltips="labelTip(t('数据管理员'))">
+          <span class="detail-label-text">{{ t('数据管理员') }}</span><span class="detail-label-colon">：</span>
+        </span>
+        <span class="detail-value">
+          <audit-skeleton
+            v-if="rtMetaLoading"
+            :height="16"
+            :width="72" />
+          <template v-else>{{ rtMeta.managers?.join(',') || '-' }}</template>
+        </span>
       </div>
       <div class="detail-row detail-row-tags">
-        <span class="detail-label">{{ t('业务运维人员') }}：</span>
+        <span
+          class="detail-label"
+          v-bk-tooltips="labelTip(t('业务运维人员'))">
+          <span class="detail-label-text">{{ t('业务运维人员') }}</span><span class="detail-label-colon">：</span>
+        </span>
         <span class="detail-value">
+          <audit-skeleton
+            v-if="rtMetaLoading"
+            :height="22"
+            :width="88" />
           <edit-tag
-            v-if="bizRoleMembers.length"
+            v-else-if="bizRoleMembers.length"
             :data="bizRoleMembers"
             :show-copy="false" />
           <template v-else>
@@ -56,8 +104,18 @@
         </span>
       </div>
       <div class="detail-row">
-        <span class="detail-label">{{ t('表类型') }}：</span>
-        <span class="detail-value">{{ rtMeta.processing_type || '-' }}</span>
+        <span
+          class="detail-label"
+          v-bk-tooltips="labelTip(t('表类型'))">
+          <span class="detail-label-text">{{ t('表类型') }}</span><span class="detail-label-colon">：</span>
+        </span>
+        <span class="detail-value">
+          <audit-skeleton
+            v-if="rtMetaLoading"
+            :height="16"
+            :width="48" />
+          <template v-else>{{ rtMeta.processing_type || '-' }}</template>
+        </span>
       </div>
     </div>
   </div>
@@ -85,10 +143,15 @@
   const emit = defineEmits<Emits>();
 
   const { t } = useI18n();
+  const labelTip = (text: string) => ({
+    content: text,
+    disabled: [...text].length <= 5,
+  });
 
   // 获取表格信息
   const {
     data: rtMeta,
+    loading: rtMetaLoading,
     run: fetchTableRtMeta,
   } = useRequest(StrategyManageService.fetchTableRtMeta, {
     defaultValue: new RtMetaModel(),
@@ -134,7 +197,7 @@
 
   .detail-form {
     display: grid;
-    grid-template-columns: max-content minmax(0, 1fr);
+    grid-template-columns: calc(5.5em + 1em) minmax(0, 1fr);
     column-gap: var(--bk-theme-space-8);
     align-items: center;
   }
@@ -146,13 +209,28 @@
   }
 
   .detail-label {
-    min-width: 84px;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    width: calc(5.5em + 1em);
+    min-width: 0;
     padding: var(--bk-theme-space-4) 0;
     font-size: var(--bk-theme-font-size-sm);
     line-height: var(--bk-theme-line-height-sm);
     color: var(--bk-theme-text-default);
-    text-align: right;
     white-space: nowrap;
+  }
+
+  .detail-label-text {
+    min-width: 0;
+    max-width: 5.5em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .detail-label-colon {
+    flex: none;
   }
 
   .detail-value {
