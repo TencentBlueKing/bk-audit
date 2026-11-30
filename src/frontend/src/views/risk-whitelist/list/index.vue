@@ -65,7 +65,7 @@
       @success="refresh" />
     <renew-dialog
       ref="renewRef"
-      @success="refresh" />
+      @success="() => refresh()" />
     <toggle-dialog
       ref="toggleRef"
       @success="refresh" />
