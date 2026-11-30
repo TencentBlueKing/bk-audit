@@ -474,8 +474,8 @@ def request(strategy, target, *, expected_restart=None, expected_recovery=None, 
             try:
                 remote = api.bk_base_v4.flow_get(**params)
                 _validate_resource(remote, ref)
-                if target == "stop" and not isinstance(remote["spec"].get("nodes"), list):
-                    raise BKBaseResourceMappingError(message="完整Flow节点不可用，未发送停止声明")
+                if not isinstance(remote["spec"].get("nodes"), list):
+                    raise BKBaseResourceMappingError(message="完整Flow节点不可用，未发送启停声明")
                 if target == "start":
                     phase = (remote.get("status") or {}).get("phase")
                     if phase not in ("Ok", "Failed"):
@@ -516,6 +516,8 @@ def request(strategy, target, *, expected_restart=None, expected_recovery=None, 
                         writer=writer_token,
                         spec_digest=_digest(flow_spec_for_write(spec)),
                     )
+                    if expected_recovery is None and (pure.get("failure_baseline") or {}).get("phase") != "Failed":
+                        pure["readback_target"] = _action_readback_target(target, spec)
                     _save(current, strategy, saved, message="启停声明正在发送，远端结果待核实")
                 try:
                     result = api.bk_base_v4.flow_update(**params, metadata=metadata, spec=spec, status=None)
@@ -743,6 +745,31 @@ def _restart_matches(resource, target, spec_digest):
     ) and _matches_flow_spec_digest(resource["spec"], spec_digest)
 
 
+def _action_readback_target(target, spec):
+    """停止只改 task_stopped；启动还必须确认这次写入的消费位置。"""
+    return {"start_position": spec["operation_config"]["start_position"]} if target == "start" else {}
+
+
+def _action_readback_matches(resource, pure):
+    """已有受理凭证的新动作按目标回读，旧操作和故障恢复保留完整 spec 比较。"""
+    target = pure["target"]
+    stopped = (resource["metadata"].get("annotations") or {}).get("task_stopped")
+    if stopped != ("true" if target == "stop" else "false"):
+        return False
+    readback = pure.get("readback_target")
+    if not isinstance(readback, dict):
+        spec_digest = pure.get("spec_digest")
+        return (not pure.get("restart") and not spec_digest) or _matches_flow_spec_digest(resource["spec"], spec_digest)
+    if target == "stop":
+        return not readback
+    operation_config = resource["spec"].get("operation_config")
+    return (
+        "start_position" in readback
+        and isinstance(operation_config, dict)
+        and operation_config.get("start_position") == readback["start_position"]
+    )
+
+
 def can_retry_unsent_restart(strategy):
     """仅首步确定未发送且原配置未变，允许用户重新发起。"""
     pure = binding(strategy).get("pure_operation") or {}
@@ -831,6 +858,7 @@ def request_restart(strategy, *, context=None, expected_restart=None):
             observing=True,
             write_fence=True,
             attempted=False,
+            readback_target={},
         )
         _save(current, strategy, saved, status=StrategyStatusChoices.UPDATING, message="重启：准备停止原 Flow")
     _send_restart_step(context, strategy, operation_id)
@@ -903,6 +931,8 @@ def _send_restart_step(context, strategy, operation_id):
                 return
             writer = uuid4().hex
             pure.update(attempted=True, writer=writer, spec_digest=spec_digest)
+            if "readback_target" in pure:
+                pure["readback_target"] = _action_readback_target(target, spec)
             _save(current, strategy, saved, message="重启：正在发送停止" if target == "stop" else "重启：正在发送启动")
         receipt = None
         try:
@@ -955,7 +985,7 @@ def observe_restart(strategy):
         try:
             remote = api.bk_base_v4.flow_get(**resource_params(context, ref, kind="Flow"))
             _validate_resource(remote, ref)
-            if _restart_matches(remote, target, pure["spec_digest"]):
+            if _action_readback_matches(remote, pure):
                 observed_phase = remote["status"].get("phase")
         except Exception:
             pass  # GET 失败只消耗本地观察预算。
@@ -1024,10 +1054,7 @@ def observe(strategy):
         saved["poll_count"] = saved.get("poll_count", 0) + 1
         config_matches = _configuration(current) == pure["configuration"]
         resource = observed.get("resource", {})
-        declared = resource.get("metadata", {}).get("annotations", {}).get("task_stopped")
-        target_matches = declared == ("true" if pure["target"] == "stop" else "false") and (
-            not pure.get("spec_digest") or _matches_flow_spec_digest(resource.get("spec"), pure["spec_digest"])
-        )
+        target_matches = not error and _action_readback_matches(resource, pure)
         goal = (
             not error
             and config_matches

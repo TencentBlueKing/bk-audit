@@ -474,13 +474,21 @@ class StrategyDeleteDeclarationTests(FlowFixture, TransactionTestCase):
         self.assertFalse(self.current().is_deleted)
         self.assertEqual(len(self.writes()), 1)
 
-    def test_changed_spec_cannot_be_reported_as_completed_stop(self):
+    def test_completed_stop_after_remote_spec_change_reuses_only_the_accepted_delete_receipt(self):
         self.disable()
+        operation_id = self.binding()["operation_id"]
         self.remote["spec"]["maintainers"] = ["changed_operator"]
         self.engine = "no-start"
         self.observe()
-        self.assertFalse(self.binding()["pure_operation"]["goal_observed"])
-        self.assertNotEqual(self.strategy.status, StrategyStatusChoices.DISABLED)
+        self.assertTrue(self.binding()["pure_operation"]["goal_observed"])
+        self.assertEqual(self.strategy.status, StrategyStatusChoices.DISABLED)
+
+        self.delete_successfully()
+
+        self.assertTrue(self.current().is_deleted)
+        self.assertEqual(self.deletion()["id"], operation_id)
+        self.assertTrue(self.deletion()["accepted"])
+        self.assertEqual(len(self.writes()), 1)
 
     def test_scene_revoked_after_acceptance_cannot_finish_local_cascade(self):
         def revoke():
