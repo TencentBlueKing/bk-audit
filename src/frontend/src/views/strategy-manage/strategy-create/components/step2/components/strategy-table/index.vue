@@ -24,13 +24,15 @@
         :class="getHeaderClass(item.key)"
         :style="{minWidth: (locale === 'en-US' && index === 0) ? '140px' : '80px'}">
         <span
-          v-bk-tooltips="{
-            disabled: !item.tips,
-            content: item.tips
-          }"
-          :class="[item.tips ? 'tips' : '']">
+          v-if="item.tips"
+          v-bk-tooltips="{ content: item.tips }"
+          class="tips">
           {{ item.label }}
         </span>
+        <tooltips
+          v-else
+          :data="item.label"
+          :line="1" />
       </div>
     </div>
 
@@ -106,6 +108,8 @@
   import DatabaseTableFieldModel from '@model/strategy/database-table-field';
   import StrategyModel from '@model/strategy/strategy';
   import StrategyFieldEvent from '@model/strategy/strategy-field-event';
+
+  import Tooltips from '@components/show-tooltips-text/index.vue';
 
   import DialogVue from '@views/tools/tools-square/components/dialog/dialog.vue';
 
@@ -349,11 +353,22 @@
     .header-cell {
       @include cell-base;
 
+      min-width: 0;
+      overflow: hidden;
       font-size: var(--bk-theme-font-size-sm);
       font-weight: 500;
       line-height: var(--bk-theme-line-height-sm);
       color: var(--bk-theme-text-strong);
       background-color: var(--bk-theme-editable-table-header-bg);
+
+      span,
+      :deep(.show-tooltips-text) {
+        max-width: 100%;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
 
       &.field-name {
         width: 250px;

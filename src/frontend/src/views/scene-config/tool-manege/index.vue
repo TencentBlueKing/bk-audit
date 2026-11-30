@@ -325,19 +325,17 @@
 
   const handleStatusChanged = () => {
     refreshList();
-    fetchStatusCounts();
   };
 
   // 操作成功后刷新列表和状态统计
   const handleActionSuccess = () => {
     confirmTarget.value = null;
     refreshList();
-    // 操作（删除/启用/停用）成功后，重新获取状态统计
-    fetchStatusCounts();
   };
 
   // 刷新列表（统一入口）
   const refreshList = (searchParams?: Record<string, any>) => {
+    fetchStatusCounts(searchParams);
     const params: Record<string, any> = {
       ...searchParams,
       sort: ['-created_at'],
@@ -414,6 +412,7 @@
     searchValue.value = [];
     statusFilter.value = 'all';
     syncSearchToUrl({});
+    fetchStatusCounts();
     toolListRef.value?.fetchData({ sort: ['-created_at'] });
   };
 
@@ -447,17 +446,22 @@
     return hasKey;
   };
 
-  // 获取全局状态统计（分别请求各状态数量）
-  const fetchStatusCounts = () => {
+  // 与列表同一接口统计。/tool/all/ 不含列表里的平台工具，数量会变成 0。
+  const fetchStatusCounts = (searchParams?: Record<string, any>) => {
     const scopeParams = getSceneSystemParams();
-    // 不传 status 即获取全部工具
-    const allPromise = ToolManageService.fetchAllTools(scopeParams);
-    const publishedPromise = ToolManageService.fetchAllTools({ status: ['published'], ...scopeParams });
-    const unpublishedPromise = ToolManageService.fetchAllTools({ status: ['unpublished'], ...scopeParams });
-    Promise.all([allPromise, publishedPromise, unpublishedPromise]).then(([all, published, unpublished]) => {
-      statusCounts.all = all.filter(tool => !shouldHidePlatformDisabledTool(tool)).length;
-      statusCounts.published = published.filter(tool => !shouldHidePlatformDisabledTool(tool)).length;
-      statusCounts.unpublished = unpublished.filter(tool => !shouldHidePlatformDisabledTool(tool)).length;
+    const search = { ...(searchParams || {}) };
+    delete search.status;
+    delete search.sort;
+    delete search.page;
+    delete search.page_size;
+    ToolManageService.fetchToolsList({
+      ...search,
+      ...scopeParams,
+    }).then((list) => {
+      const visible = list.filter(tool => !shouldHidePlatformDisabledTool(tool));
+      statusCounts.all = visible.length;
+      statusCounts.published = visible.filter(tool => tool.status === 'published').length;
+      statusCounts.unpublished = visible.filter(tool => tool.status === 'unpublished').length;
     });
   };
 
@@ -532,8 +536,6 @@
     fetchUserList();
     fetchAllToolsData(scopeParams);
     refreshList();
-    // 场景切换时也需要刷新状态统计
-    fetchStatusCounts();
   };
 
   onMounted(() => {

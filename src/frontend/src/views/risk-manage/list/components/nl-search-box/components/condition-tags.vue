@@ -102,6 +102,7 @@
       <!-- 清空按钮固定在第一行最右侧（始终展示） -->
       <div
         class="condition-clear-btn"
+        :class="{ 'is-active': hasClearableConditions }"
         @click="handleClearAll">
         <img
           class="clear-icon"
@@ -220,6 +221,9 @@
   ));
   const otherConditionTags = computed(() => (
     conditionTags.value.filter(tag => tag.type !== 'datetimerange')
+  ));
+  const hasClearableConditions = computed(() => (
+    otherConditionTags.value.length > 0 || (props.eventFieldItems || []).length > 0
   ));
 
   // 普通字段和事件字段共用一条添加顺序。已有 key 保持原位，新 key 追加到末尾。
@@ -500,6 +504,10 @@
       height: 22px;
       font-size: 12px;
       color: var(--bk-theme-text-weak);
+
+      &.is-active {
+        color: var(--bk-theme-text-default);
+      }
       white-space: nowrap;
       cursor: pointer;
       transition: all .15s;

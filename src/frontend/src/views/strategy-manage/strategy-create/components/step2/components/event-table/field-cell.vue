@@ -79,11 +79,13 @@
         style="width: 100%;cursor: pointer;"
         @click="handleFiledDict"
         @mouseleave="handleMouseLeave">
-        <span
+        <tooltips
           class="field-cell-text"
+          :data="localEventItem.enum_mappings.mappings.length ? t('已配置') : t('请点击配置')"
+          :line="1"
           :style="{
             color: localEventItem.enum_mappings.mappings.length ? '#63656e' : '#c4c6cc',
-          }">{{ localEventItem.enum_mappings.mappings.length ? t('已配置') : t('请点击配置') }}</span>
+          }" />
         <div
           v-if="localEventItem.enum_mappings.mappings.length"
           class="field-cell-actions">
@@ -115,7 +117,9 @@
         class="field-cell-div"
         style="color: #c4c6cc;"
         @click="() => handleClick(localEventItem.field_name)">
-        {{ t('请点击配置') }}
+        <tooltips
+          :data="t('请点击配置')"
+          :line="1" />
       </div>
       <div
         v-else
@@ -445,6 +449,9 @@
   width: 100%;
   min-width: 0;
   height: 100%;
+  overflow: hidden;
+  font-size: var(--bk-theme-font-size-sm);
+  line-height: var(--bk-theme-line-height-sm);
   align-items: center;
 
   &:has(.description-input) {
@@ -474,6 +481,10 @@
 
   :deep(.bk-input.description-input .bk-input--text) {
     height: 100%;
+    overflow: hidden;
+    font-size: var(--bk-theme-font-size-sm);
+    text-overflow: ellipsis;
+    white-space: nowrap;
     background-color: transparent;
   }
 
@@ -507,7 +518,10 @@
     }
 
     .field-cell-text {
+      flex: 1 1 auto;
       min-width: 0;
+      max-width: 100%;
+      overflow: hidden;
     }
 
     .field-cell-actions {

@@ -22,7 +22,8 @@
       :data="tableData"
       hover
       :max-height="tableMaxHeight"
-      show-header />
+      show-header
+      table-content-width="100%" />
     <div class="pagination-wrapper data-result-pagination">
       <bk-pagination
         v-model="pagination.current"

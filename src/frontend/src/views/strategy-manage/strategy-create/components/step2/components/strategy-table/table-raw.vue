@@ -125,10 +125,29 @@
   .cell {
     display: flex;
     height: 42px;
+    min-width: 0;
+    overflow: hidden;
     padding: 0 var(--bk-theme-space-12);
+    font-size: var(--bk-theme-font-size-sm);
     border-right: 1px solid var(--bk-theme-border-default);
     border-bottom: 1px solid var(--bk-theme-border-default);
     align-items: center;
+
+    :deep(.field-cell) {
+      flex: 1 1 0%;
+      width: 0;
+      min-width: 0;
+      overflow: hidden;
+    }
+
+    :deep(.show-tooltips-text) {
+      box-sizing: border-box;
+      flex: 1 1 0%;
+      width: 0;
+      min-width: 0;
+      max-width: 100%;
+      overflow: hidden;
+    }
 
     &.field-name,
     &.display-name {

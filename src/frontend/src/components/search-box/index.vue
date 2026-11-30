@@ -16,15 +16,15 @@
 -->
 <template>
   <div class="analysis-search-box bk-theme-card bk-theme-card--flush">
-    <keep-alive>
-      <component
-        :is="renderComponent"
-        ref="searchRef"
-        v-model="searchModel"
-        :field-config="fieldConfig"
-        @clear="handleClear"
-        @model-value-watch="handleUpdateModelValue"
-        @submit="handleSubmit">
+    <component
+      :is="renderComponent"
+      :key="renderType"
+      ref="searchRef"
+      v-model="searchModel"
+      :field-config="fieldConfig"
+      @clear="handleClear"
+      @model-value-watch="handleUpdateModelValue"
+      @submit="handleSubmit">
         <template #button>
           <span
             v-if="isReassignment"
@@ -136,8 +136,7 @@
             </bk-option-group>
           </bk-select>
         </template>
-      </component>
-    </keep-alive>
+    </component>
     <div
       class="panel-toggle-btn"
       :class="{
@@ -478,11 +477,17 @@
   applyDatetimeUrlParams(searchModel.value, urlSearchParams, normalizeParamArray);
 
   const handleRenderTypeChange = () => {
+    if (renderType.value === 'key') {
+      ensureDatetimeSynced(searchModel.value);
+    }
     renderType.value = renderType.value === 'key' ? 'value' : 'key';
-    appendSearchParams({
-      [SEARCH_TYPE_QUERY_KEY]: renderType.value,
+    const nextType = renderType.value;
+    nextTick(() => {
+      appendSearchParams({
+        [SEARCH_TYPE_QUERY_KEY]: nextType,
+      });
+      emit('changeTableHeight');
     });
-    emit('changeTableHeight');
   };
   const allText = t('全部');
   const normalizeSearchArray = (value: Array<string | number>) => (

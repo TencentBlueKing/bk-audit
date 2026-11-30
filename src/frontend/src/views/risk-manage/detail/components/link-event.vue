@@ -455,6 +455,7 @@
 // import _ from 'lodash';
   import {
     computed,
+    inject,
     nextTick,
     onBeforeUnmount,
     onMounted,
@@ -571,8 +572,9 @@
 
   const activeStatus = ref('');
   const loading = ref(true);
-  // 仅列表尚未加载出内容时展示 loading，后台静默刷新不再转圈
-  const showListLoading = computed(() => loading.value && !hasLoadedData.value);
+  const pageLoading = inject('riskDetailPageLoading', ref(false));
+  // 全页 loading 期间不再叠一层；列表加载完成后的静默刷新也不再转圈
+  const showListLoading = computed(() => !pageLoading.value && loading.value && !hasLoadedData.value);
   const newIndex = ref<number[]>([]);
   const addEventRef = ref();
   const router = useRouter();

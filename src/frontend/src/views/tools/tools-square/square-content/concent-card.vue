@@ -339,6 +339,27 @@
           v-if="dataList.length === 0 && groupedTools.length === 0"
           class="card-empty">
           <bk-exception
+            v-if="hasSearchCondition"
+            data-testid="tools-square-search-empty"
+            scene="part"
+            type="search-empty">
+            <div>
+              <div style="color: var(--bk-theme-text-default);">
+                {{ t('搜索结果为空') }}
+              </div>
+              <div style="margin-top: 8px; color: var(--bk-theme-text-weak);">
+                {{ t('可以尝试调整关键词') }} {{ t('或') }}
+                <bk-button
+                  text
+                  theme="primary"
+                  @click="handleClearSquareSearch">
+                  {{ t('清空搜索条件') }}
+                </bk-button>
+              </div>
+            </div>
+          </bk-exception>
+          <bk-exception
+            v-else
             class="empty-exception"
             :description="t('暂无数据')"
             scene="part"
@@ -468,6 +489,7 @@
   };
 
   const searchValue = ref<SearchKey[]>(loadSearchValue());
+  const hasSearchCondition = computed(() => searchValue.value.some(item => (item.values?.length ?? 0) > 0));
   watch(searchValue, (val) => {
     persistSearchValue(val);
   }, { deep: true });
@@ -924,6 +946,11 @@
         });
       }
     }
+  };
+
+  const handleClearSquareSearch = () => {
+    searchValue.value = [];
+    handleSearch([]);
   };
 
   const handleSearch = (keyword?: SearchKey[]) => {

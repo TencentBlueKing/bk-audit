@@ -33,16 +33,19 @@
         <div class="base-info">
           <render-info-block class="info-block">
             <render-info-item
+              label-limit
               :label="t('数据名称')"
               style="width: 250px;">
               {{ rtMeta.result_table_name || '--' }}
             </render-info-item>
             <render-info-item
+              label-limit
               :label="t('数据ID')"
               style="width: 250px;">
               {{ rtMeta.result_table_id || '--' }}
             </render-info-item>
             <render-info-item
+              label-limit
               :label="t('中文名称')"
               style="width: 250px;">
               {{ rtMeta.result_table_name_alias || '--' }}
@@ -50,16 +53,19 @@
           </render-info-block>
           <render-info-block class="info-block">
             <render-info-item
+              label-limit
               :label="t('数据表别名')"
               style="width: 250px;">
               --
             </render-info-item>
             <render-info-item
+              label-limit
               :label="t('数据管理员')"
               style="width: 250px;">
               {{ rtMeta.managers?.join('，') || '--' }}
             </render-info-item>
             <render-info-item
+              label-limit
               :label="t('业务运维人员')"
               style="width: 250px;">
               <edit-tag :data="rtMeta.sensitivity_info?.biz_role_memebers || []" />
@@ -67,6 +73,7 @@
           </render-info-block>
           <render-info-block>
             <render-info-item
+              label-limit
               :label="t('表类型')"
               style="width: 250px;">
               {{ rtMeta.processing_type || '--' }}
@@ -356,16 +363,34 @@
     align-items: center;
     justify-content: space-between;
     margin-bottom: var(--bk-theme-space-16);
+
+    :deep(.bk-button) {
+      font-size: var(--bk-theme-font-size-sm);
+    }
   }
 
   .title {
     flex-shrink: 0;
-    font-size: 14px;
+    font-size: var(--bk-theme-font-size-sm);
     font-weight: 700;
+    line-height: var(--bk-theme-line-height-sm);
   }
 
   .base-info {
     flex-shrink: 0;
+    font-size: var(--bk-theme-font-size-sm);
+    line-height: var(--bk-theme-line-height-sm);
+
+    :deep(.render-info-item),
+    :deep(.info-label),
+    :deep(.info-value) {
+      font-size: var(--bk-theme-font-size-sm);
+      line-height: var(--bk-theme-line-height-sm);
+    }
+
+    :deep(.info-value) {
+      white-space: nowrap;
+    }
   }
 
   .info-block {

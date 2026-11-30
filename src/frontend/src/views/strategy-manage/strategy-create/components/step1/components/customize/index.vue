@@ -2070,6 +2070,13 @@
 
     .dispatch-type-item {
       margin-bottom: 0;
+
+      :deep(.bk-form-content) {
+        display: flex;
+        align-items: center;
+        min-height: 0;
+        line-height: 16px;
+      }
     }
 
     :deep(.source-type-radio-group) {

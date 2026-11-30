@@ -225,7 +225,12 @@
                 <!-- 风险等级 -->
                 <div class="rule-section is-field-narrow">
                   <div class="rule-section-label is-required">
-                    <span class="rule-section-label-tip is-plain">
+                    <span
+                      v-bk-tooltips="{
+                        content: t('创建策略人工定义，标识和方便风险单快捷筛选，指引后续处理的跟进'),
+                        placement: 'top-start',
+                      }"
+                      class="rule-section-label-tip">
                       {{ t('风险等级') }}
                     </span>
                   </div>

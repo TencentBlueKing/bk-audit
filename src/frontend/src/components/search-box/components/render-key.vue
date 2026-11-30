@@ -86,6 +86,7 @@
 <script setup lang="ts">
   import _ from 'lodash';
   import {
+    nextTick,
     onBeforeUnmount,
     onMounted,
     ref,
@@ -156,26 +157,19 @@
   const handleExShowMore = (val: boolean) => {
     isShowMore.value = val;
   };
-  // 搜索项值改变
+  // 搜索项值改变。地址栏放到下一拍再写，避免时间面板关闭时被路由更新打断
+  let urlSyncScheduled = false;
+  const scheduleUrlSync = () => {
+    if (urlSyncScheduled) return;
+    urlSyncScheduled = true;
+    nextTick(() => {
+      urlSyncScheduled = false;
+      updateSearchParams();
+    });
+  };
   const handleChange = (fieldName: string, value: any) => {
-    // 精准更新特定键值
     localSearchModel.value[fieldName] = value;
-    const replaceUrl = getSearchParams();
-    if (Array.isArray(value)) {
-      const normalized = value
-        .map(item => (item === null ? '' : item.toString()))
-        .filter(item => item !== '' && item !== allText);
-      if (normalized.length === 0) {
-        delete replaceUrl[fieldName];
-      } else {
-        replaceUrl[fieldName] = normalized.join(',');
-      }
-    } else if (value === '' || value === null || value === undefined) {
-      delete replaceUrl[fieldName];
-    } else {
-      replaceUrl[fieldName] = value;
-    }
-    replaceSearchParams(replaceUrl);
+    scheduleUrlSync();
   };
   // 提交搜索
   const updateSearchParams = () => {

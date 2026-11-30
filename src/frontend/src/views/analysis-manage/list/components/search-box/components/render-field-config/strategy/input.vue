@@ -34,7 +34,7 @@
   };
 </script>
 <script setup lang="ts">
-  import { ref } from 'vue';
+  import { onMounted, ref } from 'vue';
   import { useI18n } from 'vue-i18n';
 
   import type { IFieldConfig } from '../config';
@@ -57,6 +57,12 @@
   const { t } = useI18n();
 
   const isErrorMessage = ref(true);
+
+  onMounted(() => {
+    if (props.config.validator && !props.config.validator(props.defaultValue)) {
+      isErrorMessage.value = false;
+    }
+  });
 
   const handleChange = (value: string) => {
     emits('change', props.name, value);

@@ -42,6 +42,7 @@
                   v-model="formData.strategy_id"
                   class="bk-select"
                   filterable
+                  :loading="strategyListLoading"
                   @change="handleStrategyChange">
                   <bk-option
                     v-for="item in strategyResults"
@@ -499,21 +500,27 @@
   };
 
   const strategyResults = ref<Array<Record<string, any>>>([]);
+  const strategyListLoading = ref(false);
 
   const loadStrategyList = async () => {
-    if (props.useAllStrategyList) {
-      const data = await StrategyManageService.fetchAllStrategyList({});
-      strategyResults.value = (data || []).map((item: { label: string; value: number; status?: string }) => ({
-        strategy_id: item.value,
-        strategy_name: item.label,
-        status: item.status || 'running',
-      }));
-      return;
+    strategyListLoading.value = true;
+    try {
+      if (props.useAllStrategyList) {
+        const data = await StrategyManageService.fetchAllStrategyList({});
+        strategyResults.value = (data || []).map((item: { label: string; value: number; status?: string }) => ({
+          strategy_id: item.value,
+          strategy_name: item.label,
+          status: item.status || 'running',
+        }));
+        return;
+      }
+      const data = await StrategyManageService.fetchStrategyList({
+        strategy_type: 'rule',
+      });
+      strategyResults.value = data?.results || [];
+    } finally {
+      strategyListLoading.value = false;
     }
-    const data = await StrategyManageService.fetchStrategyList({
-      strategy_type: 'rule',
-    });
-    strategyResults.value = data?.results || [];
   };
 
   const handlerUpdate = (value: any, item: any) => {

@@ -62,6 +62,9 @@
   import _ from 'lodash';
   import {
     computed,
+    nextTick,
+    onActivated,
+    onDeactivated,
     onUnmounted,
     ref,
     watch,
@@ -105,6 +108,13 @@
   const { t } = useI18n();
   const list = ref([] as Array<Record<string, string>>);
   const loading = ref(false);
+  let fieldAlive = true;
+  onActivated(() => {
+    fieldAlive = true;
+  });
+  onDeactivated(() => {
+    fieldAlive = false;
+  });
 
   let originList = [] as Array<Record<string, string>>;
 
@@ -185,10 +195,18 @@
             }
             return false;
           });
-          // 更新
-          handleChange(filterArr);
           list.value = data;
           loading.value = false;
+          // 时间变化会重新拉选项。值没变、或筛选已收起时不要回写，否则会在时间面板关闭时打断渲染
+          const nextValue = filterArr.filter(item => item !== '全部');
+          const current = Array.isArray(props.model[props.name]) ? props.model[props.name] : [];
+          const unchanged = nextValue.length === current.length
+            && nextValue.every((item, index) => String(item) === String(current[index]));
+          if (unchanged || !fieldAlive) return;
+          nextTick(() => {
+            if (!fieldAlive) return;
+            handleChange(filterArr);
+          });
         },
       });
 
@@ -200,18 +218,19 @@
         const stopWatch = watch(
           () => props.model.datetime_origin,
           (val) => {
-            if (!val) return;
-            // 获取最新的、正确的时间格式
-            const date = new DateRange(val, 'YYYY-MM-DD HH:mm:ss', window.timezone);
-
-            if (date.startDisplayText && date.endDisplayText) {
-              // 使用最新的 defaultParams
-              fetchListRef.value({
-                ...(props.config.defaultParams || {}),
-                start_time: date.startDisplayText,
-                end_time: date.endDisplayText,
-              });
-            }
+            if (!val || !fieldAlive) return;
+            // 等到时间面板这次更新结束再拉选项，避免收起筛选时把条件区拆掉
+            nextTick(() => {
+              if (!fieldAlive) return;
+              const date = new DateRange(val, 'YYYY-MM-DD HH:mm:ss', window.timezone);
+              if (date.startDisplayText && date.endDisplayText) {
+                fetchListRef.value({
+                  ...(props.config.defaultParams || {}),
+                  start_time: date.startDisplayText,
+                  end_time: date.endDisplayText,
+                });
+              }
+            });
           },
           {
             deep: true,
