@@ -38,10 +38,10 @@
               :label="item.id">
               <div style="display: flex; align-items: center; line-height: 16px;">
                 <img
-                  v-if="item.id === 'smart_page'"
-                  alt="smart_page"
+                  v-if="getToolTypeMark(item.id)"
+                  alt=""
                   class="tool-type-icon-img"
-                  :src="userProfileIcon">
+                  :src="getToolTypeMark(item.id)">
                 <audit-icon
                   v-else
                   style=" margin-right: 5px;font-size: 16px;"
@@ -163,7 +163,7 @@
 
   import CardPartVue from './card-part.vue';
 
-  import userProfileIcon from '@/images/user.svg';
+  import { getToolTypeMark } from '@/views/tools/tools-square/utils/tool-type-mark';
 
   const props = defineProps<{
     isEditMode: boolean;

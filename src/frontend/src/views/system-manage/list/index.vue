@@ -112,6 +112,7 @@
     {
       label: () => t('系统名称'),
       field: () => 'name',
+      minWidth: 160,
       // render: ({ data }: {data: SyetemModel}) => {
       //   const isNew = isNewData(data);
       //   const to = {
@@ -158,6 +159,7 @@
     {
       label: () => t('系统负责人'),
       field: () => 'managers',
+      minWidth: 180,
       render: ({ data }: {data: SyetemModel}) => <EditTag data={data.managers} key={data.id}/>,
     },
     {
@@ -184,11 +186,13 @@
         btnReset: t('重置'),
       },
       field: () => 'source_type',
+      minWidth: 140,
       render: ({ data }: {data: SyetemModel}) => (GlobalChoices.value.meta_system_source_type.find(item => item.id === data.source_type)?.name || '--'),
     },
     {
       label: () => t('权限模型'),
       field: () => 'resource_type_count',
+      minWidth: 200,
       render: ({ data }: {data: SyetemModel}) => <>{
         (!data.resource_type_count && !data.action_count)
           ? <bk-tag theme="warning">{t('未配置')}</bk-tag>

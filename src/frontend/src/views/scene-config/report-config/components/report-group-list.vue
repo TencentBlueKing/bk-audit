@@ -281,7 +281,7 @@
             :clearable="false"
             :placeholder="t('请选择')">
             <bk-option
-              v-for="group in localGroups.filter(g => g.id !== moveToGroupSourceId)"
+              v-for="group in localGroups"
               :id="group.id"
               :key="group.id"
               :name="group.name" />
@@ -291,7 +291,7 @@
       <template #footer>
         <bk-button
          
-          :disabled="!moveToGroupTargetId"
+          :disabled="!moveToGroupTargetId || moveToGroupTargetId === moveToGroupSourceId"
           theme="primary"
           @click="handleConfirmMoveToGroup" style="margin-right: var(--bk-theme-space-8)">
           {{ t('确定') }}
@@ -624,13 +624,18 @@
   const handleShowMoveToGroup = (report: Report, currentGroupId: number) => {
     moveToGroupTarget.value = report;
     moveToGroupSourceId.value = currentGroupId;
-    moveToGroupTargetId.value = null;
+    moveToGroupTargetId.value = currentGroupId;
     moveToGroupDialogVisible.value = true;
   };
 
   // 确认移动到分组
   const handleConfirmMoveToGroup = () => {
-    if (moveToGroupTarget.value && moveToGroupTargetId.value && moveToGroupSourceId.value) {
+    if (
+      moveToGroupTarget.value
+      && moveToGroupTargetId.value
+      && moveToGroupSourceId.value
+      && moveToGroupTargetId.value !== moveToGroupSourceId.value
+    ) {
       // 从源分组移除报表
       const sourceGroup = localGroups.value.find(g => g.id === moveToGroupSourceId.value);
       const targetGroup = localGroups.value.find(g => g.id === moveToGroupTargetId.value);

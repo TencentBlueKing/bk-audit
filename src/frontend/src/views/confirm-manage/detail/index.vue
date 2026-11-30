@@ -87,6 +87,7 @@
     nextTick,
     onBeforeUnmount,
     onMounted,
+    provide,
     ref,
     watch,
   } from 'vue';
@@ -211,6 +212,7 @@
     || strategyLoading.value
     || statusLoading.value
   ));
+  provide('riskDetailPageLoading', pageLoading);
 
   const detailData = computed(() => ({
     ...riskData.value,

@@ -71,6 +71,7 @@
                       v-for="col in allColumnKeys"
                       :key="col"
                       class="column-popover-grid-item"
+                      :disabled="isLockedColumn(col)"
                       :label="col">
                       {{ columnTitleForKey(col) }}
                     </bk-checkbox>
@@ -435,10 +436,15 @@
   const visibleColumnKeys = ref<string[]>([]);
   // 弹窗中的临时选择
   const tempVisibleColumnKeys = ref<string[]>([]);
+  const isLockedColumn = (key: string) => key === 'risk_id' && allColumnKeys.value.includes(key);
+  const withLockedColumns = (keys: string[]) => {
+    const locked = allColumnKeys.value.filter(key => isLockedColumn(key) && !keys.includes(key));
+    return locked.length ? [...locked, ...keys] : keys;
+  };
 
   // 初始化可见列
   const initVisibleColumns = () => {
-    const savedSettings = getSavedSettings();
+    const savedSettings = withLockedColumns(getSavedSettings());
     visibleColumnKeys.value = savedSettings;
     tempVisibleColumnKeys.value = [...savedSettings];
   };
@@ -509,7 +515,8 @@
   };
 
   const handleColumnConfirm = () => {
-    visibleColumnKeys.value = [...tempVisibleColumnKeys.value];
+    visibleColumnKeys.value = withLockedColumns([...tempVisibleColumnKeys.value]);
+    tempVisibleColumnKeys.value = [...visibleColumnKeys.value];
     // 触发设置变更事件，让父组件保存设置
     emits('on-setting-change', {
       checked: visibleColumnKeys.value,
@@ -529,11 +536,13 @@
   };
 
   const handleCheckAllChange = (checked: boolean) => {
-    tempVisibleColumnKeys.value = checked ? [...allColumnKeys.value] : [];
+    tempVisibleColumnKeys.value = checked
+      ? [...allColumnKeys.value]
+      : withLockedColumns([]);
   };
 
   const handleTempKeysChange = (keys: string[]) => {
-    tempVisibleColumnKeys.value = keys;
+    tempVisibleColumnKeys.value = withLockedColumns(keys);
   };
   const isUnload = ref(true);
   const pageSizeLocked = ref(false);

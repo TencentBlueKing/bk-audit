@@ -487,8 +487,14 @@
       searchBoxRef.value?.initSelectedItems(eventFields);
     },
   });
+  let strategyWatchReady = false;
+  let lastStrategyKey = '';
   const handleModelValueWatch = (val: any) => {
-    if (val?.strategy_id?.length) {
+    const strategyKey = Array.isArray(val?.strategy_id) ? val.strategy_id.join(',') : '';
+    if (strategyWatchReady && strategyKey === lastStrategyKey) return;
+    strategyWatchReady = true;
+    lastStrategyKey = strategyKey;
+    if (strategyKey) {
       getEventFields({
         strategy_ids: val.strategy_id,
       });

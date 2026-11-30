@@ -104,7 +104,7 @@
 <script setup lang="ts">
   import DOMPurify from 'dompurify';
   import Quill from 'quill';
-  import { computed, nextTick, reactive, ref, watch } from 'vue';
+  import { computed, inject, nextTick, reactive, ref, watch } from 'vue';
   import { useI18n } from 'vue-i18n';
 
   import type RiskManageModel from '@model/risk/risk';
@@ -150,7 +150,8 @@
   const { t, locale } = useI18n();
   const labelWidth = computed(() => (locale.value === 'en-US' ? 160 : 120));
 
-  const loading =  computed(() => props.data.report_generating);
+  const pageLoading = inject('riskDetailPageLoading', ref(false));
+  const loading = computed(() => !pageLoading.value && Boolean(props.data.report_generating));
   const isShowEditEventReport = ref(false);
   const editorRef = ref<InstanceType<typeof QuillEditor>>();
 

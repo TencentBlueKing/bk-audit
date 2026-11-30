@@ -27,13 +27,15 @@
         class="header-cell"
         :class="getHeaderClass(item.key)">
         <span
-          v-bk-tooltips="{
-            disabled: !item.tips,
-            content: item.tips
-          }"
-          :class="[item.tips ? 'tips' : '']">
+          v-if="item.tips"
+          v-bk-tooltips="{ content: item.tips }"
+          class="tips">
           {{ item.label }}
         </span>
+        <tooltips
+          v-else
+          :data="item.label"
+          :line="1" />
       </div>
     </div>
 
@@ -72,7 +74,9 @@
         v-else
         class="table-section">
         <div class="group-cell">
-          <span v-bk-tooltips="{ content: groupMap[key], disabled: !groupMap[key] }">{{ groupMap[key] }}</span>
+          <tooltips
+            :data="groupMap[key] || ''"
+            :line="1" />
         </div>
         <div class="rows-container">
           <table-row
@@ -116,6 +120,8 @@
   import StrategyFieldEvent from '@model/strategy/strategy-field-event';
 
   // import ToolDetailModel from '@model/tool/tool-detail';
+  import Tooltips from '@components/show-tooltips-text/index.vue';
+
   import DialogVue from '@views/tools/tools-square/components/dialog/dialog.vue';
 
   import TableRow from './table-raw.vue';
@@ -476,10 +482,13 @@
 
   :deep(.bk-input),
   :deep(.bk-input--text),
+  :deep(.bk-input--text::placeholder),
   :deep(.bk-select),
+  :deep(.bk-select-trigger),
   :deep(.bk-select-tag),
   :deep(.bk-select-tag-input),
-  :deep(.show-tooltips-text) {
+  :deep(.show-tooltips-text),
+  :deep(.field-cell-text) {
     font-size: var(--bk-theme-font-size-sm);
   }
   border-top: 1px solid var(--bk-theme-border-default);
@@ -504,7 +513,10 @@
       color: var(--bk-theme-text-strong);
       background-color: var(--bk-theme-surface-subtle);
 
-      span {
+      span,
+      :deep(.show-tooltips-text) {
+        max-width: 100%;
+        min-width: 0;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
@@ -537,9 +549,16 @@
     .group-cell {
       @include cell-base;
 
+      overflow: hidden;
+      font-size: var(--bk-theme-font-size-sm);
       background-color: var(--bk-theme-table-header-bg);
       justify-content: center;
       white-space: nowrap;
+
+      :deep(.show-tooltips-text) {
+        max-width: 100%;
+        min-width: 0;
+      }
     }
 
     .rows-container {

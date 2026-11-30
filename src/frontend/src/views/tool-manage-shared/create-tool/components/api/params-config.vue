@@ -20,6 +20,7 @@
     <bk-form-item
       label-width="160">
       <div class="render-field">
+        <div class="params-table-track">
         <div class="field-header-row">
           <div
             class="field-value is-required"
@@ -124,9 +125,9 @@
             class="field-value"
             style="flex: 0 0 80px;" />
         </div>
-      </div>
       <audit-form
         ref="tableInputFormRef"
+        class="params-table-body"
         form-type="vertical"
         :model="formData"
         :rules="rules">
@@ -362,6 +363,8 @@
           </div>
         </template>
       </audit-form>
+        </div>
+      </div>
     </bk-form-item>
   </div>
   <div
@@ -771,11 +774,9 @@ Body: 请求体中,一般用于Post请求参数,例如：{ "name": "Tom", "age":
 .render-field {
   display: flex;
   min-width: 640px;
-  border-top: 1px solid var(--bk-theme-border-default);
-  border-right: 1px solid var(--bk-theme-border-default);
-  border-bottom: 1px solid var(--bk-theme-border-default);
+  border: 1px solid var(--bk-theme-border-default);
   border-radius: var(--bk-theme-radius-8);
-  overflow: hidden;
+  overflow: auto;
   user-select: none;
   flex-direction: column;
   flex: 1;
@@ -803,6 +804,10 @@ Body: 请求体中,一般用于Post请求参数,例如：{ "name": "Tom", "age":
   /* width: 180px; */
   border-left: 1px solid var(--bk-theme-border-default);
   align-items: center;
+
+  &:first-child {
+    border-left: none;
+  }
 
   .field-value-div {
     display: flex;
@@ -882,8 +887,20 @@ Body: 请求体中,一般用于Post请求参数,例如：{ "name": "Tom", "age":
 }
 
 
+.params-table-track {
+  display: flex;
+  flex-direction: column;
+  width: max-content;
+  min-width: 100%;
+}
+
+.params-table-body {
+  width: 100%;
+}
+
 .field-header-row {
   display: flex;
+  width: 100%;
   height: 42px;
   font-size: 12px;
   line-height: 40px;
@@ -910,12 +927,11 @@ Body: 请求体中,一般用于Post请求参数,例如：{ "name": "Tom", "age":
 
 .field-row {
   display: flex;
+  width: 100%;
   font-size: 12px;
   line-height: 42px;
   color: var(--bk-theme-text-default);
-  border: 1px solid var(--bk-theme-border-default);
-  border-top: none;
-  border-left: none;
+  border-top: 1px solid var(--bk-theme-border-default);
 }
 
 .field-icon {

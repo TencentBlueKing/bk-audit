@@ -371,6 +371,10 @@
       }
     }
 
+    .table-body-group + .table-body-group {
+      border-top: 1px solid var(--bk-theme-border-default);
+    }
+
     &.event-field-table {
       width: 100%;
       min-width: 0;

@@ -756,6 +756,23 @@
   font-size: var(--bk-theme-font-size-sm);
 }
 
+/* 表头筛选浮层里的复选框字号写在 .bk-checkbox 上，会盖过列表项的 12px。 */
+.bk-popover.bk-pop2-content.bk-table-head-filter .bk-checkbox,
+.bk-popover.bk-pop2-content.bk-table-head-filter .content-footer .bk-button {
+  font-size: var(--bk-theme-font-size-sm);
+}
+
+/* 小号开关轨道高 16、圆点 12，top: 1px 会让圆点贴上沿。按轨道垂直居中。 */
+.bk-switcher.bk-switcher-small::after {
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.bk-switcher.bk-switcher-small.is-checked::after {
+  top: 50%;
+  transform: translate(-100%, -50%);
+}
+
 /* 库内 .cell 用 line-height: calc(行高 - 4px) 撑满内容区。
    上下 8 必须从这 4px 里再扣掉，否则 38 + 16 = 54，行高会被撑开。
    td 上下各 1px 边框，所以格子本体是 42 - 2。 */
