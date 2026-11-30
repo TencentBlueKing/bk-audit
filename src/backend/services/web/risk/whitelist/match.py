@@ -3,12 +3,20 @@
 
 import json
 
+from core.sql.constants import FilterConnector
 from services.web.risk.whitelist.constants import STRATEGY_FIELDS
+from services.web.strategy_v2.constants import RuleAuditConditionOperator
 from services.web.strategy_v2.handlers.dispatch import (
     evaluate,
     evaluate_is_empty,
     to_condition_tree,
 )
+
+# 事件标准字段的类型 / 中文名缓存，首次使用时经 _event_standard_fields() 灌入（见其循环依赖说明）
+_EVENT_FIELD_TYPES: dict = {}
+_EVENT_STANDARD_FIELDS: "list | None" = None
+WHITELIST_OPERATORS = {op.value for op in RuleAuditConditionOperator}
+WHITELIST_CONNECTORS = {c.value for c in FilterConnector}
 
 
 def _leaves(node):
@@ -28,7 +36,7 @@ def _condition(raw_name: str, value, display_name: "str | None" = None) -> dict:
                 "table": "event",
                 "raw_name": raw_name,
                 "display_name": display_name or raw_name,
-                "field_type": "string",
+                "field_type": event_field_type(raw_name),
             },
             "operator": "eq",
             "filter": str(value),
@@ -38,6 +46,19 @@ def _condition(raw_name: str, value, display_name: "str | None" = None) -> dict:
 
 def _is_group_scope(scope) -> bool:
     return isinstance(scope, dict) and isinstance(scope.get("groups"), list)
+
+
+def _walk_nodes(scope):
+    """先序遍历条件树节点，跳过叶子（叶子 connector 折叠时丢弃，不参与求值）。"""
+
+    if not isinstance(scope, dict):
+        return
+    children = scope.get("conditions")
+    if isinstance(children, list):
+        yield scope
+        for child in children:
+            if isinstance(child, dict) and isinstance(child.get("conditions"), list):
+                yield from _walk_nodes(child)
 
 
 def _frontend_leaf(item: dict) -> dict | None:
@@ -50,7 +71,7 @@ def _frontend_leaf(item: dict) -> dict | None:
             "table": "event",
             "raw_name": str(field),
             "display_name": item.get("field_name") or str(field),
-            "field_type": "string",
+            "field_type": item.get("field_type") or event_field_type(str(field)),
         },
         "operator": operator,
     }
@@ -166,12 +187,7 @@ def scope_field_names(scope: dict) -> set:
 
 
 def scope_field_options(scope: dict) -> "list[tuple[str, str]]":
-    """列出实际带值的条件字段的 (field, field_name) 配对，供“包含条件”下拉枚举。
-
-    与 scope_field_names 的带值判定一致（值非空才算），兼容 groups 和条件树两种结构。
-    单份 scope 内按 field 去重，field_name 取首次出现的非空展示名，
-    展示名缺失时按标准字段中文名兜底，兜底不到回退 field。
-    """
+    """列出实际带值的条件字段的 (field, field_name) 配对，供“包含条件”下拉枚举。"""
 
     pairs: "list[tuple[str, str]]" = []
     if _is_group_scope(scope):
@@ -251,15 +267,39 @@ def _display_value(condition) -> str:
     return str(condition.filter or "")
 
 
-def _fallback_field_names() -> dict:
-    """事件标准字段的中文名兜底，和前端条件选择器的口径同源。
+def _event_standard_fields() -> list:
+    """事件标准字段定义（EventMappingFields）的懒加载缓存。
 
-    EventMappingFields 导入链较重，首次格式化时再取。
+    不在文件头 import：本模块顶部已导入 strategy_v2.constants，而后者在模块级导入
+    risk.constants（RISK_EVENTS_SYNC_TIME），此处再顶层导入 risk.constants 会形成回边。
     """
 
-    from services.web.risk.constants import EventMappingFields
+    global _EVENT_STANDARD_FIELDS
 
-    return {f.field_name: str(f.description) for f in EventMappingFields().fields}
+    if _EVENT_STANDARD_FIELDS is None:
+        from services.web.risk.constants import EventMappingFields
+
+        _EVENT_STANDARD_FIELDS = list(EventMappingFields().fields)
+    return _EVENT_STANDARD_FIELDS
+
+
+def event_field_type(raw_name: str) -> str:
+    """事件标准字段的数据类型，口径与标准事件字段定义同源。
+
+    未收录的字段（自定义字段、历史快照里的旧字段名）按字符串处理，保持既有匹配与求值行为不变。
+    """
+
+    if not _EVENT_FIELD_TYPES:
+        _EVENT_FIELD_TYPES.update(
+            {f.field_name: getattr(f.field_type, "value", None) or str(f.field_type) for f in _event_standard_fields()}
+        )
+    return _EVENT_FIELD_TYPES.get(raw_name) or "string"
+
+
+def _fallback_field_names() -> dict:
+    """事件标准字段的中文名兜底，和前端条件选择器的口径同源。"""
+
+    return {f.field_name: str(f.description) for f in _event_standard_fields()}
 
 
 def _display_field(field) -> str:
@@ -428,8 +468,6 @@ def match_scope(scope: dict, event: dict) -> bool:
     return evaluate(node, {"event_data": data})
 
 
-# 数值型字段类型。口径对齐审计策略条件表达式：比较类运算符只对数值字段开放，
-# 模糊匹配只对字符串类字段开放。EventMappingFields 里策略 ID 声明为 string。
 NUMERIC_FIELD_TYPES = {"int", "long", "float", "double", "timestamp"}
 STRING_LIKE_FIELD_TYPES = {"string", "text"}
 
@@ -474,6 +512,11 @@ def validate_match_scope(scope: dict, whitelist_type: str) -> str:
         for group in scope.get("groups") or []:
             if _group_connector_conflict(group):
                 return "匹配范围同一分组内不支持混合使用“且 / 或”连接符"
+    if not _is_group_scope(scope):
+        for node in _walk_nodes(scope):
+            connector = node.get("connector")
+            if connector and connector not in WHITELIST_CONNECTORS:
+                return "匹配范围连接符不支持"
 
     try:
         node = to_condition_tree(as_where_scope(scope))
@@ -500,9 +543,8 @@ def validate_match_scope(scope: dict, whitelist_type: str) -> str:
                     return error
             else:
                 only_strategy = False
-                field_type = getattr(condition.field, "field_type", None) if condition.field else None
-                if _operator_key(condition.operator) not in allowed_operators(field_type):
-                    return "条件操作符不支持当前字段类型"
+                if _operator_key(condition.operator) not in WHITELIST_OPERATORS:
+                    return "条件操作符不支持"
         if not has_strategy:
             return "匹配范围必须包含命中策略"
         if whitelist_type == WhitelistType.FALSE_POSITIVE and only_strategy:

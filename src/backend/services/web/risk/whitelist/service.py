@@ -640,6 +640,7 @@ def review_whitelist(rule: RiskWhitelist, method: str, operator: str, reject_rea
             "status": ITSMV4TicketStatus.FINISHED,
             "approve_result": approved,
             "comment": "" if approved else reject_reason,
+            "operator": operator,
         },
     )
 
@@ -664,11 +665,10 @@ def apply_whitelist_result(rule: RiskWhitelist, ticket: dict) -> RiskWhitelist:
             current.refresh_from_db()
             refresh_whitelist_nodes(current, ticket)
             return current
-        fields = ["status", "reject_reason", "updated_at", "updated_by"]
-        if status == WhitelistStatus.ACTIVE:
-            # 同意只写终态与时间，updated_by 保留上一次（申请人 / 建单人）
-            fields.remove("updated_by")
-        _save_rule(current, fields)
+        fields = ["status", "reject_reason"]
+        updated_by = str((ticket or {}).get("operator") or "") or get_request_username()
+        updated_by = updated_by or (comment if status == WhitelistStatus.REJECTED else "")
+        _save_rule(current, fields, updated_by=updated_by or None)
     current.refresh_from_db()
     refresh_whitelist_nodes(current, ticket)
     if current.status == WhitelistStatus.ACTIVE:
@@ -861,17 +861,21 @@ def _renew_snapshot(rule: RiskWhitelist) -> dict:
 def _restore_renew_snapshot(rule: RiskWhitelist, previous: dict) -> None:
     for key, value in previous.items():
         setattr(rule, key, value)
-    _save_rule(rule, [*previous.keys(), "updated_at"])
+    _save_rule(rule, [*previous.keys()], updated_by=previous.get("updated_by") or "")
 
 
-def _save_rule(rule: RiskWhitelist, fields) -> None:
-    """按字段保存白名单。回调、Celery 等入口没有登录用户时，把 updated_by 排除出 update_fields，
-    UPDATE 不含该列，从而保住实例加载时携带的原更新人，避免基类把它写成空。"""
+def _save_rule(rule: RiskWhitelist, fields, updated_by: "str | None" = None) -> None:
+    """按字段保存白名单"""
 
-    fields = set(fields)
-    if not get_request_username():
-        fields.discard("updated_by")
-    rule.save(update_fields=list(fields))
+    fields = {f for f in fields if f != "updated_at"}
+    fields.discard("updated_by")
+    fields.add("updated_at")
+    operator = updated_by if updated_by is not None else get_request_username()
+    if operator:
+        rule.updated_by = operator
+        fields.add("updated_by")
+    rule.updated_at = timezone.now()
+    rule.save(update_record=False, update_fields=list(fields))
 
 
 def renew_whitelist(
@@ -916,7 +920,6 @@ def renew_whitelist(
             "itsm_ticket_id",
             "itsm_sn",
             "itsm_ticket_url",
-            "updated_at",
             "updated_by",
         ],
     )
@@ -953,7 +956,6 @@ def renew_whitelist(
             "itsm_ticket_id",
             "itsm_sn",
             "itsm_ticket_url",
-            "updated_at",
             "updated_by",
         ],
     )
@@ -974,7 +976,7 @@ def create_itsm_ticket(rule_id: int) -> None:
         _abort_whitelist(rule)
         raise
     _bind_ticket(rule, ticket)
-    _save_rule(rule, ["itsm_ticket_id", "itsm_sn", "itsm_ticket_url", "updated_at", "updated_by"])
+    _save_rule(rule, ["itsm_ticket_id", "itsm_sn", "itsm_ticket_url"], updated_by=rule.updated_by)
     rule.refresh_from_db()
     # 节点要等调用方按这里的状态插入。这时刷节点还找不到记录。
 

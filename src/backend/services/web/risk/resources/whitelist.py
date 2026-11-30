@@ -346,7 +346,7 @@ class UpdateRiskWhitelist(RiskWhitelistMeta):
             return serialize_rule(renewed, username=get_request_username())
         rule.match_scope = validated_request_data["match_scope"]
         rule.reason = validated_request_data["reason"]
-        _save_rule(rule, ["match_scope", "reason", "updated_at", "updated_by"])
+        _save_rule(rule, ["match_scope", "reason"])
         return serialize_rule(rule, username=get_request_username())
 
 
@@ -391,7 +391,7 @@ class EnableRiskWhitelist(RiskWhitelistMeta):
             rule.status = WhitelistStatus.EXPIRED
         else:
             rule.status = WhitelistStatus.ACTIVE
-        _save_rule(rule, ["status", "updated_at", "updated_by"])
+        _save_rule(rule, ["status"])
         return serialize_rule(rule, username=get_request_username())
 
 
@@ -404,7 +404,7 @@ class DisableRiskWhitelist(RiskWhitelistMeta):
         if rule.status != WhitelistStatus.ACTIVE:
             raise ValidationError(gettext("只有生效中的规则可以停用"))
         rule.status = WhitelistStatus.DISABLED
-        _save_rule(rule, ["status", "updated_at", "updated_by"])
+        _save_rule(rule, ["status"])
         return serialize_rule(rule, username=get_request_username())
 
 
@@ -504,7 +504,8 @@ class RiskWhitelistCallback(RiskWhitelistMeta):
             return {"result": False, "message": "invalid callback"}
         if not rule.itsm_ticket_id:
             _bind_ticket(rule, ticket)
-            _save_rule(rule, ["itsm_ticket_id", "itsm_sn", "itsm_ticket_url", "updated_at", "updated_by"])
+            # 回调无登录用户，且不改变加白流程的责任人：更新人保持原值
+            _save_rule(rule, ["itsm_ticket_id", "itsm_sn", "itsm_ticket_url"], updated_by=rule.updated_by)
         ticket = prepare_callback_ticket(ticket)
         if rule.status == WhitelistStatus.PENDING:
             rule = apply_whitelist_result(rule, ticket)

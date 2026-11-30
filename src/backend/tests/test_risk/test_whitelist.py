@@ -315,10 +315,16 @@ class WhitelistCreateTests(SimpleTestCase):
             extra={"whitelist": {"rule_id": "1", "itsm_status": WhitelistStatus.PENDING, "itsm_status_display": "待审批"}},
             process_result={"ticket": {"status": WhitelistStatus.PENDING, "status_display": "待审批"}},
         )
-        node.save = lambda update_fields=None: None
+        saved = {}
+        node.save = lambda update_record=True, update_fields=None: saved.update(
+            {"update_record": update_record, "update_fields": set(update_fields or [])}
+        )
         with patch("services.web.risk.models.TicketNode") as ticket_node:
             ticket_node.objects.filter.return_value = [node]
             refresh_whitelist_nodes(rule, {"id": "ticket-1", "status": "running", "status_display": "审批中"})
+        # 节点回写只更新快照字段，不接管操作人：白名单更新人由 _save_rule 统一决定
+        self.assertTrue(saved["update_record"])
+        self.assertEqual(saved["update_fields"], {"extra", "process_result"})
         self.assertEqual(node.extra["whitelist"]["itsm_status"], WhitelistStatus.ACTIVE)
         self.assertEqual(node.extra["whitelist"]["itsm_status_display"], "生效中")
         self.assertNotIn("status", node.process_result["ticket"])
@@ -748,8 +754,10 @@ class _Rule:
         self.reject_reason = ""
         self.updated_at = None
         self.created_at = None
+        self.updated_by = kwargs.get("updated_by", "alice")
 
-    def save(self, update_fields=None):
+    def save(self, update_record=True, update_fields=None):
+        # 白名单一律经 _save_rule 以 update_record=False 保存，桩需接受该关键字
         return None
 
     def refresh_from_db(self):
@@ -982,6 +990,113 @@ class WhitelistFlowTests(SimpleTestCase):
         refresh_nodes.assert_called()
         ticket_logs.assert_called_once_with(ticket_id="ticket-1")
 
+    @patch("services.web.risk.whitelist.service.api.bk_itsm_v4.ticket_logs")
+    @patch("services.web.risk.whitelist.service.refresh_whitelist_nodes")
+    @patch("services.web.risk.whitelist.service._close_source_risk")
+    @patch("services.web.risk.whitelist.service.transaction.atomic", _noop_atomic)
+    def test_callback_keeps_updated_by_in_terminal_status(self, close_risk, refresh_nodes, ticket_logs):
+        # 回调入口没有登录用户：终态只写状态、理由和时间，更新人保留申请人，不能被写成空
+        ticket_logs.return_value = {
+            "items": [
+                {
+                    "action": "refuse",
+                    "extra": [{"type": "name_value", "name": "审批意见", "value": "不是误报"}],
+                }
+            ]
+        }
+        saved = []
+        with patch("services.web.risk.whitelist.service.get_request_username", return_value=""):
+            for approve_result in (True, False):
+                rule = _Rule(
+                    status=WhitelistStatus.PENDING,
+                    callback_token="token",
+                    risk_id="risk-1",
+                    updated_by="applicant",
+                )
+                rule.itsm_ticket_id = "ticket-1"
+                rule.save = lambda update_record=True, update_fields=None, _f=saved: _f.append(set(update_fields or []))
+                manager = _WhitelistManager()
+                manager.rules.append(rule)
+                with patch.object(RiskWhitelist, "objects", manager):
+                    RiskWhitelistCallback().perform_request(
+                        {
+                            "callback_token": "token",
+                            "ticket": {
+                                "id": "ticket-1",
+                                "status": "finished",
+                                "approve_result": approve_result,
+                            },
+                        }
+                    )
+                # 终态可能落两次保存（回调先补单号，再写状态），逐次校验都自设更新时间
+                self.assertTrue(saved)
+                for fields in saved:
+                    self.assertIn("updated_at", fields)
+                if approve_result:
+                    # 通过：拿不到审批人，完全不更新该列，更新人停在申请人
+                    self.assertEqual(rule.updated_by, "applicant")
+                else:
+                    # 驳回：ITSM 回调没有审批人用户名，退回审批意见记录，且必须真的落库
+                    self.assertIn("updated_by", saved[-1])
+                    self.assertEqual(rule.updated_by, "不是误报")
+                saved.clear()
+            # 轮询入口同样无登录用户，且没有审批意见可退回：只写终态，更新人不动
+            rule = _Rule(
+                status=WhitelistStatus.PENDING,
+                callback_token="token",
+                risk_id="risk-1",
+                updated_by="applicant",
+            )
+            rule.itsm_ticket_id = "ticket-1"
+            rule.save = lambda update_record=True, update_fields=None, _f=saved: _f.append(set(update_fields or []))
+            manager = _WhitelistManager()
+            manager.rules.append(rule)
+            # 轮询走 _write_terminal_status 的兜底分支时需要事务与风险节点写入的替身
+            with patch("services.web.risk.whitelist.service.transaction.atomic", _noop_atomic), patch(
+                "services.web.risk.whitelist.service.refresh_whitelist_nodes"
+            ), patch("services.web.risk.whitelist.service._ticket_from_logs") as from_logs, patch.object(
+                RiskWhitelist, "objects", manager
+            ):
+                from_logs.return_value = {
+                    "id": "ticket-1",
+                    "status": ITSMV4TicketStatus.FINISHED,
+                    "approve_result": False,
+                }
+                from services.web.risk.whitelist.service import (
+                    refresh_pending_whitelist,
+                )
+
+                refresh_pending_whitelist(rule)
+            self.assertTrue(saved)
+            for fields in saved:
+                self.assertNotIn("updated_by", fields)
+            self.assertEqual(rule.updated_by, "applicant")
+            self.assertEqual(rule.status, WhitelistStatus.REJECTED)
+
+    @patch("services.web.risk.whitelist.service.refresh_whitelist_nodes")
+    @patch("services.web.risk.whitelist.service._close_source_risk")
+    @patch("services.web.risk.whitelist.service.transaction.atomic", _noop_atomic)
+    def test_review_writes_approver_as_updated_by(self, close_risk, refresh_nodes):
+        # 管理员点通过 / 驳回：登录用户为空时也用审批操作人记更新人，不只依赖回调
+        from services.web.risk.whitelist.service import review_whitelist
+
+        with patch("services.web.risk.whitelist.service.operate_itsm", return_value={"success": True}), patch(
+            "services.web.risk.whitelist.service.get_request_username", return_value=""
+        ):
+            for method, expect in (("approve", "alice"), ("refuse", "bob")):
+                rule = _Rule(status=WhitelistStatus.PENDING, callback_token="token", updated_by="applicant")
+                rule.itsm_ticket_id = "ticket-1"
+                manager = _WhitelistManager()
+                manager.rules.append(rule)
+                with patch.object(RiskWhitelist, "objects", manager):
+                    review_whitelist(
+                        rule,
+                        method,
+                        expect,
+                        reject_reason="" if method == "approve" else "不准",
+                    )
+                self.assertEqual(rule.updated_by, expect)
+
 
 class WhitelistPollTests(SimpleTestCase):
     @patch("services.web.risk.whitelist.service.apply_whitelist_result")
@@ -1072,7 +1187,7 @@ class WhitelistRenewTests(SimpleTestCase):
             callback_token="old-token",
         )
 
-        def save(update_fields=None):
+        def save(update_record=True, update_fields=None):
             saved["fields"] = list(update_fields or [])
 
         rule.itsm_ticket_id = "ticket-old"
@@ -1280,17 +1395,54 @@ class WhitelistListQueryTests(SimpleTestCase):
     def test_callback_save_keeps_updated_by(self):
         from services.web.risk.whitelist.service import _save_rule
 
-        rule = SimpleNamespace(updated_by="", created_by="alice", updated_at=None)
+        rule = SimpleNamespace(updated_by="alice", created_by="alice", updated_at=None)
         saved = {}
 
-        def save(update_fields=None):
+        def save(update_record=True, update_fields=None):
+            saved["update_record"] = update_record
             saved["update_fields"] = set(update_fields or [])
 
         rule.save = save
-        # 回调没有登录用户：排除 updated_by，UPDATE 不含该列，保住 DB 原值
+        # 回调没有登录用户，也没指定更新人：排除 updated_by，UPDATE 不含该列，保住 DB 原值
         with patch("services.web.risk.whitelist.service.get_request_username", return_value=""):
             _save_rule(rule, ["status"])
         self.assertNotIn("updated_by", saved["update_fields"])
+        # 必须绕开 OperateRecordModel.save()：基类会把 updated_by 覆盖成当前登录用户（无请求时为空）
+        self.assertFalse(saved["update_record"])
+        self.assertIn("updated_at", saved["update_fields"])
+
+    def test_save_rule_writes_explicit_updated_by(self):
+        from services.web.risk.whitelist.service import _save_rule
+
+        rule = SimpleNamespace(updated_by="alice", updated_at=None)
+        saved = {}
+
+        def save(update_record=True, update_fields=None):
+            saved["update_record"] = update_record
+            saved["update_fields"] = set(update_fields or [])
+
+        rule.save = save
+        # 驳回入口将驳回人显式传入：即使没有登录用户，也把更新人写成审批人
+        with patch("services.web.risk.whitelist.service.get_request_username", return_value=""):
+            _save_rule(rule, ["status", "reject_reason"], updated_by="reviewer")
+        self.assertEqual(rule.updated_by, "reviewer")
+        self.assertIn("updated_by", saved["update_fields"])
+        self.assertFalse(saved["update_record"])
+
+    def test_web_save_still_records_current_user(self):
+        from services.web.risk.whitelist.service import _save_rule
+
+        rule = SimpleNamespace(updated_by="alice", updated_at=None)
+        saved = {}
+
+        def save(update_record=True, update_fields=None):
+            saved["update_fields"] = set(update_fields or [])
+
+        rule.save = save
+        with patch("services.web.risk.whitelist.service.get_request_username", return_value="tester"):
+            _save_rule(rule, ["reason"])
+        self.assertEqual(rule.updated_by, "tester")
+        self.assertIn("updated_by", saved["update_fields"])
 
     def test_expire_whitelists_keeps_original_updated_by(self):
         from services.web.risk.whitelist.service import expire_whitelists
@@ -1974,6 +2126,8 @@ class WhitelistReviewTests(SimpleTestCase):
         rule = SimpleNamespace(id=1, itsm_ticket_id="ticket-1", scene_id=3)
         review_whitelist(rule, "approve", "alice")
         self.assertTrue(apply_result.call_args.args[1]["approve_result"])
+        # 审批入口把操作人带进工单字典，供终态写更新人（无登录用户的回调入口没有该键）
+        self.assertEqual(apply_result.call_args.args[1]["operator"], "alice")
         review_whitelist(rule, "refuse", "alice", reject_reason="不准")
         self.assertFalse(apply_result.call_args.args[1]["approve_result"])
         self.assertEqual(apply_result.call_args.args[1]["comment"], "不准")

@@ -62,22 +62,42 @@ class WhitelistMatchTests(SimpleTestCase):
         empty = _scope(_leaf("strategy_id", ""), _leaf("operator", "alice"))
         self.assertEqual(validate_match_scope(empty, WhitelistType.RISK_ACCEPTANCE), "命中策略条件不能为空")
 
-    def test_validate_operator_matches_field_type(self):
-        # 字符串字段不允许比较类运算符；数值字段不允许模糊匹配（与审计策略类型口径一致）
+    def test_validate_operator_not_narrowed_by_field_type(self):
+        # 创建口径只校验运算符在白名单内（RuleAuditConditionOperator），不再按字段类型二次收窄：
+        # 字符串字段可配比较类运算符，数值字段可配模糊匹配，比较方式由求值按字段类型归一。
         gt_text = _scope(_leaf("strategy_id", "1"), _leaf("operator", "a", operator="gt"))
-        self.assertEqual(validate_match_scope(gt_text, WhitelistType.RISK_ACCEPTANCE), "条件操作符不支持当前字段类型")
+        self.assertEqual(validate_match_scope(gt_text, WhitelistType.RISK_ACCEPTANCE), "")
         like_number = _scope(
             _leaf("strategy_id", "1"),
             _leaf("count", "5", operator="like", field_type="long"),
         )
-        self.assertEqual(validate_match_scope(like_number, WhitelistType.RISK_ACCEPTANCE), "条件操作符不支持当前字段类型")
+        self.assertEqual(validate_match_scope(like_number, WhitelistType.RISK_ACCEPTANCE), "")
         in_text = _scope(_leaf("strategy_id", "1"), _leaf("operator", "a", operator="include"))
         self.assertEqual(validate_match_scope(in_text, WhitelistType.RISK_ACCEPTANCE), "")
 
     def test_validate_operator_within_rule_audit_scope(self):
         # match_all 不在审计策略条件操作符（RuleAuditConditionOperator）范围内
         scope = _scope(_leaf("strategy_id", "1"), _leaf("operator", "a", operator="match_all"))
-        self.assertEqual(validate_match_scope(scope, WhitelistType.RISK_ACCEPTANCE), "条件操作符不支持当前字段类型")
+        self.assertEqual(validate_match_scope(scope, WhitelistType.RISK_ACCEPTANCE), "条件操作符不支持")
+
+    def test_validate_connector_within_filter_connector(self):
+        # 连接符与策略同源（FilterConnector）：非 and / or 直接拒绝，避免落到求值侧兜底成“匹配范围未完善”
+        scope = _scope(_leaf("strategy_id", "1"), _leaf("operator", "a"), connector="&&")
+        self.assertEqual(validate_match_scope(scope, WhitelistType.RISK_ACCEPTANCE), "匹配范围连接符不支持")
+        nested = _scope(_scope(_leaf("strategy_id", "1"), _leaf("operator", "a"), connector="&&"), connector="or")
+        self.assertEqual(validate_match_scope(nested, WhitelistType.RISK_ACCEPTANCE), "匹配范围连接符不支持")
+        # 缺省连接符按 and 处理（向后兼容），不报错
+        self.assertEqual(
+            validate_match_scope(
+                {"conditions": [_leaf("strategy_id", "1"), _leaf("operator", "a")]}, WhitelistType.RISK_ACCEPTANCE
+            ),
+            "",
+        )
+
+    def test_validate_allows_numeric_compare_on_long_field(self):
+        # 长整型字段配 gt 必须放行：数值字段比较是白名单常规用法
+        scope = _scope(_leaf("strategy_id", "1"), _leaf("count", "5", operator="gt", field_type="long"))
+        self.assertEqual(validate_match_scope(scope, WhitelistType.RISK_ACCEPTANCE), "")
 
     def test_single_risk_appends_strategy_and_event(self):
         scope = append_risk_match_fields(_scope(_leaf("operator", "alice")), strategy_id=9, raw_event_id="evt-1")
@@ -104,6 +124,29 @@ class WhitelistMatchTests(SimpleTestCase):
         self.assertEqual(operators["strategy_id"], "neq")
         self.assertEqual(operators["raw_event_id"], "eq")
         self.assertEqual(_field_count(scope, "strategy_id"), 1)
+
+    def test_frontend_leaf_uses_real_field_type(self):
+        # 前端 groups 叶子不带 field_type 时按标准事件字段兜底：策略 ID 是 long，
+        # 否则求值按字符串比较，数值条件会按字典序误判（"100" < "20"）。
+        def groups(field_type=None):
+            leaf = {"field": "strategy_id", "field_name": "命中策略ID", "operator": "gt", "value": "20"}
+            if field_type:
+                leaf["field_type"] = field_type
+            return {"connector": "and", "groups": [{"connector": "and", "conditions": [leaf]}]}
+
+        self.assertEqual(_types(as_where_scope(groups()))["strategy_id"], "long")
+        # 前端已带类型时以前端为准
+        self.assertEqual(_types(as_where_scope(groups(field_type="string")))["strategy_id"], "string")
+        # 数值比较走数值归一：100 > 20 成立，字典序会误判为不成立
+        self.assertTrue(match_scope(groups(), {"strategy_id": 100}))
+        self.assertFalse(match_scope(groups(), {"strategy_id": 5}))
+
+    def test_appended_condition_uses_real_field_type(self):
+        scope = append_risk_match_fields({}, strategy_id=9, raw_event_id="evt-1")
+        types = _types(scope)
+        self.assertEqual(types["strategy_id"], "long")
+        self.assertEqual(types["raw_event_id"], "string")
+        self.assertEqual(validate_match_scope(scope, WhitelistType.RISK_ACCEPTANCE), "")
 
     def test_frontend_groups_are_a_complete_scope(self):
         scope = {
@@ -264,6 +307,22 @@ def _operators(scope):
         condition = node.get("condition")
         if condition:
             found[condition["field"]["raw_name"]] = condition["operator"]
+        for child in node.get("conditions") or []:
+            walk(child)
+
+    walk(scope)
+    return found
+
+
+def _types(scope):
+    """条件树 / groups 快照里的 字段名 -> field_type。"""
+
+    found = {}
+
+    def walk(node):
+        condition = node.get("condition")
+        if condition:
+            found[condition["field"]["raw_name"]] = condition["field"].get("field_type")
         for child in node.get("conditions") or []:
             walk(child)
 
