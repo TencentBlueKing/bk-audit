@@ -1064,6 +1064,7 @@ class TestDrillSourceValidation(TestCase):
             # 风险快照（单层平铺）存旧值
             risk_kwargs={"event_data": {"client_ip": "snap-old"}},
         )
+
         # 事件基础字段无 client_ip，当前事件扩展数据存新值 → 校验以当前事件扩展值为准
         # 注意：_get_risk_event_record 会 pop 修改事件 dict，两次断言须各自使用独立副本
         def _mock_events():
