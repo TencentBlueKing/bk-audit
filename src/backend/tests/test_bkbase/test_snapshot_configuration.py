@@ -43,6 +43,7 @@ class SnapshotConfigurationTests(TestCase):
 
     def setUp(self):
         binding_fixture.SnapshotBindingIngestionTests.setUp(self)
+        self.resources["source_a"]["status"]["history_id"] = 30
         self.resources["source_a"]["spec"]["custom_future"] = {"keep": 1}
         self.resources["source_a"]["spec"]["report_config"]["pagination"]["future"] = "keep"
         self.resources["source_a"]["spec"]["report_config"]["history_data"] = {"end_time": "retained"}
@@ -74,15 +75,24 @@ class SnapshotConfigurationTests(TestCase):
             return response
         before = deepcopy(self.resources["source_a"]["spec"])
         response = binding_fixture.SnapshotBindingIngestionTests.transport(self, method, url, **kwargs)
-        if method.upper() == "PUT" and getattr(self, "server_source_updated_at", None):
-            self.resources["source_a"]["spec"]["updated_at"] = self.server_source_updated_at
-            payload = json.loads(response.content)
-            payload["data"]["spec"]["updated_at"] = self.server_source_updated_at
-            response._content = json.dumps(payload).encode()
-        if method.upper() == "PUT" and self.put_timeout:
+        if method.upper() != "PUT":
+            return response
+        resource = self.resources["source_a"]
+        if getattr(self, "server_source_updated_at", None):
+            resource["spec"]["updated_at"] = self.server_source_updated_at
+        if self.put_timeout:
             if not self.timeout_applies:
-                self.resources["source_a"]["spec"] = before
+                resource["spec"] = before
             raise requests.Timeout("synthetic outcome unknown")
+        resource["status"] = {
+            **resource["status"],
+            "phase": "Pending",
+            "history_id": resource["status"]["history_id"] + 1,
+        }
+        payload = json.loads(response.content)
+        payload["data"]["spec"] = resource["spec"]
+        payload["data"]["status"] = resource["status"]
+        response._content = json.dumps(payload).encode()
         return response
 
     def configure(self):
@@ -91,6 +101,16 @@ class SnapshotConfigurationTests(TestCase):
 
     def confirm_connection(self):
         self.resources["connection_a"]["status"]["phase"] = "Ok"
+        tasks.start_snapshot.run()
+        self.snapshot.refresh_from_db()
+
+    def confirm_source(self):
+        status = self.resources["source_a"]["status"]
+        self.assertEqual(status["phase"], "Pending")
+        tasks.start_snapshot.run()
+        self.snapshot.refresh_from_db()
+        self.assertEqual(self.snapshot.status, SnapshotRunningStatus.PREPARING)
+        status["phase"] = "Ok"
         tasks.start_snapshot.run()
         self.snapshot.refresh_from_db()
 
@@ -111,8 +131,7 @@ class SnapshotConfigurationTests(TestCase):
         source_put = [r for r in self.requests if r[0] == "PUT" and "/datasources/" in r[1]][0]
         self.assertEqual(source_put[3]["spec"]["updated_at"], "2026-01-01 10:00:00")
         self.assertEqual(self.resources["source_a"]["spec"]["updated_at"], self.server_source_updated_at)
-        tasks.start_snapshot.run()
-        self.snapshot.refresh_from_db()
+        self.confirm_source()
         self.assertEqual(self.snapshot.status, SnapshotRunningStatus.RUNNING)
         self.assertTrue(self.snapshot.bkbase_v4_resources["source_replay"]["config_observed"])
         self.assertFalse(self.snapshot.bkbase_v4_resources["source_replay"]["active"])
@@ -121,8 +140,7 @@ class SnapshotConfigurationTests(TestCase):
     def test_changed_report_config_period_is_not_accepted_as_applied(self):
         self.configure_double_update_with_server_clock()
         self.resources["source_a"]["spec"]["report_config"]["period"] = 99
-        tasks.start_snapshot.run()
-        self.snapshot.refresh_from_db()
+        self.confirm_source()
         self.assertEqual(self.snapshot.status, SnapshotRunningStatus.PREPARING)
         self.assertFalse(self.snapshot.bkbase_v4_resources["source_replay"]["config_observed"])
         self.assertEqual(len([r for r in self.requests if r[0] == "PUT"]), 2)
@@ -131,8 +149,7 @@ class SnapshotConfigurationTests(TestCase):
         self.resources["source_a"]["spec"]["report_config"]["updated_at"] = "business_cursor_a"
         self.configure_double_update_with_server_clock()
         self.resources["source_a"]["spec"]["report_config"]["updated_at"] = "business_cursor_b"
-        tasks.start_snapshot.run()
-        self.snapshot.refresh_from_db()
+        self.confirm_source()
         self.assertEqual(self.snapshot.status, SnapshotRunningStatus.PREPARING)
         self.assertFalse(self.snapshot.bkbase_v4_resources["source_replay"]["config_observed"])
         self.assertEqual(len([r for r in self.requests if r[0] == "PUT"]), 2)
@@ -170,10 +187,17 @@ class SnapshotConfigurationTests(TestCase):
         self.assertEqual(self.resources["connection_a"], old_connection)
         self.assertIs(self.snapshot.bkbase_v4_resources["source_replay"]["accepted"], True)
         self.assertEqual(self.snapshot.status, SnapshotRunningStatus.PREPARING)
+        new_status = self.resources["source_a"]["status"]
+        self.resources["source_a"]["status"] = old["status"]
         tasks.start_snapshot.run()
         self.snapshot.refresh_from_db()
+        self.assertEqual(self.snapshot.status, SnapshotRunningStatus.PREPARING)
+        self.assertTrue(self.snapshot.bkbase_v4_resources["source_replay"]["config_observed"])
+        self.resources["source_a"]["status"] = new_status
+        self.confirm_source()
         self.assertEqual(self.snapshot.status, SnapshotRunningStatus.RUNNING)
         self.assertIsNone(self.snapshot.bkbase_v4_resources["source_replay"]["data_completed"])
+        self.assertEqual(len([r for r in self.requests if r[0] == "PUT"]), 1)
 
     def test_asset_authentication_update_writes_connection_then_source(self):
         self.system.auth_token = "changed_synthetic_token"
@@ -201,8 +225,7 @@ class SnapshotConfigurationTests(TestCase):
         self.confirm_connection()
         self.assertIn("/datasources/source_a/", [r for r in self.requests if r[0] == "PUT"][1][1])
         self.assertTrue(self.snapshot.bkbase_v4_resources["source_replay"]["accepted"])
-        tasks.start_snapshot.run()
-        self.snapshot.refresh_from_db()
+        self.confirm_source()
         self.assertEqual(self.snapshot.status, SnapshotRunningStatus.RUNNING)
 
     def test_asset_origin_change_preserves_full_connection_metadata(self):
@@ -281,8 +304,7 @@ class SnapshotConfigurationTests(TestCase):
             self.connection_saved_cipher,
         )
         self.confirm_connection()
-        tasks.start_snapshot.run()
-        self.snapshot.refresh_from_db()
+        self.confirm_source()
         self.assertEqual(self.snapshot.status, SnapshotRunningStatus.RUNNING)
         self.assertEqual(len([r for r in self.requests if r[0] == "PUT"]), 2)
 
@@ -360,8 +382,11 @@ class SnapshotConfigurationTests(TestCase):
         self.assertTrue(operation["outcome_unknown"])
         self.assertTrue(operation["config_observed"])
         self.assertIsNone(operation["data_completed"])
-        self.assertEqual(self.snapshot.status, SnapshotRunningStatus.RUNNING)
+        self.assertEqual(self.snapshot.status, SnapshotRunningStatus.PREPARING)
         self.configure()
+        tasks.start_snapshot.run()
+        self.snapshot.refresh_from_db()
+        self.assertEqual(self.snapshot.status, SnapshotRunningStatus.PREPARING)
         self.assertEqual(len([r for r in self.requests if r[0] == "PUT"]), 1)
 
     def test_full_pull_body_is_updated_with_documented_variables(self):
