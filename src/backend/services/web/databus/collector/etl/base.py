@@ -31,8 +31,8 @@ from apps.meta.utils.fields import PYTHON_FIELD_TYPE_MAP
 from core.models import get_request_username
 from services.web.bkbase import clean as bkbase_clean
 from services.web.bkbase.common import (
-    get_bkbase_context,
     get_bkbase_version,
+    get_data_source_context,
     resource_lock,
 )
 from services.web.bkbase.constants import BKBaseVersion, TaskState
@@ -86,7 +86,7 @@ class EtlClean(metaclass=abc.ABCMeta):
         instance: CollectorConfig = CollectorConfig.objects.get(collector_config_id=collector_config_id)
 
         if get_bkbase_version() == BKBaseVersion.V4:
-            context = get_bkbase_context()
+            context = get_data_source_context()
             ref = bkbase_clean.owner_clean_ref(context, instance)
             with resource_lock(context, ref):
                 instance = CollectorConfig.objects.get(pk=instance.pk)

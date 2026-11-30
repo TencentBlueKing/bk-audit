@@ -3,7 +3,7 @@ from copy import deepcopy
 from unittest import mock
 
 from django.core.exceptions import PermissionDenied
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 
 from api.bk_base_v4.default import DataSourceUpdate
 from services.web.bkbase import source
@@ -120,8 +120,15 @@ class SourceTests(SimpleTestCase):
             )
 
 
+@override_settings(
+    BKBASE_API_VERSION="v4",
+    BKBASE_V4_TENANT="tenant_a",
+    BKBASE_V4_NAMESPACE="audit",
+    BKBASE_V4_DATA_SOURCE_NAMESPACE="bklog",
+    DEFAULT_BK_BIZ_ID=2,
+)
 class UserSourceApplyBindingTests(SimpleTestCase):
-    """用户已授权来源可以来自其他项目，输出项目和来源身份各自保留。"""
+    """来源位于数据源项目，DataId 引用可位于同租户其他项目。"""
 
     def setUp(self):
         self.request = mock.Mock()
@@ -150,7 +157,7 @@ class UserSourceApplyBindingTests(SimpleTestCase):
         }
         self.rows = [deepcopy(self.native)]
         self.enterContext(mock.patch.object(source, "get_request_username", return_value="user_a"))
-        self.enterContext(mock.patch.object(source, "get_bkbase_context", return_value=self.context))
+        self.enterContext(mock.patch("services.web.bkbase.common.get_local_request", return_value=self.request))
         self.enterContext(
             mock.patch.object(source.api.bk_base_v4, "user_data_source_list", side_effect=lambda **kw: self.rows)
         )
@@ -175,7 +182,8 @@ class UserSourceApplyBindingTests(SimpleTestCase):
             tenant="tenant_a", namespace="bklog", name="source_a", _request=self.request
         )
 
-    def test_same_project_source_remains_supported(self):
+    @override_settings(BKBASE_V4_DATA_SOURCE_NAMESPACE="")
+    def test_empty_project_uses_flow_project(self):
         self.native["metadata"]["namespace"] = "audit"
         self.rows = [deepcopy(self.native)]
         _, binding = source.get_user_source_for_apply(bk_data_id=11)

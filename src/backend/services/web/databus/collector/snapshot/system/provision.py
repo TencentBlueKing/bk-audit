@@ -51,7 +51,8 @@ def _save(kind, context, expected, record):
     with transaction.atomic():
         config = bindings._locked_config(config_key)
         root = bindings._mapping({} if config.config_value is None else config.config_value)
-        if bindings._scoped_binding(root, context) != expected:
+        actual, current = bindings._existing_scope(root, context)
+        if actual["namespace"] != context["namespace"] or current != expected:
             raise BKBaseResourceMappingError(message="IAM V4 creation changed concurrently; rerun the command")
         bindings._store_binding(config, root, context, deepcopy(record))
     return record
@@ -359,9 +360,8 @@ def _advance(kind, context, record, redis):
 
 def ensure_system_snapshot(kind, migration_binding=None):
     """Route explicit migration, ongoing creation and enabled new creation through the real entrypoints."""
-    context = bindings._system_context()
     config_key, _ = bindings.SYSTEM_SNAPSHOT_KEYS[kind]
-    current = bindings._scoped_binding(bindings._read_config(config_key), context)
+    context, current = bindings._existing_scope(bindings._read_config(config_key), bindings._system_context())
     creation = current.get("creation") if isinstance(current, dict) else None
     if migration_binding is not None:
         if creation and not creation.get("completed"):

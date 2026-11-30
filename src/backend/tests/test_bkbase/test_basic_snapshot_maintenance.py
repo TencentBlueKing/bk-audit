@@ -439,6 +439,27 @@ class BasicSnapshotMaintenanceTests(TestCase):
         self.assertNotIn("source_replay", self.snapshot.bkbase_v4_resources)
         self.assertEqual(self.requests, [])
 
+    @override_settings(BKBASE_V4_NAMESPACE="project_v3_1020", BKBASE_V4_DATA_SOURCE_NAMESPACE="default_47")
+    def test_saved_provisioning_carries_verified_basic_source_across_project_change(self):
+        bound = deepcopy(self.expected)
+        ref = bound["data_source"]
+        bound["source_provision"] = {
+            "operation_id": "synthetic_plan",
+            "stage": "ready",
+            "namespace": ref["namespace"],
+            "source_name": ref["name"],
+            "accepted_source": ref,
+        }
+        Snapshot.objects.filter(pk=self.snapshot.pk).update(bkbase_v4_resources=bound)
+        self.configure()
+        self.assertEqual(self.snapshot.status, SnapshotRunningStatus.PREPARING)
+        tasks.start_snapshot.run()
+        self.confirm_source()
+        self.assertEqual(self.snapshot.status, SnapshotRunningStatus.RUNNING)
+        [(method, path, _, _)] = self.writes()
+        self.assertEqual(method, "PUT")
+        self.assertIn("/namespaces/project_a/datasources/source_a/", path)
+
     def test_one_basic_missing_local_configuration_does_not_abort_periodic_batch(self):
         orphan = Snapshot.objects.create(
             system_id="missing_system",

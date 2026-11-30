@@ -10,11 +10,13 @@ import json
 import re
 import time
 import uuid
+from collections import Counter
 from copy import deepcopy
 
 from bk_resource import api
 from bk_resource.exceptions import APIRequestError, ValidateException
 from blueapps.utils.logger import logger
+from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from django.db import transaction
 from django.db.models import Q
@@ -23,8 +25,10 @@ from apps.meta.models import ResourceType, System
 from core.exceptions import LockError
 from core.models import get_request_username
 from services.web.bkbase.common import (
+    data_source_projects,
     get_bkbase_context,
     get_bkbase_version,
+    get_data_source_context,
     legacy_call,
     operation_result,
     reference,
@@ -58,15 +62,23 @@ def list_user_sources(context, *, bk_biz_id=None):
     """按真实用户取列表，业务过滤不能扩大用户可见范围。"""
     request = require_user(context)
     rows = _source_list(api.bk_base_v4.user_data_source_list(**resource_params(context), _request=request))
+    rows = [r for r in rows if _binding_resource_ref(context, r, "DataSource")["namespace"] == context["namespace"]]
     if bk_biz_id is not None:
         rows = [r for r in rows if str(r.get("spec", {}).get("basic_info", {}).get("bk_biz_id")) == str(bk_biz_id)]
     return rows
 
 
-def get_user_source(context, source_ref):
+def get_user_source(context, source_ref, *, raw_id=None):
     """详情读取先验证同一用户列表可见性，不借平台查询。"""
     params = resource_params(context, source_ref, kind="DataSource")
-    if source_ref not in [reference(r, context, "DataSource") for r in list_user_sources(context)]:
+    rows = list_user_sources(context, bk_biz_id=settings.DEFAULT_BK_BIZ_ID)
+    if raw_id is not None:
+        rows = [
+            row for row in rows if _positive_raw_data_id(row["metadata"].get("labels", {}).get("raw_data_id")) == raw_id
+        ]
+        if len(rows) != 1:
+            raise BKBaseResourceMappingError(message="User DataSource missing or ambiguous")
+    if source_ref not in [_binding_resource_ref(context, row, "DataSource") for row in rows]:
         raise BKBaseResourceMappingError(message="DataSource not in authenticated user scope")
     return api.bk_base_v4.user_data_source_get(**params, _request=require_user(context))
 
@@ -204,12 +216,20 @@ def get_my_rawdata_list(**params):
     """维持原列表分页外观；V4原生列表由审计分页。"""
     if get_bkbase_version() == BKBaseVersion.V3:
         return api.bk_base.get_my_rawdata_list(**params)
-    context = get_bkbase_context(user=get_request_username())
-    rows = [
-        _legacy_source(r)
-        for r in list_user_sources(context, bk_biz_id=params.get("bk_biz_id"))
-        if _positive_raw_data_id(r.get("metadata", {}).get("labels", {}).get("raw_data_id")) is not None
-    ]
+    context = get_data_source_context(user=get_request_username())
+    sources = list_user_sources(context, bk_biz_id=settings.DEFAULT_BK_BIZ_ID)
+    raw_ids = Counter(_positive_raw_data_id(r["metadata"].get("labels", {}).get("raw_data_id")) for r in sources)
+    rows = []
+    for resource in sources:
+        raw_id = _positive_raw_data_id(resource["metadata"].get("labels", {}).get("raw_data_id"))
+        if raw_id is None or raw_ids[raw_id] != 1:
+            continue
+        try:
+            _source_binding(context, resource, raw_id)
+        except BKBaseResourceMappingError:
+            # Source 可先分配数字 ID，列表只展示已能解析 DataId Ref 的行。
+            continue
+        rows.append(_legacy_source(resource))
     size = int(params.get("page_size", 100))
     start = (int(params.get("page", 1)) - 1) * size
     return {"count": len(rows), "results": rows[start : start + size]}
@@ -224,40 +244,58 @@ def get_my_rawdata_list_bulk(requests):
 
 def _get_user_source_by_raw_id(bk_data_id):
     """读取真实用户唯一可见的来源并再次核对返回身份。"""
-    context = get_bkbase_context(user=get_request_username())
+    context = get_data_source_context(user=get_request_username())
+    biz_id = settings.DEFAULT_BK_BIZ_ID
     raw_id = _positive_raw_data_id(str(bk_data_id))
     if raw_id is None:
         raise BKBaseResourceMappingError(message="Invalid raw_data_id")
     rows = [
         row
-        for row in list_user_sources(context)
+        for row in list_user_sources(context, bk_biz_id=biz_id)
         if _positive_raw_data_id(row.get("metadata", {}).get("labels", {}).get("raw_data_id")) == raw_id
     ]
     if len(rows) != 1:
         raise BKBaseResourceMappingError(message="User DataSource missing or ambiguous")
-    ref = reference(rows[0], context, "DataSource")
-    native = get_user_source(context, ref)
-    if (
-        reference(native, context, "DataSource") != ref
-        or _positive_raw_data_id(native.get("metadata", {}).get("labels", {}).get("raw_data_id")) != raw_id
-    ):
+    ref = _binding_resource_ref(context, rows[0], "DataSource")
+    native = get_user_source(context, ref, raw_id=raw_id)
+    if _binding_resource_ref(context, native, "DataSource") != ref or str(
+        native["spec"].get("basic_info", {}).get("bk_biz_id")
+    ) != str(biz_id):
         raise BKBaseResourceMappingError(message="DataSource detail does not match selected identity")
-    return context, native
+    return context, native, _source_binding(context, native, raw_id)
 
 
-def get_rawdata_detail(*, bk_data_id):
+def get_rawdata_detail(*, bk_data_id, owner=None):
     """按当前用户可见DataID唯一匹配详情。"""
     if get_bkbase_version() == BKBaseVersion.V3:
         return api.bk_base.get_rawdata_detail(bk_data_id=bk_data_id)
-    _, native = _get_user_source_by_raw_id(bk_data_id)
+    if owner is not None:
+        context = get_bkbase_context()
+        binding = owner.bkbase_v4_resources
+        ref = _replay_ref(context, binding["data_source"], "DataSource")
+        native = _replay_resource(context, ref, "DataSource", api.bk_base_v4.data_source_get)
+        actual = _source_binding({**context, "namespace": ref["namespace"]}, native, bk_data_id)
+        if (
+            owner.bk_data_id != bk_data_id
+            or actual["data_id"] != binding.get("data_id")
+            or actual["source_raw_data_id"] != binding.get("source_raw_data_id", bk_data_id)
+        ):
+            raise BKBaseResourceMappingError(message="Bound source does not match collector")
+        return _legacy_source(native)
+    _, native, _ = _get_user_source_by_raw_id(bk_data_id)
     return _legacy_source(native)
 
 
 def get_user_source_for_apply(*, bk_data_id):
-    """按已验证的用户来源项目解析绑定，不改变审计输出项目。"""
-    context, native = _get_user_source_by_raw_id(bk_data_id)
-    ref = reference(native, context, "DataSource")
-    return _legacy_source(native), _source_binding({**context, "namespace": ref["namespace"]}, native, bk_data_id)
+    """按已验证的用户来源解析采集绑定。"""
+    _, native, binding = _get_user_source_by_raw_id(bk_data_id)
+    return _legacy_source(native), binding
+
+
+def get_user_rawdata_tail(*, bk_data_id):
+    """平台 Kafka 采样只使用当前用户有权读取的来源引用。"""
+    context, _, binding = _get_user_source_by_raw_id(bk_data_id)
+    return tail_source(context, binding["data_id"])
 
 
 def resolve_synced_source(context, collector, *, raw_data_id=None):
@@ -269,13 +307,7 @@ def resolve_synced_source(context, collector, *, raw_data_id=None):
     )
     if isinstance(raw_id, bool) or _positive_raw_data_id(str(raw_id)) is None:
         raise BKBaseResourceMappingError(message="Invalid synced raw DataID")
-    rows = _source_list(
-        api.bk_base_v4.data_source_list(**resource_params(context), label_selector=f"raw_data_id={raw_id}")
-    )
-    matches = [r for r in rows if str(r.get("metadata", {}).get("labels", {}).get("raw_data_id")) == str(raw_id)]
-    if len(matches) != 1:
-        raise BKBaseResourceMappingError()
-    return bind_source(collector, _source_binding(context, matches[0], raw_id))
+    return bind_source(collector, _synced_source_binding(context, raw_id))
 
 
 def _source_desires_stopped(resource):
@@ -498,6 +530,20 @@ def _snapshot_clean_identity_matches(snapshot, resource):
     )
 
 
+def _is_provisioned_source(binding, ref):
+    """只有本地完整创建凭证可以证明已退役默认项目的 Basic 来源。"""
+    provision = binding.get("source_provision")
+    return (
+        isinstance(provision, dict)
+        and isinstance(provision.get("operation_id"), str)
+        and bool(provision["operation_id"])
+        and provision.get("stage") in ("ready", "clean_ready")
+        and provision.get("namespace", ref["namespace"]) == ref["namespace"]
+        and provision.get("accepted_source") == ref
+        and provision.get("source_name") == ref["name"]
+    )
+
+
 def _replay_inputs(snapshot, params, context, *, legacy=False, restore=False):
     """校验本地纯重放前置，摘要覆盖配置、绑定和全部存储集合。"""
     binding = snapshot.bkbase_v4_resources or {}
@@ -533,15 +579,20 @@ def _replay_inputs(snapshot, params, context, *, legacy=False, restore=False):
         raise BKBaseResourceMappingError(
             message="Basic Source is shared by another local Snapshot; source-only impact is not verified"
         )
+    basic_project = None
     for key, kind in (
         ("data_source", "DataSource"),
         ("data_id", "DataId"),
         ("clean", "Clean"),
         ("result_table", "ResultTable"),
     ):
-        _replay_ref(context, binding.get(key), kind)
-        if basic and key in ("data_source", "clean") and binding[key]["namespace"] != context["namespace"]:
-            raise BKBaseResourceMappingError(message="Basic Source and Clean require the configured trusted project")
+        ref = _replay_ref(context, binding.get(key), kind)
+        if basic and key == "data_source":
+            basic_project = ref["namespace"]
+            if basic_project not in data_source_projects(context) and not _is_provisioned_source(binding, ref):
+                raise BKBaseResourceMappingError(message="Basic Source requires a configured trusted project")
+        if basic and key == "clean" and ref["namespace"] != basic_project:
+            raise BKBaseResourceMappingError(message="Basic Clean must share the verified Source project")
     storages = dict(snapshot.storages.values_list("storage_type", "status"))
     if not storages or (not restore and any(state != SnapshotRunningStatus.RUNNING for state in storages.values())):
         raise BKBaseResourceMappingError(message="Replay cannot provision or recover snapshot storage")
@@ -549,7 +600,7 @@ def _replay_inputs(snapshot, params, context, *, legacy=False, restore=False):
         raise BKBaseResourceMappingError(message="Replay bindings must cover every required storage")
     for ref in binding["storages"].values():
         _replay_ref(context, ref, "DataStorage")
-        if basic and ref["namespace"] != context["namespace"]:
+        if basic and ref["namespace"] != basic_project:
             raise BKBaseResourceMappingError(message="Basic storage task project has not been verified")
     if not isinstance(binding.get("result_table_id"), str) or not binding["result_table_id"]:
         raise BKBaseResourceMappingError(message="Replay requires the verified logical result table ID")
@@ -686,13 +737,8 @@ def check_pull_connection_writer(snapshot, context, conn_ref):
         raise BKBaseResourceMappingError(message="Callback update requires matching DataSource and DataConn scope")
     if snapshot.join_data_type == JoinDataType.BASIC:
         if (
-            source_ref["namespace"] != context["namespace"]
-            or not isinstance(provision.get("operation_id"), str)
-            or not provision["operation_id"]
-            or provision.get("stage") not in ("ready", "clean_ready")
-            or provision.get("source_name") != source_ref["name"]
+            not _is_provisioned_source(binding, source_ref)
             or provision.get("conn_name") != conn_ref["name"]
-            or provision.get("accepted_source") != source_ref
             or binding.get("data_conn", conn_ref) != conn_ref
         ):
             raise BKBaseResourceMappingError(message="Callback update requires a verified exclusive Basic DataConn")
@@ -996,7 +1042,7 @@ def _replay_preflight(snapshot, params, context, *, observing=False, configure=F
     return actual, desired, baseline, changed_connection, actual_connection
 
 
-def _binding_snapshot_digest(snapshot, *, locked=False, exclude_bindings=False):
+def _binding_snapshot_digest(snapshot, *, locked=False, exclude_bindings=False, context=None):
     """覆盖绑定摄入期间不能漂移的旧锚点、配置、存储集合与操作意图。"""
     systems = System.objects
     resource_types = ResourceType.objects
@@ -1013,7 +1059,7 @@ def _binding_snapshot_digest(snapshot, *, locked=False, exclude_bindings=False):
     )
     if system is None or resource_type is None:
         raise BKBaseResourceMappingError(message="Snapshot configuration no longer exists")
-    context = get_bkbase_context()
+    context = context or get_bkbase_context()
     return _replay_digest(
         {
             "snapshot": {
@@ -1126,13 +1172,20 @@ def _discover_snapshot_binding(snapshot, context, storage_types):
         for value in (processing_id, logical_id)
     ):
         raise BKBaseResourceMappingError(message="Missing or invalid legacy snapshot identity")
-    source_ref, source_value = _binding_single(
-        context,
-        api.bk_base_v4.data_source_list,
-        api.bk_base_v4.data_source_get,
-        "DataSource",
-        f"raw_data_id={raw_id}",
-    )
+    selector = f"raw_data_id={raw_id}"
+    candidates = [
+        row
+        for project in data_source_projects(context)
+        for row in _binding_list(
+            {**context, "namespace": project}, api.bk_base_v4.data_source_list, "DataSource", selector
+        )
+    ]
+    if len(candidates) != 1:
+        raise BKBaseResourceMappingError(message="Expected one existing DataSource across configured projects")
+    source_ref = _binding_resource_ref(context, candidates[0], "DataSource")
+    context = {**context, "namespace": source_ref["namespace"]}
+    source_value = _replay_resource(context, source_ref, "DataSource", api.bk_base_v4.data_source_get)
+    _binding_resource_ref(context, source_value, "DataSource")
     if _replay_raw_id(source_value["metadata"].get("labels", {}).get("raw_data_id")) != raw_id:
         raise BKBaseResourceMappingError(message="Source legacy DataID mismatch")
     data_ref = _replay_ref(context, source_value["spec"].get("data_id"), "DataId")
@@ -1892,10 +1945,32 @@ def _provision_input_matches(snapshot, params, context, expected):
     )
 
 
+def source_provision_context(snapshot, params):
+    """沿认领的项目推进。旧记录用原 Ref 或已登记摘要确认项目。"""
+    flow_context = get_bkbase_context()
+    binding = snapshot.bkbase_v4_resources or {}
+    operation = binding.get("source_provision") or {}
+    recorded = operation.get("namespace")
+    projects = {recorded} if isinstance(recorded, str) and recorded else set()
+    for ref, kind in (
+        (operation.get("accepted_source"), "DataSource"),
+        (binding.get("data_source"), "DataSource"),
+        (binding.get("data_conn"), "DataConn"),
+        ((operation.get("clean_step") or {}).get("ref"), "Clean"),
+    ):
+        if ref is not None:
+            projects.add(_replay_ref(flow_context, ref, kind)["namespace"])
+    if len(projects) > 1 or ("namespace" in operation and (not isinstance(recorded, str) or not recorded.strip())):
+        raise BKBaseResourceMappingError(message="PULL provisioning project conflicts with its references")
+    for project in projects or data_source_projects(flow_context):
+        context = {**flow_context, "namespace": project}
+        if _provision_input_matches(snapshot, params, context, operation.get("digest")):
+            return context
+    return None
+
+
 def prepare_source_provision(snapshot, params):
     """只登记意图；允许调用方处于事务中，禁止在这里发起网络请求。"""
-    context = get_bkbase_context()
-    resource_params(context)
     with transaction.atomic():
         current = Snapshot.objects.select_for_update().get(pk=snapshot.pk)
         binding = deepcopy(current.bkbase_v4_resources or {})
@@ -1908,15 +1983,18 @@ def prepare_source_provision(snapshot, params):
             raise BKBaseResourceMappingError(message="Snapshot is not available for PULL provisioning")
         operation = binding.get("source_provision")
         if operation:
-            if not _provision_input_matches(current, params, context, operation.get("digest")):
+            if source_provision_context(current, params) is None:
                 raise BKBaseResourceMappingError(message="PULL provisioning configuration changed")
             return None
+        context = get_data_source_context()
+        resource_params(context)
         if current.bkbase_data_id or binding.get("data_source") or binding.get("data_id"):
             raise BKBaseResourceMappingError(message="Existing source cannot be adopted by new PULL provisioning")
         operation_id = uuid.uuid4().hex
         binding["source_provision"] = {
             "operation_id": operation_id,
             "stage": "new",
+            "namespace": context["namespace"],
             "digest": _provision_digest(current, params, context),
             "conn_name": "audit_conn_" + operation_id,
             "source_name": "audit_source_" + operation_id,
@@ -1953,10 +2031,12 @@ def _provision_transition(
             or binding.get("data_source") != operation.get("accepted_source")
             or operation.get("operation_id") != operation_id
             or operation.get("stage") != expected
+            or operation.get("namespace", context["namespace"]) != context["namespace"]
             or not _provision_input_matches(current, params, context, operation.get("digest"))
         ):
             return False
         operation.update(patch or {})
+        operation.setdefault("namespace", context["namespace"])
         operation["stage"] = stage
         if accepted_source:
             operation["accepted_source"] = deepcopy(accepted_source)
@@ -2060,7 +2140,6 @@ def advance_source_provision(snapshot, params):  # noqa: C901
     if transaction.get_connection().in_atomic_block:
         raise BKBaseResourceMappingError(message="PULL provisioning network operation requires no outer transaction")
     snapshot.refresh_from_db()
-    context = get_bkbase_context()
     operation = deepcopy((snapshot.bkbase_v4_resources or {}).get("source_provision") or {})
     op_id, stage = operation.get("operation_id"), operation.get("stage")
     if not op_id:
@@ -2090,7 +2169,8 @@ def advance_source_provision(snapshot, params):  # noqa: C901
                     current.status_msg = current.status_msg or "PULL provisioning failed; automatic retry disabled"
                 current.save(update_fields=["status", "status_msg"])
         return None
-    if not _provision_input_matches(snapshot, params, context, operation.get("digest")):
+    context = source_provision_context(snapshot, params)
+    if context is None:
         with transaction.atomic():
             current = Snapshot.objects.select_for_update().get(pk=snapshot.pk)
             binding = current.bkbase_v4_resources or {}
@@ -2098,6 +2178,7 @@ def advance_source_provision(snapshot, params):  # noqa: C901
                 current.status == SnapshotRunningStatus.PREPARING
                 and not binding.get("pending_action")
                 and (binding.get("source_provision") or {}).get("operation_id") == op_id
+                and (binding.get("source_provision") or {}).get("stage") == stage
             ):
                 current.status = SnapshotRunningStatus.FAILED
                 current.status_msg = "PULL provisioning inputs changed; operation cancelled"
@@ -2276,23 +2357,32 @@ def update_deploy_plan(request_data=None, *, snapshot=None, **params):
     return True
 
 
-def _find_source(context, raw_data_id):
+def _synced_source_binding(context, raw_data_id):
+    """核对已知链接项目中的唯一同步来源，保留 DataId 自身的真实 Ref。"""
     if _positive_raw_data_id(str(raw_data_id)) is None:
         raise BKBaseResourceMappingError(message="Invalid raw_data_id")
-    rows = _source_list(
-        api.bk_base_v4.data_source_list(**resource_params(context), label_selector=f"raw_data_id={raw_data_id}")
-    )
-    matches = [r for r in rows if str(r.get("metadata", {}).get("labels", {}).get("raw_data_id")) == str(raw_data_id)]
+    matches = []
+    for project in data_source_projects(context):
+        scoped = {**context, "namespace": project}
+        rows = _source_list(
+            api.bk_base_v4.data_source_list(**resource_params(scoped), label_selector=f"raw_data_id={raw_data_id}")
+        )
+        matches.extend(
+            (scoped, r)
+            for r in rows
+            if str(r.get("metadata", {}).get("labels", {}).get("raw_data_id")) == str(raw_data_id)
+        )
     if len(matches) != 1:
         raise BKBaseResourceMappingError(message="Synced DataSource missing or ambiguous")
-    return matches[0]
+    scoped, native = matches[0]
+    return _source_binding(scoped, native, raw_data_id)
 
 
 def stop_collector(**params):
     if get_bkbase_version() == BKBaseVersion.V3:
         return api.bk_base.stop_collector(**params)
     context = get_bkbase_context()
-    return stop_source(context, reference(_find_source(context, params["bkbase_data_id"]), context, "DataSource"))
+    return stop_source(context, _synced_source_binding(context, params["bkbase_data_id"])["data_source"])
 
 
 def _plugin_source_projects(context):
@@ -2432,12 +2522,4 @@ def get_rawdata_tail(*, owner=None, **params):
             raise BKBaseResourceMappingError(message="DataId binding does not match raw_data_id")
         if binding.get("data_id"):
             return tail_source(context, binding["data_id"])
-    resource = _find_source(context, params["bk_data_id"])
-    data_id = resource.get("spec", {}).get("data_id") or {}
-    ref = {
-        "kind": "DataId",
-        "tenant": data_id.get("tenant", context["tenant"]),
-        "namespace": data_id.get("namespace"),
-        "name": data_id.get("name"),
-    }
-    return tail_source(context, ref)
+    return tail_source(context, _synced_source_binding(context, params["bk_data_id"])["data_id"])

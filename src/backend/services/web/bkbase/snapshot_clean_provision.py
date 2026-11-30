@@ -16,7 +16,6 @@ from apps.meta.models import ResourceType, System
 from core.exceptions import LockError
 from services.web.bkbase import clean, snapshot_restore, source, storage
 from services.web.bkbase.common import (
-    get_bkbase_context,
     get_resource_or_none,
     operation_result,
     resource_lock,
@@ -46,7 +45,9 @@ def _input_digest(snapshot, params, context, *, locked=False):
         raise BKBaseResourceMappingError(message="Snapshot PULL inputs changed after source provisioning")
     return source._replay_digest(
         {
-            "snapshot": source._binding_snapshot_digest(snapshot, locked=locked, exclude_bindings=True),
+            "snapshot": source._binding_snapshot_digest(
+                snapshot, locked=locked, exclude_bindings=True, context=context
+            ),
             "identity": {key: binding.get(key) for key in ("data_source", "data_id", "raw_data_id", "clean")},
         }
     )
@@ -257,6 +258,8 @@ def _observe(snapshot, context, operation, ref, verify):
         _transition(snapshot, operation, {"stage": "clean_failed"}, verify=verify, terminal="Snapshot Clean failed")
     elif state == TaskState.RUNNING:
         rt_ref = clean._verified_result_table_ref(context, binding, logical_id)
+        if not binding.get("result_table") and rt_ref["namespace"] != ref["namespace"]:
+            raise BKBaseResourceMappingError(message="New Snapshot ResultTable is outside its Clean project")
         _transition(
             snapshot,
             operation,
@@ -477,7 +480,10 @@ def retry(snapshot, request_data, pull_handler, pre_check):
     if operation.get("handoff_ready"):
         return snapshot_restore.prepare(snapshot, request_data, pull_handler, pre_check, initial_start=True)
     step = operation.get("clean_step") or {}
-    context, params = get_bkbase_context(), pull_handler.config
+    params = pull_handler.config
+    context = source.source_provision_context(snapshot, params)
+    if context is None:
+        raise BKBaseResourceMappingError(message="Initial Snapshot retry inputs changed")
     expected = _input_digest(snapshot, params, context)
     if step.get("input_digest") != expected:
         raise BKBaseResourceMappingError(message="Initial Snapshot retry inputs changed")
@@ -522,7 +528,9 @@ def advance(snapshot, params):
                 return
             verify = None
             try:
-                context = get_bkbase_context()
+                context = source.source_provision_context(snapshot, params)
+                if context is None:
+                    raise BKBaseResourceMappingError(message="Snapshot PULL inputs changed after source provisioning")
                 expected = _input_digest(snapshot, params, context)
                 verify = (params, context, expected)
                 step = operation.get("clean_step")

@@ -121,8 +121,17 @@ class SnapshotCleanProvisionFixture:
                 self.on_get_clean()
             value = deepcopy(self.resources.get(endpoint))
             if "/v4/result_tables/" in url:
+                output = next(
+                    item
+                    for item in self.resources.values()
+                    if item["kind"] == "Clean" and item["spec"]["result_table_id"] == endpoint
+                )
                 value = {
-                    "metadata": {"tenant": "default", "namespace": "project_a", "name": "actual_snapshot_rt"},
+                    "metadata": {
+                        "tenant": "default",
+                        "namespace": output["metadata"]["namespace"],
+                        "name": "actual_snapshot_rt",
+                    },
                     "spec": {"predefiendResultTableId": endpoint},
                     "status": {"related": []},
                 }
@@ -186,6 +195,67 @@ class SnapshotCleanProvisionFixture:
     BKBASE_API_VERSION="v4", BKBASE_V4_TENANT="default", BKBASE_V4_NAMESPACE="project_a", HIGH_RISK_PORTS=[]
 )
 class SnapshotCleanProvisionTests(SnapshotCleanProvisionFixture, TransactionTestCase):
+    @override_settings(BKBASE_V4_NAMESPACE="project_v3_1020", BKBASE_V4_DATA_SOURCE_NAMESPACE="default_47")
+    def test_new_intent_writes_source_and_owner_clean_to_data_project(self):
+        self.start()
+        tasks.start_snapshot.run()
+        posts = [(url, payload) for method, url, payload in self.requests if method == "POST"]
+        self.assertEqual(len(posts), 3)
+        for url, payload in posts:
+            self.assertIn("/namespaces/default_47/", url)
+            self.assertEqual(payload["metadata"]["namespace"], "default_47")
+        self.assertEqual(self.snapshot().bkbase_v4_resources["source_provision"]["namespace"], "default_47")
+        posted = posts[-1][1]
+        remote = self.resources[posted["metadata"]["name"]]
+        remote["status"]["phase"] = "Ok"
+        remote["spec"]["current_status"] = "Running"
+        tasks.start_snapshot.run()
+        self.assertEqual(self.snapshot().bkbase_v4_resources["result_table"]["namespace"], "default_47")
+
+    @override_settings(BKBASE_V4_NAMESPACE="project_v3_1020", BKBASE_V4_DATA_SOURCE_NAMESPACE="default_47")
+    def test_new_basic_uses_data_project_and_keeps_native_dataid_ref(self):
+        self.start(join_data_type="basic")
+        tasks.start_snapshot.run()
+        (post,) = self.clean_posts()
+        self.assertEqual(post["metadata"]["namespace"], "default_47")
+        self.assertEqual(
+            post["spec"]["data_id"],
+            {"kind": "DataId", "tenant": "default", "namespace": "project_a", "name": "data_a"},
+        )
+
+    def test_old_accepted_connection_and_unknown_clean_claim_stay_in_original_project(self):
+        self.enable()
+        tasks.start_snapshot.run()
+        snapshot = self.snapshot()
+        operation = snapshot.bkbase_v4_resources["source_provision"]
+        self.assertEqual(operation["stage"], "conn_accepted")
+        operation.pop("namespace", None)
+        snapshot.save(update_fields=["bkbase_v4_resources"])
+        with override_settings(BKBASE_V4_NAMESPACE="project_v3_1020", BKBASE_V4_DATA_SOURCE_NAMESPACE="project_a"):
+            tasks.start_snapshot.run()
+            tasks.start_snapshot.run()
+            self.assertEqual(self.snapshot().bkbase_v4_resources["data_source"]["namespace"], "project_a")
+            self.timeout_clean = self.persist_lost_clean = True
+            tasks.start_snapshot.run()
+        snapshot = self.snapshot()
+        operation = snapshot.bkbase_v4_resources["source_provision"]
+        self.assertIsNone(operation["clean_step"]["accepted"])
+        operation.pop("namespace")
+        snapshot.save(update_fields=["bkbase_v4_resources"])
+        before = len(self.requests)
+        with override_settings(BKBASE_V4_NAMESPACE="project_v3_1020", BKBASE_V4_DATA_SOURCE_NAMESPACE="default_47"):
+            self.timeout_clean = False
+            tasks.start_snapshot.run()
+        posts = [(url, payload) for method, url, payload in self.requests if method == "POST"]
+        self.assertEqual(len(posts), 3)
+        self.assertTrue(all("/namespaces/project_a/" in url for url, _ in posts))
+        operation = self.snapshot().bkbase_v4_resources["source_provision"]
+        self.assertEqual(operation["clean_step"]["ref"]["namespace"], "project_a")
+        self.assertTrue(
+            any(method == "GET" and "/namespaces/project_a/cleans/" in url for method, url, _ in self.requests[before:])
+        )
+        self.assertEqual(self.snapshot().status, SnapshotRunningStatus.PREPARING)
+
     def test_latest_clean_history_can_change_when_the_declared_revision_becomes_running(self):
         self.start()
         tasks.start_snapshot.run()
