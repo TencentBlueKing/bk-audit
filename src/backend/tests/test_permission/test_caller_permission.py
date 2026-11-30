@@ -1049,6 +1049,44 @@ class TestDrillSourceValidation(TestCase):
             self.assertTrue(should_skip_permission_from(data, username="u1"))
 
     @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
+    def test_field_ref_empty_type_event_nested_precedes_snapshot(self, _):
+        """空来源类型：当前事件扩展数据优先于风险快照平铺字段（快照为旧数据，以当前事件为准）"""
+        _, risk = self._create_drill_env(
+            strategy_configs={
+                "risk_meta_field_config": [
+                    self._field_config(
+                        "client_ip",
+                        self.TOOL_UID,
+                        [{"source_field": "ip", "target_value_type": "field", "target_value": "client_ip"}],
+                    )
+                ]
+            },
+            # 风险快照（单层平铺）存旧值
+            risk_kwargs={"event_data": {"client_ip": "snap-old"}},
+        )
+        # 事件基础字段无 client_ip，当前事件扩展数据存新值 → 校验以当前事件扩展值为准
+        # 注意：_get_risk_event_record 会 pop 修改事件 dict，两次断言须各自使用独立副本
+        def _mock_events():
+            return {
+                "page": 1,
+                "num_pages": 1,
+                "total": 1,
+                "results": [{"operator": "someone", "event_data": {"client_ip": "event-new"}}],
+            }
+
+        with mock.patch(
+            "services.web.common.caller_permission.resource.risk.list_event",
+            side_effect=lambda *args, **kwargs: _mock_events(),
+        ):
+            # 传当前事件扩展值：放行
+            data = self._build_request(risk, "client_ip", [{"raw_name": "ip", "value": "event-new"}])
+            self.assertTrue(should_skip_permission_from(data, username="u1"))
+            # 传风险快照旧值：拒绝（事件扩展已命中，快照旧值不参与该场景校验）
+            data = self._build_request(risk, "client_ip", [{"raw_name": "ip", "value": "snap-old"}])
+            with self.assertRaises(PermissionException):
+                should_skip_permission_from(data, username="u1")
+
+    @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
     def test_field_ref_missing_value_rejected_not_500(self, _):
         """FIELD 引用的字段在事件记录与风险快照均无值：正常拒绝（而非 expected=None 遍历 TypeError）"""
         _, risk = self._create_drill_env(

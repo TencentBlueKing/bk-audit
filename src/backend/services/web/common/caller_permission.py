@@ -328,11 +328,15 @@ def validate_tool_variables_with_risk(
                     match_result.append(False)
                     continue
             elif rule["type"] == TargetValueTypeEnum.FIELD.value:
-                # 取值来源顺序（对齐前端 bk-vision-result 的取值口径）：
+                # 取值来源分两阶段（对齐前端 bk-vision-result 的取值口径）：
+                # 阶段一·当前事件（list_event 实时数据，优先）：
                 # - 显式 basic：仅顶层事件字段（前端 basic 按根对象取值）
                 # - 显式其他来源：仅嵌套 event_data 字段
                 # - 未声明（配置端"单入参工具自动引用当前字段"流程不填该字段，前端空类型
-                #   同样按根对象取值）：先顶层，无值再回退嵌套
+                #   同样按根对象取值）：先顶层，无值再查当前事件扩展数据
+                # 阶段二·风险对象/风险快照兜底（各事件来源均无值时）：
+                # 风险元字段不在事件记录中；快照为建单时的旧数据，其中平铺的扩展字段
+                # 亦不得抢先于当前事件扩展数据（_get_risk_event_record 同为事件优先、快照兜底）
                 tft = (rule.get("target_field_type") or "").lower()
                 target = rule["target"]
                 if tft == StrategyFieldSourceEnum.BASIC.value:
@@ -347,8 +351,10 @@ def validate_tool_variables_with_risk(
                     expected = (
                         event_record.get("event_data", {}).get(target) if from_nested else event_record.get(target)
                     )
-                    # 事件记录取不到时从风险对象/风险快照补取（风险元字段不在事件记录中）
-                    if not expected:
+                    if expected:
+                        break
+                if not expected:
+                    for from_nested in lookup_orders:
                         risk_value = _get_risk_field_value(risk, target, nested=from_nested)
                         if isinstance(risk_value, datetime):
                             # 时间字段：生成常见序列化表示（epoch 毫秒/秒、常规字符串、ISO8601），
@@ -356,8 +362,8 @@ def validate_tool_variables_with_risk(
                             expected = {collection_to_tuple(v) for v in _datetime_value_candidates(risk_value)}
                         elif risk_value is not None and risk_value != "" and risk_value != []:
                             expected = {collection_to_tuple(risk_value)}
-                    if expected:
-                        break
+                        if expected:
+                            break
                 # 各来源均无值时按不匹配处理（正常拒绝），
                 # 避免 expected=None 在后续遍历中抛 TypeError（接口 500 而非 403）
                 expected = expected or set()
