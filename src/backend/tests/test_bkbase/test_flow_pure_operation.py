@@ -210,6 +210,57 @@ class FlowPureOperationTests(FlowFixture, TransactionTestCase):
         self.assertEqual(self.strategy.status, StrategyStatusChoices.DISABLED)
         self.assertEqual(len(self.writes()), 1)
 
+    def test_newly_accepted_stop_observes_target_without_recomparing_the_entire_graph(self):
+        self.stop()
+        self.remote["status"] = {"phase": "Pending", "version": 10}
+        self.observe()
+        self.assertEqual(self.strategy.status, StrategyStatusChoices.STOPPING)
+        self.remote["spec"]["unmanaged"] = {"different": True}
+        self.remote["status"]["phase"] = "Ok"
+
+        self.observe()
+
+        self.assertTrue(self.binding()["pure_operation"]["goal_observed"])
+        self.assertEqual(self.strategy.status, StrategyStatusChoices.DISABLED)
+        self.assertEqual(len(self.writes()), 1)
+
+    def test_legacy_stop_keeps_the_original_full_spec_comparison(self):
+        self.stop()
+        previous = self.binding()
+        previous["pure_operation"].pop("readback_target", None)
+        self.strategy.save(update_record=False, update_fields=["backend_data"])
+        self.remote["spec"]["unmanaged"] = {"different": True}
+
+        self.observe()
+
+        self.assertFalse(self.binding()["pure_operation"]["goal_observed"])
+        self.assertEqual(self.strategy.status, StrategyStatusChoices.STOPPING)
+        self.assertEqual(len(self.writes()), 1)
+
+    def test_new_start_requires_the_same_ref_and_written_consumption_position(self):
+        Strategy.objects.filter(pk=self.strategy.pk).update(status=StrategyStatusChoices.DISABLED)
+        self.remote["metadata"]["annotations"]["task_stopped"] = "true"
+        RuleAuditController(self.strategy.pk).enable()
+        self.remote["metadata"]["name"] = "other_flow"
+        self.observe()
+        self.strategy.refresh_from_db()
+        self.assertEqual(self.strategy.status, StrategyStatusChoices.STARTING)
+
+        self.remote["metadata"]["name"] = self.ref["name"]
+        config = self.remote["spec"]["operation_config"]
+        expected = config["start_position"]
+        config["start_position"] = "from_tail" if expected != "from_tail" else "from_head"
+        self.observe()
+        self.strategy.refresh_from_db()
+        self.assertEqual(self.strategy.status, StrategyStatusChoices.STARTING)
+
+        config["start_position"] = expected
+        self.remote["spec"]["unmanaged"] = {"different": True}
+        self.observe()
+        self.strategy.refresh_from_db()
+        self.assertEqual(self.strategy.status, StrategyStatusChoices.RUNNING)
+        self.assertEqual(len(self.writes()), 1)
+
     def test_stop_receipt_accepts_null_inactive_deployment_omitted_by_get(self):
         self.remote["spec"]["nodes"].append({"name": "sql", "kind": "StreamNode", "inputs": ["source"]})
         operation = self.remote["spec"]["operation_config"]

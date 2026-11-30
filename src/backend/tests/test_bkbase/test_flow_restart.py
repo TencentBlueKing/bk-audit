@@ -200,6 +200,31 @@ class FlowRestartTests(FlowFixture, TransactionTestCase):
         self.remote["spec"]["unmanaged"] = {"keep": False}
         self.observe()
         self.assert_write_targets("true")
+        self.strategy.refresh_from_db()
+        self.assertEqual(self.strategy.status, StrategyStatusChoices.UPDATE_FAILED)
+        self.assertTrue(self.binding()["pure_operation"]["stop_receipt"])
+
+    def test_restart_start_readback_checks_position_and_keeps_one_write_per_step(self):
+        self.annotation_only = True
+        self.restart()
+        self.complete_step()
+        self.observe()
+        self.assert_write_targets("true", "false")
+        self.complete_step()
+        op = self.remote["spec"]["operation_config"]
+        expected_position = op["start_position"]
+        op["start_position"] = "from_tail" if expected_position != "from_tail" else "from_head"
+        self.observe()
+        self.strategy.refresh_from_db()
+        self.assertEqual(self.strategy.status, StrategyStatusChoices.UPDATING)
+
+        op["start_position"] = expected_position
+        self.remote["spec"]["unmanaged"] = {"different": True}
+        self.observe()
+
+        self.strategy.refresh_from_db()
+        self.assertEqual(self.strategy.status, StrategyStatusChoices.RUNNING)
+        self.assert_write_targets("true", "false")
 
     def test_user_can_retry_after_first_read_failed_before_any_write(self):
         self.read_error = True
