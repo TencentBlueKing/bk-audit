@@ -41,7 +41,7 @@ class TestTicketNodeResourceProvider:
             self._mk_tn("R1", "alice", "CloseRisk", ts=now)
 
         iam_client = Mock()
-        iam_client.is_basic_auth_allowed.return_value = True
+        iam_client.is_resource_callback_auth_allowed.return_value = True
         dispatcher = BkAuditResourceApiDispatcher(iam_client, "bk-audit")
         dispatcher.register("ticket_node", self.provider)
         headers = {"HTTP_X_BK_AUDIT_RESOURCE_PRECHECK": "1"} if probe else {}
@@ -66,7 +66,7 @@ class TestTicketNodeResourceProvider:
         assert len(data["results"]) == min(row_count, 1)
         assert data["count"] == (min(row_count, 1) if probe else row_count)
         assert any("COUNT(" in query["sql"].upper() for query in queries.captured_queries) is not probe
-        iam_client.is_basic_auth_allowed.assert_called_once_with("bk-audit", "basic-token")
+        iam_client.is_resource_callback_auth_allowed.assert_called_once_with("bk-audit", "basic-token")
 
     def test_filter_list_and_parent_filter(self):
         a = self._mk_tn("R1", "alice", "CloseRisk")

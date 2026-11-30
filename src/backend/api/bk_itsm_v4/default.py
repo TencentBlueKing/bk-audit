@@ -17,24 +17,31 @@ to the current version of the project delivered to anyone in the future.
 """
 import abc
 
-from bk_resource import BkApiResource
 from client_throttler import Throttler, ThrottlerConfig
 from django.conf import settings
 from django.utils.translation import gettext_lazy
 
+from api.constants import APIProvider
 from api.domains import BK_ITSM_V4_API_URL
+from api.utils import get_endpoint
 from apps.itsm.utils import get_itsm_v4_system_token
+from core.bk_api_base import AuditBkApiResource
 
 
-class BKITSMV4(BkApiResource, abc.ABC):
+class BKITSMV4(AuditBkApiResource, abc.ABC):
     """ITSM V4 接口基类"""
 
     module_name = "bk_itsm_v4"
-    base_url = BK_ITSM_V4_API_URL
     platform_authorization = True
     # 读写分桶：读操作（单据详情/日志）一把桶、写操作（建单/操作）一把桶。
     # 链式 process_one_risk 与补偿走同一 perform_request，天然同 key，禁止两套限流。
     throttle_scope = "read"
+
+    @property
+    def base_url(self):
+        if self.use_multi_tenant_mode():
+            return get_endpoint(settings.BK_CW_AITSM_APIGW_NAME, APIProvider.APIGW, stage="prod")
+        return BK_ITSM_V4_API_URL
 
     def perform_request(self, validated_request_data):
         return Throttler(

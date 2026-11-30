@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+from types import SimpleNamespace
 from unittest import mock
 
 from django.test import SimpleTestCase, override_settings
@@ -47,3 +48,36 @@ class TestEventHandlerRetry(SimpleTestCase):
                 EventHandler.search_all_event(**self._search_event_params())
 
         self.assertEqual(mock_search.call_count, 1)
+
+    @override_settings(DEFAULT_NAMESPACE="space_a")
+    def test_update_or_create_rt_uses_only_event_plugin_from_current_space(self):
+        plugins = [
+            SimpleNamespace(namespace="space_a", bkdata_biz_id=7, collector_plugin_name_en="events_a"),
+            SimpleNamespace(namespace="space_b", bkdata_biz_id=8, collector_plugin_name_en="events_b"),
+        ]
+
+        def filter_plugins(**kwargs):
+            selected = next((plugin for plugin in plugins if plugin.namespace == kwargs["namespace"]), None)
+            return SimpleNamespace(first=lambda: selected)
+
+        handler = SimpleNamespace(update_result_table=mock.Mock())
+        with mock.patch("services.web.risk.handlers.event.CollectorPlugin.objects.filter", side_effect=filter_plugins):
+            EventHandler.update_or_create_rt.__wrapped__(handler)
+
+        handler.update_result_table.assert_called_once_with(plugins[0])
+
+    @override_settings(DEFAULT_NAMESPACE="space_a")
+    def test_get_table_id_uses_only_event_plugin_from_current_space(self):
+        plugins = [
+            SimpleNamespace(namespace="space_a", bkdata_biz_id=7, collector_plugin_name_en="events_a"),
+            SimpleNamespace(namespace="space_b", bkdata_biz_id=8, collector_plugin_name_en="events_b"),
+        ]
+
+        def filter_plugins(**kwargs):
+            selected = next((plugin for plugin in plugins if plugin.namespace == kwargs["namespace"]), None)
+            return SimpleNamespace(first=lambda: selected)
+
+        with mock.patch("services.web.risk.handlers.event.CollectorPlugin.objects.filter", side_effect=filter_plugins):
+            result = EventHandler.get_table_id()
+
+        self.assertEqual(result, "7_bklog.events_a")

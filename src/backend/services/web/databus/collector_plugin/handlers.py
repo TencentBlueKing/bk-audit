@@ -72,9 +72,9 @@ class PluginEtlHandler:
         self.plugin: CollectorPlugin = plugin
         self.bkbase_labels: List[str] = []
 
-    def create_or_update(self) -> None:
+    def create_or_update(self, *, raise_errors=False, deploy_retry_steps: dict | None = None) -> None:
         """由Service推进清洗和入库，受理与运行分别处理。"""
-        return bkbase_clean.configure_plugin(self)
+        return bkbase_clean.configure_plugin(self, raise_errors=raise_errors, deploy_retry_steps=deploy_retry_steps)
 
     def create_or_update_storage(self) -> None:
         main_storage_params, replica_storage_params = self.build_storage_config()
@@ -605,6 +605,7 @@ class EventCollectorEtlHandler(PluginEtlHandler):
                 DORIS_EVENT_PHYSICAL_TABLE_NAME_KEY,
                 config_level=ConfigLevelChoices.NAMESPACE.value,
                 instance_key=self.plugin.namespace,
+                default=None,
             )
             if not saved:
                 saved_config = (
@@ -625,7 +626,7 @@ class EventCollectorEtlHandler(PluginEtlHandler):
             physical = pinned or saved
             if physical:
                 params["physical_table_name"] = physical
-            elif binding.get("storages", {}).get("main") or self.plugin.has_storage:
-                # 存量目标只从已保存配置或正式 DataStorage 读取，不按新规则重算。
+            else:
+                # V4 的新目标要在 DataStorage 锁内 GET 后确认真正新建时才能生成。
                 params.pop("physical_table_name")
         return params

@@ -48,7 +48,8 @@ class MissingCreateRetryTests(TransactionTestCase):
         self.logical = "1_" + "long_input_" * 6
         self.ref = {"kind": "Flow", "tenant": "tenant_a", "namespace": "audit", "name": "original_flow"}
         self.input_ref = {"kind": "ResultTable", "tenant": "tenant_a", "namespace": "inputs", "name": "real_input"}
-        source_name = flow.stable_name("src", self.logical)
+        # 模拟旧版超长节点名（>50字符），验证重构时会收口到 50 字符以内。
+        source_name = f"src_{self.logical}"[:60]
         self.old_spec = {
             "nodes": [
                 {"kind": "StreamSourceNode", "name": source_name, "data": self.input_ref},

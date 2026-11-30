@@ -7,6 +7,7 @@ from unittest import mock
 from bk_resource.exceptions import APIRequestError
 from django.test import SimpleTestCase, override_settings
 
+from api.bk_base_v4.default import InitDeadlineBeforeSend
 from services.web.bkbase import clean, storage
 from services.web.bkbase.constants import CleanRole, TaskState
 from services.web.databus import tasks
@@ -98,7 +99,9 @@ class PluginExplicitRetryTests(SimpleTestCase):
                 storage, "storage_ref", side_effect=lambda *a, purpose, **kw: self.ref("DataStorage", purpose)
             )
         )
-        self.enterContext(mock.patch.object(storage, "convert_storage_config", return_value={"tableInfo": {}}))
+        self.storage_config = self.enterContext(
+            mock.patch.object(storage, "convert_storage_config", return_value={"tableInfo": {}})
+        )
         self.enterContext(
             mock.patch.object(clean.api.bk_base_v4, "clean_get", side_effect=lambda **kw: self.get("clean"))
         )
@@ -314,6 +317,252 @@ class PluginExplicitRetryTests(SimpleTestCase):
         self.phase("main", "Failed")
         clean.configure_plugin(self.handler)
         self.assertEqual(self.writes, ["main"])
+
+    def test_reset_clears_plugin_deploy_retry_markers_before_ordinary_maintenance(self):
+        marker = {"ref": self.clean_ref}
+        self.plugin.bkbase_v4_resources["blocked"] = False
+        self.plugin.bkbase_v4_resources.update(
+            plugin_deploy_retry_clean=marker,
+            plugin_deploy_retry_main={"ref": self.ref("DataStorage", "main")},
+            plugin_retry_steps=["replica"],
+        )
+
+        clean.reset_plugin_operation(self.plugin)
+
+        self.assertFalse(any(key.startswith("plugin_deploy_retry_") for key in self.plugin.bkbase_v4_resources))
+        self.assertEqual(self.plugin.bkbase_v4_resources["plugin_retry_steps"], ["replica"])
+        self.assertEqual(self.plugin.bkbase_v4_resources["clean"], self.clean_ref)
+
+    def retry_deployment(self, *, raise_errors=False):
+        steps = clean.plugin_deploy_retry_steps(self.plugin.bkbase_v4_resources)
+        return clean.configure_plugin(self.handler, raise_errors=raise_errors, deploy_retry_steps=steps)
+
+    def test_deploy_retry_resumes_bound_clean_and_keeps_unbound_storage_first_create(self):
+        self.plugin.bkbase_v4_resources["storages"] = {"main": self.ref("DataStorage", "main")}
+        self.remote["replica"] = None
+        self.phase("clean", "Failed", "original Clean failure")
+        self.storage_config.return_value = {"tableInfo": {"expire": 7}}
+        create = self.enterContext(
+            mock.patch.object(
+                storage.api.bk_base_v4,
+                "data_storage_create",
+                return_value={
+                    "kind": "DataStorage",
+                    "metadata": {"tenant": "tenant_a", "namespace": "audit", "name": "replica", "annotations": {}},
+                    "spec": {"tableInfo": {}},
+                    "status": {"phase": "Pending"},
+                },
+            )
+        )
+
+        self.retry_deployment()
+        self.assertEqual(self.writes, ["clean"])
+        self.storage_put.assert_not_called()
+        create.assert_not_called()
+
+        self.phase("clean", "Ok")
+        self.retry_deployment()
+
+        self.clean_put.assert_called_once()
+        create.assert_called_once()
+        self.assertEqual(create.call_args.kwargs["metadata"]["name"], "replica")
+
+    def test_deploy_retry_unknown_clean_put_is_not_reissued_by_strict_or_periodic_configure(self):
+        self.phase("clean", "Failed", "old Clean failure")
+        self.remote["clean"]["spec"].update(config_revision=10, deploy_revision=9)
+        self.clean_put.side_effect = APIRequestError(module_name="bk_base_v4", url="/clean", result="unknown")
+
+        self.retry_deployment()
+        self.retry_deployment()
+        clean.configure_plugin(self.handler)  # must_publish still applies to the stale remote revision.
+
+        self.clean_put.assert_called_once()
+        self.storage_put.assert_not_called()
+
+    def test_deploy_retry_unknown_storage_put_is_not_reissued_by_strict_or_periodic_configure(self):
+        self.plugin.bkbase_v4_resources["storages"] = {"main": self.ref("DataStorage", "main")}
+        self.phase("main", "Failed", "old DataStorage failure")
+        self.storage_config.return_value = {"tableInfo": {"desired_setting": "changed"}}
+        self.storage_put.side_effect = APIRequestError(module_name="bk_base_v4", url="/storage", result="unknown")
+
+        self.retry_deployment()
+        self.retry_deployment()
+        clean.configure_plugin(self.handler)  # ordinary changed-spec update must observe, not repeat the PUT.
+
+        self.assertEqual(
+            sum(call.kwargs["name"] == "main" for call in self.storage_put.call_args_list),
+            1,
+        )
+        self.clean_put.assert_not_called()
+
+    def test_deploy_retry_pre_send_failure_releases_claim_for_safe_retry(self):
+        self.phase("clean", "Failed", "old Clean failure")
+        self.plugin.bkbase_v4_resources["poll_count"] = 100
+        self.clean_put.side_effect = InitDeadlineBeforeSend("deadline before request dispatch")
+
+        with self.assertRaises(InitDeadlineBeforeSend):
+            self.retry_deployment(raise_errors=True)
+
+        self.assertNotIn("plugin_deploy_retry_clean", self.plugin.bkbase_v4_resources)
+        self.clean_put.side_effect = lambda **payload: self.put("clean", payload)
+        self.retry_deployment(raise_errors=True)
+
+        self.assertEqual(self.clean_put.call_count, 2)
+        self.assertEqual(self.writes, ["clean"])
+
+    def test_one_deploy_resumes_both_original_steps_despite_blocked_flag_changing(self):
+        main_ref = self.ref("DataStorage", "main")
+        self.plugin.bkbase_v4_resources["storages"] = {"main": main_ref}
+        steps = {"clean": self.clean_ref, "main": main_ref}
+        self.phase("clean", "Failed")
+        self.phase("main", "Failed")
+
+        clean.configure_plugin(self.handler, deploy_retry_steps=steps)
+        self.assertFalse(self.plugin.bkbase_v4_resources["blocked"])
+        self.phase("clean", "Ok")
+        clean.configure_plugin(self.handler, deploy_retry_steps=steps)
+
+        self.assertEqual(self.writes, ["clean", "main"])
+
+    def test_one_deploy_never_retries_same_step_after_observed_progress(self):
+        self.plugin.bkbase_v4_resources["poll_count"] = 60
+        steps = {"clean": self.clean_ref}
+        self.phase("clean", "Failed")
+
+        clean.configure_plugin(self.handler, deploy_retry_steps=steps)
+        clean.configure_plugin(self.handler, deploy_retry_steps=steps)  # GET sees Pending.
+        self.phase("clean", "Failed")
+        observed = clean.configure_plugin(self.handler, deploy_retry_steps=steps)
+
+        self.assertEqual(self.writes, ["clean"])
+        self.assertEqual(observed["task_state"], TaskState.FAILED)
+
+    def test_unknown_unbound_storage_post_is_not_repeated_by_periodic_configure(self):
+        self.remote["main"] = None
+        self.handler.build_storage_config = lambda: (
+            {"storage_type": "es", "storage_cluster": "es_a", "expires": 7},
+            None,
+        )
+        with mock.patch.object(storage, "CollectorPlugin", SimpleNamespace), mock.patch.object(
+            storage.api.bk_base_v4,
+            "data_storage_create",
+            side_effect=APIRequestError(module_name="bk_base_v4", url="/storage", result="unknown"),
+        ) as create:
+            self.plugin.refresh_from_db = mock.Mock()
+            self.retry_deployment()
+            clean.configure_plugin(self.handler)
+
+        create.assert_called_once()
+        pending = self.plugin.bkbase_v4_resources
+        self.assertNotIn("main", pending.get("storages", {}))
+
+    def test_first_clean_not_dispatched_can_create_on_next_run(self):
+        self.plugin.bkbase_v4_resources.pop("clean")
+        self.params.update(bk_biz_id=7, result_table_name="input")
+        self.plugin.refresh_from_db = mock.Mock()
+        self.remote["clean"] = None
+        with mock.patch.object(clean, "CollectorPlugin", SimpleNamespace), mock.patch.object(
+            clean.api.bk_base_v4, "clean_create", side_effect=InitDeadlineBeforeSend("not sent")
+        ) as create:
+            with self.assertRaises(InitDeadlineBeforeSend):
+                clean.configure_plugin(self.handler, raise_errors=True)
+            create.side_effect = lambda **request: {
+                "kind": "Clean",
+                "metadata": request["metadata"],
+                "status": {"phase": "Pending"},
+            }
+            clean.configure_plugin(self.handler, raise_errors=True)
+
+        self.assertEqual(create.call_count, 2)
+        self.assertEqual(create.call_args_list[0].kwargs["metadata"], create.call_args_list[1].kwargs["metadata"])
+
+    def test_deploy_retry_does_not_write_pending_or_running_bound_storage(self):
+        self.plugin.bkbase_v4_resources["storages"] = {"main": self.ref("DataStorage", "main")}
+        self.storage_config.return_value = {"tableInfo": {"desired_setting": "changed"}}
+
+        steps = clean.plugin_deploy_retry_steps(self.plugin.bkbase_v4_resources)
+        for phase in ("Pending", "Running"):
+            with self.subTest(phase=phase):
+                self.phase("main", phase)
+                clean.configure_plugin(self.handler, deploy_retry_steps=steps)
+
+        self.assertFalse(any(call.kwargs["name"] == "main" for call in self.storage_put.call_args_list))
+
+    def test_deploy_retry_keeps_imported_resources_in_observe_only_mode(self):
+        from services.web.bkbase.resource_migration import (
+            MIGRATION_BINDING_KEY,
+            MIGRATION_MAINTENANCE_KEY,
+        )
+
+        self.plugin.bkbase_v4_resources[MIGRATION_BINDING_KEY] = {"source": "import"}
+        observe = self.enterContext(
+            mock.patch(
+                "services.web.bkbase.resource_migration.observe_imported_resource",
+                return_value={"task_state": TaskState.STOPPED},
+            )
+        )
+
+        self.retry_deployment()
+
+        observe.assert_called_once()
+        self.assertNotIn(MIGRATION_MAINTENANCE_KEY, self.plugin.bkbase_v4_resources)
+
+    def test_periodic_configure_reads_deploy_retry_marker_after_waiting_for_lock(self):
+        ref = self.ref("DataStorage", "main")
+        self.plugin.bkbase_v4_resources["storages"] = {"main": ref}
+        self.phase("main", "Failed", "old DataStorage failure")
+        self.storage_config.side_effect = lambda params: (
+            {"tableInfo": {"desired_setting": "changed"}} if params["storage_cluster"] == "es_a" else {"tableInfo": {}}
+        )
+
+        @contextmanager
+        def marker_before_lock(context, resource_ref):
+            with self.lock(context, resource_ref):
+                if resource_ref == ref:
+                    self.plugin.bkbase_v4_resources["plugin_deploy_retry_main"] = {"ref": deepcopy(ref)}
+                yield
+
+        with mock.patch.object(storage, "resource_lock", side_effect=marker_before_lock):
+            clean.configure_plugin(self.handler)
+
+        self.assertFalse(any(call.kwargs["name"] == "main" for call in self.storage_put.call_args_list))
+
+    def test_deploy_retry_never_recreates_missing_or_updates_foreign_resource(self):
+        ref = self.ref("DataStorage", "main")
+        self.plugin.bkbase_v4_resources["storages"] = {"main": ref}
+        create = self.enterContext(mock.patch.object(storage.api.bk_base_v4, "data_storage_create"))
+
+        self.remote["main"] = None
+        self.retry_deployment()
+        create.assert_not_called()
+        self.storage_put.assert_not_called()
+
+        self.plugin.bkbase_v4_resources["blocked"] = True
+        self.remote["main"] = self.resource(
+            ref, {"tableInfo": {"source": self.rt, "storage": self.ref("ElasticSearch", "es")}}
+        )
+        self.remote["main"]["metadata"]["namespace"] = "foreign"
+        self.phase("main", "Failed", "foreign resource")
+        self.retry_deployment()
+
+        create.assert_not_called()
+        self.storage_put.assert_not_called()
+
+        for key, foreign in (
+            ("source", self.ref("ResultTable", "foreign_rt")),
+            ("storage", self.ref("ElasticSearch", "foreign_cluster")),
+        ):
+            with self.subTest(binding=key):
+                self.plugin.bkbase_v4_resources["blocked"] = True
+                self.remote["main"] = self.resource(
+                    ref, {"tableInfo": {"source": self.rt, "storage": self.ref("ElasticSearch", "es")}}
+                )
+                self.remote["main"]["spec"]["tableInfo"][key] = foreign
+                self.phase("main", "Failed", f"foreign {key}")
+                self.storage_put.reset_mock()
+                self.retry_deployment()
+                create.assert_not_called()
+                self.storage_put.assert_not_called()
 
     def test_new_downstream_create_with_unknown_outcome_is_not_repeated_by_beat(self):
         self.remote["main"] = None

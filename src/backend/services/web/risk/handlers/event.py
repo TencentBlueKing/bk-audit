@@ -77,7 +77,9 @@ class EventHandler(ElasticHandler):
     @transaction.atomic()
     def update_or_create_rt(self) -> None:
         # 获取结果表
-        collector_plugin = CollectorPlugin.objects.filter(plugin_scene=PluginSceneChoices.EVENT.value).first()
+        collector_plugin = CollectorPlugin.objects.filter(
+            plugin_scene=PluginSceneChoices.EVENT.value, namespace=settings.DEFAULT_NAMESPACE
+        ).first()
         if collector_plugin is not None:
             self.update_result_table(collector_plugin)
             return
@@ -141,7 +143,14 @@ class EventHandler(ElasticHandler):
             storage_shards_nums,
             storage_shards_size,
         ) = StorageConfig.get_default(settings.DEFAULT_NAMESPACE, self.cluster_id)
-        retention = os.getenv("BKAPP_EVENT_ES_RETENTION", retention)
+        _env_retention = os.getenv("BKAPP_EVENT_ES_RETENTION")
+
+        if _env_retention is not None:
+            try:
+                retention = int(_env_retention)
+            except ValueError:
+                logger.warning("[EventHandler] BKAPP_EVENT_ES_RETENTION 非整数，忽略: %s", _env_retention)
+
         params = {
             "bk_biz_id": settings.DEFAULT_BK_BIZ_ID,
             "bkdata_biz_id": settings.DEFAULT_BK_BIZ_ID,
@@ -203,7 +212,9 @@ class EventHandler(ElasticHandler):
 
     @classmethod
     def get_table_id(cls) -> str:
-        collector_plugin = CollectorPlugin.objects.filter(plugin_scene=PluginSceneChoices.EVENT.value).first()
+        collector_plugin = CollectorPlugin.objects.filter(
+            plugin_scene=PluginSceneChoices.EVENT.value, namespace=settings.DEFAULT_NAMESPACE
+        ).first()
         return CollectorPlugin.make_table_id(collector_plugin.bkdata_biz_id, collector_plugin.collector_plugin_name_en)
 
     @classmethod
