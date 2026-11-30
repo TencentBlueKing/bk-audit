@@ -223,6 +223,31 @@ class SnapshotBindingIngestionTests(TestCase):
         self.assertEqual(self.snapshot.bkbase_processing_id, "old_processing")
         self.assertEqual(self.snapshot.bkbase_table_id, "11_logical_rt")
 
+    @override_settings(BKBASE_V4_DATA_SOURCE_NAMESPACE="default_47")
+    def test_split_discovery_keeps_old_project_and_rejects_duplicate_across_projects(self):
+        original = source.api.bk_base_v4.data_source_list
+        additional = deepcopy(self.resources["source_a"])
+        additional["metadata"]["namespace"] = "default_47"
+        with mock.patch.object(
+            source.api.bk_base_v4,
+            "data_source_list",
+            side_effect=lambda **kw: [additional] if kw["namespace"] == "default_47" else original(**kw),
+        ):
+            self.schedule()
+        self.assertEqual(self.snapshot.bkbase_v4_resources, {})
+        self.assertEqual(self.snapshot.status, SnapshotRunningStatus.RUNNING)
+        with mock.patch.object(
+            source.api.bk_base_v4,
+            "data_source_list",
+            side_effect=lambda **kw: [] if kw["namespace"] == "default_47" else original(**kw),
+        ):
+            self.schedule()
+        self.assertEqual(self.snapshot.bkbase_v4_resources["data_source"], self.expected["data_source"])
+        tasks.start_snapshot.run()
+        [(method, path, _, _)] = [request for request in self.requests if request[0] == "PUT"]
+        self.assertEqual(method, "PUT")
+        self.assertIn("/namespaces/project_a/datasources/source_a/", path)
+
     def assert_pending_binding(self):
         for key, value in self.expected.items():
             self.assertEqual(self.snapshot.bkbase_v4_resources.get(key), value)

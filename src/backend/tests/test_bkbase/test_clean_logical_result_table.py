@@ -181,6 +181,7 @@ class CleanLogicalResultTableTests(SimpleTestCase):
         response._content = json.dumps(body).encode()
         return response
 
+    @override_settings(BKBASE_V4_DATA_SOURCE_NAMESPACE="default_47")
     def test_owner_can_declare_logical_id_without_inventing_a_result_table_ref(self):
         self.owner.bkbase_v4_resources.pop("clean")
         self.owner.bkbase_v4_resources.pop("result_table_id")
@@ -188,6 +189,7 @@ class CleanLogicalResultTableTests(SimpleTestCase):
             clean.configure_clean(self.owner, self.params, rt_owner=True)
         self.assertEqual(self.created["result_table_id"], self.logical_id)
         self.assertEqual(self.owner.bkbase_v4_resources["clean"]["name"], f"c_{self.logical_id}")
+        self.assertEqual(self.owner.bkbase_v4_resources["clean"]["namespace"], "default_47")
         self.assertEqual(self.owner.bkbase_v4_resources["result_table_id"], self.logical_id)
         self.assertNotIn("result_table", self.owner.bkbase_v4_resources)
 
@@ -317,6 +319,24 @@ class CleanLogicalResultTableTests(SimpleTestCase):
         self.assertEqual(spec["result_table_id"], self.logical_id)
         self.assertEqual(ensure.call_args.kwargs["rt_ref"], self.rt_ref)
         self.assertEqual(self.owner.bkbase_v4_resources["result_table_id"], self.logical_id)
+
+    @override_settings(BKBASE_V4_DATA_SOURCE_NAMESPACE="default_47")
+    def test_new_shared_clean_keeps_exact_existing_result_table_and_native_input(self):
+        self.owner.bkbase_v4_resources["result_table"] = self.rt_ref
+        old_data = self.collector.bkbase_v4_resources["data_id"]
+        locked = clean.owner_clean_ref(clean.get_data_source_context(), self.collector)
+        with mock.patch.object(clean, "get_resource_or_none", return_value=None):
+            clean.configure_clean(
+                self.collector,
+                {"raw_data_id": 92, "json_config": {"extract": None}},
+                rt_owner=False,
+                _locked_clean_ref=locked,
+            )
+        self.assertEqual(self.collector.bkbase_v4_resources["clean"], locked)
+        self.assertEqual(locked["namespace"], "default_47")
+        self.assertEqual(self.collector.bkbase_v4_resources["result_table"], self.rt_ref)
+        self.assertEqual(self.created["data_id"], old_data)
+        self.assertEqual(self.created["result_table_id"], self.logical_id)
 
     def test_owner_clean_identity_or_target_conflict_is_rejected(self):
         self.owner.bkbase_v4_resources["result_table"] = self.rt_ref

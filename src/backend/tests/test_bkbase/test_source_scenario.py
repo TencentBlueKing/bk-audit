@@ -6,6 +6,7 @@ from unittest import mock
 
 import requests
 from django.conf import settings
+from django.core.exceptions import PermissionDenied
 from django.test import TestCase, override_settings
 
 from api.bk_base_v4.default import BkBaseV4Resource, UserBkBaseV4Resource
@@ -64,6 +65,11 @@ class SourceScenarioTests(TestCase):
         self.calls = []
         self.enterContext(mock.patch.object(source, "get_request_username", return_value="synthetic_user"))
         self.enterContext(mock.patch("services.web.bkbase.common.get_local_request", return_value=self.request))
+        self.enterContext(mock.patch.object(resources, "get_local_request", return_value=self.request))
+        self.system_permission = self.enterContext(
+            mock.patch.object(resources.SystemPermissionHandler, "generate_permission")
+        )
+        self.system_permission.return_value.has_permission.return_value = True
         self.enterContext(mock.patch.object(BkBaseV4Resource, "build_header", return_value={}))
         self.enterContext(mock.patch.object(UserBkBaseV4Resource, "build_auth_args", return_value={}))
         self.enterContext(mock.patch("requests.sessions.Session.request", side_effect=self.transport))
@@ -73,7 +79,8 @@ class SourceScenarioTests(TestCase):
         self.assertEqual(method, "GET")
         self.calls.append(url)
         if url.endswith("/datasources/"):
-            self.assertIn("/v4/tenants/default/namespaces/audit/datasources/", url)
+            namespace = getattr(settings, "BKBASE_V4_DATA_SOURCE_NAMESPACE", "") or "audit"
+            self.assertIn(f"/v4/tenants/default/namespaces/{namespace}/datasources/", url)
             value = [self.data_source]
         else:
             source_namespace = self.data_source["metadata"]["namespace"]
@@ -106,10 +113,15 @@ class SourceScenarioTests(TestCase):
         }
         return CollectorConfig._objects.create(**{**params, **changes})
 
-    def test_apply_other_project_source_keeps_source_binding(self):
+    @override_settings(BKBASE_V4_NAMESPACE="project_v3_1020", BKBASE_V4_DATA_SOURCE_NAMESPACE="bklog")
+    def test_apply_from_data_project_keeps_source_binding(self):
         self.data_source["metadata"]["namespace"] = "bklog"
         self.data_source["spec"]["data_id"]["namespace"] = "bklog"
         self.assertEqual(self.apply(), {"bk_data_id": 81})
+        actions = self.system_permission.call_args.args[0]
+        self.assertEqual(actions, [resources.ActionEnum.EDIT_SYSTEM])
+        self.assertEqual(self.system_permission.call_args.kwargs["get_instance_id"](), "synthetic")
+        self.system_permission.return_value.has_permission.assert_called_once_with(self.request, None)
         collector = CollectorConfig.objects.get(bk_data_id=81)
         self.assertEqual(collector.system_id, "synthetic")
         self.assertEqual(
@@ -125,6 +137,23 @@ class SourceScenarioTests(TestCase):
                 "source_raw_data_id": 81,
             },
         )
+
+    @override_settings(BKBASE_V4_NAMESPACE="project_v3_1020", BKBASE_V4_DATA_SOURCE_NAMESPACE="bklog")
+    def test_visible_data_id_cannot_be_applied_without_editing_target_system(self):
+        self.data_source["metadata"]["namespace"] = "bklog"
+        listed = resources.GetMyDataIdList().request()
+        self.assertEqual([row["bk_data_id"] for row in listed], [81])
+        self.calls.clear()
+        self.system_permission.return_value.has_permission.return_value = False
+
+        with self.assertRaises(PermissionDenied):
+            self.apply(system_id="denied_target")
+
+        self.assertEqual(self.system_permission.call_args.args[0], [resources.ActionEnum.EDIT_SYSTEM])
+        self.assertEqual(self.system_permission.call_args.kwargs["get_instance_id"](), "denied_target")
+        self.system_permission.return_value.has_permission.assert_called_once_with(self.request, None)
+        self.assertFalse(CollectorConfig._objects.filter(bk_data_id=81).exists())
+        self.assertEqual(self.calls, [])
 
     def test_list_and_detail_map_only_confirmed_source_mechanisms(self):
         for mechanism, expected in (
@@ -330,6 +359,7 @@ class SourceScenarioTests(TestCase):
                 before = CollectorConfig._objects.values().get(pk=owner.pk)
                 with self.assertRaises(ParamsNotValid):
                     self.apply(system_id="other_system")
+                self.assertEqual(self.system_permission.call_args.kwargs["get_instance_id"](), "other_system")
                 self.assertEqual(CollectorConfig._objects.values().get(pk=owner.pk), before)
 
     def test_conflicting_historical_or_current_identity_never_revives_existing_collector(self):
@@ -368,4 +398,5 @@ class SourceScenarioTests(TestCase):
         ):
             self.apply()
         self.assertEqual(CollectorConfig.objects.get(bk_data_id=81).custom_type, CustomTypeEnum.OTLP_LOG)
+        self.system_permission.assert_not_called()
         self.assertEqual(self.calls, [])
