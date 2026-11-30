@@ -462,10 +462,12 @@
     if (urlSearchParams[searchFieldName] === undefined
       || urlSearchParams[searchFieldName] === null
       || urlSearchParams[searchFieldName] === '') return;
-    // 场景选择器写入的 allSecen/allSystem 不是「所属场景」筛选
+    // 场景选择器写入的占位值、以及带 scope_type 的空间上下文，都不是「所属场景」筛选
+    //（与 use-url-search / nl-search-box 约定一致：风险菜单残留的场景三元组不能当筛选）
     if (searchFieldName === 'scene_id') {
       const sceneId = String(urlSearchParams.scene_id);
       if (sceneId === 'allSecen' || sceneId === 'allSystem') return;
+      if (urlSearchParams.scope_type) return;
     }
     if (config.type !== 'string') {
       searchModel.value[searchFieldName] = normalizeParamArray(urlSearchParams[searchFieldName]);
