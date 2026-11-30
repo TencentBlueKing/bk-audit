@@ -488,9 +488,10 @@
   /**
    * 顶栏点击的目标页。已经停在该菜单首页时返回 null。
    * 不把 query 清成空对象，否则场景选择器会立刻把场景参数写回去，把这次跳转取消。
+   * 风险菜单首页（待我处理）无场景选择器，不能带空间 scene_id，否则会被当成「所属场景」筛选。
    */
   const resolveMainNavLocation = (homeName: string, navName: string) => {
-    const query = pickSceneQuery();
+    const query = navName === 'auditRiskManage' ? {} : pickSceneQuery();
     const alreadyInNav = curNavName.value === navName;
     const currentName = String(route.name || '');
 
@@ -531,7 +532,10 @@
 
   const mainNavHref = (homeName: string, navName: string) => {
     const location = resolveMainNavLocation(homeName, navName)
-      || { name: homeName, query: pickSceneQuery() };
+      || {
+        name: homeName,
+        query: navName === 'auditRiskManage' ? {} : pickSceneQuery(),
+      };
     return router.resolve(location).href;
   };
 

@@ -198,10 +198,16 @@
       if (urlSearchParams[searchFieldName] === undefined
         || urlSearchParams[searchFieldName] === null
         || urlSearchParams[searchFieldName] === '') return;
-      // 场景选择器写入的 scene_id（含 allSecen/allSystem、以及无选择器页的残留）不是「所属场景」筛选
+      // 场景选择器写入的 scene_id（含 allSecen/allSystem、以及带 scope_type 的空间上下文残留）不是「所属场景」筛选
       if (searchFieldName === 'scene_id') {
         const sceneId = String(urlSearchParams.scene_id);
-        if (sceneId === 'allSecen' || sceneId === 'allSystem' || props.scopeType || props.withSceneSelector) return;
+        if (
+          sceneId === 'allSecen'
+          || sceneId === 'allSystem'
+          || props.scopeType
+          || props.withSceneSelector
+          || urlSearchParams.scope_type
+        ) return;
       }
       if (config.type !== 'string') {
         searchModel.value[searchFieldName] = normalizeParamArray(urlSearchParams[searchFieldName]);
