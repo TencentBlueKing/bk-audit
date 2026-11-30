@@ -809,6 +809,7 @@ class SnapshotRestoreTests(TestCase):
         return callback
 
     def test_running_refresh_updates_self_provisioned_basic_connection(self):
+        self.resources["source"]["metadata"]["annotations"]["bk_username"] = "existing_operator"
         callback = self.configure_running_basic()
         self.on_put = self.encrypt_connection_write
         self.advance()
@@ -821,6 +822,9 @@ class SnapshotRestoreTests(TestCase):
         self.advance()
         self.assertEqual([name for name, _ in self.puts()], ["conn", "source"])
         self.ready("source")
+        self.resources["source"]["metadata"]["annotations"]["bk_username"] = "different_operator"
+        self.advance()
+        self.resources["source"]["metadata"]["annotations"]["bk_username"] = "existing_operator"
         self.advance(SnapshotRunningStatus.RUNNING)
         self.assertEqual(self.snapshot.bkbase_v4_resources["clean_role"], "existing")
 
@@ -935,6 +939,7 @@ class SnapshotRestoreTests(TestCase):
         self.assertIn('"start_time": 0', payload["spec"]["report_config"]["body"])
         self.assertEqual(payload["spec"]["report_config"]["history_data"]["start_time"], "0")
         self.assertEqual(self.snapshot.pull_type, "partial")
+        self.advance()
         self.ready("source")
         self.resources["source"]["status"]["history_id"] = 22
         self.advance(SnapshotRunningStatus.RUNNING)

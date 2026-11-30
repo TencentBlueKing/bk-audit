@@ -117,6 +117,7 @@ class SnapshotReplayTests(TestCase):
             ),
         }
         self.resources["source_a"]["metadata"]["labels"] = {"raw_data_id": "11"}
+        self.resources["source_a"]["status"]["history_id"] = 20
         for key, kind in (("hdfs_task", "Hdfs"), ("doris_task", "Doris")):
             self.resources[key] = self.remote(
                 "DataStorage",
@@ -128,6 +129,7 @@ class SnapshotReplayTests(TestCase):
         self.put_timeout = False
         self.put_hook = None
         self.put_receipt_name = None
+        self.put_receipt_history = 21
         self.read_hook = None
         self.read_timeout = False
         self.atomic_depth = len(connection.atomic_blocks)
@@ -179,7 +181,7 @@ class SnapshotReplayTests(TestCase):
             self.resources[name]["metadata"] = deepcopy(kwargs["json"]["metadata"])
             self.resources[name]["spec"] = deepcopy(kwargs["json"]["spec"])
             value = deepcopy(self.resources[name])
-            value["status"]["phase"] = "Pending"
+            value["status"].update(phase="Pending", history_id=self.put_receipt_history)
             if self.put_receipt_name:
                 value["metadata"]["name"] = self.put_receipt_name
         else:
@@ -228,6 +230,12 @@ class SnapshotReplayTests(TestCase):
         remote["spec"]["updated_at"] = "controller_update"
         tasks.start_snapshot.run()
         self.snapshot.refresh_from_db()
+        self.assertEqual(self.snapshot.status, SnapshotRunningStatus.PREPARING)
+        remote["status"].update(phase="Pending", history_id=21)
+        tasks.start_snapshot.run()
+        remote["status"]["phase"] = "Ok"
+        tasks.start_snapshot.run()
+        self.snapshot.refresh_from_db()
         self.assertEqual(self.snapshot.status, SnapshotRunningStatus.RUNNING)
         self.assertEqual(len(self.puts()), 1)
         self.assertEqual(self.snapshot.bkbase_data_id, 11)
@@ -253,6 +261,10 @@ class SnapshotReplayTests(TestCase):
 
         current["status"].update(phase="Pending", history_id=21, start_time="current_lifecycle")
         tasks.start_snapshot.run()
+        current["status"].update(phase="Ok", history_id=23, start_time="unrelated_lifecycle")
+        tasks.start_snapshot.run()
+        self.snapshot.refresh_from_db()
+        self.assertEqual(self.snapshot.status, SnapshotRunningStatus.PREPARING)
         current["status"].update(phase="Ok", history_id=20, start_time="original_lifecycle")
         tasks.start_snapshot.run()
         self.snapshot.refresh_from_db()
@@ -278,7 +290,48 @@ class SnapshotReplayTests(TestCase):
         self.assertEqual(self.snapshot.status, SnapshotRunningStatus.PREPARING)
         self.assertFalse(operation["config_observed"])
         self.assertTrue(operation["outcome_unknown"])
+        current["spec"]["report_config"]["history_data"] = {"start_time": "0"}
+        current["status"]["history_id"] = 21
+        tasks.start_snapshot.run()
+        self.snapshot.refresh_from_db()
+        self.assertEqual(self.snapshot.status, SnapshotRunningStatus.PREPARING)
+        self.assertIsNone(self.snapshot.bkbase_v4_resources["source_replay"]["accepted"])
         self.assertEqual(len(self.puts()), 1)
+
+    def test_legacy_attempt_with_old_start_time_can_keep_observing_without_a_receipt_id(self):
+        current = self.resources["source_a"]
+        current["status"]["start_time"] = "original_lifecycle"
+        self.schedule()
+        tasks.start_snapshot.run()
+        self.snapshot.refresh_from_db()
+        operation = self.snapshot.bkbase_v4_resources["source_replay"]
+        operation.pop("source_generation", None)
+        operation.pop("history_id", None)
+        operation["start_time"] = "original_lifecycle"
+        self.snapshot.save(update_fields=["bkbase_v4_resources"])
+        current["status"].update(phase="Pending", history_id=21, start_time="current_lifecycle")
+        tasks.start_snapshot.run()
+        current["status"].update(phase="Ok", history_id=22)
+        tasks.start_snapshot.run()
+        self.snapshot.refresh_from_db()
+
+        self.assertEqual(self.snapshot.status, SnapshotRunningStatus.RUNNING)
+        self.assertEqual(len(self.puts()), 1)
+
+    def test_attempt_without_comparable_old_generation_times_out_without_resending(self):
+        current = self.resources["source_a"]
+        current["status"].pop("history_id")
+        self.schedule()
+        tasks.start_snapshot.run()
+        current["status"].update(phase="Pending", history_id=21, start_time="unattributed")
+        tasks.start_snapshot.run()
+        current["status"]["phase"] = "Ok"
+        with mock.patch.object(source, "BKBASE_V4_MAX_POLLS", 2):
+            tasks.start_snapshot.run()
+
+        self.assert_replay_failed()
+        self.assertEqual(len(self.puts()), 1)
+        self.assertIsNone(self.snapshot.bkbase_v4_resources["source_replay"]["data_completed"])
 
     def test_another_source_receipt_cannot_confirm_the_same_target_replay(self):
         current = self.resources["source_a"]
@@ -503,7 +556,7 @@ class SnapshotReplayTests(TestCase):
     def test_pending_then_failed_source_is_not_reported_running(self):
         self.schedule()
         tasks.start_snapshot.run()
-        self.resources["source_a"]["status"]["phase"] = "Pending"
+        self.resources["source_a"]["status"].update(phase="Pending", history_id=21)
         tasks.start_snapshot.run()
         self.snapshot.refresh_from_db()
         self.assertEqual(self.snapshot.status, SnapshotRunningStatus.PREPARING)
@@ -557,6 +610,7 @@ class SnapshotReplayTests(TestCase):
         self.schedule()
         self.assertIn("source_replay", self.snapshot.bkbase_v4_resources)
         tasks.start_snapshot.run()
+        self.resources["source_a"]["status"]["history_id"] = 21
         tasks.start_snapshot.run()
         self.snapshot.refresh_from_db()
         self.assertEqual(self.snapshot.status, SnapshotRunningStatus.RUNNING)
