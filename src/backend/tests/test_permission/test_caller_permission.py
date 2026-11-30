@@ -1088,6 +1088,47 @@ class TestDrillSourceValidation(TestCase):
                 should_skip_permission_from(data, username="u1")
 
     @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
+    def test_field_ref_risk_basic_precedes_event_nested(self, _):
+        """空来源类型：风险对象基础字段（风险元字段）优先于事件扩展同名字段
+
+        风险元字段为风险单权威数据、前端顶层取值来源（risk_level=HIGH），事件扩展中的
+        同名字段（LOW）属巧合同名，不参与该场景校验。
+        """
+        _, risk = self._create_drill_env(
+            strategy_configs={
+                "risk_meta_field_config": [
+                    self._field_config(
+                        "risk_level",
+                        self.TOOL_UID,
+                        [{"source_field": "level", "target_value_type": "field", "target_value": "risk_level"}],
+                    )
+                ]
+            },
+            risk_kwargs={"risk_level": "HIGH"},
+        )
+
+        # 事件顶层无 risk_level，事件扩展存在同名异值字段 LOW
+        def _mock_events():
+            return {
+                "page": 1,
+                "num_pages": 1,
+                "total": 1,
+                "results": [{"operator": "someone", "event_data": {"risk_level": "LOW"}}],
+            }
+
+        with mock.patch(
+            "services.web.common.caller_permission.resource.risk.list_event",
+            side_effect=lambda *args, **kwargs: _mock_events(),
+        ):
+            # 传风险对象基础字段值（前端顶层取到的 HIGH）：放行
+            data = self._build_request(risk, "risk_level", [{"raw_name": "level", "value": "HIGH"}])
+            self.assertTrue(should_skip_permission_from(data, username="u1"))
+            # 传事件扩展同名巧合值：拒绝
+            data = self._build_request(risk, "risk_level", [{"raw_name": "level", "value": "LOW"}])
+            with self.assertRaises(PermissionException):
+                should_skip_permission_from(data, username="u1")
+
+    @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
     def test_field_ref_missing_value_rejected_not_500(self, _):
         """FIELD 引用的字段在事件记录与风险快照均无值：正常拒绝（而非 expected=None 遍历 TypeError）"""
         _, risk = self._create_drill_env(

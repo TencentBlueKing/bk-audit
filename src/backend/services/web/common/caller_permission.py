@@ -328,42 +328,52 @@ def validate_tool_variables_with_risk(
                     match_result.append(False)
                     continue
             elif rule["type"] == TargetValueTypeEnum.FIELD.value:
-                # 取值来源分两阶段（对齐前端 bk-vision-result 的取值口径）：
-                # 阶段一·当前事件（list_event 实时数据，优先）：
-                # - 显式 basic：仅顶层事件字段（前端 basic 按根对象取值）
-                # - 显式其他来源：仅嵌套 event_data 字段
-                # - 未声明（配置端"单入参工具自动引用当前字段"流程不填该字段，前端空类型
-                #   同样按根对象取值）：先顶层，无值再查当前事件扩展数据
-                # 阶段二·风险对象/风险快照兜底（各事件来源均无值时）：
-                # 风险元字段不在事件记录中；快照为建单时的旧数据，其中平铺的扩展字段
-                # 亦不得抢先于当前事件扩展数据（_get_risk_event_record 同为事件优先、快照兜底）
+                # 取值来源顺序（对齐前端 bk-vision-result 取值口径 + 数据新旧原则）：
+                # ① 事件顶层：当前事件 basic 字段（list_event 实时数据）
+                # ② 风险对象基础字段：风险元字段（如 risk_level）为风险单权威数据、前端顶层取值来源，
+                #    且不存在于事件记录中（事件扩展可能存在同名的巧合字段，语义归属风险对象故优先）
+                # ③ 事件扩展数据：当前事件 event_data 字段（实时）
+                # ④ 风险快照扩展字段：建单时的旧数据，最后兜底（不得抢先于当前事件扩展数据）
+                # 显式声明来源时按声明裁剪：basic →（①②）；其他来源 →（③④）；
+                # 未声明（配置端"单入参工具自动引用当前字段"流程不填该字段，前端空类型
+                # 同样按根对象取值）：全序列依次查找
                 tft = (rule.get("target_field_type") or "").lower()
                 target = rule["target"]
                 if tft == StrategyFieldSourceEnum.BASIC.value:
-                    lookup_orders = (False,)
+                    lookups = (
+                        lambda: event_record.get(target),
+                        lambda: _get_risk_basic_field(risk, target),
+                    )
                 elif tft:
-                    lookup_orders = (True,)
+                    lookups = (
+                        lambda: event_record.get("event_data", {}).get(target),
+                        lambda: _get_risk_snapshot_field(risk, target),
+                    )
                 else:
-                    lookup_orders = (False, True)
+                    lookups = (
+                        lambda: event_record.get(target),
+                        lambda: _get_risk_basic_field(risk, target),
+                        lambda: event_record.get("event_data", {}).get(target),
+                        lambda: _get_risk_snapshot_field(risk, target),
+                    )
 
                 expected = None
-                for from_nested in lookup_orders:
-                    expected = (
-                        event_record.get("event_data", {}).get(target) if from_nested else event_record.get(target)
-                    )
-                    if expected:
-                        break
-                if not expected:
-                    for from_nested in lookup_orders:
-                        risk_value = _get_risk_field_value(risk, target, nested=from_nested)
-                        if isinstance(risk_value, datetime):
-                            # 时间字段：生成常见序列化表示（epoch 毫秒/秒、常规字符串、ISO8601），
-                            # 兼容前端不同传值格式（均为同一时刻的不同表示，不构成校验放宽）
-                            expected = {collection_to_tuple(v) for v in _datetime_value_candidates(risk_value)}
-                        elif risk_value is not None and risk_value != "" and risk_value != []:
-                            expected = {collection_to_tuple(risk_value)}
-                        if expected:
+                for lookup in lookups:
+                    risk_value = lookup()
+                    if isinstance(risk_value, set):
+                        # 事件记录来源：值集合非空即命中
+                        if risk_value:
+                            expected = risk_value
                             break
+                        continue
+                    if isinstance(risk_value, datetime):
+                        # 时间字段：生成常见序列化表示（epoch 毫秒/秒、常规字符串含取整、ISO8601），
+                        # 兼容前端不同传值格式（均为同一时刻的不同表示，不构成校验放宽）
+                        expected = {collection_to_tuple(v) for v in _datetime_value_candidates(risk_value)}
+                        break
+                    if risk_value is not None and risk_value != "" and risk_value != []:
+                        expected = {collection_to_tuple(risk_value)}
+                        break
                 # 各来源均无值时按不匹配处理（正常拒绝），
                 # 避免 expected=None 在后续遍历中抛 TypeError（接口 500 而非 403）
                 expected = expected or set()
@@ -460,23 +470,13 @@ def _collect_check_rules(risk, tool_uid: str, drill_field: Optional[str] = None)
     return uncheck_field, mapping, has_binding
 
 
-def _get_risk_field_value(risk, field_name: str, nested: bool = False) -> Any:
-    """从风险对象/风险快照补取字段值（FIELD 引用事件记录取不到时的兜底取数）。
+def _get_risk_basic_field(risk, field_name: str) -> Any:
+    """风险对象基础字段（风险元字段）：关联取值字段 + Risk 模型直接列。
 
-    - 顶层引用（nested=False）：风险元字段（RiskMetaFields 17 项，其中 risk_tags / strategy_name
-      需经关联取值）→ Risk 模型直接列 → 风险快照顶层（risk.event_data）
-    - 嵌套引用（nested=True）：风险快照的 event_data 键（与事件记录嵌套结构同构），
-      对齐前端从风险行数据 event_data 嵌套取值的口径
+    为风险单的权威数据、前端顶层取值来源（事件扩展可能存在同名的巧合字段，
+    语义归属风险对象故优先于事件扩展）；不含风险快照——快照为建单时的旧数据，
+    仅在当前事件扩展数据之后兜底（见 _get_risk_snapshot_field）。
     """
-    snapshot = risk.event_data if isinstance(risk.event_data, dict) else {}
-    if nested:
-        # 真实存储为单层：Risk.event_data 直接保存事件扩展字段（建单时 gen_risk_create_params
-        # 原样写入 event.get("event_data")，风险详情亦按 row.event_data[field] 取值）；
-        # 兼容含 "event_data" 嵌套键的双层构造（历史数据/存量测试）
-        inner = snapshot.get("event_data")
-        if isinstance(inner, dict) and field_name in inner:
-            return inner[field_name]
-        return snapshot.get(field_name)
     special_getters = {
         "risk_tags": lambda: risk.get_tag_names(),
         "strategy_name": lambda: risk.strategy.strategy_name if risk.strategy_id else None,
@@ -485,9 +485,20 @@ def _get_risk_field_value(risk, field_name: str, nested: bool = False) -> Any:
         with suppress(Exception):
             return special_getters[field_name]()
         return None
-    direct = getattr(risk, field_name, None)
-    if direct is not None:
-        return direct
+    return getattr(risk, field_name, None)
+
+
+def _get_risk_snapshot_field(risk, field_name: str) -> Any:
+    """风险快照扩展字段（取值序列的最后兜底）。
+
+    快照为建单时的旧数据，其中扩展字段（真实存储为单层平铺，兼容双层构造的
+    event_data 嵌套键）不得抢先于当前事件扩展数据（_get_risk_event_record 亦为
+    事件优先、快照兜底）。
+    """
+    snapshot = risk.event_data if isinstance(risk.event_data, dict) else {}
+    inner = snapshot.get("event_data")
+    if isinstance(inner, dict) and field_name in inner:
+        return inner[field_name]
     return snapshot.get(field_name)
 
 
