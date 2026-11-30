@@ -624,6 +624,21 @@ def _replay_resource_digest(value):
     return _replay_digest({"spec": spec, "annotations": value["metadata"].get("annotations", {})})
 
 
+def _replay_source_digest(value):
+    """已有 PULL Source 的操作者注解由平台维护，不参与重拉配置比较。"""
+    metadata = value["metadata"]
+    annotations = metadata.get("annotations")
+    if isinstance(annotations, dict) and "bk_username" in annotations:
+        metadata = {**metadata, "annotations": {key: val for key, val in annotations.items() if key != "bk_username"}}
+        value = {**value, "metadata": metadata}
+    return _replay_resource_digest(value)
+
+
+def _replay_source_matches(value, expected):
+    """沿用原样 SHA 的精确证明，也兼容历史未包含操作者注解的目标。"""
+    return _replay_source_digest(value) == expected or _replay_resource_digest(value) == expected
+
+
 def pull_connection_digest(resource, *, public=False):
     """连接摘要保留配置和标签，公开目标允许平台加密 Authorization。"""
     normalized = deepcopy(resource)
@@ -884,6 +899,8 @@ def _replay_preflight(snapshot, params, context, *, observing=False, configure=F
     if _replay_ref(context, spec.get("data_id"), "DataId") != _replay_ref(context, binding["data_id"], "DataId"):
         raise BKBaseResourceMappingError(message="Replay source DataId mismatch")
     conn_ref = _replay_ref(context, spec.get("data_conn"), "DataConn")
+    if binding.get("data_conn") is not None and _replay_ref(context, binding["data_conn"], "DataConn") != conn_ref:
+        raise BKBaseResourceMappingError(message="Replay source DataConn mismatch")
     connection = _replay_resource(context, conn_ref, "DataConn", api.bk_base_v4.data_conn_get)
     if not isinstance(connection.get("status"), dict):
         raise BKBaseResourceMappingError(message="DataConn observation status is unavailable")
@@ -1324,8 +1341,8 @@ def _prepare_snapshot_replay_locked(
                 _confirmed_pull_connection_phase(previous, observed_connection) != "Failed"
                 or not any(failed_generation)
                 or pull_connection_digest(connection, public=True) != previous["connection_plan"]["public_target"]
-                or _replay_resource_digest(current) != previous["source_digest"]
-                or _replay_resource_digest(desired) != previous["desired_digest"]
+                or not _replay_source_matches(current, previous["source_digest"])
+                or not _replay_source_matches(desired, previous["desired_digest"])
                 or any(value != previous["baseline"].get(key) for key, value in baseline.items() if key != "connection")
             ):
                 raise BKBaseResourceMappingError(message="DataConn no longer matches the confirmed failure")
@@ -1347,8 +1364,8 @@ def _prepare_snapshot_replay_locked(
                 "operation_id": uuid.uuid4().hex,
                 "active": True,
                 "input_digest": fingerprint,
-                "source_digest": _replay_resource_digest(current),
-                "desired_digest": _replay_resource_digest(desired),
+                "source_digest": _replay_source_digest(current),
+                "desired_digest": _replay_source_digest(desired),
                 "baseline": baseline,
                 "attempted": False,
                 "accepted": None,
@@ -1635,7 +1652,10 @@ def _advance_snapshot_replay_locked(snapshot, params):
                 expected_baseline = {key: value for key, value in expected_baseline.items() if key != "connection"}
             if baseline != expected_baseline:
                 raise BKBaseResourceMappingError(message="Replay downstream or connection configuration changed")
-            if not operation["attempted"] and _replay_resource_digest(current) != operation["source_digest"]:
+            if not operation["attempted"] and (
+                not _replay_source_matches(current, operation["source_digest"])
+                or not _replay_source_matches(desired, operation["desired_digest"])
+            ):
                 raise BKBaseResourceMappingError(message="Replay source configuration changed")
             if operation.get("connection_plan") and not _advance_replay_connection(
                 snapshot, params, context, operation, observed_connection, connection
@@ -1651,20 +1671,30 @@ def _advance_snapshot_replay_locked(snapshot, params):
                     params,
                     context,
                     operation_id,
-                    {"attempted": True, "outcome_unknown": True, "poll_count": 0},
+                    {
+                        "attempted": True,
+                        "outcome_unknown": True,
+                        "poll_count": 0,
+                        "start_time": current["status"].get("start_time"),
+                    },
                     status=SnapshotRunningStatus.PREPARING,
                     claim="attempted",
                     connection_ref=current["spec"]["data_conn"] if operation.get("connection_plan") else None,
                 ):
                     return
+                source_ref = snapshot.bkbase_v4_resources["data_source"]
                 try:
                     accepted_source = api.bk_base_v4.data_source_update(
-                        **resource_params(context, snapshot.bkbase_v4_resources["data_source"], kind="DataSource"),
+                        **resource_params(context, source_ref, kind="DataSource"),
                         metadata=desired["metadata"],
                         spec=desired["spec"],
                         status=None,
                     )
-                except (APIRequestError, ValidateException):
+                    if _binding_resource_ref(context, accepted_source, "DataSource") != source_ref or not isinstance(
+                        accepted_source.get("status"), dict
+                    ):
+                        raise BKBaseResourceMappingError(message="Replay Source receipt identity or status mismatch")
+                except (APIRequestError, ValidateException, BKBaseResourceMappingError):
                     patch = {
                         "outcome_unknown": True,
                         "message": (
@@ -1681,21 +1711,19 @@ def _advance_snapshot_replay_locked(snapshot, params):
                 )
                 return
             observed = operation_result(current, snapshot.bkbase_v4_resources["data_source"], "observe")
-            configured = _replay_resource_digest(current) == operation["desired_digest"]
-            running = observed["task_state"] == TaskState.RUNNING and (
-                configured or (operation["outcome_unknown"] and operation.get("mode") != "configure")
+            configured = _replay_source_matches(current, operation["desired_digest"])
+            accepted = operation.get("accepted") is True
+            saw_target_transition = bool(operation.get("saw_target_transition")) or (
+                accepted and configured and observed["resource_phase"] in ("Pending", "Reconciling")
             )
-            if operation.get("target_pull_type") is not None:
-                if operation["source_digest"] == operation["desired_digest"]:
-                    start_time = current.get("status", {}).get("start_time")
-                    running = (
-                        running
-                        and operation.get("accepted") is True
-                        and (
-                            operation.get("saw_transition")
-                            or (start_time and start_time != operation.get("start_time"))
-                        )
-                    )
+            running = configured and observed["task_state"] == TaskState.RUNNING
+            if operation["source_digest"] == operation["desired_digest"]:
+                # 目标相同的重拉要有本次受理和新状态证据，已有 Running 不能证明重拉。
+                start_time = (current.get("status") or {}).get("start_time")
+                before = operation.get("start_time")
+                # 已记录旧开始时间时，先前的 Pending 也不能证明旧 Running 属于本次。
+                started_again = bool(start_time and start_time != before) if before else saw_target_transition
+                running = running and accepted and started_again
             if operation.get("connection_required"):
                 running = running and operation.get("accepted") is True and connection_phase == "Ok"
             connection_failed = operation.get("connection_required") and connection_phase == "Failed"
@@ -1708,16 +1736,12 @@ def _advance_snapshot_replay_locked(snapshot, params):
             patch = {
                 "source_state": observed["task_state"],
                 "config_observed": configured,
+                "saw_target_transition": saw_target_transition,
                 "poll_count": count,
                 "active": not (running or failed),
             }
-            if operation.get("target_pull_type") is not None:
-                patch["saw_transition"] = operation.get("saw_transition") or observed["resource_phase"] in (
-                    "Pending",
-                    "Reconciling",
-                )
-                if running:
-                    patch["outcome_unknown"] = False
+            if running and operation.get("target_pull_type") is not None:
+                patch["outcome_unknown"] = False
             if operation.get("connection_required"):
                 patch["connection_phase"] = connection_phase
             status = (
