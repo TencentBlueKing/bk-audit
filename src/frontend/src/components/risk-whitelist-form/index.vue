@@ -418,7 +418,7 @@
   const scope = ref<MatchScope>(createDefaultScope());
   const whitelistType = ref<WhitelistType>('false_positive');
   const applyHintText = computed(() => (
-    getWhitelistApplyHint(whitelistType.value, roleText.isAdmin.value)
+    getWhitelistApplyHint(whitelistType.value, roleText.isDirectActivate.value)
   ));
   const validityMode = ref<ValidityMode>('permanent');
   const customDays = ref(1);
@@ -655,29 +655,11 @@
     ));
   });
 
-  /** 菜单新建：策略列表就绪后，空命中策略默认选第一条（不可为空）；属初始化，不标脏 */
-  const ensureDefaultStrategy = () => {
-    if (isEdit.value || isRiskBoundStrategy.value) return;
-    if (!strategyOptions.value.length) return;
-    const first = strategyOptions.value[0];
-    scope.value.groups = scope.value.groups.map(group => ({
-      ...group,
-      conditions: group.conditions.map((condition) => {
-        if (condition.field !== 'strategy_id' || condition.value) return normalizeCondition(condition);
-        return normalizeCondition({
-          ...condition,
-          operator: 'eq',
-          value: first.id,
-          value_display: first.name,
-        });
-      }),
-    }));
-  };
-
   /**
    * 菜单新建：暂用风险侧 /risks/strategies/。
    * 风险单加白：只保留当前风险策略，不请求列表。
    * 后端白名单专用策略选项接口就绪后再统一替换。
+   * 新建默认命中策略为空；未选时事件字段面板提示先选策略。
    */
   const searchStrategy = (keyword = '') => {
     seedSelectedStrategies();
@@ -717,8 +699,6 @@
         ...selected.filter(item => !ids.has(item.id)),
         ...fetched,
       ];
-      // 无关键词的首轮拉取：空策略默认第一条
-      if (!kw) ensureDefaultStrategy();
     })
       .catch(() => {
         seedSelectedStrategies();

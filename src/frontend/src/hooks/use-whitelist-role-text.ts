@@ -76,25 +76,30 @@ const canManageTargetScene = (sceneId?: string | number | null) => {
 };
 
 /**
- * 管理员（平台/该场景）发起时规则可直接生效。
- * 验收口径：管理员确认后立即生效/关单，确认框不得再提示「待审批」。
+ * 仅该场景 manage_scene 可直接生效。
+ * 平台管理员 / 系统管理员等均走审批，确认框需展示待审批文案。
  */
-const canDirectActivate = (sceneId?: string | number | null) => (
-  canManageTargetScene(resolveSceneId(sceneId))
-);
+const canDirectActivate = (sceneId?: string | number | null) => {
+  const targetId = normalizeSceneId(resolveSceneId(sceneId));
+  if (!targetId) return false;
+  const current = readCachedSceneList().find(item => (
+    String(item.id ?? '') === targetId || String(item.scene_id ?? '') === targetId
+  ));
+  return current?.permission?.manage_scene === true;
+};
 
-/** 后端口径：误报加白会先误报关单；非管理员冒险加白等审批通过后再关单。 */
-export const getWhitelistApplyHint = (type: WhitelistType, isAdmin: boolean) => {
-  // isAdmin 由调用方按「平台 / 该场景」判权后传入
-  if (isAdmin) return '';
+/** 后端口径：误报加白会先误报关单；非直接生效冒险加白等审批通过后再关单。 */
+export const getWhitelistApplyHint = (type: WhitelistType, directActivate: boolean) => {
+  // directActivate 由调用方按「该场景 manage_scene」判权后传入
+  if (directActivate) return '';
   if (type === 'false_positive') {
     return '提交后将按误报关闭当前风险单，加白规则待场景管理员审批通过后生效。';
   }
   return '提交后工单进入加白审批中，场景管理员通过后生效并关单。';
 };
 
-export const getWhitelistApplySuccess = (type: WhitelistType, isAdmin: boolean) => {
-  if (isAdmin) {
+export const getWhitelistApplySuccess = (type: WhitelistType, directActivate: boolean) => {
+  if (directActivate) {
     return type === 'false_positive'
       ? '已按误报关单，白名单已生效'
       : '白名单已生效';
@@ -104,19 +109,19 @@ export const getWhitelistApplySuccess = (type: WhitelistType, isAdmin: boolean) 
     : '加白申请已提交';
 };
 
-export const getWhitelistRiskCloseImpact = (type: WhitelistType, isAdmin: boolean) => {
+export const getWhitelistRiskCloseImpact = (type: WhitelistType, directActivate: boolean) => {
   // 误报加白：有场景管理权才关单（不标误报）；无权限不关单，确认框不展示本条
   if (type === 'false_positive') {
-    return isAdmin ? '当前风险单将关闭。' : '';
+    return directActivate ? '当前风险单将关闭。' : '';
   }
-  if (isAdmin) {
+  if (directActivate) {
     return '确认后当前风险单将立即关闭。';
   }
   return '审批通过后当前风险单将关闭。';
 };
 
-export const getWhitelistEffectImpact = (type: WhitelistType, isAdmin: boolean) => {
-  if (isAdmin) {
+export const getWhitelistEffectImpact = (type: WhitelistType, directActivate: boolean) => {
+  if (directActivate) {
     return '确认后立即生效。后续命中该匹配范围的风险将不再生成新单，已有风险单不再追加事件。';
   }
   if (type === 'false_positive') {
@@ -125,14 +130,14 @@ export const getWhitelistEffectImpact = (type: WhitelistType, isAdmin: boolean) 
   return '审批通过后白名单生效。后续命中该匹配范围的风险将不再生成新单，已有风险单不再追加事件。';
 };
 
-/** 风险单冒险加白 + 管理员：合并关单与生效说明 */
+/** 风险单冒险加白 + 场景管理员直接生效：合并关单与生效说明 */
 export const getWhitelistAdventureAdminImpact = () => (
   '确认后立即关单并生效。后续命中该匹配范围的风险将不再生成新单，已有风险单不再追加事件。'
 );
 
 /**
- * 管理员与处理人、场景用户的加白文案。
- * 是否管理员 / 立即生效：按「平台管理员或该场景 manage_scene」判定（与菜单一致）。
+ * 场景管理员直接生效；平台/系统管理员等走审批文案。
+ * 是否直接生效：仅按「该场景 manage_scene」判定（不含平台管理员）。
  * sceneId 优先用调用方传入（风险所属场景）；未传时回落到当前场景选择器。
  */
 export default function useWhitelistRoleText(
@@ -141,19 +146,15 @@ export default function useWhitelistRoleText(
   const resolvedSceneId = computed(() => resolveSceneId(toValue(sceneId)));
   const isAdmin = computed(() => canManageTargetScene(resolvedSceneId.value));
   const isDirectActivate = computed(() => canDirectActivate(resolvedSceneId.value));
-  const text = computed(() => (isAdmin.value
+  const text = computed(() => (isDirectActivate.value
     ? {
       method: '加入白名单',
       together: '同时加入白名单',
       confirmTitle: '确定加入白名单？',
       confirmOk: '确定加白',
       misreportAlertTail: '请同时加入白名单',
-      misreportSuccess: isDirectActivate.value
-        ? '已标记误报，白名单已生效'
-        : '已标记误报，加白申请已提交',
-      applySuccess: isDirectActivate.value
-        ? '白名单已生效'
-        : '加白申请已提交',
+      misreportSuccess: '已标记误报，白名单已生效',
+      applySuccess: '白名单已生效',
       applyHint: getWhitelistApplyHint('risk_acceptance', true),
     }
     : {
@@ -166,5 +167,5 @@ export default function useWhitelistRoleText(
       applySuccess: '加白申请已提交',
       applyHint: getWhitelistApplyHint('risk_acceptance', false),
     }));
-  return { isAdmin, text };
+  return { isAdmin, isDirectActivate, text };
 }

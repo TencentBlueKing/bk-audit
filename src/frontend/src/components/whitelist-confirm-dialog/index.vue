@@ -98,7 +98,7 @@
   const { t } = useI18n();
   const activeSceneId = ref<string | number | null>(null);
   const roleText = useWhitelistRoleText(activeSceneId);
-  const { isAdmin } = roleText;
+  const { isDirectActivate } = roleText;
   const isShow = ref(false);
   const scope = ref<MatchScope>({ groups: [] });
   const whitelistType = ref<WhitelistType>('false_positive');
@@ -126,16 +126,16 @@
   const impacts = computed(() => {
     const lines: string[] = [];
     const type = whitelistType.value;
-    const admin = isAdmin.value;
-    // 管理员从风险单冒险加白：确认后立即关单并生效（合并一条，对齐验收文案）
-    if (source.value === 'risk' && admin && type === 'risk_acceptance') {
+    const direct = isDirectActivate.value;
+    // 场景管理员从风险单冒险加白：确认后立即关单并生效（合并一条，对齐验收文案）
+    if (source.value === 'risk' && direct && type === 'risk_acceptance') {
       lines.push(getWhitelistAdventureAdminImpact());
     } else {
       if (source.value === 'risk') {
-        const closeImpact = getWhitelistRiskCloseImpact(type, admin);
+        const closeImpact = getWhitelistRiskCloseImpact(type, direct);
         if (closeImpact) lines.push(closeImpact);
       }
-      lines.push(getWhitelistEffectImpact(type, admin));
+      lines.push(getWhitelistEffectImpact(type, direct));
     }
     if (type === 'false_positive') {
       lines.push('误报加白用于检测不准的情况，命中后不再作为风险处理。');
