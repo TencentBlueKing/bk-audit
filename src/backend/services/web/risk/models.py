@@ -421,12 +421,23 @@ class Risk(StrategyTagMixin, SoftDeleteModel):
             ReOpenMisReport,
             RiskExperienceRecord,
         )
+        from services.web.risk.whitelist.constants import WHITELIST_NODE_ACTION
 
-        # 记经验节点纯留痕（无 ticket/task），不能当流转节点用：
-        # 否则 load_task_id / load_approve_sn 会取空，导致重复建单/建任务。
+        # MisReport / ReOpenMisReport：历史原因需跳过。
+        # 加白节点（WhitelistApply）：审批留痕，不是流转状态节点。若不排除，详情里加白后
+        # 会顶掉套餐审批/自动处理节点，MisReport、ForApprove 撤销原审批时会按它取错工单 ID 与 action。
+        # 记经验节点（RiskExperienceRecord）：纯留痕（无 ticket/task）。若不排除，
+        # load_task_id / load_approve_sn 会取空，导致重复建单/建任务。
+        # 风险详情时间线（ticket_history）走 TicketNode 直查，不读 last_history，不受影响。
+        skipped_actions = {
+            MisReport.__name__,
+            ReOpenMisReport.__name__,
+            WHITELIST_NODE_ACTION,
+            RiskExperienceRecord.__name__,
+        }
         nodes = TicketNode.objects.filter(risk_id=self.risk_id, is_test=False).order_by("-timestamp")
         for node in nodes:
-            if node.action not in [MisReport.__name__, ReOpenMisReport.__name__, RiskExperienceRecord.__name__]:
+            if node.action not in skipped_actions:
                 return node
         return TicketNode()
 

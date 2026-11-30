@@ -28,6 +28,7 @@ from apps.permission.handlers.service import PermissionService
 from core.exceptions import PermissionException, ValidationError
 from core.models import get_request_username
 from core.utils.data import get_value_by_request
+from services.web.risk.constants import RiskDisplayStatus, RiskStatus
 from services.web.risk.exceptions import RiskConfirmPermissionDenied
 from services.web.risk.models import Risk, TicketNode, TicketPermission, UserType
 from services.web.strategy_v2.models import Strategy
@@ -130,6 +131,38 @@ def ensure_user_may_confirm_risk(username: str, risk: Risk) -> None:
         raise RiskConfirmPermissionDenied()
 
 
+def user_may_process_risk(username: str, risk: Risk) -> bool:
+    """已分派处理人或持有风险处理权限（PROCESS_RISK）可处理该风险，口径同 RiskTicketPermission。"""
+
+    if risk.current_operator and username in risk.current_operator:
+        return True
+    return PermissionService().is_allowed(ActionEnum.PROCESS_RISK, raise_exception=False)
+
+
+def is_pending_confirm(risk: Risk) -> bool:
+    """是否处于待确认（二次确认）态。status / display_status 任一命中即视为待确认，口径同批量动作分派。"""
+
+    return risk.status == RiskStatus.PENDING_CONFIRM or risk.display_status == RiskDisplayStatus.PENDING_CONFIRM
+
+
+def user_may_apply_whitelist(username: str, risk: Risk) -> bool:
+    """风险详情申请加白的发起权限，按风险状态分叉：
+
+    - 待确认风险：沿用「确认误报」的确认权限（确认人或平台管理员）；
+    - 已分派 / 处理中等普通处理路径：沿用风险处理权限（处理人或 PROCESS_RISK），
+      避免已分派的普通处理人有权处理风险却被加白入口拒绝。
+    """
+
+    if is_pending_confirm(risk):
+        return user_may_confirm_risk(username, risk)
+    return user_may_process_risk(username, risk)
+
+
+def ensure_user_may_apply_whitelist(username: str, risk: Risk) -> None:
+    if not user_may_apply_whitelist(username, risk):
+        raise RiskConfirmPermissionDenied()
+
+
 class RiskConfirmPermission(IAMPermission):
     """确认人，或平台管理员，可确认。传入 get_risk_ids 时按批量校验。"""
 
@@ -143,12 +176,12 @@ class RiskConfirmPermission(IAMPermission):
             risks = Risk.objects.filter(risk_id__in=self.get_risk_ids()).only("confirmer")
             if bool(risks) and all(risk.confirmer and username in risk.confirmer for risk in risks):
                 return True
-            if PermissionService().is_allowed(ActionEnum.MANAGE_PLATFORM):
+            if PermissionService().is_allowed(ActionEnum.MANAGE_PLATFORM, raise_exception=False):
                 return True
             raise RiskConfirmPermissionDenied()
         risk_id = view.kwargs.get("pk") or request.data.get("risk_id") or request.query_params.get("risk_id") or ""
         if not risk_id:
-            if PermissionService().is_allowed(ActionEnum.MANAGE_PLATFORM):
+            if PermissionService().is_allowed(ActionEnum.MANAGE_PLATFORM, raise_exception=False):
                 return True
             raise RiskConfirmPermissionDenied()
         risk = get_object_or_404(Risk, risk_id=risk_id)
