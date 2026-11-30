@@ -108,6 +108,11 @@ export const NUMBER_OPERATOR_OPTIONS = toOperatorOptions([
 
 export const STRATEGY_OPERATOR_OPTIONS = toOperatorOptions(['eq']);
 
+/** 类型未知时暂放行全量，避免提交/回填把已选 gt/lte 等误打回 eq */
+export const ALL_OPERATOR_OPTIONS = toOperatorOptions([
+  'eq', 'neq', 'gt', 'lt', 'gte', 'lte', 'include', 'exclude', 'like', 'not_like', 'isnull', 'notnull',
+]);
+
 /** @deprecated 兼容旧引用，默认按 string 操作符 */
 export const OPERATOR_OPTIONS = STRING_OPERATOR_OPTIONS;
 
@@ -192,7 +197,7 @@ export const getFieldMeta = (field: string) => (
  * 解析字段可用操作符。
  * - strategy_id：仅等于
  * - 传入 fieldType（含 null）：按 API 类型映射，null/空兜底 string
- * - 未传 fieldType：走内置字段 meta，未知字段兜底 string
+ * - 未传 fieldType：走内置字段 meta；未知动态字段放行全量（避免类型未就绪时误伤）
  */
 export const getOperatorsForField = (field?: string, fieldType?: string | null) => {
   if (field === 'strategy_id') return STRATEGY_OPERATOR_OPTIONS;
@@ -200,7 +205,7 @@ export const getOperatorsForField = (field?: string, fieldType?: string | null) 
     return getOperatorsForValueType(mapFieldTypeToValueType(fieldType, field));
   }
   const meta = field ? getFieldMeta(field) : undefined;
-  if (!meta) return STRING_OPERATOR_OPTIONS;
+  if (!meta) return ALL_OPERATOR_OPTIONS;
   return meta.operators;
 };
 
