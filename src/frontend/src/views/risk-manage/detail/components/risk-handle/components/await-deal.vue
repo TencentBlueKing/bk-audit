@@ -569,7 +569,7 @@
       handleSubmitSuccess(
         withMisreport
           ? t(roleText.text.value.misreportSuccess)
-          : t(getWhitelistApplySuccess(lastWhitelistType.value, roleText.isAdmin.value)),
+          : t(getWhitelistApplySuccess(lastWhitelistType.value, roleText.isDirectActivate.value)),
       );
     },
   });

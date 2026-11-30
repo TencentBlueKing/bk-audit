@@ -40,6 +40,7 @@
       :columns="columns"
       :data-source="dataSource"
       is-need-scene-id
+      :max-page-size="100"
       :persist-table-filters="false"
       :row-class-name="getRowClassName"
       row-key="id"
@@ -698,10 +699,19 @@
     listRef.value?.fetchData({}, { resetSearch: true });
   };
 
-  const refresh = () => {
+  /**
+   * 刷新列表。
+   * keepPage=true：编辑/驳回/续期/启停/删除等操作后保留当前分页（走 refreshList）。
+   * keepPage=false：切场景等需重置到第 1 页（走 fetchData）。
+   */
+  const refresh = (keepPage = true) => {
     if (!ensureManageAccessBeforeFetch()) return;
-    // 先更新包含条件选项（可能裁掉无效已选），再按最新 search 拉列表
+    // 先更新包含条件选项（可能裁掉无效已选），再拉列表
     loadContainsFields().then(() => {
+      if (keepPage) {
+        listRef.value?.refreshList();
+        return;
+      }
       listRef.value?.fetchData(buildSearchParams());
     });
   };
@@ -727,11 +737,11 @@
     editRef.value?.open();
   };
 
-  const handleSceneChange = () => refresh();
+  const handleSceneChange = () => refresh(false);
 
   const handleSceneListReady = () => {
     // 场景列表就绪后再判定权限，避免首屏用旧 scene_id 打出裸 toast
-    refresh();
+    refresh(false);
   };
 
   onMounted(() => {

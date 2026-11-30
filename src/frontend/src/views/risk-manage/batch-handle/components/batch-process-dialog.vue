@@ -648,7 +648,7 @@
         }
         messageSuccess(t(formData.value.method === 'misreport'
           ? roleText.text.value.misreportSuccess
-          : getWhitelistApplySuccess(whitelistType, roleText.isAdmin.value)));
+          : getWhitelistApplySuccess(whitelistType, roleText.isDirectActivate.value)));
         isShow.value = false;
         emit('success');
       } catch {
