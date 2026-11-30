@@ -136,6 +136,6 @@ export default {
     字段中文名: 'Field name',
     类型: 'Type',
     字段值: 'Value',
-    '点击可查看或复制完整内容': 'Click to view or copy full content',
+    '点击可查看完整内容': 'Click to view full content',
   },
 };

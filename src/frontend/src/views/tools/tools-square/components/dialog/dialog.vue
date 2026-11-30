@@ -929,10 +929,17 @@
   display: flex;
   padding: 0 var(--bk-theme-space-24);
 
+  /* 与 .bk-modal-close（32×32、top:6px）同尺寸居中，避免最大化图标贴顶看起来偏高 */
   .header-left {
     position: absolute;
     top: 6px;
     right: 40px;
+    z-index: 20002;
+    display: flex;
+    width: 32px;
+    height: 32px;
+    align-items: center;
+    justify-content: center;
 
     .full-screen-img {
       width: 12.2px;
