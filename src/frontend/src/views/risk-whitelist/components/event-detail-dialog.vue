@@ -54,7 +54,7 @@
             <td class="value-cell">
               <json-field-preview
                 v-if="isDictField(item)"
-                :click-tip="t('点击可查看或复制完整内容')"
+                :click-tip="t('点击可查看完整内容')"
                 preview-mode="tree"
                 :text="formatFieldValue(item.field_value)"
                 :value="item.field_value" />

@@ -44,6 +44,7 @@
         :data-source="dataSource"
         disable-url-sync
         :fit-viewport-height="false"
+        :max-page-size="100"
         :persist-table-filters="false"
         row-key="id"
         table-max-height="calc(100vh - 200px)" />

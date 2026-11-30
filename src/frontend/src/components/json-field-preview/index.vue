@@ -103,7 +103,7 @@
   import useMessage from '@hooks/use-message';
 
   import {
-    getJsonFirstPairPreview,
+    getJsonCompactPreview,
     getJsonHighlightHtml,
     getJsonPrettyText,
     tryParseJsonObject,
@@ -146,7 +146,7 @@
 
   const previewText = computed(() => {
     if (!jsonObject.value) return '';
-    return getJsonFirstPairPreview(jsonObject.value);
+    return getJsonCompactPreview(jsonObject.value);
   });
 
   const highlightHtml = computed(() => (

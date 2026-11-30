@@ -48,21 +48,14 @@ export const tryParseJsonObject = (value: unknown): Record<string, unknown> | nu
 };
 
 /**
- * 表格预览：仅保留第一个 key:value。
- * 嵌套 object/array 不展开完整内容，避免超长串撑破列宽 / tip 定位。
- * 最终仍由单元格 CSS ellipsis 按列宽裁剪。
+ * 表格预览：按常规紧凑 JSON 字符串展示完整字段，
+ * 超长由单元格 CSS ellipsis 按列宽裁剪为「...」。
  */
-export const getJsonFirstPairPreview = (obj: Record<string, unknown>): string => {
-  const key = Object.keys(obj)[0];
-  if (key === undefined) return '';
-  const value = obj[key];
+export const getJsonCompactPreview = (obj: Record<string, unknown>): string => {
   try {
-    if (value !== null && typeof value === 'object') {
-      return Array.isArray(value) ? `{"${key}":[...]}` : `{"${key}":{...}}`;
-    }
-    return JSON.stringify({ [key]: value });
+    return JSON.stringify(obj);
   } catch {
-    return `{"${key}":...}`;
+    return '';
   }
 };
 

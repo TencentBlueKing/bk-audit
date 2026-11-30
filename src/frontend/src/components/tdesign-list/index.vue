@@ -303,6 +303,10 @@
     fitViewportHeight?: boolean,
     /** 为 true 时不从 URL 读参数，也不把列表参数写回 URL */
     disableUrlSync?: boolean,
+    /** 分页每页条数选项；不传则用组件默认 */
+    limitList?: number[],
+    /** 每页条数上限，与后端 page_size 校验对齐；会裁剪选项并钳制请求值 */
+    maxPageSize?: number,
   }
 
   interface Emits {
@@ -372,9 +376,32 @@
     useSkeleton: false,
     fitViewportHeight: true,
     disableUrlSync: false,
+    limitList: undefined,
+    maxPageSize: undefined,
   });
   const emits = defineEmits<Emits>();
   const attrs = useAttrs();
+
+  const DEFAULT_LIMIT_LIST = [10, 20, 50, 100, 200];
+
+  const normalizeLimitList = (list: number[]) => {
+    const max = props.maxPageSize;
+    const filtered = (max ? list.filter(item => item <= max) : list)
+      .filter(item => Number.isFinite(item) && item >= 10);
+    const base = filtered.length > 0
+      ? filtered
+      : DEFAULT_LIMIT_LIST.filter(item => !max || item <= max);
+    return Array.from(new Set(base)).sort((a, b) => a - b);
+  };
+
+  const clampPageLimit = (value: number) => {
+    let next = Number.isFinite(value) ? Math.trunc(value) : 10;
+    if (next < 10) next = 10;
+    if (props.maxPageSize && next > props.maxPageSize) {
+      next = props.maxPageSize;
+    }
+    return next;
+  };
 
   // 从 $attrs 中获取 row-key（kebab-case），如果没有则使用 props.rowKey
   const rowKey = computed(() => (attrs['row-key'] as string | ((row: any) => string | number)) || props.rowKey);
@@ -526,11 +553,17 @@
     count: 0,
     current: 1,
     limit: 10,
-    limitList: [10, 20, 50, 100, 200],
+    limitList: normalizeLimitList(props.limitList?.length ? props.limitList : DEFAULT_LIMIT_LIST),
     align: 'left',
     layout: ['total', 'limit', 'list'],
     location: 'left',
   });
+
+  const mergeLimitIntoList = (limit: number) => {
+    const nextLimit = clampPageLimit(limit);
+    pagination.limitList = normalizeLimitList([...pagination.limitList, nextLimit]);
+    return nextLimit;
+  };
 
   const tableFilterValue = ref<Record<string, any>>({});
   /**
@@ -713,7 +746,7 @@
     const rawParams: Record<string, any> = {
       ...memoWithoutScene,
       page: isUnload.value ? 1 : normalizePage(pagination.current),
-      page_size: currentLimit < 10 ? 10 : currentLimit,
+      page_size: clampPageLimit(currentLimit),
       ...(isNeedSceneParams ? sceneParams : {}),
       ...(isNeedSceneId ? { [props.sceneIdKey]: sceneParams.scope_id } : {}),
     };
@@ -1357,9 +1390,9 @@
     if (pageValue && pageSize) {
       pagination.current = normalizePage(pageValue);
       // URL 已带 page_size 时优先保留用户选择；窗口适配仅作未指定时的默认值
-      pagination.limit = (~~pageSize) < 10 ? 10 : (~~pageSize);
+      // 超出 maxPageSize 时钳制，避免与后端 page_size 上限冲突
+      pagination.limit = mergeLimitIntoList(Number(pageSize));
       pageSizeLocked.value = true;
-      pagination.limitList = Array.from(new Set([...pagination.limitList, pagination.limit])).sort((a, b) => a - b);
     }
     if (sort) {
       paramsMemo = {
@@ -1462,12 +1495,8 @@
       preservePageSelectionForPageSizeChange();
       isPageLimitChanging = true;
     }
-    pagination.limit = pageLimit;
+    pagination.limit = mergeLimitIntoList(pageLimit);
     pagination.current = 1; // 切换每页条数时重置到第一页
-    // 确保新的 pageLimit 在 limitList 中
-    if (!pagination.limitList.includes(pageLimit)) {
-      pagination.limitList = [...pagination.limitList, pageLimit].sort((a, b) => a - b);
-    }
     isUnload.value = false;
     isLoading.value = true;
     // 确保响应式更新完成后再调用 fetchListData
@@ -1606,12 +1635,10 @@
 
   const applyAutoPageSize = (rowNum: number) => {
     if (rowNum < 1 || pageSizeLocked.value) return;
-    if (!pagination.limitList.includes(rowNum)) {
-      pagination.limitList = [...pagination.limitList, rowNum].sort((a, b) => a - b);
-    }
-    if (pagination.limit === rowNum) return;
+    const nextLimit = mergeLimitIntoList(rowNum);
+    if (pagination.limit === nextLimit) return;
     const shouldFetch = !isUnload.value;
-    pagination.limit = rowNum;
+    pagination.limit = nextLimit;
     if (!shouldFetch) return;
     pagination.current = 1;
     isLoading.value = true;
@@ -1664,16 +1691,12 @@
       const shouldUpdateLimit = rowNum > 10
         || (props.tableMaxHeight !== undefined && props.tableMaxHeight !== null && rowNum >= 1);
       if (shouldUpdateLimit) {
-        const pageLimit = new Set([
-          ...pagination.limitList,
-          rowNum,
-        ]);
-        pagination.limitList = Array.from(pageLimit).sort((a, b) => a - b);
+        const nextLimit = mergeLimitIntoList(rowNum);
         if (typeof props.tableMaxHeight === 'number') {
           applyAutoPageSize(rowNum);
         } else if (isUnload.value && !pageSizeLocked.value) {
           // 仅当 URL/用户未指定 page_size 时，才用窗口高度推算默认条数
-          pagination.limit = rowNum;
+          pagination.limit = nextLimit;
         }
       }
 
@@ -1723,7 +1746,7 @@
       }
       if (recordParams) {
         pagination.current = normalizePage(recordParams.page);
-        pagination.limit = Number(recordParams.page_size) < 10 ? 10 : Number(recordParams.page_size);
+        pagination.limit = mergeLimitIntoList(Number(recordParams.page_size));
       }
       isLoading.value = true;
       fetchListData();
