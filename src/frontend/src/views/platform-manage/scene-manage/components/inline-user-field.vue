@@ -161,11 +161,14 @@
   }
 
   .editor-wrapper {
+    /* 宽度跟单元格走，避免撑出表格被 overflow:hidden 裁切；下拉 tippy 会跟触发器同宽 */
     display: flex;
     width: 100%;
-    max-width: 480px;
+    max-width: 100%;
     gap: var(--bk-theme-space-8);
     align-items: flex-start;
+    min-width: 0;
+    box-sizing: border-box;
 
     :deep(.audit-user-selector),
     :deep(.bk-select),
@@ -178,14 +181,60 @@
     }
 
     :deep(.bk-user-selector .tags-container) {
+      width: 100%;
       height: auto;
       min-height: 32px;
+      overflow: hidden;
       line-height: normal;
+      box-sizing: border-box;
     }
 
     :deep(.bk-user-selector .tag-list) {
+      width: 100%;
+      min-width: 0;
       align-content: flex-start;
       line-height: normal;
+    }
+
+    /* 长人名在 tag 内省略，关闭按钮留在框内 */
+    :deep(.bk-user-selector .tag-wrapper) {
+      display: inline-flex;
+      max-width: 100%;
+      min-width: 0;
+      box-sizing: border-box;
+    }
+
+    :deep(.bk-user-selector .user-tag.bk-tag) {
+      display: inline-flex !important;
+      max-width: 100% !important;
+      min-width: 0;
+      overflow: hidden;
+      align-items: center;
+      box-sizing: border-box;
+    }
+
+    :deep(.bk-user-selector .user-tag .bk-tag-text),
+    :deep(.bk-user-selector .user-tag .bk-tag-content) {
+      flex: 1 1 0 !important;
+      min-width: 0 !important;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    :deep(.bk-user-selector .custom-tag),
+    :deep(.bk-user-selector .user-tag .user-name) {
+      display: block !important;
+      max-width: 100%;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    :deep(.bk-user-selector .bk-tag-close),
+    :deep(.bk-user-selector .bk-user-selector-tag-close) {
+      flex-shrink: 0 !important;
     }
   }
 
@@ -219,8 +268,7 @@
 </style>
 
 <style lang="postcss">
-  /* 与 inline-tag 同理：主题写死 t-table / bk-table 行高后，编辑态需让单元格随人员选择器撑高，
-     否则下拉按错误触发高度定位，会盖住激活框内的 tag，且选项行高被表格 line-height 撑乱 */
+  /* 主题写死表格行高后，编辑态让单元格随内容撑高，下拉按真实触发高度定位 */
   .bk-table .bk-table-body table tbody tr td:not(.empty-cell) .cell:has(.inline-user-field .editor-wrapper) {
     height: auto;
     min-height: calc(var(--bk-theme-table-row-height) - 2px);
@@ -237,17 +285,5 @@
     overflow: visible;
     line-height: normal;
     vertical-align: middle;
-  }
-
-  /* 下拉挂到 body，仍可能吃到全局异常行高；选项固定单行避免字叠字 */
-  .bk-user-selector-popover .dropdown-content .user-option {
-    line-height: normal;
-  }
-
-  .bk-user-selector-popover .dropdown-content .user-option .user-name,
-  .bk-user-selector-popover .dropdown-content .user-option .audit-user-render-item__name {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 </style>
