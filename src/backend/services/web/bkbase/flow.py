@@ -923,6 +923,12 @@ def _batch_node(controller, old, profile, *, existing=None):
     schedule = deepcopy(old["dedicated_config"]["schedule_config"])
     previous_schedule = existing.get("dedicated_config", {}).get("schedule_config", {}) if existing else None
     schedule["start_time"] = _batch_start_time(schedule, previous_schedule)
+    period = _batch_period(schedule.get("schedule_period"))
+    count_freq = schedule.get("count_freq")
+    if type(count_freq) is not int or count_freq < 1:
+        raise BKBaseResourceMappingError(message="Invalid V4 batch schedule count_freq")
+    if period == "day" and count_freq != 1:
+        raise BKBaseResourceMappingError(message="V4 batch daily schedule only supports count_freq=1")
     dedicated = deepcopy(old["dedicated_config"])
     dedicated["schedule_config"] = schedule
     dedicated["self_dependence"]["self_dependency_config"]["dependency_rule"] = "self_no_failed"
@@ -951,12 +957,12 @@ def _batch_node(controller, old, profile, *, existing=None):
             raise BKBaseResourceMappingError(message="Invalid V4 batch window boundaries configuration")
         if wkey in configured:
             offsets = configured[wkey]
-        elif wkey in ("scroll:1:hour:0:hour", "whole:1:hour:0:hour"):
-            # 仅覆盖已确认的一小时零偏移组合；日/多小时不从该样本外推。
+        elif item.get("window_type") in ("scroll", "whole"):
+            # BKBase V4 确认 scroll/whole 的起止偏移不参与计算，但接口要求保留字段，统一填 0H/0H。
             offsets = {
                 "window_start_offset": 0,
                 "window_start_offset_unit": "hour",
-                "window_end_offset": 1,
+                "window_end_offset": 0,
                 "window_end_offset_unit": "hour",
             }
         else:
