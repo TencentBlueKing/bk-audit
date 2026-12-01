@@ -131,6 +131,7 @@ class SnapshotReplayTests(TestCase):
         self.put_receipt_name = None
         self.put_receipt_history = 21
         self.put_receipt_start_time = None
+        self.put_receipt_phase = "Pending"
         self.read_hook = None
         self.read_timeout = False
         self.atomic_depth = len(connection.atomic_blocks)
@@ -183,7 +184,9 @@ class SnapshotReplayTests(TestCase):
             self.resources[name]["spec"] = deepcopy(kwargs["json"]["spec"])
             value = deepcopy(self.resources[name])
             value["status"].update(
-                phase="Pending", history_id=self.put_receipt_history, start_time=self.put_receipt_start_time
+                phase=self.put_receipt_phase,
+                history_id=self.put_receipt_history,
+                start_time=self.put_receipt_start_time,
             )
             if self.put_receipt_name:
                 value["metadata"]["name"] = self.put_receipt_name
@@ -384,11 +387,23 @@ class SnapshotReplayTests(TestCase):
 
     def test_downstream_drift_after_queue_is_rejected_before_source_write(self):
         self.schedule()
-        self.resources["hdfs_task"]["spec"]["tableInfo"]["expire"] = 99
+        self.resources["hdfs_task"]["spec"]["tableInfo"]["source"] = self.ref("ResultTable", "other_rt")
         tasks.start_snapshot.run()
         self.assertEqual(self.puts(), [])
         self.snapshot.refresh_from_db()
         self.assertEqual(self.snapshot.status, SnapshotRunningStatus.FAILED)
+
+    def test_unrelated_downstream_changes_do_not_block_replay_or_rewrite_dependencies(self):
+        self.schedule()
+        self.resources["hdfs_task"]["spec"]["tableInfo"]["expire"] = 99
+        self.resources["clean_a"]["spec"]["rules"] = [{"changed": True}]
+        tasks.start_snapshot.run()
+        self.resources["source_a"]["status"].update(history_id=21, phase="Ok")
+        self.resources["source_a"]["spec"]["unmanaged"] = {"changed": True}
+        tasks.start_snapshot.run()
+        self.snapshot.refresh_from_db()
+        self.assertEqual(self.snapshot.status, SnapshotRunningStatus.RUNNING)
+        self.assertEqual(len(self.puts()), 1)
 
     def test_missing_or_changed_binding_and_basic_are_not_scheduled(self):
         for patch in (
@@ -865,6 +880,25 @@ class SnapshotReplayTests(TestCase):
         self.assertEqual(self.snapshot.status, SnapshotRunningStatus.RUNNING)
         self.assertEqual(len(self.puts()), 1)
         self.assertIsNone(self.snapshot.bkbase_v4_resources["source_replay"]["data_completed"])
+
+    def test_replay_direct_ok_receipt_needs_matching_new_get(self):
+        current = self.resources["source_a"]
+        current["status"].update(history_id=20, start_time="old")
+        self.put_receipt_phase = "Ok"
+        self.put_receipt_start_time = "new"
+        self.schedule()
+        tasks.start_snapshot.run()
+
+        for history, start in ((20, "old"), (22, "unrelated")):
+            current["status"].update(history_id=history, start_time=start)
+            tasks.start_snapshot.run()
+            self.snapshot.refresh_from_db()
+            self.assertEqual(self.snapshot.status, SnapshotRunningStatus.PREPARING)
+        current["status"].update(history_id=21, start_time="new")
+        tasks.start_snapshot.run()
+        self.snapshot.refresh_from_db()
+        self.assertEqual(self.snapshot.status, SnapshotRunningStatus.RUNNING)
+        self.assertEqual(len(self.puts()), 1)
 
     def test_replay_enriches_pending_evidence_only_with_same_history_and_missing_start(self):
         self.assert_replay_enriches_pending_start(None)

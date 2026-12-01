@@ -140,7 +140,7 @@ class TrustedSourceBindingTests(TestCase):
         tail.assert_called_once_with(namespace="foreign_project", name="actual_data")
 
     @override_settings(BKBASE_V4_NAMESPACE="project_v3_1020", BKBASE_V4_DATA_SOURCE_NAMESPACE="default_47")
-    def test_tail_resource_uses_owner_after_system_permission(self):
+    def test_tail_resource_uses_owner_when_unrelated_binding_changes_after_permission(self):
         owner = CollectorConfig.objects.create(
             system_id="real_system",
             bk_biz_id=1,
@@ -152,7 +152,14 @@ class TrustedSourceBindingTests(TestCase):
         )
         request = SimpleNamespace(user=SimpleNamespace(username="synthetic", is_authenticated=True))
         permission = mock.Mock()
-        permission.has_permission.return_value = True
+
+        def update_progress(*args):
+            CollectorConfig.objects.filter(pk=owner.pk).update(
+                bkbase_v4_resources={"data_id": self.data_ref, "clean_ready": True}
+            )
+            return True
+
+        permission.has_permission.side_effect = update_progress
         permissions = mock.Mock()
         permissions.generate_permission.return_value = permission
         with mock.patch.object(
@@ -169,6 +176,32 @@ class TrustedSourceBindingTests(TestCase):
         self.assertEqual(permissions.generate_permission.call_args.kwargs["get_instance_id"](), owner.system_id)
         permission.has_permission.assert_called_once_with(request, None)
         tail.assert_called_once_with(namespace="foreign_project", name="actual_data")
+
+    def test_tail_resource_rejects_changed_data_id_after_permission(self):
+        owner = CollectorConfig.objects.create(
+            system_id="real_system",
+            bk_biz_id=1,
+            bk_data_id=11,
+            collector_plugin_id=9,
+            collector_config_id=11,
+            collector_config_name="synthetic",
+            bkbase_v4_resources={"data_id": self.data_ref},
+        )
+        request = SimpleNamespace(user=SimpleNamespace(username="synthetic", is_authenticated=True))
+
+        def replace_data_id(*args):
+            CollectorConfig.objects.filter(pk=owner.pk).update(
+                bkbase_v4_resources={"data_id": {**self.data_ref, "name": "other_data"}}
+            )
+            return True
+
+        with mock.patch.object(collector_resources, "get_local_request", return_value=request), mock.patch.object(
+            collector_resources.SystemPermissionHandler, "generate_permission"
+        ) as permission, mock.patch.object(source.api.bk_base_v4, "data_id_tail") as tail:
+            permission.return_value.has_permission.side_effect = replace_data_id
+            with self.assertRaises(PermissionDenied):
+                collector_resources.GetDataIdTail().request({"bk_data_id": 11})
+        tail.assert_not_called()
 
     def test_tail_resource_rejects_denied_owner_before_tail(self):
         CollectorConfig.objects.create(

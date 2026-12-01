@@ -890,7 +890,7 @@ class ApiPushHost(GetApiPushResource):
 class DataIdResource(AuditMixinResource, abc.ABC):
     @staticmethod
     def authorized_source_owner(bk_data_id, *, ref_key, action):
-        """读取既有绑定前，按归属系统授权并核对授权期间绑定未变。"""
+        """按归属系统授权，复核实际读取的绑定字段。"""
         candidate = CollectorConfig.objects.filter(bk_data_id=bk_data_id).first()
         if not candidate or not (candidate.bkbase_v4_resources or {}).get(ref_key):
             return None
@@ -901,10 +901,16 @@ class DataIdResource(AuditMixinResource, abc.ABC):
         if not permission.has_permission(request, None):
             raise PermissionDenied("System permission required")
         current = CollectorConfig.objects.filter(pk=candidate.pk, bk_data_id=bk_data_id).first()
+        binding_fields = ("data_id", "source_raw_data_id")
+        if ref_key == "data_source":
+            binding_fields += ("data_source",)
         if (
             not current
             or current.system_id != candidate.system_id
-            or current.bkbase_v4_resources != candidate.bkbase_v4_resources
+            or any(
+                (current.bkbase_v4_resources or {}).get(key) != candidate.bkbase_v4_resources.get(key)
+                for key in binding_fields
+            )
         ):
             raise PermissionDenied("DataId owner changed during authorization")
         return current

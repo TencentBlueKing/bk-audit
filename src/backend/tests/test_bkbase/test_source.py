@@ -182,13 +182,15 @@ class UserSourceApplyBindingTests(SimpleTestCase):
             tenant="tenant_a", namespace="bklog", name="source_a", _request=self.request
         )
 
-    @override_settings(BKBASE_V4_DATA_SOURCE_NAMESPACE="")
     def test_empty_project_uses_flow_project(self):
         self.native["metadata"]["namespace"] = "audit"
         self.rows = [deepcopy(self.native)]
-        _, binding = source.get_user_source_for_apply(bk_data_id=11)
-        self.assertEqual(binding["data_source"]["namespace"], "audit")
-        self.assertEqual(binding["data_id"]["namespace"], "bklog")
+        for setting in ("", "   ", "audit"):
+            with self.subTest(setting=setting), override_settings(BKBASE_V4_DATA_SOURCE_NAMESPACE=setting):
+                _, binding = source.get_user_source_for_apply(bk_data_id=11)
+                self.assertEqual(binding["data_source"]["namespace"], "audit")
+                self.assertEqual(binding["data_id"]["namespace"], "bklog")
+                self.assertEqual(source.data_source_projects(source.get_bkbase_context()), ("audit",))
 
     def test_invisible_or_ambiguous_source_cannot_be_bound(self):
         for rows in ([], [deepcopy(self.native), deepcopy(self.native)]):

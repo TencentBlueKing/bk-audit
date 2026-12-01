@@ -423,13 +423,15 @@ class SnapshotConfigurationTests(TestCase):
         self.assertEqual(self.snapshot.bkbase_v4_resources["source_replay"]["operation_id"], "new_operation")
         self.assertFalse(any(r[0] != "GET" for r in self.requests))
 
-    def test_connection_drift_after_queue_prevents_source_write(self):
+    def test_read_only_connection_ignores_unrelated_fields_after_queue(self):
         self.configure()
         self.resources["connection_a"]["spec"]["future"] = "concurrent_change"
         tasks.start_snapshot.run()
-        self.snapshot.refresh_from_db()
-        self.assertFalse(any(r[0] != "GET" for r in self.requests))
-        self.assertEqual(self.snapshot.status, SnapshotRunningStatus.FAILED)
+        self.confirm_source()
+        self.assertEqual(self.snapshot.status, SnapshotRunningStatus.RUNNING)
+        [(method, url, _, _)] = [r for r in self.requests if r[0] != "GET"]
+        self.assertEqual(method, "PUT")
+        self.assertIn("/datasources/source_a/", url)
 
     def test_unknown_downstream_retains_ingestion_but_does_not_queue_configuration(self):
         self.resources["doris_task"]["status"]["phase"] = "Pending"

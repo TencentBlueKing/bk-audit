@@ -420,7 +420,7 @@ class SnapshotRestoreTests(TestCase):
         self.advance()
         self.assertEqual([key for key, _ in self.puts()], ["source"])
 
-    def test_unknown_applied_source_can_be_confirmed_without_another_write(self):
+    def test_unknown_source_replay_stays_unconfirmed_even_if_target_is_observed(self):
         self.downstream_running()
         self.enable()
         self.timeout = "source"
@@ -428,11 +428,14 @@ class SnapshotRestoreTests(TestCase):
         self.advance()
         self.assertTrue(self.operation()["outcome_unknown"])
         self.advance()
+        self.resources["source"]["status"]["phase"] = "Failed"
+        self.advance()
+        self.assertTrue(self.operation()["outcome_unknown"])
         self.ready("source")
-        self.advance(SnapshotRunningStatus.RUNNING)
-        self.assertFalse(self.operation()["outcome_unknown"])
+        self.advance()
+        self.assertTrue(self.operation()["outcome_unknown"])
         self.assertIsNone(self.operation()["writes"]["data_source"]["accepted"])
-        self.assertEqual(self.operation()["writes"]["data_source"]["observed"], "running")
+        self.assertEqual(self.operation()["writes"]["data_source"]["observed"], "pending")
         self.assertEqual(len(self.puts()), 1)
 
     def test_snapshot_lock_busy_skips_tick_without_spending_observation_budget(self):
@@ -461,7 +464,7 @@ class SnapshotRestoreTests(TestCase):
 
     def test_remote_drift_or_local_shared_writer_prevents_any_restore_write(self):
         self.enable()
-        self.resources["doris"]["spec"]["tableInfo"]["expire"] = 99
+        self.resources["doris"]["spec"]["tableInfo"]["source"] = self.ref("ResultTable", "other_rt")
         self.advance(SnapshotRunningStatus.FAILED)
         self.assertEqual(self.puts(), [])
         Snapshot.objects.create(
@@ -474,6 +477,20 @@ class SnapshotRestoreTests(TestCase):
             self.enable()
         self.assertEqual(Snapshot.objects.values().get(pk=self.snapshot.pk), before)
         self.assertEqual(self.puts(), [])
+
+    def test_restore_state_steps_preserve_latest_clean_rules_and_storage_configuration(self):
+        self.enable()
+        self.resources["clean"]["spec"]["rules"] = [{"change": True}]
+        self.resources["doris"]["spec"]["tableInfo"]["expire"] = 99
+        self.resources["data"]["spec"]["unmanaged"] = {"changed": True}
+        self.advance()
+        self.advance()
+        self.assertEqual([name for name, _ in self.puts()], ["clean"])
+        self.assertEqual(self.puts()[0][1]["spec"]["rules"], [{"change": True}])
+        self.ready("clean")
+        self.advance()
+        self.assertEqual([name for name, _ in self.puts()], ["clean", "doris"])
+        self.assertEqual(self.puts()[1][1]["spec"]["tableInfo"]["expire"], 99)
 
     def basic_collector(self):
         self.snapshot.join_data_type = "basic"
@@ -823,8 +840,6 @@ class SnapshotRestoreTests(TestCase):
         self.assertEqual([name for name, _ in self.puts()], ["conn", "source"])
         self.ready("source")
         self.resources["source"]["metadata"]["annotations"]["bk_username"] = "different_operator"
-        self.advance()
-        self.resources["source"]["metadata"]["annotations"]["bk_username"] = "existing_operator"
         self.advance(SnapshotRunningStatus.RUNNING)
         self.assertEqual(self.snapshot.bkbase_v4_resources["clean_role"], "existing")
 
@@ -957,7 +972,7 @@ class SnapshotRestoreTests(TestCase):
         handler.pull_type = "full"
         params = handler.config
         context = source.get_bkbase_context()
-        current, desired, baseline, _, _ = source._replay_preflight(
+        current, desired, _, _, observed_connection = source._replay_preflight(
             self.snapshot, params, context, configure=True, source_only=True
         )
         if already_at_target:
@@ -972,7 +987,10 @@ class SnapshotRestoreTests(TestCase):
             "input_digest": legacy_digest,
             "source_digest": source._replay_resource_digest(current),
             "desired_digest": source._replay_resource_digest(desired),
-            "baseline": baseline,
+            "baseline": {
+                "connection": source._replay_resource_digest(observed_connection),
+                **{key: source._replay_resource_digest(self.resources[key]) for key in ("clean", "doris", "hdfs")},
+            },
             "attempted": True,
             "accepted": True,
             "outcome_unknown": False,
@@ -1308,7 +1326,7 @@ class SnapshotRestoreTests(TestCase):
         self.assertEqual(collector.join_data_rt, "11_legacy_logical")
         self.assertEqual([name for name, _ in self.puts()], ["source", "log_clean", "second_clean"])
 
-    def test_basic_observes_unknown_source_before_adding_new_collector(self):
+    def test_basic_observes_unknown_source_without_writing_new_collector(self):
         first = self.basic_collector()
         self.enable_basic()
         self.timeout = "source"
@@ -1320,9 +1338,10 @@ class SnapshotRestoreTests(TestCase):
         self.assertEqual([name for name, _ in self.puts()], ["source"])
         self.ready("source")
         self.advance()
-        self.resources["log_clean"]["status"]["phase"] = "Ok"
-        self.advance()
-        self.finish_added_collector(second)
+        second.refresh_from_db()
+        self.assertFalse(second.join_data_rt)
+        self.assertEqual([name for name, _ in self.puts()], ["source"])
+        self.assertTrue(self.operation()["outcome_unknown"])
 
     def test_basic_retries_added_collector_preflight_without_replaying_source(self):
         first = self.basic_collector()
@@ -1363,12 +1382,11 @@ class SnapshotRestoreTests(TestCase):
         self.assertEqual(first.join_data_rt, "11_legacy_logical")
         self.finish_added_collector(added[0])
 
-    def test_basic_reentry_observes_old_source_and_replans_unclaimed_collector_after_etl(self):
+    def test_basic_reentry_observes_accepted_source_and_replans_unclaimed_collector_after_etl(self):
         collector = self.basic_collector()
         self.enable_basic()
-        self.timeout = "source"
-        self.apply_then_timeout = True
         self.advance()
+        self.assertTrue(self.operation()["writes"]["data_source"]["accepted"])
         self.configure_basic_collector_etl(collector)
         edited = deepcopy(self.resources["log_clean"]["spec"]["rules"])
         with mock.patch.object(snapshot_restore, "BKBASE_V4_MAX_POLLS", 1):
@@ -1689,6 +1707,8 @@ class SnapshotRestoreTests(TestCase):
         target["spec"]["desired_status"] = "running"
         operation = self.operation()
         step = operation["plan"]["data_source"]
+        for field in ("source_digest_scope", "relationship", "source_generation", "source_was_stopped"):
+            step.pop(field, None)
         step.update(
             baseline=source._replay_resource_digest(source_value),
             target=source._replay_resource_digest(target),
@@ -1764,14 +1784,14 @@ class SnapshotRestoreTests(TestCase):
         self.resources["source"]["spec"]["report_config"]["updated_by"] = "changed_value"
         self.advance(SnapshotRunningStatus.FAILED)
 
-    def test_asset_restore_still_detects_changes_to_other_source_annotations(self):
+    def test_asset_restore_ignores_changes_to_unrelated_source_annotations(self):
         self.downstream_running()
         self.enable()
         self.advance()
         self.ready("source")
         self.resources["source"]["metadata"]["annotations"].update(bk_username="operator", keep="changed")
 
-        self.advance(SnapshotRunningStatus.FAILED)
+        self.advance(SnapshotRunningStatus.RUNNING)
 
         self.assertEqual([name for name, _ in self.puts()], ["source"])
 
@@ -1799,6 +1819,37 @@ class SnapshotRestoreTests(TestCase):
         self.ready("source")
         self.advance(SnapshotRunningStatus.RUNNING)
         self.assertEqual(len(self.puts()), 1)
+
+    def test_changed_replay_window_and_old_running_state_need_new_source_generation(self):
+        self.downstream_running()
+        self.ready("source")
+        current = self.resources["source"]
+        current["spec"]["report_config"]["history_data"]["start_time"] = "previous_window"
+        baseline = deepcopy(current["status"])
+        self.enable()
+        self.advance()
+        submitted = deepcopy(current["status"])
+        current["status"] = baseline
+        self.advance()
+        self.assertEqual(self.operation()["writes"]["data_source"]["observed"], "pending")
+        current["status"] = submitted
+        self.ready("source")
+        self.advance(SnapshotRunningStatus.RUNNING)
+        self.assertEqual([key for key, _ in self.puts()], ["source"])
+
+    def test_stopped_source_direct_ok_receipt_needs_matching_new_get(self):
+        self.downstream_running()
+        current = self.resources["source"]
+        baseline = deepcopy(current["status"])
+        self.on_put = lambda: self.ready("source")
+        self.enable()
+        self.advance()
+        submitted = deepcopy(current["status"])
+        current["status"] = baseline
+        self.advance()
+        current["status"] = submitted
+        self.advance(SnapshotRunningStatus.RUNNING)
+        self.assertEqual([key for key, _ in self.puts()], ["source"])
 
     def test_unknown_same_configuration_replay_is_not_inferred_from_old_running_source(self):
         self.downstream_running()
@@ -1968,7 +2019,7 @@ class SnapshotRestoreTests(TestCase):
         resource_type = ResourceType.objects.get(system_id=self.system.system_id, resource_type_id="asset")
         handler = HttpPullHandler(self.system, resource_type, self.snapshot, "basic")
         self.assertTrue(source.prepare_snapshot_replay(self.snapshot, handler.config))
-        self.resources["redis"]["spec"]["tableInfo"]["expire"] = 99
+        self.resources["redis"]["spec"]["tableInfo"]["storage"] = self.ref("Redis", "other_cluster")
         self.advance(SnapshotRunningStatus.FAILED)
         self.assertEqual(self.puts(), [])
         self.assertIsNone(self.snapshot.bkbase_processing_id)
@@ -1998,7 +2049,7 @@ class SnapshotRestoreTests(TestCase):
         self.snapshot.save(update_fields=["bkbase_processing_id"])
         self.resources["clean"]["metadata"]["labels"] = {}
         self.enable()
-        self.resources["doris"]["spec"]["tableInfo"]["expire"] = 99
+        self.resources["doris"]["spec"]["tableInfo"]["storage"] = self.ref("Doris", "other_cluster")
         self.advance(SnapshotRunningStatus.FAILED)
         self.assertEqual(self.puts(), [])
         self.assertIsNone(self.snapshot.bkbase_processing_id)

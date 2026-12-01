@@ -189,20 +189,24 @@ class FlowRestartTests(FlowFixture, TransactionTestCase):
         self.strategy.refresh_from_db()
         self.assertEqual(self.strategy.status, StrategyStatusChoices.RUNNING)
 
-    def test_annotation_only_update_does_not_use_old_target_or_changed_graph(self):
+    def test_restart_waits_for_stop_then_starts_using_latest_changed_graph(self):
         self.annotation_only = True
         self.remote["status"]["start_time"] = "2026-11-06 11:39:00.110 UTC"
         self.restart()
         self.complete_step()
         self.remote["metadata"]["annotations"]["task_stopped"] = "false"
         self.observe()
+        self.assert_write_targets("true")
         self.remote["metadata"]["annotations"]["task_stopped"] = "true"
         self.remote["spec"]["unmanaged"] = {"keep": False}
         self.observe()
-        self.assert_write_targets("true")
-        self.strategy.refresh_from_db()
-        self.assertEqual(self.strategy.status, StrategyStatusChoices.UPDATE_FAILED)
+        self.assert_write_targets("true", "false")
+        self.assertEqual(self.writes()[1][2]["json"]["spec"]["unmanaged"], {"keep": False})
         self.assertTrue(self.binding()["pure_operation"]["stop_receipt"])
+        self.complete_step()
+        self.observe()
+        self.strategy.refresh_from_db()
+        self.assertEqual(self.strategy.status, StrategyStatusChoices.RUNNING)
 
     def test_restart_start_readback_checks_position_and_keeps_one_write_per_step(self):
         self.annotation_only = True

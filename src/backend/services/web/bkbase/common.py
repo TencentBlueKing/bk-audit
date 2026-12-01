@@ -66,16 +66,17 @@ def get_data_source_context(*, user=None):
     """接入资源默认项目。未配置独立项目时沿用 Flow 项目。"""
     context = get_bkbase_context(user=user)
     if context["version"] == BKBaseVersion.V4:
-        projects = data_source_projects(context)
-        if projects:
-            context["namespace"] = projects[-1]
+        context["namespace"] = _data_source_namespace(context)
     return context
+
+
+def _data_source_namespace(context):
+    return (getattr(settings, "BKBASE_V4_DATA_SOURCE_NAMESPACE", "") or "").strip() or context["namespace"]
 
 
 def data_source_projects(context):
     """有序列出当前配置的旧 Flow 项目与新接入项目，合并同项目部署。"""
-    configured = (getattr(settings, "BKBASE_V4_DATA_SOURCE_NAMESPACE", "") or "").strip()
-    return tuple(dict.fromkeys(name for name in (context["namespace"], configured) if name))
+    return tuple(dict.fromkeys(name for name in (context["namespace"], _data_source_namespace(context)) if name))
 
 
 def resource_params(context, ref=None, *, kind=None):

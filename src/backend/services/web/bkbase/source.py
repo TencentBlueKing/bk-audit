@@ -692,6 +692,21 @@ def _replay_source_matches(value, expected, join_data_type):
     )
 
 
+def _pull_source_digest(value):
+    """Source 维护只写采集配置，忽略其他资源元数据和非采集 spec。"""
+    spec = value["spec"]
+    return _replay_digest(
+        {"report_config": spec["report_config"], "desired_status": str(spec.get("desired_status")).lower()}
+    )
+
+
+def _operation_source_matches(operation, value, key, join_data_type):
+    expected = operation[key]
+    if operation.get("source_digest_scope") == "pull":
+        return _pull_source_digest(value) == expected
+    return _replay_source_matches(value, expected, join_data_type)
+
+
 def pull_connection_digest(resource, *, public=False):
     """连接摘要保留配置和标签，公开目标允许平台加密 Authorization。"""
     normalized = deepcopy(resource)
@@ -993,7 +1008,7 @@ def _replay_preflight(snapshot, params, context, *, observing=False, configure=F
         raise BKBaseResourceMappingError(
             message="Replay requires an existing running Clean with matching input and output"
         )
-    baseline = {"connection": _replay_resource_digest(actual_connection), "clean": _replay_resource_digest(clean)}
+    baseline = {"data_conn": conn_ref, "storage_targets": {}}
     if basic:
         for key, kind, endpoint in (
             ("data_id", "DataId", api.bk_base_v4.data_id_get),
@@ -1008,7 +1023,6 @@ def _replay_preflight(snapshot, params, context, *, observing=False, configure=F
                 and value["metadata"].get("labels", {}).get("result_table_id") != snapshot.bkbase_table_id
             ):
                 raise BKBaseResourceMappingError(message="Basic ResultTable does not match legacy logical identity")
-            baseline[key] = _replay_resource_digest(value)
     for storage_type, ref in binding["storages"].items():
         value = _replay_resource(context, ref, "DataStorage", api.bk_base_v4.data_storage_get)
         if basic:
@@ -1029,8 +1043,10 @@ def _replay_preflight(snapshot, params, context, *, observing=False, configure=F
             or operation_result(value, ref, "observe")["task_state"] != TaskState.RUNNING
         ):
             raise BKBaseResourceMappingError(message="Replay requires every existing storage to remain running")
-        _replay_ref(context, table.get("storage"), kind)
-        baseline[storage_type] = _replay_resource_digest(value)
+        baseline["storage_targets"][storage_type] = {
+            "cluster": _replay_ref(context, table.get("storage"), kind),
+            "physical_table_name": table.get("physical_table_name"),
+        }
     if (
         not observing
         and operation_result(current, binding["data_source"], "observe")["task_state"] != TaskState.RUNNING
@@ -1387,6 +1403,8 @@ def _prepare_snapshot_replay_locked(
         current, desired, baseline, connection, observed_connection = _replay_preflight(
             snapshot, params, context, configure=configure, source_only=target_pull_type is not None
         )
+        if connection is None and observed_connection["status"].get("phase") != "Ok":
+            raise BKBaseResourceMappingError(message="Replay requires a ready DataConn")
         if retry_connection:
             ref = _binding_resource_ref(context, observed_connection, "DataConn")
             check_pull_connection_writer(snapshot, context, ref)
@@ -1396,9 +1414,9 @@ def _prepare_snapshot_replay_locked(
                 _confirmed_pull_connection_phase(previous, observed_connection) != "Failed"
                 or not any(failed_generation)
                 or pull_connection_digest(connection, public=True) != previous["connection_plan"]["public_target"]
-                or not _replay_source_matches(current, previous["source_digest"], snapshot.join_data_type)
-                or not _replay_source_matches(desired, previous["desired_digest"], snapshot.join_data_type)
-                or any(value != previous["baseline"].get(key) for key, value in baseline.items() if key != "connection")
+                or not _operation_source_matches(previous, current, "source_digest", snapshot.join_data_type)
+                or not _operation_source_matches(previous, desired, "desired_digest", snapshot.join_data_type)
+                or ("storage_targets" in previous["baseline"] and previous["baseline"] != baseline)
             ):
                 raise BKBaseResourceMappingError(message="DataConn no longer matches the confirmed failure")
         with transaction.atomic():
@@ -1419,8 +1437,9 @@ def _prepare_snapshot_replay_locked(
                 "operation_id": uuid.uuid4().hex,
                 "active": True,
                 "input_digest": fingerprint,
-                "source_digest": _replay_source_digest(current, snapshot.join_data_type),
-                "desired_digest": _replay_source_digest(desired, snapshot.join_data_type),
+                "source_digest_scope": "pull",
+                "source_digest": _pull_source_digest(current),
+                "desired_digest": _pull_source_digest(desired),
                 "baseline": baseline,
                 "attempted": False,
                 "accepted": None,
@@ -1735,6 +1754,25 @@ def _legacy_source_replay_confirmed(operation, current, join_data_type):
     )
 
 
+def _source_replay_receipt(context, ref, operation, result, join_data_type):
+    """提取可用于后续回读的回执，直回 Ok 还须回显本次配置。"""
+    status = result.get("status") if isinstance(result, dict) else None
+    if not isinstance(status, dict) or _binding_resource_ref(context, result, "DataSource") != ref:
+        raise BKBaseResourceMappingError(message="Replay Source receipt identity or status mismatch")
+    phase = status.get("phase")
+    if phase == "Ok" and (
+        not isinstance(result.get("spec"), dict)
+        or "report_config" not in result["spec"]
+        or not _operation_source_matches(operation, result, "desired_digest", join_data_type)
+    ):
+        raise BKBaseResourceMappingError(message="Replay Source receipt does not match the target")
+    receipt = {"accepted": True, "outcome_unknown": False}
+    if phase in ("Pending", "Reconciling", "Ok"):
+        receipt["history_id"] = status.get("history_id")
+        receipt["source_receipt_start_time"] = _source_generation(status)[1]
+    return receipt
+
+
 def _advance_snapshot_replay_locked(snapshot, params):
     """每Snapshot推进一次请求或观察；未知写结果永不自动重发。"""
     snapshot.refresh_from_db()
@@ -1775,14 +1813,14 @@ def _advance_snapshot_replay_locked(snapshot, params):
             )
             connection_phase = (observed_connection.get("status") or {}).get("phase")
             expected_baseline = operation["baseline"]
-            if operation.get("connection_plan"):
-                baseline.pop("connection")
-                expected_baseline = {key: value for key, value in expected_baseline.items() if key != "connection"}
-            if baseline != expected_baseline:
-                raise BKBaseResourceMappingError(message="Replay downstream or connection configuration changed")
+            # 旧 SHA 无法还原连接/集群引用，存量只用线上关系校验，不猜测旧关系。
+            if "storage_targets" in expected_baseline and baseline != expected_baseline:
+                raise BKBaseResourceMappingError(message="Replay downstream or connection binding changed")
+            if not operation.get("connection_plan") and connection_phase != "Ok":
+                raise BKBaseResourceMappingError(message="Replay requires a ready DataConn")
             if not operation["attempted"] and (
-                not _replay_source_matches(current, operation["source_digest"], snapshot.join_data_type)
-                or not _replay_source_matches(desired, operation["desired_digest"], snapshot.join_data_type)
+                not _operation_source_matches(operation, current, "source_digest", snapshot.join_data_type)
+                or not _operation_source_matches(operation, desired, "desired_digest", snapshot.join_data_type)
             ):
                 raise BKBaseResourceMappingError(message="Replay source configuration changed")
             if operation.get("connection_plan") and not _advance_replay_connection(
@@ -1818,10 +1856,9 @@ def _advance_snapshot_replay_locked(snapshot, params):
                         spec=desired["spec"],
                         status=None,
                     )
-                    if _binding_resource_ref(context, accepted_source, "DataSource") != source_ref or not isinstance(
-                        accepted_source.get("status"), dict
-                    ):
-                        raise BKBaseResourceMappingError(message="Replay Source receipt identity or status mismatch")
+                    patch = _source_replay_receipt(
+                        context, source_ref, operation, accepted_source, snapshot.join_data_type
+                    )
                 except (APIRequestError, ValidateException, BKBaseResourceMappingError):
                     patch = {
                         "outcome_unknown": True,
@@ -1830,18 +1867,12 @@ def _advance_snapshot_replay_locked(snapshot, params):
                             "automatic retry disabled"
                         ),
                     }
-                else:
-                    patch = {"accepted": True, "outcome_unknown": False}
-                    status = accepted_source["status"]
-                    if status.get("phase") in ("Pending", "Reconciling"):
-                        patch["history_id"] = status.get("history_id")
-                        patch["source_receipt_start_time"] = _source_generation(status)[1]
                 _save_snapshot_replay(
                     snapshot, params, context, operation_id, patch, status=SnapshotRunningStatus.PREPARING
                 )
                 return
             observed = operation_result(current, snapshot.bkbase_v4_resources["data_source"], "observe")
-            configured = _replay_source_matches(current, operation["desired_digest"], snapshot.join_data_type)
+            configured = _operation_source_matches(operation, current, "desired_digest", snapshot.join_data_type)
             confirmed, pending = False, operation.get("source_pending_generation")
             if configured and operation.get("accepted") is True and not operation.get("outcome_unknown"):
                 confirmed, pending = _observe_source_generation(operation, current.get("status") or {})

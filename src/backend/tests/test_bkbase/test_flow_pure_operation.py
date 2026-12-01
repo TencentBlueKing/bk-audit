@@ -224,7 +224,7 @@ class FlowPureOperationTests(FlowFixture, TransactionTestCase):
         self.assertEqual(self.strategy.status, StrategyStatusChoices.DISABLED)
         self.assertEqual(len(self.writes()), 1)
 
-    def test_legacy_stop_keeps_the_original_full_spec_comparison(self):
+    def test_legacy_stop_ignores_unrelated_remote_graph_changes(self):
         self.stop()
         previous = self.binding()
         previous["pure_operation"].pop("readback_target", None)
@@ -233,8 +233,8 @@ class FlowPureOperationTests(FlowFixture, TransactionTestCase):
 
         self.observe()
 
-        self.assertFalse(self.binding()["pure_operation"]["goal_observed"])
-        self.assertEqual(self.strategy.status, StrategyStatusChoices.STOPPING)
+        self.assertTrue(self.binding()["pure_operation"]["goal_observed"])
+        self.assertEqual(self.strategy.status, StrategyStatusChoices.DISABLED)
         self.assertEqual(len(self.writes()), 1)
 
     def test_new_start_requires_the_same_ref_and_written_consumption_position(self):
