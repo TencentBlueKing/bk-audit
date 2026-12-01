@@ -49,6 +49,8 @@
 
   import BkUserSelector from '@blueking/bk-user-selector';
 
+  import ShowTooltipsText from '@components/show-tooltips-text/index.vue';
+
   import '@blueking/bk-user-selector/vue3/vue3.css';
 
   interface Props {
@@ -216,7 +218,11 @@
       class: 'audit-user-render-item',
       'data-match-values': Array.from(new Set(matchValues)).join('\u001f'),
     }, [
-      createElement('span', { class: 'audit-user-render-item__name' }, displayText),
+      // 与项目规范一致：单行省略，仅溢出时 hover 展示全文（不用原生 title）
+      createElement(ShowTooltipsText, {
+        data: displayText,
+        placement: 'right',
+      }),
     ]);
   };
   // 从sessionStorage中获取配置
@@ -518,6 +524,23 @@
       height: 16px;margin-right: var(--bk-theme-space-4);
       border-radius: 50%;
     }
+  }
+
+  /* 自定义 renderListItem：单行省略 + show-tooltips-text（仅溢出才 tip） */
+  .bk-user-selector-popover .dropdown-content .user-option {
+    min-width: 0;
+  }
+
+  .bk-user-selector-popover .dropdown-content .user-option .user-render,
+  .bk-user-selector-popover .dropdown-content .user-option .audit-user-render-item {
+    width: 100%;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  .bk-user-selector-popover .dropdown-content .audit-user-render-item .show-tooltips-text {
+    width: 100%;
+    min-width: 0;
   }
 
   .bk-user-selector-popover .dropdown-content .audit-user-create-option {
