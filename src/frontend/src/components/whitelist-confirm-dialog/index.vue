@@ -98,7 +98,7 @@
   const { t } = useI18n();
   const activeSceneId = ref<string | number | null>(null);
   const roleText = useWhitelistRoleText(activeSceneId);
-  const { isDirectActivate } = roleText;
+  const { isDirectActivate, whenAutoApproveReady } = roleText;
   const isShow = ref(false);
   const scope = ref<MatchScope>({ groups: [] });
   const whitelistType = ref<WhitelistType>('false_positive');
@@ -149,7 +149,7 @@
     return lines;
   });
 
-  const open = (options: OpenOptions) => {
+  const open = async (options: OpenOptions) => {
     scope.value = options.scope;
     whitelistType.value = options.whitelistType;
     validityMode.value = options.validityMode || 'permanent';
@@ -158,6 +158,8 @@
     expireAt.value = options.expireAt === undefined ? null : options.expireAt;
     activeSceneId.value = options.sceneId ?? null;
     mode.value = options.mode || 'create';
+    // 等预检 can_auto_approve 回来再展示，避免「立即生效 / 审批后生效」误判
+    await whenAutoApproveReady();
     isShow.value = true;
     return new Promise<boolean>((resolve) => {
       resolver = resolve;

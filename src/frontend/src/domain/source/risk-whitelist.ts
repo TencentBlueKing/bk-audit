@@ -104,6 +104,18 @@ class RiskWhitelistSource extends ModuleBase {
       payload,
     });
   }
+
+  /**
+   * 白名单审批预检：当前用户在指定场景新建/续期时是否可立即过单。
+   * GET /api/v1/risk_whitelists/approve_preflight/?scene_id=
+   * 与后端 _pass_if_admin（is_effective_scene_admin）一致：仅场景管理员本地生效。
+   */
+  approvePreflight(params: { scene_id: number }, payload = {} as IRequestPayload) {
+    return Request.get<{ can_auto_approve: boolean }>(`${this.module}/approve_preflight/`, {
+      params,
+      payload,
+    });
+  }
 }
 
 export default new RiskWhitelistSource();
