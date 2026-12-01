@@ -79,12 +79,26 @@ const canManageTargetScene = (sceneId?: string | number | null) => {
   return current?.permission?.manage_scene === true;
 };
 
-/** 后端口径：误报加白会先误报关单；非直接生效冒险加白等审批通过后再关单。 */
-export const getWhitelistApplyHint = (type: WhitelistType, directActivate: boolean) => {
+/**
+ * 后端口径：
+ * - 纯误报加白：任何权限都不再标记误报；场景管理员关单，非场景管理员不关单
+ * - 标记误报并同时加白（withMisreport）：仍会按误报关单
+ * - 冒险加白：非直接生效时审批通过后再关单
+ */
+export const getWhitelistApplyHint = (
+  type: WhitelistType,
+  directActivate: boolean,
+  withMisreport = false,
+) => {
   // directActivate 由调用方按预检 can_auto_approve 传入
   if (directActivate) return '';
-  if (type === 'false_positive') {
+  // 标记误报 + 同时加白：仍会误报关单
+  if (withMisreport) {
     return '提交后将按误报关闭当前风险单，加白规则待场景管理员审批通过后生效。';
+  }
+  // 纯误报加白：不误报；非场景管理员不关单，只提示待审批生效
+  if (type === 'false_positive') {
+    return '提交后工单进入加白审批中，加白规则待场景管理员审批通过后生效。';
   }
   return '提交后工单进入加白审批中，场景管理员通过后生效并关单。';
 };
@@ -92,12 +106,11 @@ export const getWhitelistApplyHint = (type: WhitelistType, directActivate: boole
 export const getWhitelistApplySuccess = (type: WhitelistType, directActivate: boolean) => {
   if (directActivate) {
     return type === 'false_positive'
-      ? '已按误报关单，白名单已生效'
+      ? '已关单，白名单已生效'
       : '白名单已生效';
   }
-  return type === 'false_positive'
-    ? '已按误报关单，加白申请已提交'
-    : '加白申请已提交';
+  // 误报加白非场景管理员：不关单、不误报
+  return '加白申请已提交';
 };
 
 export const getWhitelistRiskCloseImpact = (type: WhitelistType, directActivate: boolean) => {

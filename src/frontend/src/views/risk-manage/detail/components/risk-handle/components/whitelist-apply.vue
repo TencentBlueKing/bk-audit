@@ -126,6 +126,7 @@
     action?: string;
     operator?: string;
     time?: string;
+    timestamp?: number;
     description?: string;
     whitelist?: Record<string, any>;
     process_result?: Record<string, any>;
@@ -134,12 +135,44 @@
 
   interface Props {
     data: HistoryItem;
+    /** 风险详情，用于区分「纯误报加白」与「标记误报并同时加白」 */
+    detailData?: {
+      risk_label?: string;
+      ticket_history?: HistoryItem[];
+    };
   }
 
-  const props = defineProps<Props>();
+  const props = withDefaults(defineProps<Props>(), {
+    detailData: undefined,
+  });
   const { t } = useI18n();
 
   const raw = computed(() => props.data.whitelist || props.data.extra || props.data);
+
+  const MISREPORT_ACTIONS = ['MisReport', 'ConfirmAsMisreport', 'ConfirmAsMisReport'];
+  /** 标记误报并同时加白仍会误报关单，info 需保留「已按误报关闭」 */
+  const withMisreport = computed(() => {
+    const source = raw.value || {};
+    if (
+      source.with_misreport
+      || source.from_misreport
+      || source.source === 'misreport'
+      || source.trigger === 'misreport'
+      || props.data.with_misreport
+    ) {
+      return true;
+    }
+    if (props.detailData?.risk_label === 'misreport') return true;
+    const history = props.detailData?.ticket_history || [];
+    const time = props.data.time;
+    const timestamp = props.data.timestamp;
+    return history.some((item) => {
+      if (!MISREPORT_ACTIONS.includes(String(item?.action || ''))) return false;
+      if (time && item.time === time) return true;
+      if (timestamp !== undefined && item.timestamp === timestamp) return true;
+      return false;
+    });
+  });
   const ticket = computed(() => {
     const source = raw.value || {};
     return source.process_result?.ticket
@@ -234,11 +267,20 @@
     };
   });
 
-  const pendingAlertTitle = computed(() => (
-    record.value.whitelistType === 'false_positive'
-      ? '加白申请已提交至蓝鲸流程服务，当前风险单已按误报关闭；场景管理员审批通过后规则生效。'
-      : '加白申请已提交至蓝鲸流程服务，场景管理员审批通过后规则生效并关单。'
-  ));
+  /**
+   * 审批中才展示：
+   * - 纯误报加白：不关单不误报
+   * - 标记误报并同时加白：仍按误报关闭
+   * - 冒险加白：待审批通过后关单
+   */
+  const pendingAlertTitle = computed(() => {
+    if (record.value.whitelistType === 'false_positive') {
+      return withMisreport.value
+        ? '加白申请已提交至蓝鲸流程服务，当前风险单已按误报关闭；场景管理员审批通过后规则生效。'
+        : '加白申请已提交至蓝鲸流程服务，场景管理员审批通过后规则生效。';
+    }
+    return '加白申请已提交至蓝鲸流程服务，场景管理员审批通过后规则生效并关单。';
+  });
 
   const PENDING_STATUS = ['pending', 'approving', 'pending_approve', '审批中', '待审批'];
   const REJECTED_STATUS = ['rejected', '已驳回'];
