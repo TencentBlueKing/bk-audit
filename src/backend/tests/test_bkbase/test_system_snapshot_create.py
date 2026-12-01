@@ -177,7 +177,7 @@ class SystemSnapshotCreationTests(SimpleTestCase):
                 resource["spec"]["data_id"] = {
                     "kind": "DataId",
                     "tenant": kwargs["metadata"]["tenant"],
-                    "namespace": "audit",
+                    "namespace": kwargs["metadata"]["namespace"],
                     "name": "actual_dataid_" + kwargs["metadata"]["name"],
                 }
             self.resources[(kind, kwargs["metadata"]["name"])] = resource
@@ -209,7 +209,7 @@ class SystemSnapshotCreationTests(SimpleTestCase):
         table = {
             "kind": "ResultTable",
             "tenant": tenant,
-            "namespace": "audit",
+            "namespace": clean["metadata"]["namespace"],
             "name": "actual-cr-" + clean["metadata"]["name"],
         }
         related = []
@@ -222,7 +222,7 @@ class SystemSnapshotCreationTests(SimpleTestCase):
                     "kind": "RedisBinding",
                     "metadata": {
                         "tenant": tenant,
-                        "namespace": "audit",
+                        "namespace": storage["metadata"]["namespace"],
                         "name": "binding-" + storage["metadata"]["name"],
                     },
                     "spec": {"data": table, "storage": redis},
@@ -527,6 +527,24 @@ class SystemSnapshotCreationTests(SimpleTestCase):
                 self.assertEqual(row.config_value, original_record)
                 self.assertEqual([kind for kind, _ in self.posts], ["DataConn", "DataSource"])
                 self.assertEqual(self.updates, [])
+
+    @override_settings(BKBASE_V4_NAMESPACE="project_v3_1020", BKBASE_V4_DATA_SOURCE_NAMESPACE="default_47")
+    def test_new_iam_chain_uses_data_project(self):
+        self._complete("action")
+        config_key = bindings.SYSTEM_SNAPSHOT_KEYS["action"][0]
+        self.assertEqual(set(self.rows[config_key].config_value["bkbase_v4"]["default"]), {"default_47"})
+        self.assertTrue(all(payload["metadata"]["namespace"] == "default_47" for _, payload in self.posts))
+        self.assertIsNotNone(bindings.system_snapshot_table("action"))
+
+    def test_old_iam_record_stays_visible_and_does_not_create_another_chain(self):
+        config_key = bindings.SYSTEM_SNAPSHOT_KEYS["action"][0]
+        provision.ensure_system_snapshot("action")
+        with override_settings(BKBASE_V4_DATA_SOURCE_NAMESPACE="default_47"):
+            self._complete("action")
+            self.assertIsNotNone(bindings.system_snapshot_table("action"))
+            self.assertIsNone(provision.ensure_system_snapshot("action"))
+        self.assertEqual(set(self.rows[config_key].config_value["bkbase_v4"]["default"]), {"audit"})
+        self.assertEqual(len(self.posts), 4)
 
     def test_old_list_plan_resumes_without_changing_source_or_clean_shape(self):
         kind = "action"
