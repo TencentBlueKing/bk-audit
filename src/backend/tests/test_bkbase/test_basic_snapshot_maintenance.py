@@ -42,6 +42,7 @@ class BasicSnapshotMaintenanceTests(TestCase):
     ref = binding_fixture.SnapshotBindingIngestionTests.ref
     remote = binding_fixture.SnapshotBindingIngestionTests.remote
     transport = configuration_fixture.SnapshotConfigurationTests.transport
+    confirm_source = configuration_fixture.SnapshotConfigurationTests.confirm_source
 
     def setUp(self):
         binding_fixture.SnapshotBindingIngestionTests.setUp(self)
@@ -65,6 +66,7 @@ class BasicSnapshotMaintenanceTests(TestCase):
         )
         self.resources["redis_task"]["status"]["message"] = "running"
         self.lists["datastorages"] = ["redis_task"]
+        self.resources["source_a"]["status"]["history_id"] = 30
         self.resources["source_a"]["spec"]["custom_future"] = {"retained": 1}
         self.resources["source_a"]["spec"]["report_config"]["data_path"] = ".data.results"
         self.put_timeout = False
@@ -120,8 +122,7 @@ class BasicSnapshotMaintenanceTests(TestCase):
         self.assertEqual(report["pagination"]["limit"], 30)
         self.assertEqual(report["history_data"]["start_time"], "0")
         self.assertEqual(report["data_path"], ".data.results")
-        tasks.start_snapshot.run()
-        self.snapshot.refresh_from_db()
+        self.confirm_source()
         self.assertEqual(self.snapshot.status, SnapshotRunningStatus.RUNNING)
         self.assertEqual(len(self.writes()), 1)
         self.assertEqual(before, {key: value for key, value in self.resources.items() if key != "source_a"})
@@ -134,9 +135,18 @@ class BasicSnapshotMaintenanceTests(TestCase):
         self.assertEqual(self.snapshot.status, SnapshotRunningStatus.PREPARING)
         self.assert_binding()
         self.assertEqual(set(self.snapshot.bkbase_v4_resources["storages"]), {"redis"})
+        source = self.resources["source_a"]
+        old_status = deepcopy(source["status"])
         tasks.start_snapshot.run()
+        pending_status = source["status"]
+        source["status"] = old_status
         tasks.start_snapshot.run()
         self.snapshot.refresh_from_db()
+        self.assertTrue(self.snapshot.bkbase_v4_resources["source_replay"]["accepted"])
+        self.assertTrue(self.snapshot.bkbase_v4_resources["source_replay"]["config_observed"])
+        self.assertEqual(self.snapshot.status, SnapshotRunningStatus.PREPARING)
+        source["status"] = pending_status
+        self.confirm_source()
         self.assertEqual(self.snapshot.status, SnapshotRunningStatus.RUNNING)
         self.assertIsNone(self.snapshot.bkbase_v4_resources["source_replay"]["data_completed"])
         self.assertEqual(len(self.writes()), 1)
@@ -148,14 +158,17 @@ class BasicSnapshotMaintenanceTests(TestCase):
         self.assertEqual(self.snapshot.status, SnapshotRunningStatus.PREPARING)
         self.assert_binding()
         tasks.start_snapshot.run()
-        tasks.start_snapshot.run()
-        self.snapshot.refresh_from_db()
+        self.confirm_source()
         self.assertEqual(self.snapshot.status, SnapshotRunningStatus.RUNNING)
         self.set_role("new")
         Snapshot.objects.filter(pk=self.snapshot.pk).update(bkbase_v4_resources={})
         self.schedule()
         self.assertEqual(self.snapshot.status, SnapshotRunningStatus.PREPARING)
         self.assert_binding()
+        tasks.start_snapshot.run()
+        self.confirm_source()
+        self.assertEqual(self.snapshot.status, SnapshotRunningStatus.RUNNING)
+        self.assertEqual(len(self.writes()), 2)
 
     def test_missing_or_unknown_clean_role_is_rejected_before_ingestion(self):
         for role in (None, "unknown"):
@@ -187,10 +200,13 @@ class BasicSnapshotMaintenanceTests(TestCase):
         tasks.start_snapshot.run()
         self.snapshot.refresh_from_db()
         operation = self.snapshot.bkbase_v4_resources["source_replay"]
+        self.assertIsNone(operation["accepted"])
         self.assertTrue(operation["outcome_unknown"])
         self.assertFalse(operation["config_observed"])
         self.configure()
         tasks.start_snapshot.run()
+        self.snapshot.refresh_from_db()
+        self.assertEqual(self.snapshot.status, SnapshotRunningStatus.PREPARING)
         self.assertEqual(len(self.writes()), 1)
 
     def test_old_processing_id_change_cancels_queued_maintenance_before_put(self):
@@ -422,6 +438,27 @@ class BasicSnapshotMaintenanceTests(TestCase):
         self.configure()
         self.assertNotIn("source_replay", self.snapshot.bkbase_v4_resources)
         self.assertEqual(self.requests, [])
+
+    @override_settings(BKBASE_V4_NAMESPACE="project_v3_1020", BKBASE_V4_DATA_SOURCE_NAMESPACE="default_47")
+    def test_saved_provisioning_carries_verified_basic_source_across_project_change(self):
+        bound = deepcopy(self.expected)
+        ref = bound["data_source"]
+        bound["source_provision"] = {
+            "operation_id": "synthetic_plan",
+            "stage": "ready",
+            "namespace": ref["namespace"],
+            "source_name": ref["name"],
+            "accepted_source": ref,
+        }
+        Snapshot.objects.filter(pk=self.snapshot.pk).update(bkbase_v4_resources=bound)
+        self.configure()
+        self.assertEqual(self.snapshot.status, SnapshotRunningStatus.PREPARING)
+        tasks.start_snapshot.run()
+        self.confirm_source()
+        self.assertEqual(self.snapshot.status, SnapshotRunningStatus.RUNNING)
+        [(method, path, _, _)] = self.writes()
+        self.assertEqual(method, "PUT")
+        self.assertIn("/namespaces/project_a/datasources/source_a/", path)
 
     def test_one_basic_missing_local_configuration_does_not_abort_periodic_batch(self):
         orphan = Snapshot.objects.create(

@@ -136,6 +136,19 @@ class SnapshotInitialStorageTests(SnapshotCleanProvisionFixture, TransactionTest
         for _ in range(count):
             tasks.start_snapshot.run()
 
+    @override_settings(BKBASE_V4_NAMESPACE="project_v3_1020", BKBASE_V4_DATA_SOURCE_NAMESPACE="default_47")
+    def test_new_asset_storages_use_formal_result_table_project(self):
+        self.ready_clean()
+        self.tick(5)
+        self.assertEqual(len(self.storage_posts()), 2)
+        rt_ref = self.snapshot().bkbase_v4_resources["result_table"]
+        self.assertEqual(rt_ref["namespace"], "default_47")
+        for url, payload in self.storage_posts():
+            self.assertIn("/namespaces/default_47/datastorages/", url)
+            self.assertEqual(payload["metadata"]["namespace"], "default_47")
+            self.assertEqual(payload["spec"]["tableInfo"]["source"], rt_ref)
+            self.assertEqual(payload["spec"]["tableInfo"]["storage"]["namespace"], "project_a")
+
     def test_asset_waits_for_every_storage_get_then_starts_source_preserving_first_window(self):
         self.ready_clean()
         ref = self.snapshot().bkbase_v4_resources["data_source"]

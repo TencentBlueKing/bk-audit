@@ -169,7 +169,7 @@ class SystemSnapshotCreationTests(SimpleTestCase):
                 resource["spec"]["data_id"] = {
                     "kind": "DataId",
                     "tenant": "default",
-                    "namespace": "audit",
+                    "namespace": kwargs["metadata"]["namespace"],
                     "name": "actual_dataid_" + kwargs["metadata"]["name"],
                 }
             self.resources[(kind, kwargs["metadata"]["name"])] = resource
@@ -201,7 +201,7 @@ class SystemSnapshotCreationTests(SimpleTestCase):
         table = {
             "kind": "ResultTable",
             "tenant": tenant,
-            "namespace": "audit",
+            "namespace": clean["metadata"]["namespace"],
             "name": "actual-cr-" + clean["metadata"]["name"],
         }
         related = []
@@ -214,7 +214,7 @@ class SystemSnapshotCreationTests(SimpleTestCase):
                     "kind": "RedisBinding",
                     "metadata": {
                         "tenant": tenant,
-                        "namespace": "audit",
+                        "namespace": storage["metadata"]["namespace"],
                         "name": "binding-" + storage["metadata"]["name"],
                     },
                     "spec": {"data": table, "storage": redis},
@@ -276,6 +276,7 @@ class SystemSnapshotCreationTests(SimpleTestCase):
                 clean = self.posts[before + 2][1]["spec"]
                 self.assertEqual(clean["result_table_id"], logical_id)
                 self.assertEqual(clean["result_table_source"], "new")
+                self.assertEqual(self.posts[before + 2][1]["metadata"]["name"], f"c_{logical_id}")
                 self.assertEqual(
                     self.posts[before + 3][1]["spec"]["tableInfo"]["source"]["name"],
                     "actual-cr-" + self.posts[before + 2][1]["metadata"]["name"],
@@ -288,6 +289,24 @@ class SystemSnapshotCreationTests(SimpleTestCase):
         saved = json.dumps({key: row.config_value for key, row in self.rows.items()})
         self.assertNotIn("fixture_token", saved)
         self.assertNotIn("encrypted_fixture", saved)
+
+    @override_settings(BKBASE_V4_NAMESPACE="project_v3_1020", BKBASE_V4_DATA_SOURCE_NAMESPACE="default_47")
+    def test_new_iam_chain_uses_data_project(self):
+        self._complete("action")
+        config_key = bindings.SYSTEM_SNAPSHOT_KEYS["action"][0]
+        self.assertEqual(set(self.rows[config_key].config_value["bkbase_v4"]["default"]), {"default_47"})
+        self.assertTrue(all(payload["metadata"]["namespace"] == "default_47" for _, payload in self.posts))
+        self.assertIsNotNone(bindings.system_snapshot_table("action"))
+
+    def test_old_iam_record_stays_visible_and_does_not_create_another_chain(self):
+        config_key = bindings.SYSTEM_SNAPSHOT_KEYS["action"][0]
+        provision.ensure_system_snapshot("action")
+        with override_settings(BKBASE_V4_DATA_SOURCE_NAMESPACE="default_47"):
+            self._complete("action")
+            self.assertIsNotNone(bindings.system_snapshot_table("action"))
+            self.assertIsNone(provision.ensure_system_snapshot("action"))
+        self.assertEqual(set(self.rows[config_key].config_value["bkbase_v4"]["default"]), {"audit"})
+        self.assertEqual(len(self.posts), 4)
 
     def test_old_list_plan_resumes_without_changing_source_or_clean_shape(self):
         kind = "action"
@@ -308,6 +327,41 @@ class SystemSnapshotCreationTests(SimpleTestCase):
         self.assertEqual(source_value["spec"]["report_config"]["data_path"], ".data.results")
         self.assertEqual(len([r for r in clean_value["spec"]["rules"] if r["operator"]["type"] == "json_de"]), 1)
         self.assertEqual([kind for kind, _ in self.posts], ["DataConn", "DataSource", "Clean", "DataStorage"])
+
+    def test_existing_iam_clean_claim_is_observed_at_its_original_ref(self):
+        kind = "action"
+        for expected in ("DataConn", "DataSource", "Clean"):
+            self.assertEqual(provision.ensure_system_snapshot(kind), expected)
+            self._settle()
+
+        config_key = bindings.SYSTEM_SNAPSHOT_KEYS[kind][0]
+        record = self.rows[config_key].config_value["bkbase_v4"]["default"]["audit"]
+        clean_ref = record["creation"]["refs"]["clean"]
+        value = self.resources.pop(("Clean", clean_ref["name"]))
+        old_name = f"{record['creation']['name']}_clean"
+        clean_ref["name"] = old_name
+        value["metadata"]["name"] = old_name
+        self.resources[("Clean", old_name)] = value
+
+        self._complete(kind)
+
+        final = self.rows[config_key].config_value["bkbase_v4"]["default"]["audit"]
+        self.assertEqual(final["clean"]["name"], old_name)
+        self.assertEqual([key for key, _ in self.posts].count("Clean"), 1)
+
+    def test_legacy_iam_plan_without_clean_claim_can_use_canonical_name(self):
+        kind = "action"
+        context = bindings._system_context()
+        record = provision._new_record(kind, context, provision._create_config(kind, context))
+        operation = record["creation"]
+        operation["refs"]["clean"]["name"] = f"{operation['name']}_clean"
+        config_key = bindings.SYSTEM_SNAPSHOT_KEYS[kind][0]
+        self.rows[config_key] = mock.Mock(config_value={"bkbase_v4": {"default": {"audit": record}}})
+
+        self._complete(kind)
+
+        [payload] = [payload for resource_kind, payload in self.posts if resource_kind == "Clean"]
+        self.assertEqual(payload["metadata"]["name"], f"c_{operation['logical_id']}")
 
     def test_unknown_post_is_only_observed_and_never_repeated(self):
         create = self._creator("DataConn")

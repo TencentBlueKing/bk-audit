@@ -54,6 +54,7 @@ from apps.meta.constants import ConfigLevelChoices
 from apps.meta.models import GlobalMetaConfig, ResourceType, System
 from apps.meta.permissions import SystemPermissionHandler
 from apps.meta.utils.saas import get_saas_url
+from apps.permission.constants import RESOURCE_PRECHECK_HEADER
 from apps.permission.handlers.actions import ActionEnum
 from core.cache import CacheType
 from core.utils.data import replenish_params
@@ -496,16 +497,20 @@ class CollectorEtlResource(CollectorMeta, ModelResource):
     action = "retrieve"
     model = CollectorConfig
     RequestSerializer = CreateCollectorEtlRequestSerializer
+    bind_request = True
 
     def perform_request(self, validated_request_data):
         # 创建更新清洗规则
         collector_config_id = validated_request_data["collector_config_id"]
         etl_storage: EtlClean = EtlClean.get_instance(validated_request_data["etl_config"])
+        request = validated_request_data.get("_request")
+        retry = {"retry_rejected_create": True} if getattr(request, "_collector_etl_user_save", False) is True else {}
         etl_storage.update_or_create(
             collector_config_id=collector_config_id,
             etl_params=validated_request_data["etl_params"],
             fields=validated_request_data["fields"],
             namespace=validated_request_data["namespace"],
+            **retry,
         )
 
 
@@ -554,14 +559,13 @@ class ToggleJoinDataResource(CollectorMeta):
         system = System.objects.get(system_id=system_id)
         resource_type = ResourceType.objects.get(system_id=system_id, resource_type_id=resource_type_id)
         pull_handler = HttpPullHandler(system, resource_type, Snapshot(), join_data_type)
-        # 触发url校验
-        _ = pull_handler.url
+        callback_url = pull_handler.url
         web = requests.session()
         try:
             resp = web.post(
-                pull_handler.url,
+                callback_url,
                 json=body,
-                headers={"Authorization": pull_handler.authorization},
+                headers={"Authorization": pull_handler.authorization, RESOURCE_PRECHECK_HEADER: "1"},
                 timeout=PULL_HANDLER_PRE_CHECK_TIMEOUT,
             )
             content = resp.json()
@@ -884,6 +888,33 @@ class ApiPushHost(GetApiPushResource):
 
 
 class DataIdResource(AuditMixinResource, abc.ABC):
+    @staticmethod
+    def authorized_source_owner(bk_data_id, *, ref_key, action):
+        """按归属系统授权，复核实际读取的绑定字段。"""
+        candidate = CollectorConfig.objects.filter(bk_data_id=bk_data_id).first()
+        if not candidate or not (candidate.bkbase_v4_resources or {}).get(ref_key):
+            return None
+        request = get_local_request()
+        if not getattr(getattr(request, "user", None), "is_authenticated", False):
+            raise PermissionDenied("Authenticated system user required")
+        permission = SystemPermissionHandler.generate_permission([action], get_instance_id=lambda: candidate.system_id)
+        if not permission.has_permission(request, None):
+            raise PermissionDenied("System permission required")
+        current = CollectorConfig.objects.filter(pk=candidate.pk, bk_data_id=bk_data_id).first()
+        binding_fields = ("data_id", "source_raw_data_id")
+        if ref_key == "data_source":
+            binding_fields += ("data_source",)
+        if (
+            not current
+            or current.system_id != candidate.system_id
+            or any(
+                (current.bkbase_v4_resources or {}).get(key) != candidate.bkbase_v4_resources.get(key)
+                for key in binding_fields
+            )
+        ):
+            raise PermissionDenied("DataId owner changed during authorization")
+        return current
+
     tags = ["DataID"]
 
 
@@ -944,7 +975,14 @@ class GetDataIdDetail(DataIdResource):
 
     def perform_request(self, validated_request_data):
         # 获取数据
-        data = bkbase_source.get_rawdata_detail(bk_data_id=validated_request_data["bk_data_id"])
+        bk_data_id = validated_request_data["bk_data_id"]
+        is_v4 = get_bkbase_version() == BKBaseVersion.V4
+        if is_v4:
+            collector = self.authorized_source_owner(bk_data_id, ref_key="data_source", action=ActionEnum.VIEW_SYSTEM)
+            data = bkbase_source.get_rawdata_detail(bk_data_id=bk_data_id, owner=collector)
+        else:
+            data = bkbase_source.get_rawdata_detail(bk_data_id=bk_data_id)
+            collector = CollectorConfig.objects.filter(bk_data_id=bk_data_id).first()
         data["bkbase_url"] = (
             get_saas_url(settings.BKBASE_APP_CODE)
             + str(settings.BK_BASE_ACCESS_URL).rstrip("/")
@@ -952,18 +990,17 @@ class GetDataIdDetail(DataIdResource):
             + str(validated_request_data["bk_data_id"])
         )
         # 补充信息
-        collector = CollectorConfig.objects.filter(bk_data_id=validated_request_data["bk_data_id"]).first()
         if collector:
             data.update(
                 {
                     "created_at": collector.created_at.astimezone(timezone.get_default_timezone()).strftime(
                         api_settings.DATETIME_FORMAT
                     ),
-                    "created_by": collector.created_by,
+                    "created_by": (collector.created_by or None) if is_v4 else collector.created_by,
                     "updated_at": collector.updated_at.astimezone(timezone.get_default_timezone()).strftime(
                         api_settings.DATETIME_FORMAT
                     ),
-                    "updated_by": collector.updated_by,
+                    "updated_by": (collector.updated_by or None) if is_v4 else collector.updated_by,
                 }
             )
         else:
@@ -984,27 +1021,15 @@ class GetDataIdTail(DataIdResource):
 
     def perform_request(self, validated_request_data):
         # 获取最近数据
-        owner = None
-        request = get_local_request()
-        if get_bkbase_version() == BKBaseVersion.V4 and request is not None:
-            candidate = CollectorConfig.objects.filter(bk_data_id=validated_request_data["bk_data_id"]).first()
-            if candidate and (candidate.bkbase_v4_resources or {}).get("data_id"):
-                if not getattr(getattr(request, "user", None), "is_authenticated", False):
-                    raise PermissionDenied("Authenticated system user required")
-                permission = SystemPermissionHandler.generate_permission(
-                    [ActionEnum.EDIT_SYSTEM], get_instance_id=lambda: candidate.system_id
-                )
-                if not permission.has_permission(request, None):
-                    raise PermissionDenied("System edit permission required")
-                current = CollectorConfig.objects.filter(pk=candidate.pk, bk_data_id=candidate.bk_data_id).first()
-                if (
-                    not current
-                    or current.system_id != candidate.system_id
-                    or current.bkbase_v4_resources != candidate.bkbase_v4_resources
-                ):
-                    raise PermissionDenied("DataId owner changed during authorization")
-                owner = current
-        tail_data = bkbase_source.get_rawdata_tail(owner=owner, **validated_request_data)
+        bk_data_id = validated_request_data["bk_data_id"]
+        if get_bkbase_version() == BKBaseVersion.V4:
+            owner = self.authorized_source_owner(bk_data_id, ref_key="data_id", action=ActionEnum.EDIT_SYSTEM)
+            if owner is None:
+                tail_data = bkbase_source.get_user_rawdata_tail(bk_data_id=bk_data_id)
+            else:
+                tail_data = bkbase_source.get_rawdata_tail(owner=owner, **validated_request_data)
+        else:
+            tail_data = bkbase_source.get_rawdata_tail(**validated_request_data)
         if validated_request_data["parse_json"]:
             for _data in tail_data:
                 _data["parsed_value"] = json.loads(_data.pop("value", "{}"))
@@ -1018,6 +1043,17 @@ class ApplyDataIdSource(DataIdResource):
     def perform_request(self, validated_request_data):
         namespace = validated_request_data["namespace"]
         bk_data_id = validated_request_data["bk_data_id"]
+        system_id = validated_request_data["system_id"]
+        is_v4 = get_bkbase_version() == BKBaseVersion.V4
+        if is_v4:
+            request = get_local_request()
+            if not getattr(getattr(request, "user", None), "is_authenticated", False):
+                raise PermissionDenied("Authenticated system user required")
+            permission = SystemPermissionHandler.generate_permission(
+                [ActionEnum.EDIT_SYSTEM], get_instance_id=lambda: system_id
+            )
+            if not permission.has_permission(request, None):
+                raise PermissionDenied("System edit permission required")
         # 自定义名称
         custom_collector_ch_name = validated_request_data.get("custom_collector_ch_name")
         custom_collector_en_name = validated_request_data.get("custom_collector_en_name")
@@ -1038,7 +1074,7 @@ class ApplyDataIdSource(DataIdResource):
         # 检验数据源存在状态，没有配置清洗的数据源可以二次接入
         if bkbase_clean.bound_collectors(CollectorConfig.objects.filter(bk_data_id=bk_data_id)).exists():
             raise ParamsNotValid(message=gettext("DataID %s 已接入") % bk_data_id)
-        if get_bkbase_version() == BKBaseVersion.V4:
+        if is_v4:
             raw_data, source_binding = bkbase_source.get_user_source_for_apply(bk_data_id=bk_data_id)
         else:
             raw_data = resource.databus.collector.get_data_id_detail(bk_data_id=bk_data_id)
@@ -1047,7 +1083,7 @@ class ApplyDataIdSource(DataIdResource):
         collector = candidates.first() if source_binding is None else None
         # 初始化参数
         params = {
-            "system_id": validated_request_data["system_id"],
+            "system_id": system_id,
             "bk_biz_id": raw_data["bk_biz_id"],
             "bk_data_id": bk_data_id,
             "collector_plugin_id": plugin_id,
@@ -1072,7 +1108,7 @@ class ApplyDataIdSource(DataIdResource):
             else:
                 collector = candidates.select_for_update().first()
                 if collector is not None:
-                    if collector.system_id != validated_request_data["system_id"]:
+                    if collector.system_id != system_id:
                         raise ParamsNotValid(message=gettext("该数据源属于其他系统"))
                     if collector.source_platform != SourcePlatformChoices.BKBASE:
                         raise ParamsNotValid(message=gettext("该数据源已通过日志平台接入，不能通过 DataID 重复接入"))
