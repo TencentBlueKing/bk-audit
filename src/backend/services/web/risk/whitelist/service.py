@@ -357,27 +357,42 @@ def _raw_ticket_status(ticket: dict) -> str:
     return str(raw or "").strip().lower()
 
 
-def _is_approved(ticket: dict) -> bool:
-    """和场景权限一样，直接用工单里的 approve_result，缺省当未通过。
+def _is_approved(ticket: dict):
+    """白名单侧按三态取 ``approve_result``：True 通过 / False 明确未通过 / None 缺省未知。
 
-    缺省口径与 ``services.web.scene.permission.parse_itsm_ticket`` 一致：``approve_result``
-    缺省 ``False``，全仓统一“缺结果即未通过”，避免白名单与场景申请两套判断。
+    ITSM V4 未书面承诺 finished 回执必带 ``approve_result``（场景权限的
+    ``parse_itsm_ticket`` 缺省按未通过消费，本次场景侧维持原口径不动）。
+    白名单结果可能稍后才补齐（回执缺字段、日志缺审批节点，后续同步会补到明确值），
+    误落已驳回后记录离开待审批、轮询不再覆盖，补到通过也无法激活。
+    因此这里不再缺省 False，未知交由 ``map_whitelist_status`` 保持待审批继续同步。
     """
 
-    return bool((ticket or {}).get("approve_result", False))
+    value = (ticket or {}).get("approve_result", None)
+    if value is None:
+        return None
+    return bool(value)
 
 
 def map_whitelist_status(ticket: dict) -> tuple:
     """ITSMV4TicketStatus 映射到白名单状态。和场景申请的 ApplicationStatus 同一层。
 
-    finished 且通过 → 生效中；finished 未通过或 termination → 已驳回；running 或没有结果 → 待审批。
-    finished 缺 ``approve_result`` 按未通过落已驳回，与 ``parse_itsm_ticket`` 同一缺省口径。
+    finished 且通过 → 生效中；finished 明确未通过或 termination → 已驳回；
+    running 或没有结果 → 待审批。
+    finished 缺 ``approve_result``（未知）保持待审批继续同步，结果补齐后再落终态，
+    见 ``_is_approved`` 的三态契约说明。
     """
 
     status = _raw_ticket_status(ticket)
-    if status == ITSMV4TicketStatus.FINISHED and _is_approved(ticket):
+    if status == ITSMV4TicketStatus.FINISHED and _is_approved(ticket) is True:
         mapped = WhitelistStatus.ACTIVE
-    elif status in {ITSMV4TicketStatus.FINISHED, ITSMV4TicketStatus.TERMINATION}:
+    elif status == ITSMV4TicketStatus.FINISHED:
+        if _is_approved(ticket) is False:
+            mapped = WhitelistStatus.REJECTED
+        else:
+            # finished 但审批结果未知：ITSM 契约未承诺回执必带 approve_result，
+            # 结果可能稍后补齐，保持待审批交给回调 / 轮询继续同步。
+            mapped = WhitelistStatus.PENDING
+    elif status == ITSMV4TicketStatus.TERMINATION:
         mapped = WhitelistStatus.REJECTED
     else:
         mapped = WhitelistStatus.PENDING
@@ -1056,19 +1071,22 @@ def refresh_pending_whitelist(rule: RiskWhitelist) -> dict:
 
 
 def prepare_callback_ticket(ticket: dict) -> dict:
-    """和场景权限回调一样，只看回调体里的 status、approve_result。
+    """和场景权限回调一样，看回调体里的 status、approve_result。
 
-    approve_result 缺省当未通过。finished 且通过才是生效中；finished 未通过是已驳回；
-    termination 也记为已驳回。日志只补驳回或终止理由，不改通过还是驳回。
+    finished 且通过是生效中；finished 明确未通过是已驳回；termination 也记为已驳回。
+    与场景权限的缺省口径不同：白名单侧 finished 缺 ``approve_result`` 视为未知，
+    透传 None 交给 ``map_whitelist_status`` 保持待审批，等回调 / 轮询补齐结果，
+    见 ``_is_approved`` 的三态契约。日志只补明确驳回或终止的理由，不改通过还是驳回。
     """
 
     ticket = dict(ticket or {})
     ticket["status"] = _raw_ticket_status(ticket)
     parsed = parse_itsm_ticket(ticket)
     ticket["status"] = parsed["status"]
-    ticket["approve_result"] = parsed["approve_result"]
+    # 不用 parsed 缺省后的布尔值，保留原始三态（缺字段时为 None）
+    ticket["approve_result"] = _is_approved(ticket)
     terminal = parsed["status"] in {ITSMV4TicketStatus.FINISHED, ITSMV4TicketStatus.TERMINATION}
-    if terminal and not parsed["approve_result"]:
+    if terminal and parsed["approve_result"] is False:
         # 驳回理由与驳回人同源，工单日志只查一次；回调体的 operator 是申请人，不能当驳回人
         logs = _callback_ticket_logs(str(ticket.get("id") or ""))
         ticket["comment"] = _extract_reject_reason_from_logs(logs) or ticket.get("comment") or ""
@@ -1101,7 +1119,13 @@ def _callback_ticket_logs(ticket_id: str) -> dict:
 
 
 def _ticket_from_logs(rule: RiskWhitelist):
-    """用工单日志判断审批是否已经结束。和场景权限轮询同一套日志解析。"""
+    """用工单日志判断审批是否已经结束。和场景权限轮询同一套日志解析。
+
+    ``parse_itsm_ticket_from_logs`` 在无 APPROVE_TASK 记录时把 ``approve_result`` 缺省成
+    False，无法区分「明确驳回」与「日志缺审批结果」。白名单侧按原始日志区分：
+    finished 且无审批节点 → ``approve_result=None``，交给 ``map_whitelist_status``
+    保持待审批、下轮继续同步；驳回可由 terminate 日志走终止分支落已驳回。
+    """
 
     try:
         logs = api.bk_itsm_v4.ticket_logs(ticket_id=rule.itsm_ticket_id) or {}
@@ -1110,13 +1134,20 @@ def _ticket_from_logs(rule: RiskWhitelist):
         return None
     from services.web.scene.permission import parse_itsm_ticket_from_logs
 
-    parsed = parse_itsm_ticket_from_logs(logs if isinstance(logs, dict) else {})
+    logs = logs if isinstance(logs, dict) else {}
+    parsed = parse_itsm_ticket_from_logs(logs)
     if parsed.get("status") not in {ITSMV4TicketStatus.FINISHED, ITSMV4TicketStatus.TERMINATION}:
         return None
+    approve_result = parsed.get("approve_result")
+    if parsed.get("status") == ITSMV4TicketStatus.FINISHED and not any(
+        item.get("activity_type") == "APPROVE_TASK" for item in logs.get("items") or []
+    ):
+        # 日志没有审批结果记录，视作未知而非驳回，避免误落终态后无法再激活
+        approve_result = None
     return {
         "id": rule.itsm_ticket_id,
         "status": parsed["status"],
-        "approve_result": parsed.get("approve_result"),
+        "approve_result": approve_result,
     }
 
 
