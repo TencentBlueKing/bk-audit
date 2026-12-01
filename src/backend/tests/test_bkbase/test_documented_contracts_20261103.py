@@ -242,12 +242,28 @@ class RawDataIdTests(SimpleTestCase):
                 source._legacy_source(self.resource(value))
         self.assertEqual(source._legacy_source(self.resource("11"))["id"], 11)
 
+    @override_settings(
+        BKBASE_V4_TENANT="tenant_a",
+        BKBASE_V4_NAMESPACE="flow_project",
+        BKBASE_V4_DATA_SOURCE_NAMESPACE="audit",
+        DEFAULT_BK_BIZ_ID=11,
+    )
     def test_personal_list_skips_unready_or_illegal_items_and_counts_valid_rows(self):
-        rows = [self.resource(x) for x in (None, "", "bad", "11", "12")]
-        with mock.patch.object(source, "get_bkbase_context", return_value={"tenant": "tenant_a"}), mock.patch.object(
-            source, "list_user_sources", return_value=rows
-        ):
+        rows = [self.resource(value) for value in (None, "", "bad", "11", "12")]
+        for row, raw_id in zip(rows[-2:], (11, 12)):
+            row["metadata"]["name"] = f"source_{raw_id}"
+            row["spec"]["data_id"] = {
+                "kind": "DataId",
+                "tenant": "tenant_a",
+                "namespace": "raw_project",
+                "name": f"data_{raw_id}",
+            }
+        request = SimpleNamespace(user=SimpleNamespace(username="synthetic_user", is_authenticated=True))
+        with mock.patch("core.models.get_local_request", return_value=request), mock.patch(
+            "services.web.bkbase.common.get_local_request", return_value=request
+        ), mock.patch.object(source.api.bk_base_v4, "user_data_source_list", return_value=rows) as listing:
             result = source.get_my_rawdata_list(page=2, page_size=1)
+        listing.assert_called_once_with(tenant="tenant_a", namespace="audit", _request=request)
         self.assertEqual(result["count"], 2)
         self.assertEqual([x["id"] for x in result["results"]], [12])
 

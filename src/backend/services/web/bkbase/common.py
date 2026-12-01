@@ -62,6 +62,23 @@ def get_bkbase_context(*, user=None):
     }
 
 
+def get_data_source_context(*, user=None):
+    """接入资源默认项目。未配置独立项目时沿用 Flow 项目。"""
+    context = get_bkbase_context(user=user)
+    if context["version"] == BKBaseVersion.V4:
+        context["namespace"] = _data_source_namespace(context)
+    return context
+
+
+def _data_source_namespace(context):
+    return (getattr(settings, "BKBASE_V4_DATA_SOURCE_NAMESPACE", "") or "").strip() or context["namespace"]
+
+
+def data_source_projects(context):
+    """有序列出当前配置的旧 Flow 项目与新接入项目，合并同项目部署。"""
+    return tuple(dict.fromkeys(name for name in (context["namespace"], _data_source_namespace(context)) if name))
+
+
 def resource_params(context, ref=None, *, kind=None):
     """只操作当前租户的显式资源引用，namespace不从业务数字ID推断。"""
     ref = ref or context

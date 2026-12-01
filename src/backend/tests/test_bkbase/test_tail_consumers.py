@@ -7,6 +7,7 @@ import json
 from types import SimpleNamespace
 from unittest import mock
 
+from django.conf import settings
 from django.test import SimpleTestCase, override_settings
 
 from api.bk_base_v4.default import DataIdTail
@@ -26,12 +27,26 @@ class TailConsumerTests(SimpleTestCase):
         self.ref = {"kind": "DataId", "tenant": "tenant_a", "namespace": "raw_project", "name": "data_a"}
         synced = {
             "kind": "DataSource",
-            "metadata": {"name": "source_a", "namespace": "audit", "labels": {"raw_data_id": "11"}},
-            "spec": {"data_id": {"namespace": "raw_project", "name": "data_a"}},
+            "metadata": {
+                "name": "source_a",
+                "tenant": "tenant_a",
+                "namespace": "audit",
+                "labels": {"raw_data_id": "11"},
+            },
+            "spec": {
+                "basic_info": {"bk_biz_id": settings.DEFAULT_BK_BIZ_ID},
+                "data_id": {"namespace": "raw_project", "name": "data_a"},
+            },
         }
         sources = mock.patch.object(source.api.bk_base_v4, "data_source_list", return_value=[synced])
         sources.start()
         self.addCleanup(sources.stop)
+        request = SimpleNamespace(user=SimpleNamespace(username="synthetic", is_authenticated=True))
+        self.enterContext(mock.patch.object(GetDataIdTail, "authorized_source_owner", return_value=None))
+        self.enterContext(mock.patch.object(source, "get_request_username", return_value="synthetic"))
+        self.enterContext(mock.patch("services.web.bkbase.common.get_local_request", return_value=request))
+        self.enterContext(mock.patch.object(source.api.bk_base_v4, "user_data_source_list", return_value=[synced]))
+        self.enterContext(mock.patch.object(source.api.bk_base_v4, "user_data_source_get", return_value=synced))
 
     def test_raw_tail_keeps_text_without_inventing_topic_or_time(self):
         payload = ['{"event_id":"sample"}', "invalid json", ""]

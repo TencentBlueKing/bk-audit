@@ -139,7 +139,8 @@ class TrustedSourceBindingTests(TestCase):
         self.assertEqual(handler.tail_logs, [{"value": '{"start_time":1000}'}])
         tail.assert_called_once_with(namespace="foreign_project", name="actual_data")
 
-    def test_tail_resource_uses_owner_after_system_permission(self):
+    @override_settings(BKBASE_V4_NAMESPACE="project_v3_1020", BKBASE_V4_DATA_SOURCE_NAMESPACE="default_47")
+    def test_tail_resource_uses_owner_when_unrelated_binding_changes_after_permission(self):
         owner = CollectorConfig.objects.create(
             system_id="real_system",
             bk_biz_id=1,
@@ -151,7 +152,14 @@ class TrustedSourceBindingTests(TestCase):
         )
         request = SimpleNamespace(user=SimpleNamespace(username="synthetic", is_authenticated=True))
         permission = mock.Mock()
-        permission.has_permission.return_value = True
+
+        def update_progress(*args):
+            CollectorConfig.objects.filter(pk=owner.pk).update(
+                bkbase_v4_resources={"data_id": self.data_ref, "clean_ready": True}
+            )
+            return True
+
+        permission.has_permission.side_effect = update_progress
         permissions = mock.Mock()
         permissions.generate_permission.return_value = permission
         with mock.patch.object(
@@ -168,6 +176,32 @@ class TrustedSourceBindingTests(TestCase):
         self.assertEqual(permissions.generate_permission.call_args.kwargs["get_instance_id"](), owner.system_id)
         permission.has_permission.assert_called_once_with(request, None)
         tail.assert_called_once_with(namespace="foreign_project", name="actual_data")
+
+    def test_tail_resource_rejects_changed_data_id_after_permission(self):
+        owner = CollectorConfig.objects.create(
+            system_id="real_system",
+            bk_biz_id=1,
+            bk_data_id=11,
+            collector_plugin_id=9,
+            collector_config_id=11,
+            collector_config_name="synthetic",
+            bkbase_v4_resources={"data_id": self.data_ref},
+        )
+        request = SimpleNamespace(user=SimpleNamespace(username="synthetic", is_authenticated=True))
+
+        def replace_data_id(*args):
+            CollectorConfig.objects.filter(pk=owner.pk).update(
+                bkbase_v4_resources={"data_id": {**self.data_ref, "name": "other_data"}}
+            )
+            return True
+
+        with mock.patch.object(collector_resources, "get_local_request", return_value=request), mock.patch.object(
+            collector_resources.SystemPermissionHandler, "generate_permission"
+        ) as permission, mock.patch.object(source.api.bk_base_v4, "data_id_tail") as tail:
+            permission.return_value.has_permission.side_effect = replace_data_id
+            with self.assertRaises(PermissionDenied):
+                collector_resources.GetDataIdTail().request({"bk_data_id": 11})
+        tail.assert_not_called()
 
     def test_tail_resource_rejects_denied_owner_before_tail(self):
         CollectorConfig.objects.create(
@@ -195,13 +229,17 @@ class TrustedSourceBindingTests(TestCase):
                 collector_resources.GetDataIdTail().request({"bk_data_id": 11})
         tail.assert_not_called()
 
-    def test_tail_resource_without_live_owner_keeps_source_lookup(self):
+    def test_tail_resource_without_live_owner_requires_user_lookup(self):
         request = SimpleNamespace(user=SimpleNamespace(username="synthetic", is_authenticated=True))
         with mock.patch.object(
             collector_resources, "get_local_request", return_value=request, create=True
+        ), mock.patch.object(source, "get_request_username", return_value="synthetic"), mock.patch(
+            "services.web.bkbase.common.get_local_request", return_value=request
         ), mock.patch.object(
-            source.api.bk_base_v4, "data_source_list", return_value=[self.native]
+            source.api.bk_base_v4, "user_data_source_list", return_value=[self.native]
         ) as listing, mock.patch.object(
+            source.api.bk_base_v4, "user_data_source_get", return_value=self.native
+        ), mock.patch.object(
             source.api.bk_base_v4, "data_id_tail", return_value=["sample"]
         ):
             result = collector_resources.GetDataIdTail().request({"bk_data_id": 11})
@@ -218,7 +256,7 @@ class TrustedSourceBindingTests(TestCase):
             deleted_result = collector_resources.GetDataIdTail().request({"bk_data_id": 11})
         self.assertEqual(result, [{"value": "sample"}])
         self.assertEqual(deleted_result, [{"value": "sample"}])
-        self.assertEqual(listing.call_count, 2)
+        self.assertEqual(listing.call_count, 4)
 
     def test_tail_view_permission_scope_uses_active_owner_not_requested_system(self):
         owner = CollectorConfig.objects.create(
@@ -239,7 +277,7 @@ class TrustedSourceBindingTests(TestCase):
         view.kwargs = {"pk": "12"}
         self.assertEqual(view.get_system_id(), "other_system")
 
-    def test_direct_resource_without_request_retains_original_lookup(self):
+    def test_direct_resource_without_request_cannot_read_bound_sample(self):
         CollectorConfig.objects.create(
             system_id="real_system",
             bk_biz_id=1,
@@ -251,10 +289,11 @@ class TrustedSourceBindingTests(TestCase):
         )
         with mock.patch.object(collector_resources, "get_local_request", return_value=None), mock.patch.object(
             source.api.bk_base_v4, "data_source_list", return_value=[self.native]
-        ) as listing, mock.patch.object(source.api.bk_base_v4, "data_id_tail", return_value=["sample"]):
-            result = collector_resources.GetDataIdTail().request({"bk_data_id": 11})
-        self.assertEqual(result, [{"value": "sample"}])
-        listing.assert_called_once()
+        ) as listing, mock.patch.object(source.api.bk_base_v4, "data_id_tail") as tail:
+            with self.assertRaises(PermissionDenied):
+                collector_resources.GetDataIdTail().request({"bk_data_id": 11})
+        listing.assert_not_called()
+        tail.assert_not_called()
 
     def test_invalid_number_cannot_be_used_to_find_synced_source(self):
         with mock.patch.object(source.api.bk_base_v4, "data_source_list") as listing:
@@ -331,9 +370,15 @@ class TrustedSourceBindingTests(TestCase):
         group = collector_resources.resource.databus.collector
         self.native["spec"]["report_config"] = {"type": "log_collection"}
         request = SimpleNamespace(user=SimpleNamespace(username="synthetic_user", is_authenticated=True))
+        permission = mock.Mock()
+        permission.has_permission.return_value = True
         with mock.patch.object(group, "get_my_data_id_list", return_value=[{"bk_data_id": 11}]), mock.patch.object(
             collector_resources.GlobalMetaConfig, "get", return_value=9
-        ), mock.patch.object(source, "get_request_username", return_value="synthetic_user"), mock.patch(
+        ), mock.patch.object(collector_resources, "get_local_request", return_value=request), mock.patch.object(
+            collector_resources.SystemPermissionHandler, "generate_permission", return_value=permission
+        ), mock.patch.object(
+            source, "get_request_username", return_value="synthetic_user"
+        ), mock.patch(
             "services.web.bkbase.common.get_local_request", return_value=request
         ), mock.patch.object(
             source.api.bk_base_v4, "user_data_source_list", return_value=[self.native]
@@ -354,12 +399,103 @@ class TrustedSourceBindingTests(TestCase):
 
     def test_apply_without_user_permission_does_not_read_or_persist_binding(self):
         group = collector_resources.resource.databus.collector
+        request = SimpleNamespace(user=SimpleNamespace(username="synthetic_user", is_authenticated=True))
+        permission = mock.Mock()
+        permission.has_permission.return_value = True
         with mock.patch.object(group, "get_my_data_id_list", return_value=[]), mock.patch.object(
             collector_resources.GlobalMetaConfig, "get", return_value=9
-        ), mock.patch.object(source.api.bk_base_v4, "user_data_source_get") as get:
+        ), mock.patch.object(collector_resources, "get_local_request", return_value=request), mock.patch.object(
+            collector_resources.SystemPermissionHandler, "generate_permission", return_value=permission
+        ), mock.patch.object(
+            source.api.bk_base_v4, "user_data_source_get"
+        ) as get:
             with self.assertRaises(ParamsNotValid):
                 collector_resources.ApplyDataIdSource().request(
                     {"namespace": "audit", "system_id": "synthetic", "bk_data_id": 11}
                 )
         get.assert_not_called()
         self.assertFalse(CollectorConfig.objects.filter(bk_data_id=11).exists())
+
+    @override_settings(BKBASE_V4_NAMESPACE="project_v3_1020", BKBASE_V4_DATA_SOURCE_NAMESPACE="default_47")
+    def test_bound_detail_observes_exact_old_ref_after_system_permission(self):
+        owner = CollectorConfig.objects.create(
+            system_id="real_system",
+            bk_biz_id=1,
+            bk_data_id=11,
+            collector_plugin_id=9,
+            collector_config_id=11,
+            collector_config_name="synthetic",
+            bkbase_v4_resources={"data_source": self.src_ref, "data_id": self.data_ref, "source_raw_data_id": 11},
+        )
+        request = SimpleNamespace(user=SimpleNamespace(username="synthetic", is_authenticated=True))
+        with mock.patch.object(collector_resources, "get_local_request", return_value=request), mock.patch.object(
+            collector_resources.SystemPermissionHandler, "generate_permission"
+        ) as permissions, mock.patch.object(
+            collector_resources, "get_saas_url", return_value="https://synthetic.test"
+        ), mock.patch.object(
+            source.api.bk_base_v4, "user_data_source_list"
+        ) as listing, mock.patch.object(
+            source.api.bk_base_v4, "data_source_get", return_value=self.native
+        ) as detail:
+            permission = permissions.return_value
+            permission.has_permission.return_value = False
+            with self.assertRaises(PermissionDenied):
+                collector_resources.GetDataIdDetail().request({"bk_data_id": 11})
+            detail.assert_not_called()
+            permission.has_permission.return_value = True
+            self.assertEqual(collector_resources.GetDataIdDetail().request({"bk_data_id": 11})["bk_data_id"], 11)
+        self.assertEqual(permissions.call_args.kwargs["get_instance_id"](), owner.system_id)
+        detail.assert_called_once_with(tenant="tenant_a", namespace="audit", name="actual_source")
+        listing.assert_not_called()
+
+    @override_settings(BKBASE_V4_NAMESPACE="project_v3_1020", BKBASE_V4_DATA_SOURCE_NAMESPACE="default_47")
+    def test_unbound_log_read_paths_use_same_user_and_data_source_project(self):
+        self.native["metadata"]["namespace"] = "default_47"
+        request = SimpleNamespace(user=SimpleNamespace(username="synthetic_user", is_authenticated=True))
+        with mock.patch.object(source, "get_request_username", return_value="synthetic_user"), mock.patch(
+            "services.web.bkbase.common.get_local_request", return_value=request
+        ), mock.patch.object(collector_resources, "get_local_request", return_value=request), mock.patch.object(
+            source.api.bk_base_v4, "user_data_source_list", return_value=[self.native]
+        ) as listing, mock.patch.object(
+            source.api.bk_base_v4, "user_data_source_get", return_value=self.native
+        ) as detail, mock.patch.object(
+            source.api.bk_base_v4, "data_id_tail", return_value=["sample"]
+        ) as tail, mock.patch.object(
+            source.api.bk_base_v4, "data_source_list"
+        ) as platform_list:
+            self.assertEqual(source.get_my_rawdata_list(bk_biz_id=settings.DEFAULT_BK_BIZ_ID)["count"], 1)
+            self.assertEqual(source.get_rawdata_detail(bk_data_id=11)["id"], 11)
+            self.assertEqual(collector_resources.GetDataIdTail().request({"bk_data_id": 11}), [{"value": "sample"}])
+            for call in listing.call_args_list:
+                self.assertEqual(call.kwargs, {"tenant": "tenant_a", "namespace": "default_47", "_request": request})
+            self.assertEqual(detail.call_args.kwargs["namespace"], "default_47")
+            self.assertEqual(source.get_bkbase_context()["namespace"], "project_v3_1020")
+            tail.assert_called_once_with(namespace="foreign_project", name="actual_data")
+            platform_list.assert_not_called()
+
+    @override_settings(BKBASE_V4_NAMESPACE="project_v3_1020", BKBASE_V4_DATA_SOURCE_NAMESPACE="default_47")
+    def test_unbound_raw_id_is_rejected_before_platform_sampling(self):
+        request = SimpleNamespace(user=SimpleNamespace(username="synthetic_user", is_authenticated=True))
+        self.native["metadata"]["namespace"] = "default_47"
+        foreign_source = deepcopy(self.native)
+        foreign_source["metadata"]["namespace"] = "project_v3_1020"
+        other_business = deepcopy(self.native)
+        other_business["spec"]["basic_info"]["bk_biz_id"] = int(settings.DEFAULT_BK_BIZ_ID) + 1
+        with mock.patch.object(source, "get_request_username", return_value="synthetic_user"), mock.patch(
+            "services.web.bkbase.common.get_local_request", return_value=request
+        ), mock.patch.object(collector_resources, "get_local_request", return_value=request), mock.patch.object(
+            source.api.bk_base_v4, "user_data_source_list"
+        ) as listing, mock.patch.object(
+            source.api.bk_base_v4, "user_data_source_get"
+        ) as detail, mock.patch.object(
+            source.api.bk_base_v4, "data_id_tail"
+        ) as tail, mock.patch.object(
+            source.api.bk_base_v4, "data_source_list", return_value=[self.native]
+        ) as platform_list:
+            for rows in ([], [self.native, deepcopy(self.native)], [foreign_source], [other_business]):
+                listing.return_value = rows
+                with self.assertRaises(BKBaseResourceMappingError):
+                    collector_resources.GetDataIdTail().request({"bk_data_id": 11})
+            detail.assert_not_called()
+            tail.assert_not_called()
+            platform_list.assert_not_called()
