@@ -13,6 +13,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Mapping as _Mapping
 from contextlib import suppress
+from datetime import datetime, timedelta
 from enum import Enum
 from functools import singledispatch
 from typing import Any, Dict, List, Optional, Tuple, Type
@@ -294,12 +295,23 @@ def validate_tool_variables_with_risk(
     if not start_time or not end_time or not drill_field:
         return False
 
-    risk = Risk.objects.filter(risk_id=risk_id).only("strategy_id", "event_data").first()
+    # 不限制 .only 字段：FIELD 引用兜底需按动态字段名取风险对象任意字段
+    risk = Risk.objects.filter(risk_id=risk_id).first()
     if not risk or not risk.strategy_id:
         return False
 
     event_record = _get_risk_event_record(risk, start_time, end_time)
-    uncheck_field, mapping = _collect_check_rules(risk, tool_uid, drill_field)
+    uncheck_field, mapping, has_binding = _collect_check_rules(risk, tool_uid, drill_field)
+    # 溯源失败即拒绝：四份字段配置中不存在 (drill_field, tool_uid) 绑定关系，
+    # 说明字段名为编造或配置已删除，携带变量值的请求不可信（正常下钻必然命中绑定）
+    if not has_binding:
+        logger.warning(
+            "[drill_perm_diag] drill field not bound to tool: risk=%s tool=%s drill_field=%s",
+            risk_id,
+            tool_uid,
+            drill_field,
+        )
+        return False
 
     for name, value in variable_values.items():
         if name in uncheck_field:
@@ -316,12 +328,55 @@ def validate_tool_variables_with_risk(
                     match_result.append(False)
                     continue
             elif rule["type"] == TargetValueTypeEnum.FIELD.value:
-                # 根据 target_field_type 决定取顶层事件字段还是嵌套的 event_data 字段
+                # 取值来源顺序（对齐前端 bk-vision-result 取值口径 + 数据新旧原则）：
+                # ① 事件顶层：当前事件 basic 字段（list_event 实时数据）
+                # ② 风险对象基础字段：风险元字段（如 risk_level）为风险单权威数据、前端顶层取值来源，
+                #    且不存在于事件记录中（事件扩展可能存在同名的巧合字段，语义归属风险对象故优先）
+                # ③ 事件扩展数据：当前事件 event_data 字段（实时）
+                # ④ 风险快照扩展字段：建单时的旧数据，最后兜底（不得抢先于当前事件扩展数据）
+                # 显式声明来源时按声明裁剪：basic →（①②）；其他来源 →（③④）；
+                # 未声明（配置端"单入参工具自动引用当前字段"流程不填该字段，前端空类型
+                # 同样按根对象取值）：全序列依次查找
                 tft = (rule.get("target_field_type") or "").lower()
+                target = rule["target"]
                 if tft == StrategyFieldSourceEnum.BASIC.value:
-                    expected = event_record.get(rule["target"])
+                    lookups = (
+                        lambda: event_record.get(target),
+                        lambda: _get_risk_basic_field_values(risk, target),
+                    )
+                elif tft:
+                    lookups = (
+                        lambda: event_record.get("event_data", {}).get(target),
+                        lambda: _get_risk_snapshot_field(risk, target),
+                    )
                 else:
-                    expected = event_record.get("event_data", {}).get(rule["target"])
+                    lookups = (
+                        lambda: event_record.get(target),
+                        lambda: _get_risk_basic_field_values(risk, target),
+                        lambda: event_record.get("event_data", {}).get(target),
+                        lambda: _get_risk_snapshot_field(risk, target),
+                    )
+
+                expected = None
+                for lookup in lookups:
+                    risk_value = lookup()
+                    if isinstance(risk_value, set):
+                        # 事件记录来源：值集合非空即命中
+                        if risk_value:
+                            expected = risk_value
+                            break
+                        continue
+                    if isinstance(risk_value, datetime):
+                        # 时间字段：生成常见序列化表示（epoch 毫秒/秒、常规字符串含取整、ISO8601），
+                        # 兼容前端不同传值格式（均为同一时刻的不同表示，不构成校验放宽）
+                        expected = {collection_to_tuple(v) for v in _datetime_value_candidates(risk_value)}
+                        break
+                    if risk_value is not None and risk_value != "" and risk_value != []:
+                        expected = {collection_to_tuple(risk_value)}
+                        break
+                # 各来源均无值时按不匹配处理（正常拒绝），
+                # 避免 expected=None 在后续遍历中抛 TypeError（接口 500 而非 403）
+                expected = expected or set()
                 value_to_match = collection_to_tuple(value)
                 single_value = (
                     value_to_match[0] if (len(value_to_match) == 1 and isinstance(value_to_match, tuple)) else None
@@ -341,18 +396,29 @@ def validate_tool_variables_with_risk(
 
 
 def _collect_check_rules(risk, tool_uid: str, drill_field: Optional[str] = None):
-    """生成检查规则"""
+    """生成检查规则
+
+    返回 (uncheck_field, mapping, has_binding)：
+      - has_binding：四份字段配置（风险元字段 + 三组事件字段）中是否存在
+        (field_name == drill_field 且 drill_config 绑定 tool_uid) 的绑定关系；
+        False 表示 drill_field 与该工具无绑定（字段名编造或配置已删除），调用方应拒绝。
+    """
     from services.web.strategy_v2.models import Strategy
     from services.web.tool.constants import FieldCategory
     from services.web.tool.models import Tool
 
     strategy = (
         Strategy.objects.filter(strategy_id=risk.strategy_id)
-        .only("event_basic_field_configs", "event_data_field_configs", "event_evidence_field_configs")
+        .only(
+            "risk_meta_field_config",
+            "event_basic_field_configs",
+            "event_data_field_configs",
+            "event_evidence_field_configs",
+        )
         .first()
     )
     if not strategy:
-        return set(), {}
+        return set(), {}, False
 
     # 某些字段类型不检查值，比如时间范围选择器常会有NOW等非具体值
     uncheck_field = set()
@@ -366,9 +432,17 @@ def _collect_check_rules(risk, tool_uid: str, drill_field: Optional[str] = None)
             uncheck_field.add(name)
 
     # 收集所有字段的 drill_config 中与 tool_uid 匹配的映射（source_field -> (type, target, source_field_type)）
+    # 遍历范围含四份字段配置：风险详情字段（risk_meta）+ 三组事件字段；
+    # 同名字段多处绑定同一工具时规则合并（值校验任一匹配即通过）：
+    # 两个下钻入口的前置防线一致（入口非权限边界），合并后的合法值仍全部来自策略配置
     def iter_field_configs() -> list[dict]:
         cfgs = []
-        for key in ("event_basic_field_configs", "event_data_field_configs", "event_evidence_field_configs"):
+        for key in (
+            "risk_meta_field_config",
+            "event_basic_field_configs",
+            "event_data_field_configs",
+            "event_evidence_field_configs",
+        ):
             fields = getattr(strategy, key) or []
             if drill_field:
                 fields = [f for f in fields if (f or {}).get("field_name") == drill_field]
@@ -376,12 +450,14 @@ def _collect_check_rules(risk, tool_uid: str, drill_field: Optional[str] = None)
         return cfgs
 
     mapping: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    has_binding = False
     for field_cfg in iter_field_configs():
         drill_list = (field_cfg or {}).get("drill_config") or []
         for drill in drill_list:
             tool = (drill or {}).get("tool") or {}
             if not tool or tool.get("uid") != tool_uid:
                 continue
+            has_binding = True
             for item in drill.get("config") or []:
                 src = item.get("source_field")
                 tv_type = item.get("target_value_type")
@@ -390,8 +466,88 @@ def _collect_check_rules(risk, tool_uid: str, drill_field: Optional[str] = None)
                 if not src or not tv_type:
                     continue
                 mapping[src].append({"type": tv_type, "target": target_value, "target_field_type": target_field_type})
-    # 返回顺序需与调用方保持一致：(uncheck_field, mapping)
-    return uncheck_field, mapping
+    # 返回顺序需与调用方保持一致：(uncheck_field, mapping, has_binding)
+    return uncheck_field, mapping, has_binding
+
+
+# 风险详情前端对这三个字段按"策略配置优先、风险单值兜底"取数（多规则策略时命中规则的
+# 等级会覆盖策略级写入风险单，两层值不同），期望集合需一并覆盖两层取数路径
+_STRATEGY_FALLBACK_FIELDS = ("risk_level", "risk_hazard", "risk_guidance")
+
+
+def _get_risk_basic_field_values(risk, field_name: str) -> set:
+    """风险对象基础字段层的期望值集合（风险元字段：风险单权威数据、前端顶层取值来源）。
+
+    - 一般字段：Risk 模型直接列 / 关联字段（risk_tags、strategy_name）的单值
+    - risk_level / risk_hazard / risk_guidance：额外并入策略配置值——前端风险详情对
+      这三个字段按"策略配置优先、风险单值兜底"取数，页面实际传值可能取任一层；
+      两层均为服务端权威数据（策略配置值由策略配置者设定），一并纳入不构成校验放宽
+    - 时间字段：生成常见序列化表示候选（epoch 毫秒/秒、常规字符串含取整、ISO8601）
+    """
+    values = set()
+    direct = None
+    if field_name == "risk_tags":
+        with suppress(Exception):
+            direct = risk.get_tag_names()
+    elif field_name == "strategy_name":
+        if risk.strategy_id:
+            with suppress(Exception):
+                direct = risk.strategy.strategy_name
+    else:
+        direct = getattr(risk, field_name, None)
+    if isinstance(direct, datetime):
+        values.update(collection_to_tuple(v) for v in _datetime_value_candidates(direct))
+    elif direct is not None and direct != "" and direct != []:
+        values.add(collection_to_tuple(direct))
+    if field_name in _STRATEGY_FALLBACK_FIELDS and risk.strategy_id:
+        # 策略配置值（前端策略级优先取数路径的值域来源）
+        strategy_value = None
+        with suppress(Exception):
+            strategy_value = getattr(risk.strategy, field_name, None)
+        if strategy_value is not None and strategy_value != "" and strategy_value != []:
+            values.add(collection_to_tuple(strategy_value))
+    return values
+
+
+def _get_risk_snapshot_field(risk, field_name: str) -> Any:
+    """风险快照扩展字段（取值序列的最后兜底）。
+
+    快照为建单时的旧数据，其中扩展字段（真实存储为单层平铺，兼容双层构造的
+    event_data 嵌套键）不得抢先于当前事件扩展数据（_get_risk_event_record 亦为
+    事件优先、快照兜底）。
+    """
+    snapshot = risk.event_data if isinstance(risk.event_data, dict) else {}
+    inner = snapshot.get("event_data")
+    if isinstance(inner, dict) and field_name in inner:
+        return inner[field_name]
+    return snapshot.get(field_name)
+
+
+def _datetime_value_candidates(value: datetime) -> set:
+    """时间字段引用兜底：生成常见序列化表示，兼容前端不同传值格式。
+
+    RiskMetaFields 中时间字段声明的 time_format 为 epoch_millis；
+    同时补充秒级时间戳、常规字符串、ISO8601 以兼容不同序列化口径
+    （均为同一时刻的不同表示，不构成校验放宽）。
+    字符串表示需转本地时区：USE_TZ=True 下模型字段为 UTC aware datetime，
+    而前端序列化输出为本地时区（Asia/Shanghai），直接格式化会差 8 小时。
+    最后发现时间（event_end_time）另需对齐详情序列化的取整规则：
+    存在微秒时向上取整到下一秒（RiskInfoSerializer.get_event_end_time）。
+    """
+    from django.utils import timezone as dj_timezone
+
+    timestamp = value.timestamp()
+    local_value = dj_timezone.localtime(value) if dj_timezone.is_aware(value) else value
+    ceil_value = local_value
+    if local_value.microsecond > 0:
+        ceil_value = local_value.replace(microsecond=0) + timedelta(seconds=1)
+    return {
+        str(int(timestamp * 1000)),
+        str(int(timestamp)),
+        local_value.strftime("%Y-%m-%d %H:%M:%S"),
+        ceil_value.strftime("%Y-%m-%d %H:%M:%S"),
+        local_value.isoformat(),
+    }
 
 
 def _get_risk_event_record(risk, start_time, end_time) -> Dict[str, Any]:
