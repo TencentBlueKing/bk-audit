@@ -140,14 +140,8 @@ export const getWhitelistAdventureAdminImpact = () => (
 );
 
 /**
- * 后端预检接口发布且 path 确认后改为 true，才会真正请求。
- * 关闭时不打接口，can_auto_approve 固定 false（确认文案走「审批后生效」）。
- */
-const USE_AUTO_APPROVE_PRECHECK = false;
-
-/**
  * isAdmin：菜单/能力相关，仍按 manage_platform / manage_scene。
- * isDirectActivate：二次确认文案，以后端预检 can_auto_approve 为准（与自动过单一致）。
+ * isDirectActivate：二次确认文案，以 approve_preflight 的 can_auto_approve 为准（与自动过单一致）。
  * sceneId 优先用调用方传入（风险所属场景）；未传时回落到当前场景选择器。
  */
 export default function useWhitelistRoleText(
@@ -162,11 +156,11 @@ export default function useWhitelistRoleText(
   const fetchAutoApprove = (sceneIdValue: string) => {
     const seq = ++fetchSeq;
     canAutoApprove.value = false;
-    if (!USE_AUTO_APPROVE_PRECHECK || !/^\d+$/.test(sceneIdValue)) {
+    if (!/^\d+$/.test(sceneIdValue)) {
       inflight = Promise.resolve();
       return inflight;
     }
-    inflight = RiskWhitelistService.checkAutoApprove(sceneIdValue)
+    inflight = RiskWhitelistService.approvePreflight(sceneIdValue)
       .then((data) => {
         if (seq !== fetchSeq) return;
         canAutoApprove.value = data.can_auto_approve === true;
