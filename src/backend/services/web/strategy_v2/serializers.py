@@ -2946,8 +2946,16 @@ class RuleAuditSerializer(serializers.Serializer):
                     raise serializers.ValidationError(gettext("Config type: %s need link_table") % config_type)
         # 校验 schedule_config 和 data_source
         source_type = data_source["source_type"]
-        if source_type == RuleAuditSourceType.BATCH and not attrs.get("schedule_config"):
+        schedule_config = attrs.get("schedule_config")
+        if source_type == RuleAuditSourceType.BATCH and not schedule_config:
             raise serializers.ValidationError(gettext("Batch rule audit need schedule_config"))
+        if (
+            source_type == RuleAuditSourceType.BATCH
+            and get_bkbase_version() == BKBaseVersion.V4
+            and schedule_config["schedule_period"] == OffsetUnit.DAY
+            and schedule_config["count_freq"] != 1
+        ):
+            raise serializers.ValidationError(gettext("BKBase V4 按天调度仅支持周期为 1 天"))
         return attrs
 
 
