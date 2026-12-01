@@ -233,12 +233,30 @@
   };
   // 计算apiBaseUrl
   // apiBaseUrl 由后端配置中的 BK_API_URL_TMPL 与 BK_USER_WEB_APIGW_URL 以及网关环境拼接而成
+  // 本地开发时配置常是 https://bkapi... 绝对地址：相对 local.*:8082 属于跨域，
+  // bk-user-selector 跨域默认 credentials=omit，网关预检也无本地 Origin，表现为 CORS。
+  // 收成同源 /api/... path，走 vite.config.ts 的 /api 代理即可。
+  const toLocalProxyApiBaseUrl = (url: string) => {
+    if (!import.meta.env.DEV || typeof window === 'undefined' || !url) {
+      return url;
+    }
+    try {
+      const parsed = new URL(url, window.location.origin);
+      if (parsed.origin === window.location.origin) {
+        return url;
+      }
+      if (!parsed.pathname.startsWith('/api')) {
+        return url;
+      }
+      return `${parsed.pathname}${parsed.search}`.replace(/\/+$/, '');
+    } catch {
+      return url;
+    }
+  };
   const apiBaseUrl = computed(() => {
     const config = getConfig();
-    if (config?.tenant_config?.BK_USER_WEB_APIGW_URL) {
-      return config?.tenant_config?.BK_USER_WEB_APIGW_URL;
-    }
-    return '';
+    const url = config?.tenant_config?.BK_USER_WEB_APIGW_URL || '';
+    return toLocalProxyApiBaseUrl(url);
   });
   // 获取租户ID
   const tenantId = computed(() => {
