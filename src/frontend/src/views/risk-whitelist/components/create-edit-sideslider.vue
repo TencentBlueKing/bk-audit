@@ -45,7 +45,10 @@
   <whitelist-confirm-dialog ref="confirmRef" />
 </template>
 <script setup lang="ts">
-  import { ref } from 'vue';
+  import {
+    computed,
+    ref,
+  } from 'vue';
   import { useI18n } from 'vue-i18n';
 
   import RiskWhitelistService from '@service/risk-whitelist';
@@ -53,11 +56,13 @@
   import type RiskWhitelist from '@model/risk-whitelist/whitelist';
 
   import useMessage from '@hooks/use-message';
+  import useWhitelistRoleText from '@hooks/use-whitelist-role-text';
 
   import RiskWhitelistForm from '@components/risk-whitelist-form/index.vue';
   import WhitelistConfirmDialog from '@components/whitelist-confirm-dialog/index.vue';
 
   import { changeConfirm } from '@utils/assist';
+  import { getSceneSystemParams } from '@/utils/assist/scene-system-params';
 
   const emit = defineEmits<{(e: 'success', created?: RiskWhitelist | null): void}>();
   const { t } = useI18n();
@@ -68,6 +73,8 @@
   const record = ref<RiskWhitelist | null>(null);
   const formRef = ref<InstanceType<typeof RiskWhitelistForm>>();
   const confirmRef = ref<InstanceType<typeof WhitelistConfirmDialog>>();
+  const sceneIdForRole = computed(() => record.value?.scene_id ?? getSceneSystemParams().scope_id);
+  const roleText = useWhitelistRoleText(sceneIdForRole);
 
   const open = (row?: RiskWhitelist) => {
     record.value = row || null;
@@ -104,7 +111,7 @@
         ? preview.expireAt
         : (preview.editable ? undefined : preview.expireAt),
       source: 'menu',
-      sceneId: record.value?.scene_id ?? null,
+      sceneId: sceneIdForRole.value,
       mode: isEdit.value ? 'edit' : 'create',
     });
     if (!confirmed) return;
@@ -118,7 +125,7 @@
       })
       : RiskWhitelistService.create(payload);
     request.then((data) => {
-      messageSuccess(t(isEdit.value ? '白名单已更新' : '白名单已生效'));
+      messageSuccess(t(isEdit.value ? '白名单已更新' : roleText.text.value.applySuccess));
       window.changeConfirm = false;
       isShow.value = false;
       // 仅新建回传记录，供列表绿底高亮

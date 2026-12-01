@@ -104,6 +104,18 @@ class RiskWhitelistSource extends ModuleBase {
       payload,
     });
   }
+
+  /**
+   * 创建前预检：当前用户对该场景加白是否自动过单（立即生效）。
+   * 协议：必传 scene_id，返回 can_auto_approve。路径待后端确认。
+   * 调用开关在 use-whitelist-role-text 的 USE_AUTO_APPROVE_PRECHECK，未发布前不要打开。
+   */
+  checkAutoApprove(params: { scene_id: number }, payload = {} as IRequestPayload) {
+    return Request.get<{ can_auto_approve: boolean }>(`${this.module}/check_auto_approve/`, {
+      params,
+      payload,
+    });
+  }
 }
 
 export default new RiskWhitelistSource();

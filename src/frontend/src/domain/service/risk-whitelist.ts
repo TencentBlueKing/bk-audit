@@ -256,4 +256,17 @@ export default {
     return RiskWhitelistSource.getContainsFields({ scene_id: id }, { permission: 'page' })
       .then(({ data }): ContainsFieldOption[] => data?.results || []);
   },
+
+  /**
+   * 加白确认前文案用：是否自动过单（立即生效）。
+   * scene_id 必传；失败或无场景时按 false（审批后生效）。
+   */
+  checkAutoApprove(sceneId: string | number) {
+    const { scene_id: id } = sceneParams(sceneId);
+    if (id === undefined) {
+      return Promise.resolve({ can_auto_approve: false });
+    }
+    return RiskWhitelistSource.checkAutoApprove({ scene_id: id })
+      .then(({ data }) => ({ can_auto_approve: data?.can_auto_approve === true }));
+  },
 };
