@@ -174,10 +174,18 @@
       min-width: 0;
       height: auto !important;
       min-height: 32px;
+      line-height: normal;
     }
 
     :deep(.bk-user-selector .tags-container) {
       height: auto;
+      min-height: 32px;
+      line-height: normal;
+    }
+
+    :deep(.bk-user-selector .tag-list) {
+      align-content: flex-start;
+      line-height: normal;
     }
   }
 
@@ -207,5 +215,39 @@
     &:hover {
       color: #ff5656;
     }
+  }
+</style>
+
+<style lang="postcss">
+  /* 与 inline-tag 同理：主题写死 t-table / bk-table 行高后，编辑态需让单元格随人员选择器撑高，
+     否则下拉按错误触发高度定位，会盖住激活框内的 tag，且选项行高被表格 line-height 撑乱 */
+  .bk-table .bk-table-body table tbody tr td:not(.empty-cell) .cell:has(.inline-user-field .editor-wrapper) {
+    height: auto;
+    min-height: calc(var(--bk-theme-table-row-height) - 2px);
+    padding-top: var(--bk-theme-space-4);
+    padding-bottom: var(--bk-theme-space-4);
+    overflow: visible;
+    line-height: normal;
+  }
+
+  .t-table tbody td:has(.inline-user-field .editor-wrapper),
+  .t-table.t-size-m td:has(.inline-user-field .editor-wrapper) {
+    height: auto;
+    min-height: var(--bk-theme-table-row-height);
+    overflow: visible;
+    line-height: normal;
+    vertical-align: middle;
+  }
+
+  /* 下拉挂到 body，仍可能吃到全局异常行高；选项固定单行避免字叠字 */
+  .bk-user-selector-popover .dropdown-content .user-option {
+    line-height: normal;
+  }
+
+  .bk-user-selector-popover .dropdown-content .user-option .user-name,
+  .bk-user-selector-popover .dropdown-content .user-option .audit-user-render-item__name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 </style>

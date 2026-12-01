@@ -367,7 +367,7 @@
     {
       title: t('场景使用者'),
       colKey: 'users',
-      minWidth: 200,
+      minWidth: 360,
       cell: (_: any, { row }: { row: SceneModel }) => renderUserFieldCell(row, 'users'),
     },
     {
