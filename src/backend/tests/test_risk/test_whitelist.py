@@ -7,8 +7,11 @@ from unittest.mock import MagicMock, patch
 
 from django.db.models import Q
 from django.test import SimpleTestCase, override_settings
+from iam import Resource
 from rest_framework.exceptions import ValidationError
 
+from apps.permission.handlers.actions import ActionEnum
+from services.web.risk.constants import RiskDisplayStatus, RiskStatus
 from services.web.risk.resources.whitelist import (
     BatchCreateRiskWhitelist,
     CreateRiskWhitelist,
@@ -241,6 +244,40 @@ class WhitelistCreateTests(SimpleTestCase):
         self.assertEqual([f["risk_id"] for f in result["failed"]], ["risk-2"])
         # 失败项不阻断后续：三条都尝试建单
         self.assertEqual(create_ticket.call_count, 3)
+
+    @patch("services.web.risk.whitelist.service._pass_if_admin")
+    @patch("services.web.risk.whitelist.service.create_itsm_ticket")
+    @patch("services.web.risk.whitelist.service.write_whitelist_nodes")
+    @patch("services.web.risk.whitelist.service.RiskWhitelist.objects.create")
+    @patch("services.web.risk.whitelist.service.Scene.objects.filter")
+    def test_single_risk_create_failure_returns_failed_batch(
+        self, scene_filter, create, write_nodes, create_ticket, _admin
+    ):
+        # 单条加白建单失败：与多条同一口径，归入 {succeeded, failed} 而非直接抛错，
+        # 否则调用方（误报确认批量响应）拿不到部分成功结果。
+        scene_filter.return_value.exists.return_value = True
+
+        def _create(**kwargs):
+            rule = SimpleNamespace(id=1, itsm_ticket_id="", itsm_sn="", itsm_ticket_url="", **kwargs)
+            rule.refresh_from_db = lambda: None
+            return rule
+
+        create.side_effect = _create
+        create_ticket.side_effect = RuntimeError("ITSM 建单失败")
+        risk = SimpleNamespace(strategy_id=9, raw_event_id="evt-1", risk_id="risk-1", scene_id=1, current_operator=[])
+        result = submit_whitelist(
+            scene_id=1,
+            match_scope=_scope(),
+            whitelist_type=WhitelistType.RISK_ACCEPTANCE,
+            reason="接受一段时间",
+            duration_days=15,
+            risks=[risk],
+            username="alice",
+            apply_after_misreport=True,
+        )
+        self.assertEqual(result["succeeded"], [])
+        self.assertEqual([f["risk_id"] for f in result["failed"]], ["risk-1"])
+        self.assertIn("ITSM 建单失败", result["failed"][0]["error"])
 
     @patch("services.web.risk.whitelist.service.create_itsm_ticket")
     @patch("services.web.risk.whitelist.service.write_whitelist_nodes")
@@ -829,9 +866,10 @@ class _Rule:
         self.__dict__.update(kwargs)
         self.id = 1
         self.pk = 1
-        self.itsm_ticket_id = ""
-        self.itsm_sn = ""
-        self.itsm_ticket_url = ""
+        # 默认值只在 kwargs 未给出时兜底，否则会清掉构造时传入的工单号
+        self.itsm_ticket_id = kwargs.get("itsm_ticket_id", "")
+        self.itsm_sn = kwargs.get("itsm_sn", "")
+        self.itsm_ticket_url = kwargs.get("itsm_ticket_url", "")
         self.expire_at = kwargs.get("expire_at")
         self.reject_reason = ""
         self.updated_at = None
@@ -1047,7 +1085,9 @@ class WhitelistFlowTests(SimpleTestCase):
     @patch("services.web.risk.whitelist.service.refresh_whitelist_nodes")
     @patch("services.web.risk.whitelist.service._close_source_risk")
     @patch("services.web.risk.whitelist.service.transaction.atomic", _noop_atomic)
-    def test_finished_without_approve_result_is_rejected(self, close_risk, refresh_nodes, ticket_logs):
+    def test_finished_without_approve_result_stays_pending(self, close_risk, refresh_nodes, ticket_logs):
+        # finished 缺 approve_result：视为未知保持待审批，等日志 / 后续回调补齐结果，
+        # 不误落已驳回（落终态后离开待审批、轮询不再覆盖，补到通过也无法激活）
         ticket_logs.return_value = {
             "items": [
                 {
@@ -1065,12 +1105,24 @@ class WhitelistFlowTests(SimpleTestCase):
                 {"callback_token": "token", "ticket": {"id": "ticket-1", "status": "finished"}}
             )
         self.assertTrue(result["result"])
-        self.assertEqual(result["status"], WhitelistStatus.REJECTED)
+        self.assertEqual(result["status"], WhitelistStatus.PENDING)
+        self.assertEqual(rule.status, WhitelistStatus.PENDING)
+        # 未知回调不写驳回理由、不改状态
+        close_risk.assert_not_called()
+        self.assertEqual(rule.reject_reason, "")
+        # 明确驳回仍按原口径落已驳回
+        with patch.object(RiskWhitelist, "objects", manager):
+            rejected = RiskWhitelistCallback().perform_request(
+                {
+                    "callback_token": "token",
+                    "ticket": {"id": "ticket-1", "status": "finished", "approve_result": False},
+                }
+            )
+        self.assertEqual(rejected["status"], WhitelistStatus.REJECTED)
         self.assertEqual(rule.status, WhitelistStatus.REJECTED)
         self.assertEqual(rule.reject_reason, "不是误报")
-        close_risk.assert_not_called()
-        refresh_nodes.assert_called()
-        ticket_logs.assert_called_once_with(ticket_id="ticket-1")
+        # 未知回调不落终态、不写驳回理由；明确驳回的日志只补取一次
+        self.assertEqual(ticket_logs.call_count, 2)
 
     @patch("services.web.risk.whitelist.service.api.bk_itsm_v4.ticket_logs")
     @patch("services.web.risk.whitelist.service.refresh_whitelist_nodes")
@@ -1229,6 +1281,90 @@ class WhitelistPollTests(SimpleTestCase):
         ticket = apply_result.call_args.args[1]
         self.assertEqual(ticket["status"], ITSMV4TicketStatus.FINISHED)
         self.assertTrue(ticket["approve_result"])
+
+
+class WhitelistUnknownApproveResultTests(SimpleTestCase):
+    """ITSM 契约未承诺 finished 必带 approve_result：缺省视为未知，不得误落已驳回。
+
+    误落终态后记录离开待审批、轮询不再覆盖，稍后补到通过也无法激活。
+    白名单侧按三态收紧（见 service._is_approved），场景权限缺省口径本次不动。
+    """
+
+    def test_finished_without_approve_result_stays_pending(self):
+        from services.web.risk.whitelist.service import map_whitelist_status
+
+        # finished 缺 approve_result：未知 → 保持待审批继续同步
+        self.assertEqual(
+            map_whitelist_status({"status": ITSMV4TicketStatus.FINISHED})[0],
+            WhitelistStatus.PENDING,
+        )
+        # 显式 None 同缺省
+        self.assertEqual(
+            map_whitelist_status({"status": ITSMV4TicketStatus.FINISHED, "approve_result": None})[0],
+            WhitelistStatus.PENDING,
+        )
+        # 明确通过 / 明确驳回仍落终态
+        self.assertEqual(
+            map_whitelist_status({"status": ITSMV4TicketStatus.FINISHED, "approve_result": True})[0],
+            WhitelistStatus.ACTIVE,
+        )
+        self.assertEqual(
+            map_whitelist_status({"status": ITSMV4TicketStatus.FINISHED, "approve_result": False})[0],
+            WhitelistStatus.REJECTED,
+        )
+
+    @patch("services.web.risk.whitelist.service._write_terminal_status")
+    @patch("services.web.risk.whitelist.service.refresh_whitelist_nodes")
+    @patch("services.web.risk.whitelist.service.api.bk_itsm_v4.ticket_logs")
+    def test_finished_logs_without_approve_node_keep_pending(self, ticket_logs, _refresh_nodes, write_terminal):
+        from services.web.risk.whitelist.service import _ticket_from_logs
+
+        # _ticket_from_logs 的入参是 RiskWhitelist 实例（isinstance 判定），直接传替身规则
+        rule = _Rule(
+            status=WhitelistStatus.PENDING,
+            itsm_ticket_id="ticket-1",
+            risk_id="",
+            match_scope={},
+            created_by="alice",
+            whitelist_type=WhitelistType.RISK_ACCEPTANCE,
+            reason="接受",
+        )
+        # 日志只有 end、缺审批节点：结果未知而非驳回，解析透传 None
+        ticket_logs.return_value = {"items": [{"action": "end"}]}
+        ticket = _ticket_from_logs(rule)
+        self.assertIsNone(ticket["approve_result"])
+        # 同步入口保持待审批：不落终态、不触库改写；_ticket_from_logs 是模块级函数，
+        # 用 patch.object 按模块属性打桩，避免 from-import 绑定导致 patch 失效
+        ticket = {"id": "ticket-1", "status": ITSMV4TicketStatus.FINISHED, "approve_result": None}
+        from services.web.risk.whitelist import service as whitelist_service
+
+        with patch.object(whitelist_service, "_ticket_from_logs", return_value=ticket) as from_logs:
+            refreshed = whitelist_service.refresh_pending_whitelist(rule)
+            self.assertIsNone(refreshed["approve_result"])
+            self.assertEqual(rule.status, WhitelistStatus.PENDING)
+            from_logs.assert_called_once_with(rule)
+        write_terminal.assert_not_called()
+        # 日志明确拒绝时照常落已驳回
+        ticket_logs.return_value = {
+            "items": [
+                {"activity_type": "APPROVE_TASK", "action": "refuse"},
+                {"action": "end"},
+            ]
+        }
+        self.assertIs(_ticket_from_logs(rule)["approve_result"], False)
+
+    def test_callback_missing_approve_result_passes_none(self):
+        from services.web.risk.whitelist.service import prepare_callback_ticket
+
+        # finished 缺 approve_result：不能用 parse_itsm_ticket 缺省后的 False，透传 None
+        prepared = prepare_callback_ticket({"id": "ticket-1", "status": ITSMV4TicketStatus.FINISHED})
+        self.assertIsNone(prepared["approve_result"])
+        # 明确驳回仍按 False 消费并补驳回理由
+        with patch("services.web.risk.whitelist.service._callback_ticket_logs", return_value={"items": []}):
+            rejected = prepare_callback_ticket(
+                {"id": "ticket-1", "status": ITSMV4TicketStatus.FINISHED, "approve_result": False}
+            )
+        self.assertIs(rejected["approve_result"], False)
 
 
 class WhitelistNodeRejectPayloadTests(SimpleTestCase):
@@ -2128,6 +2264,22 @@ class BatchWhitelistResultTests(SimpleTestCase):
         submit.assert_not_called()
         self.assertEqual(out["whitelist_success_count"], 0)
 
+    @patch("services.web.risk.whitelist.service.submit_whitelist")
+    def test_single_submit_raise_keeps_misreport_count(self, submit):
+        from services.web.risk.resources.risk import _apply_whitelist_after_misreport
+
+        # 仅剩一条加白且建单失败：submit_whitelist 单条路径直接抛错时，
+        # 已攒好的误报成功计数会随异常一起丢失（前端只看到请求失败）。
+        # _apply_whitelist_after_misreport 需兜住该异常，把它并进批量结果，保留误报计数。
+        result = {"success_count": 5, "failed": [], "success_risk_ids": ["r1"]}
+        risk_map = {"r1": self._risk("r1")}
+        submit.side_effect = RuntimeError("ITSM 建单失败")
+        out = _apply_whitelist_after_misreport(result, self._whitelist(), risk_map, "alice")
+        self.assertEqual(out["success_count"], 5)
+        self.assertEqual(out["whitelist_success_count"], 0)
+        self.assertEqual([item["risk_id"] for item in out["failed"]], ["r1"])
+        self.assertIn("ITSM 建单失败", out["failed"][0]["reason"])
+
 
 class WhitelistReviewTests(SimpleTestCase):
     def test_scene_admin_is_scene_manager(self):
@@ -2326,6 +2478,16 @@ class WhitelistCreateRiskLabelTests(SimpleTestCase):
             renewed_at=None,
         )
 
+    def setUp(self):
+        # PROCESS_RISK 鉴权带风险实例资源，create_instance 会查 Risk 表；
+        # SimpleTestCase 禁 DB，用简单资源实例替身（鉴权结果仍由各用例 patch）
+        patcher = patch(
+            "services.web.risk.permissions.ResourceEnum.RISK.create_instance",
+            side_effect=lambda instance_id, attribute=None: Resource("bk-audit", "risk", str(instance_id), {}),
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     @patch("services.web.risk.whitelist.service._pass_if_admin")
     @patch("services.web.risk.whitelist.service.create_itsm_ticket")
     @patch("services.web.risk.whitelist.service.write_whitelist_nodes")
@@ -2339,6 +2501,8 @@ class WhitelistCreateRiskLabelTests(SimpleTestCase):
             strategy_id=9,
             raw_event_id="fp_evt_1",
             scene_id=1,
+            status=RiskStatus.AWAIT_PROCESS,
+            display_status=RiskDisplayStatus.AWAIT_PROCESS,
             current_operator=[],
             confirmer=["tester"],
         )
@@ -2348,6 +2512,8 @@ class WhitelistCreateRiskLabelTests(SimpleTestCase):
         with patch("services.web.risk.whitelist.service.RiskWhitelist.objects.create", return_value=rule), patch(
             "services.web.risk.whitelist.service.is_scene_admin", return_value=False
         ), patch("services.web.risk.whitelist.service._has_manage_scene", return_value=False), patch(
+            "services.web.risk.permissions.PermissionService.is_allowed", return_value=True
+        ), patch(
             "services.web.risk.resources.risk.UpdateRiskLabel.request"
         ) as update_label:
             CreateRiskWhitelist().request(
@@ -2368,13 +2534,15 @@ class WhitelistCreateRiskLabelTests(SimpleTestCase):
     @patch("services.web.risk.resources.whitelist.Risk.objects.filter")
     @patch("services.web.risk.resources.whitelist.get_request_username", return_value="handler")
     def test_apply_whitelist_with_risk_is_open_application(self, _username, risk_filter, *_mocks):
-        # 带 risk_id 申请加白仍只是发起审批申请：不校验场景管理权限（生效由工单审批把关），
-        # 但发起口径对齐「确认误报」，需通过确认人 / 平台管理员校验。
+        # 带 risk_id 申请加白仍只是发起审批申请：不校验场景管理权限（生效由工单审批把关）。
+        # 待确认风险走确认权限（确认人 / 平台管理员）。
         risk = SimpleNamespace(
             risk_id="apply_risk",
             strategy_id=9,
             raw_event_id="evt",
             scene_id=1,
+            status=RiskStatus.PENDING_CONFIRM,
+            display_status=RiskDisplayStatus.PENDING_CONFIRM,
             current_operator=["handler"],
             confirmer=["handler"],
         )
@@ -2407,12 +2575,19 @@ class WhitelistCreateRiskLabelTests(SimpleTestCase):
     @patch("services.web.risk.resources.whitelist.Risk.objects.filter")
     @patch("services.web.risk.resources.whitelist.get_request_username", return_value="outsider")
     def test_apply_whitelist_denies_non_confirmer(self, _username, risk_filter, *_mocks):
-        # 非确认人 / 非平台管理员提交带 risk_id 的加白：口径对齐「确认误报」，
-        # 在建单前抛确认权限异常，不落库。
+        # 待确认风险：非确认人 / 非平台管理员提交带 risk_id 的加白，
+        # 口径对齐「确认误报」，在建单前抛确认权限异常，不落库。
         from services.web.risk.exceptions import RiskConfirmPermissionDenied
 
         risk = SimpleNamespace(
-            risk_id="apply_risk", strategy_id=9, raw_event_id="evt", scene_id=1, current_operator=["handler"]
+            risk_id="apply_risk",
+            strategy_id=9,
+            raw_event_id="evt",
+            scene_id=1,
+            status=RiskStatus.PENDING_CONFIRM,
+            display_status=RiskDisplayStatus.PENDING_CONFIRM,
+            current_operator=["handler"],
+            confirmer=["handler"],
         )
         risk_filter.return_value = [risk]
         rule = self._rule()
@@ -2457,7 +2632,13 @@ class WhitelistCreateRiskLabelTests(SimpleTestCase):
     @patch("services.web.risk.resources.whitelist.get_request_username", return_value="tester")
     def test_batch_false_positive_does_not_misreport(self, _username, *_service_mocks):
         risk = SimpleNamespace(
-            risk_id="whitelist_fp_risk", strategy_id=9, raw_event_id="fp_evt_1", scene_id=1, current_operator=[]
+            risk_id="whitelist_fp_risk",
+            strategy_id=9,
+            raw_event_id="fp_evt_1",
+            scene_id=1,
+            status=RiskStatus.AWAIT_PROCESS,
+            display_status=RiskDisplayStatus.AWAIT_PROCESS,
+            current_operator=[],
         )
         rule = self._rule()
         rule.refresh_from_db = lambda: None
@@ -2465,6 +2646,8 @@ class WhitelistCreateRiskLabelTests(SimpleTestCase):
             "services.web.risk.resources.risk._load_bulk_selection",
             return_value=SimpleNamespace(risk_ids=[risk.risk_id], risks=[risk], risk_map={}, error=None),
         ), patch("services.web.risk.whitelist.service.RiskWhitelist.objects.create", return_value=rule), patch(
+            "services.web.risk.permissions.PermissionService.is_allowed", return_value=True
+        ), patch(
             "services.web.risk.resources.risk.UpdateRiskLabel.request"
         ) as update_label:
             BatchCreateRiskWhitelist().request(
@@ -2476,6 +2659,131 @@ class WhitelistCreateRiskLabelTests(SimpleTestCase):
                 }
             )
         update_label.assert_not_called()
+
+    @patch("services.web.risk.whitelist.service._pass_if_admin")
+    @patch("services.web.risk.whitelist.service.create_itsm_ticket")
+    @patch("services.web.risk.whitelist.service.write_whitelist_nodes")
+    @patch("services.web.risk.whitelist.service.RiskWhitelist.objects.create")
+    @patch("services.web.risk.whitelist.service.Scene.objects.filter")
+    @patch("services.web.risk.resources.whitelist.Risk.objects.filter")
+    @patch("services.web.risk.resources.whitelist.get_request_username", return_value="handler")
+    def test_apply_whitelist_allows_assigned_operator_on_normal_path(self, _username, risk_filter, *_mocks):
+        """普通处理路径：已分派处理人有权建白，不依赖场景管理或 PROCESS_RISK。"""
+        risk = SimpleNamespace(
+            risk_id="apply_risk",
+            strategy_id=9,
+            raw_event_id="evt",
+            scene_id=1,
+            status=RiskStatus.AWAIT_PROCESS,
+            display_status=RiskDisplayStatus.AWAIT_PROCESS,
+            current_operator=["handler"],
+        )
+        risk_filter.return_value = [risk]
+        rule = self._rule()
+        rule.refresh_from_db = lambda: None
+        with patch("services.web.risk.whitelist.service.RiskWhitelist.objects.create", return_value=rule), patch(
+            "services.web.risk.whitelist.service.is_scene_admin", return_value=False
+        ), patch("services.web.risk.whitelist.service._has_manage_scene", return_value=False), patch(
+            "services.web.risk.permissions.PermissionService.is_allowed", return_value=False
+        ):
+            CreateRiskWhitelist().request(
+                {
+                    "risk_id": risk.risk_id,
+                    "match_scope": _scope(),
+                    "whitelist_type": WhitelistType.RISK_ACCEPTANCE,
+                    "reason": "处理人申请加白",
+                }
+            )
+
+    @patch("services.web.risk.whitelist.service._pass_if_admin")
+    @patch("services.web.risk.whitelist.service.create_itsm_ticket")
+    @patch("services.web.risk.whitelist.service.write_whitelist_nodes")
+    @patch("services.web.risk.whitelist.service.RiskWhitelist.objects.create")
+    @patch("services.web.risk.whitelist.service.Scene.objects.filter")
+    @patch("services.web.risk.resources.whitelist.Risk.objects.filter")
+    @patch("services.web.risk.resources.whitelist.get_request_username", return_value="stranger")
+    def test_apply_whitelist_denies_pending_confirm_non_confirmer(self, _username, risk_filter, *_mocks):
+        """待确认风险：非确认人 / 非平台管理员应被拒，不落库建单。"""
+        from services.web.risk.exceptions import RiskConfirmPermissionDenied
+
+        risk = SimpleNamespace(
+            risk_id="apply_risk",
+            strategy_id=9,
+            raw_event_id="evt",
+            scene_id=1,
+            status=RiskStatus.PENDING_CONFIRM,
+            display_status=RiskDisplayStatus.PENDING_CONFIRM,
+            current_operator=["handler"],
+            confirmer=["handler"],
+        )
+        risk_filter.return_value = [risk]
+        with patch("services.web.risk.whitelist.service.RiskWhitelist.objects.create") as create, patch(
+            "services.web.risk.whitelist.service.is_scene_admin", return_value=False
+        ), patch("services.web.risk.whitelist.service._has_manage_scene", return_value=False), patch(
+            "services.web.risk.permissions.PermissionService.is_allowed", return_value=False
+        ):
+            with self.assertRaises(RiskConfirmPermissionDenied):
+                CreateRiskWhitelist().request(
+                    {
+                        "risk_id": risk.risk_id,
+                        "match_scope": _scope(),
+                        "whitelist_type": WhitelistType.RISK_ACCEPTANCE,
+                        "reason": "非确认人非处理人申请加白",
+                    }
+                )
+        create.assert_not_called()
+
+    @patch("services.web.risk.whitelist.service.is_scene_admin", return_value=True)
+    @patch("services.web.risk.whitelist.service._pass_if_admin")
+    @patch("services.web.risk.whitelist.service.create_itsm_ticket")
+    @patch("services.web.risk.whitelist.service.write_whitelist_nodes")
+    @patch("services.web.risk.whitelist.service.RiskWhitelist.objects.create")
+    @patch("services.web.risk.whitelist.service.Scene.objects.filter")
+    @patch("services.web.risk.resources.whitelist.get_request_username", return_value="tester")
+    def test_batch_partial_unauthorized_returns_failed(self, _username, *_service_mocks):
+        """批量新建：无权限项直接进 failed，不进入建单；有权限项继续建单。"""
+        auth_risk = SimpleNamespace(
+            risk_id="authorized",
+            strategy_id=9,
+            raw_event_id="evt_a",
+            scene_id=1,
+            status=RiskStatus.AWAIT_PROCESS,
+            display_status=RiskDisplayStatus.AWAIT_PROCESS,
+            current_operator=["tester"],
+        )
+        reject_risk = SimpleNamespace(
+            risk_id="unauthorized",
+            strategy_id=9,
+            raw_event_id="evt_b",
+            scene_id=1,
+            status=RiskStatus.AWAIT_PROCESS,
+            display_status=RiskDisplayStatus.AWAIT_PROCESS,
+            current_operator=["other"],
+        )
+        rule = self._rule()
+        rule.refresh_from_db = lambda: None
+        with patch(
+            "services.web.risk.resources.risk._load_bulk_selection",
+            return_value=SimpleNamespace(
+                risk_ids=[auth_risk.risk_id, reject_risk.risk_id],
+                risks=[auth_risk, reject_risk],
+                risk_map={},
+                error=None,
+            ),
+        ), patch("services.web.risk.whitelist.service.RiskWhitelist.objects.create", return_value=rule), patch(
+            "services.web.risk.permissions.PermissionService.is_allowed", return_value=False
+        ):
+            resp = BatchCreateRiskWhitelist().request(
+                {
+                    "risk_ids": [auth_risk.risk_id, reject_risk.risk_id],
+                    "match_scope": _scope(),
+                    "whitelist_type": WhitelistType.RISK_ACCEPTANCE,
+                    "reason": "批量分叉鉴权",
+                }
+            )
+        self.assertIsInstance(resp, dict)
+        self.assertEqual([r["risk_id"] for r in resp["failed"]], ["unauthorized"])
+        self.assertEqual(len(resp["succeeded"]), 1)
 
 
 class WhitelistPermissionTests(SimpleTestCase):
@@ -2563,3 +2871,71 @@ class WhitelistPermissionTests(SimpleTestCase):
         ) as query:
             query.return_value.first.return_value = rule
             self.assertIs(get_rule_for_admin(1, "bob"), rule)
+
+    def setUp(self):
+        # 白名单既有测试全部按默认 V3 后端断言；PermissionService 在调用时刻解析后端设置，
+        # 需类级固定，避免本地环境 BKAPP_IAM_PERMISSION_BACKEND=v4 时漏拦 V3 直连调用
+        patcher = override_settings(IAM_PERMISSION_BACKEND="v3")
+        patcher.enable()
+        self.addCleanup(patcher.disable)
+
+    @override_settings(BK_IAM_SYSTEM_ID="bk-audit", IAM_PERMISSION_BACKEND="v4")
+    def test_process_risk_iam_check_carries_risk_instance(self):
+        """PROCESS_RISK 的 IAM 校验必须带目标风险实例资源（同 RiskTicketPermission）。
+
+        用 V4 direct_auth 替身做按实例授权：替身只在请求带 risk 资源时放行。
+        不带资源调用时只查全局授权，仅有实例授权的用户会被误拒。
+        """
+        from services.web.risk.permissions import user_may_process_risk
+
+        risk = SimpleNamespace(risk_id="r-1", current_operator=[])
+        payloads = []
+
+        def request(payload):
+            payloads.append(payload)
+            resource = payload.get("resource")
+            return {"allowed": bool(resource and resource["type"] == "risk" and resource["id"] == "r-1")}
+
+        resource = Resource("bk-audit", "risk", "r-1", {"_bk_iam_path_": "/scene,1/"})
+        with patch(
+            "services.web.risk.permissions.ResourceEnum.RISK.create_instance", return_value=resource
+        ) as create_instance, patch("apps.permission.handlers.iam_v4.api.bk_iam_v4.direct_auth") as direct_auth:
+            direct_auth.request.side_effect = request
+            self.assertTrue(user_may_process_risk("alice", risk))
+            # 无实例授权时拒绝，不误放
+            direct_auth.request.side_effect = lambda payload: {"allowed": False}
+            self.assertFalse(user_may_process_risk("bob", risk))
+        create_instance.assert_called_with("r-1")
+        self.assertEqual(len(payloads), 1)
+        self.assertEqual(payloads[0]["action_id"], ActionEnum.PROCESS_RISK.id)
+        self.assertEqual(
+            payloads[0]["resource"], {"type": "risk", "id": "r-1", "attributes": {"_bk_iam_path_": "/scene,1/"}}
+        )
+
+    @override_settings(BK_IAM_SYSTEM_ID="bk-audit", IAM_PERMISSION_BACKEND="v4")
+    def test_process_risk_operator_short_circuits_iam(self):
+        # 已分派处理人直接放行，不再发起 IAM 调用（口径同 RiskTicketPermission）
+        from services.web.risk.permissions import user_may_process_risk
+
+        risk = SimpleNamespace(risk_id="r-1", current_operator=["alice"])
+        with patch("apps.permission.handlers.iam_v4.api.bk_iam_v4.direct_auth") as direct_auth, patch(
+            "services.web.risk.permissions.ResourceEnum.RISK.create_instance"
+        ) as create_instance:
+            self.assertTrue(user_may_process_risk("alice", risk))
+        direct_auth.request.assert_not_called()
+        create_instance.assert_not_called()
+
+    @override_settings(IAM_PERMISSION_BACKEND="v3")
+    def test_process_risk_passes_risk_instance_on_v3_backend(self):
+        # 默认 V3 后端：实例资源同样透传给 IAM（InstanceActionPermission 同款用法）
+        from services.web.risk.permissions import user_may_process_risk
+
+        risk = SimpleNamespace(risk_id="r-1", current_operator=[])
+        resource = Resource("bk-audit", "risk", "r-1", {"id": "r-1", "name": "r-1"})
+        with patch("apps.permission.handlers.permission.Permission.is_allowed", return_value=True) as is_allowed, patch(
+            "services.web.risk.permissions.ResourceEnum.RISK.create_instance", return_value=resource
+        ):
+            self.assertTrue(user_may_process_risk("alice", risk))
+        self.assertEqual(is_allowed.call_args.kwargs.get("raise_exception"), False)
+        # is_allowed(action, resources=..., raise_exception=...)：资源以关键字透传，与 RiskTicketPermission 同源
+        self.assertEqual(is_allowed.call_args.kwargs.get("resources"), [resource])

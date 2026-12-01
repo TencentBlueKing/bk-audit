@@ -2428,16 +2428,26 @@ def _apply_whitelist_after_misreport(
     if not done:
         return result
 
-    submitted = submit_whitelist(
-        scene_id=done[0].scene_id,
-        match_scope=whitelist["match_scope"],
-        whitelist_type=whitelist["whitelist_type"],
-        reason=whitelist["reason"],
-        duration_days=whitelist.get("duration_days"),
-        expire_at=whitelist.get("expire_at"),
-        risks=done,
-        username=username,
-    )
+    # 加白失败不得吞掉已成功的误报计数：submit_whitelist 单条失败现归入批量结果，
+    # 这里再兜一层异常（防御其它未预期错误），保证误报确认结果照常返回、加白失败逐项展示。
+    try:
+        submitted = submit_whitelist(
+            scene_id=done[0].scene_id,
+            match_scope=whitelist["match_scope"],
+            whitelist_type=whitelist["whitelist_type"],
+            reason=whitelist["reason"],
+            duration_days=whitelist.get("duration_days"),
+            expire_at=whitelist.get("expire_at"),
+            risks=done,
+            username=username,
+            apply_after_misreport=True,
+        )
+    except Exception as exc:  # noqa: BLE001 - 加白异常不得回滚已确认的误报结果
+        logger.exception("[RiskWhitelist] apply after misreport failed")
+        for risk in done:
+            result["failed"].append({"risk_id": risk.risk_id, "reason": gettext("加白失败：") + str(exc)})
+        result["whitelist_success_count"] = 0
+        return result
     if isinstance(submitted, dict):
         succeeded = submitted.get("succeeded") or []
         for item in submitted.get("failed") or []:

@@ -25,7 +25,10 @@ from apps.audit.resources import AuditMixinResource
 from core.exceptions import ValidationError
 from core.models import get_request_username
 from services.web.risk.models import Risk
-from services.web.risk.permissions import ensure_user_may_confirm_risk
+from services.web.risk.permissions import (
+    ensure_user_may_apply_whitelist,
+    user_may_apply_whitelist,
+)
 from services.web.risk.whitelist.constants import DELETABLE_STATUS, WhitelistStatus
 from services.web.risk.whitelist.match import (
     scope_field_names,
@@ -254,10 +257,12 @@ class CreateRiskWhitelist(RiskWhitelistMeta):
             if not risks:
                 raise ValidationError(gettext("风险单不存在"))
             scene_id = risks[0].scene_id
-            # 风险详情申请加白：建单只是发起审批申请，能否生效由场景管理员在工单审批环节把关，
-            # 但发起入口口径对齐「确认误报」，限该风险确认人或平台管理员，避免任意人代他人风险发起加白。
+            # 风险详情申请加白：建单只是发起审批申请，能否生效由场景管理员在工单审批环节把关。
+            # 发起入口按风险状态分叉鉴权：待确认沿用确认权限（确认人/平台管理员），
+            # 已分派 / 处理中等普通处理路径沿用风险处理权限（处理人/PROCESS_RISK），
+            # 避免已分派的普通处理人有权处理风险却被加白入口拒绝。
             for risk in risks:
-                ensure_user_may_confirm_risk(username, risk)
+                ensure_user_may_apply_whitelist(username, risk)
         else:
             if not scene_id:
                 raise ValidationError(gettext("需要 scene_id"))
@@ -293,11 +298,20 @@ class BatchCreateRiskWhitelist(RiskWhitelistMeta):
         if len(risks) != len(risk_ids):
             raise ValidationError(gettext("部分风险单不存在"))
         ensure_same_strategy_scene(risks)
-        assert_can_manage_scene(username, risks[0].scene_id)
+        # 逐条按风险状态分叉鉴权（口径同单条：待确认走确认权限，普通处理路径走处理权限），
+        # 无权限的进 failed，有权限的继续建白，不再用场景管理员整批一票否决。
+        authorized, rejected = [], []
+        for risk in risks:
+            if user_may_apply_whitelist(username, risk):
+                authorized.append(risk)
+            else:
+                rejected.append({"risk_id": risk.risk_id, "error": gettext("无该风险的处理或确认权限")})
+        if not authorized:
+            return {"succeeded": [], "failed": rejected}
         created = _submit_created(
             validated_request_data,
-            scene_id=risks[0].scene_id,
-            risks=risks,
+            scene_id=authorized[0].scene_id,
+            risks=authorized,
             username=username,
         )
         # 全成功：submit_whitelist 返回规则列表；部分失败：返回 {succeeded, failed} 供逐项展示
@@ -307,11 +321,14 @@ class BatchCreateRiskWhitelist(RiskWhitelistMeta):
                     serialize_rule(item, progress={}, username=username, include_flow=False)
                     for item in created.get("succeeded", [])
                 ],
-                "failed": created.get("failed", []),
+                "failed": created.get("failed", []) + rejected,
             }
         if not isinstance(created, list):
             created = [created]
-        return [serialize_rule(item, progress={}, username=username, include_flow=False) for item in created]
+        serialized = [serialize_rule(item, progress={}, username=username, include_flow=False) for item in created]
+        if rejected:
+            return {"succeeded": serialized, "failed": rejected}
+        return serialized
 
 
 def _submit_created(validated_request_data, *, scene_id, risks, username):
