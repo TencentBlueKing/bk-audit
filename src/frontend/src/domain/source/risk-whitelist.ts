@@ -106,12 +106,12 @@ class RiskWhitelistSource extends ModuleBase {
   }
 
   /**
-   * 创建前预检：当前用户对该场景加白是否自动过单（立即生效）。
-   * 协议：必传 scene_id，返回 can_auto_approve。路径待后端确认。
-   * 调用开关在 use-whitelist-role-text 的 USE_AUTO_APPROVE_PRECHECK，未发布前不要打开。
+   * 白名单审批预检：当前用户在指定场景新建/续期时是否可立即过单。
+   * GET /api/v1/risk_whitelists/approve_preflight/?scene_id=
+   * 与后端 _pass_if_admin（is_effective_scene_admin）一致：仅场景管理员本地生效。
    */
-  checkAutoApprove(params: { scene_id: number }, payload = {} as IRequestPayload) {
-    return Request.get<{ can_auto_approve: boolean }>(`${this.module}/check_auto_approve/`, {
+  approvePreflight(params: { scene_id: number }, payload = {} as IRequestPayload) {
+    return Request.get<{ can_auto_approve: boolean }>(`${this.module}/approve_preflight/`, {
       params,
       payload,
     });
