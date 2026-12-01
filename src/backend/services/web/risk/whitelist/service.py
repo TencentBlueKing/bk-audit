@@ -1351,7 +1351,6 @@ def flow_of(rule: RiskWhitelist, ticket: dict = None):
         "current_steps": ticket.get("current_steps") or [],
         "rejector": rule.updated_by if rejected else "",
         "reject_reason": rule.reject_reason if rejected else "",
-        "rejected_at": _format_dt(rule.updated_at) if rejected else "",
     }
 
 
