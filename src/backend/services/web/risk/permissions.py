@@ -136,7 +136,13 @@ def user_may_process_risk(username: str, risk: Risk) -> bool:
 
     if risk.current_operator and username in risk.current_operator:
         return True
-    return PermissionService().is_allowed(ActionEnum.PROCESS_RISK, raise_exception=False)
+    # PermissionService() 不传 username 走请求上下文兜底；显式传空会绕过兜底，保持原口径
+    service = PermissionService(username=username) if username else PermissionService()
+    return service.is_allowed(
+        ActionEnum.PROCESS_RISK,
+        resources=[ResourceEnum.RISK.create_instance(risk.risk_id)],
+        raise_exception=False,
+    )
 
 
 def is_pending_confirm(risk: Risk) -> bool:
