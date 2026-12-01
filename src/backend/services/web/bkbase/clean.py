@@ -28,6 +28,7 @@ from services.web.bkbase import storage as storage_service
 from services.web.bkbase.common import (
     get_bkbase_context,
     get_bkbase_version,
+    get_data_source_context,
     get_resource_or_none,
     legacy_call,
     operation_result,
@@ -455,7 +456,7 @@ def _bound_raw_data_id(context, owner, binding, data_ref):
         if source._binding_resource_ref(context, resource, "DataSource") != ref:
             raise BKBaseResourceMappingError(message="Bound Clean DataSource identity mismatch")
         raw_id = source._replay_raw_id(resource["metadata"].get("labels", {}).get("raw_data_id"))
-        if source._source_binding(context, resource, raw_id)["data_id"] != data_ref:
+        if source._source_binding({**context, "namespace": ref["namespace"]}, resource, raw_id)["data_id"] != data_ref:
             raise BKBaseResourceMappingError(message="Bound Clean DataSource has a different DataId")
     raw_id = source._replay_raw_id(raw_id)
     collector_raw = getattr(owner, "bk_data_id", None)
@@ -890,6 +891,8 @@ def configure_clean(owner, params, *, rt_owner=False, publish=True, _locked_clea
         intent["_legacy_json_decoders"] = legacy_json_decoders
     if _retry_existing is not None:
         intent["_retry_existing"] = _retry_existing
+    if not binding.get("clean"):
+        context = get_data_source_context()
     return ensure_clean(
         context, owner, rules=spec, rt_ref=rt_ref, publish=publish, _locked_clean_ref=_locked_clean_ref, **intent
     )

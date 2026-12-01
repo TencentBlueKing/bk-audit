@@ -15,8 +15,10 @@ from apps.meta.models import GlobalMetaConfig
 from services.web.bkbase import metadata as bkbase_metadata
 from services.web.bkbase import source as bkbase_source
 from services.web.bkbase.common import (
+    data_source_projects,
     get_bkbase_context,
     get_bkbase_version,
+    get_data_source_context,
     get_resource_or_none,
     operation_result,
 )
@@ -45,7 +47,7 @@ V4_CONFIG_KEY = "bkbase_v4"
 
 
 def _system_context():
-    context = get_bkbase_context()
+    context = get_data_source_context()
     if not all(isinstance(context[key], str) and context[key].strip() for key in ("tenant", "namespace")):
         raise BKBaseResourceMappingError(message="IAM V4 snapshot requires a configured tenant and project")
     return context
@@ -61,6 +63,19 @@ def _scoped_binding(config, context):
     version = _mapping(config.get(V4_CONFIG_KEY, {}))
     tenant = _mapping(version.get(context["tenant"], {}))
     return tenant.get(context["namespace"])
+
+
+def _existing_scope(config, context):
+    """已有 IAM 声明沿原索引推进，避免在新默认项目重新初始化。"""
+    matches = []
+    for project in data_source_projects(get_bkbase_context()):
+        scoped = {**context, "namespace": project}
+        record = _scoped_binding(config, scoped)
+        if record is not None:
+            matches.append((scoped, record))
+    if len(matches) > 1:
+        raise BKBaseResourceMappingError(message="IAM V4 snapshot has competing records across configured projects")
+    return matches[0] if matches else (context, None)
 
 
 def _read_config(config_key):
@@ -277,10 +292,14 @@ def _start_verification(config_key, context, binding, *, only_if_bound=False):
     with transaction.atomic():
         config = _locked_config(config_key, create=False)
         root = _mapping(config.config_value) if config is not None and config.config_value is not None else {}
-        current = _scoped_binding(root, context)
+        actual, current = _existing_scope(root, context)
         if current is None and only_if_bound:
             return None
-        if current is None or _normalize_binding(binding["snapshot_type"], context, current) != binding:
+        if (
+            actual["namespace"] != context["namespace"]
+            or current is None
+            or _normalize_binding(binding["snapshot_type"], context, current) != binding
+        ):
             raise BKBaseResourceMappingError(message="IAM V4 snapshot already has a different migration binding")
         sequence = current.get("verification_started", 0) + 1
         _store_binding(config, root, context, {**current, "verification_started": sequence})
@@ -292,7 +311,9 @@ def _apply_observation(config_key, context, binding, observation, sequence):
     with transaction.atomic():
         config = _locked_config(config_key)
         root = _mapping({} if config.config_value is None else config.config_value)
-        current = _scoped_binding(root, context)
+        actual, current = _existing_scope(root, context)
+        if actual["namespace"] != context["namespace"]:
+            raise BKBaseResourceMappingError(message="IAM V4 snapshot project changed while verifying; retry")
         saved = {**binding, **observation}
         if isinstance(current, dict) and current.get("creation"):
             saved["creation"] = current["creation"]
@@ -325,10 +346,14 @@ def _verify_bound_snapshot(resource_type, config_key, context, binding, sequence
 def ensure_system_snapshot(resource_type, migration_binding=None):
     """Recheck the mapped resources and return the outstanding phase, if any."""
     config_key, _ = SYSTEM_SNAPSHOT_KEYS[resource_type]
-    context = _system_context()
-    current = _scoped_binding(_read_config(config_key), context)
+    context, current = _existing_scope(_read_config(config_key), _system_context())
     if current is None and migration_binding is None:
         return "migration binding"
+    if current is None:
+        ref = _explicit_ref(context, _mapping(migration_binding).get("data_source"), "DataSource", in_project=False)
+        if ref["namespace"] not in data_source_projects(get_bkbase_context()):
+            raise BKBaseResourceMappingError(message="IAM V4 migration Source is outside the configured projects")
+        context = {**context, "namespace": ref["namespace"]}
     binding = _normalize_binding(resource_type, context, current if migration_binding is None else migration_binding)
     if current is not None:
         sequence = _start_verification(config_key, context, binding)
@@ -356,8 +381,7 @@ def system_snapshot_table(resource_type):
         return (legacy, None) if legacy else None
     if resource_type == "user" and not settings.SNAPSHOT_USERINFO_RESOURCE_URL:
         return None
-    context = _system_context()
-    binding = _scoped_binding(_read_config(config_key), context)
+    context, binding = _existing_scope(_read_config(config_key), _system_context())
     if (
         not isinstance(binding, dict)
         or binding.get("snapshot_type") != resource_type
