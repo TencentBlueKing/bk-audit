@@ -17,8 +17,12 @@
 import {
   computed,
   type MaybeRefOrGetter,
+  ref,
   toValue,
+  watch,
 } from 'vue';
+
+import RiskWhitelistService from '@service/risk-whitelist';
 
 import type { WhitelistType } from '@model/risk-whitelist/whitelist';
 
@@ -76,24 +80,25 @@ const canManageTargetScene = (sceneId?: string | number | null) => {
 };
 
 /**
- * 仅该场景 manage_scene 可直接生效。
- * 平台管理员 / 系统管理员等均走审批，确认框需展示待审批文案。
+ * 后端口径：
+ * - 纯误报加白：任何权限都不再标记误报；场景管理员关单，非场景管理员不关单
+ * - 标记误报并同时加白（withMisreport）：仍会按误报关单
+ * - 冒险加白：非直接生效时审批通过后再关单
  */
-const canDirectActivate = (sceneId?: string | number | null) => {
-  const targetId = normalizeSceneId(resolveSceneId(sceneId));
-  if (!targetId) return false;
-  const current = readCachedSceneList().find(item => (
-    String(item.id ?? '') === targetId || String(item.scene_id ?? '') === targetId
-  ));
-  return current?.permission?.manage_scene === true;
-};
-
-/** 后端口径：误报加白会先误报关单；非直接生效冒险加白等审批通过后再关单。 */
-export const getWhitelistApplyHint = (type: WhitelistType, directActivate: boolean) => {
-  // directActivate 由调用方按「该场景 manage_scene」判权后传入
+export const getWhitelistApplyHint = (
+  type: WhitelistType,
+  directActivate: boolean,
+  withMisreport = false,
+) => {
+  // directActivate 由调用方按预检 can_auto_approve 传入
   if (directActivate) return '';
-  if (type === 'false_positive') {
+  // 标记误报 + 同时加白：仍会误报关单
+  if (withMisreport) {
     return '提交后将按误报关闭当前风险单，加白规则待场景管理员审批通过后生效。';
+  }
+  // 纯误报加白：不误报；非场景管理员不关单，只提示待审批生效
+  if (type === 'false_positive') {
+    return '提交后工单进入加白审批中，加白规则待场景管理员审批通过后生效。';
   }
   return '提交后工单进入加白审批中，场景管理员通过后生效并关单。';
 };
@@ -101,12 +106,11 @@ export const getWhitelistApplyHint = (type: WhitelistType, directActivate: boole
 export const getWhitelistApplySuccess = (type: WhitelistType, directActivate: boolean) => {
   if (directActivate) {
     return type === 'false_positive'
-      ? '已按误报关单，白名单已生效'
+      ? '已关单，白名单已生效'
       : '白名单已生效';
   }
-  return type === 'false_positive'
-    ? '已按误报关单，加白申请已提交'
-    : '加白申请已提交';
+  // 误报加白非场景管理员：不关单、不误报
+  return '加白申请已提交';
 };
 
 export const getWhitelistRiskCloseImpact = (type: WhitelistType, directActivate: boolean) => {
@@ -136,8 +140,14 @@ export const getWhitelistAdventureAdminImpact = () => (
 );
 
 /**
- * 场景管理员直接生效；平台/系统管理员等走审批文案。
- * 是否直接生效：仅按「该场景 manage_scene」判定（不含平台管理员）。
+ * 后端预检接口发布且 path 确认后改为 true，才会真正请求。
+ * 关闭时不打接口，can_auto_approve 固定 false（确认文案走「审批后生效」）。
+ */
+const USE_AUTO_APPROVE_PRECHECK = false;
+
+/**
+ * isAdmin：菜单/能力相关，仍按 manage_platform / manage_scene。
+ * isDirectActivate：二次确认文案，以后端预检 can_auto_approve 为准（与自动过单一致）。
  * sceneId 优先用调用方传入（风险所属场景）；未传时回落到当前场景选择器。
  */
 export default function useWhitelistRoleText(
@@ -145,7 +155,40 @@ export default function useWhitelistRoleText(
 ) {
   const resolvedSceneId = computed(() => resolveSceneId(toValue(sceneId)));
   const isAdmin = computed(() => canManageTargetScene(resolvedSceneId.value));
-  const isDirectActivate = computed(() => canDirectActivate(resolvedSceneId.value));
+  const canAutoApprove = ref(false);
+  let fetchSeq = 0;
+  let inflight: Promise<void> = Promise.resolve();
+
+  const fetchAutoApprove = (sceneIdValue: string) => {
+    const seq = ++fetchSeq;
+    canAutoApprove.value = false;
+    if (!USE_AUTO_APPROVE_PRECHECK || !/^\d+$/.test(sceneIdValue)) {
+      inflight = Promise.resolve();
+      return inflight;
+    }
+    inflight = RiskWhitelistService.checkAutoApprove(sceneIdValue)
+      .then((data) => {
+        if (seq !== fetchSeq) return;
+        canAutoApprove.value = data.can_auto_approve === true;
+      })
+      .catch(() => {
+        if (seq !== fetchSeq) return;
+        canAutoApprove.value = false;
+      });
+    return inflight;
+  };
+
+  watch(resolvedSceneId, (id) => {
+    fetchAutoApprove(id);
+  }, { immediate: true });
+
+  /** 确认框打开前调用，避免文案先按 false 闪一下或误判 */
+  const whenAutoApproveReady = () => {
+    fetchAutoApprove(resolvedSceneId.value);
+    return inflight;
+  };
+
+  const isDirectActivate = computed(() => canAutoApprove.value);
   const text = computed(() => (isDirectActivate.value
     ? {
       method: '加入白名单',
@@ -167,5 +210,10 @@ export default function useWhitelistRoleText(
       applySuccess: '加白申请已提交',
       applyHint: getWhitelistApplyHint('risk_acceptance', false),
     }));
-  return { isAdmin, isDirectActivate, text };
+  return {
+    isAdmin,
+    isDirectActivate,
+    text,
+    whenAutoApproveReady,
+  };
 }

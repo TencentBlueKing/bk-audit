@@ -417,8 +417,13 @@
 
   const scope = ref<MatchScope>(createDefaultScope());
   const whitelistType = ref<WhitelistType>('false_positive');
+  /** lockedType=false_positive 仅用于「标记误报并同时加白」，该线路仍会误报关单 */
   const applyHintText = computed(() => (
-    getWhitelistApplyHint(whitelistType.value, roleText.isDirectActivate.value)
+    getWhitelistApplyHint(
+      whitelistType.value,
+      roleText.isDirectActivate.value,
+      props.lockedType === 'false_positive',
+    )
   ));
   const validityMode = ref<ValidityMode>('permanent');
   const customDays = ref(1);
