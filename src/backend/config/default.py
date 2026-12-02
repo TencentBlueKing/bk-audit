@@ -469,6 +469,19 @@ BKBASE_V4_SYSTEM_SNAPSHOT_CREATE = os.getenv("BKAPP_BKBASE_V4_SYSTEM_SNAPSHOT_CR
 BKBASE_V4_TENANT = os.getenv("BKAPP_BKBASE_V4_TENANT", "default")
 BKBASE_V4_NAMESPACE = os.getenv("BKAPP_BKBASE_V4_NAMESPACE", "")
 BKBASE_V4_DATA_SOURCE_NAMESPACE = os.getenv("BKAPP_BKBASE_V4_DATA_SOURCE_NAMESPACE", "").strip() or BKBASE_V4_NAMESPACE
+# API Push 默认查询审计和 BKLog 的项目，环境变量可追加同步项目。
+BKBASE_V4_API_PUSH_SOURCE_PROJECTS = tuple(
+    dict.fromkeys(
+        project.strip()
+        for project in (
+            BKBASE_V4_NAMESPACE,
+            BKBASE_V4_DATA_SOURCE_NAMESPACE,
+            "bklog",
+            *os.getenv("BKAPP_BKBASE_V4_API_PUSH_SOURCE_PROJECTS", "").split(","),
+        )
+        if project.strip()
+    )
+)
 BKBASE_V4_MCP_PROJECT_ID = os.getenv("BKAPP_BKBASE_V4_MCP_PROJECT_ID", "")
 BKBASE_V4_RESULT_TABLE_NAMESPACES = os.getenv("BKAPP_BKBASE_V4_RESULT_TABLE_NAMESPACES", "{}")
 BKBASE_V4_LIST_READ_WORKERS = int(os.getenv("BKAPP_BKBASE_V4_LIST_READ_WORKERS", "16"))
