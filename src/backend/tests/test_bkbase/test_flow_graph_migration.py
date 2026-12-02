@@ -301,8 +301,11 @@ class MigratedFlowConsumerTests(TransactionTestCase):
         self.put.side_effect = self.receipt
 
     def receipt(self, **kwargs):
+        history_id = self.current["status"].get("history_id", 10) + 1
         self.current.update(
-            metadata=deepcopy(kwargs["metadata"]), spec=deepcopy(kwargs["spec"]), status={"phase": "Pending"}
+            metadata=deepcopy(kwargs["metadata"]),
+            spec=deepcopy(kwargs["spec"]),
+            status={"phase": "Pending", "history_id": history_id},
         )
         return deepcopy(self.current)
 

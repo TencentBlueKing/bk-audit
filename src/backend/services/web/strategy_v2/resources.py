@@ -1628,7 +1628,7 @@ class RetryStrategy(StrategyV2Base):
 
     def retry_existing(self, strategy: Strategy, *, allow_create: bool = True) -> None:
         """复用已有策略重试；初始化只恢复原 Flow，公开入口保留原创建回退语义。"""
-        if bkbase_flow.retry_failed_pure(strategy):
+        if (allow_create and bkbase_flow.retry_unresolved_edit(strategy)) or bkbase_flow.retry_failed_pure(strategy):
             strategy.updated_by = get_request_username()
             strategy.save(update_fields=["updated_by"])
             return

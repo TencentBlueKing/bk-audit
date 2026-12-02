@@ -61,15 +61,30 @@ def unsent_cancelled(strategy):
     )
 
 
-@contextmanager
-def locked_rows(strategy):
-    """按固定顺序锁定当前业务中正式Flow的已知稳定关联行。"""
-    ref = binding(strategy).get("flow")
+def _same_flow_query(strategy, ref):
     query = Q(pk=strategy.pk)
     if ref:
         query |= Q(
             **{f"backend_data__bkbase_v4__flow__{key}": ref[key] for key in ("kind", "tenant", "namespace", "name")}
         )
+    return query
+
+
+def unresolved_edit_holder(strategy):
+    """只读定位当前策略或同 Flow Ref 别名上未确认的整图编辑记录。"""
+    ref = binding(strategy).get("flow")
+    for row in Strategy.objects.get_queryset().filter(_same_flow_query(strategy, ref)).order_by("pk"):
+        receipt = flow._unresolved_edit(binding(row))
+        if receipt:
+            return row, receipt
+    return None, {}
+
+
+@contextmanager
+def locked_rows(strategy):
+    """按固定顺序锁定当前业务中正式Flow的已知稳定关联行。"""
+    ref = binding(strategy).get("flow")
+    query = _same_flow_query(strategy, ref)
     with transaction.atomic():
         # 普通读取定位别名，再按主键加锁；不对JSON扫描结果执行FOR UPDATE。
         # 此QuerySet保留软删绑定，删除本地策略不能撤销尚未结束的远端写。
@@ -116,8 +131,16 @@ def assert_detached():
         raise BKBaseFlowOperationPending(message="Flow操作必须在外层事务提交后独立执行，当前请求未发送")
 
 
-def _save(current, strategy, saved, *, status=None, message=None):
+def assert_edit_can_be_superseded(rows):
+    """同一正式 Flow 有发送中或处理中的未确认整图编辑时，保留原操作代次。"""
+    if any(flow._blocking_unresolved_edit(row) for row in rows):
+        raise BKBaseFlowOperationPending(message="上一笔 Flow 编辑受理结果未知，请先核实原操作")
+
+
+def _save(current, strategy, saved, *, status=None, message=None, rows=()):
     """只合并本阶段状态；调用方必须已经持有当前行锁。"""
+    if binding(current).get("operation_id") != saved.get("operation_id"):
+        assert_edit_can_be_superseded(rows or (current,))
     backend = deepcopy(current.backend_data or {})
     backend["bkbase_v4"] = saved
     current.backend_data = backend
@@ -410,6 +433,7 @@ def request(strategy, target, *, expected_restart=None, expected_recovery=None, 
     params = resource_params(context, ref, kind="Flow")
     monitor_accepted = False
     with flow.resource_lock(context, ref):
+        flow.ensure_unresolved_edit_not_applying(strategy)
         with locked_rows(strategy) as (current, rows):
             assert_active(current)
             _check_restart_retry(current, expected_restart)
@@ -462,7 +486,7 @@ def request(strategy, target, *, expected_restart=None, expected_recovery=None, 
                         saved["pure_operation"]["failure_baseline"] = deepcopy(known_failure)
                     elif current.status_msg:
                         saved["pure_operation"]["failure_baseline"] = {"message": current.status_msg}
-                _save(current, strategy, saved, status=_statuses(target)[0], message="已登记启停意图，尚未发送")
+                _save(current, strategy, saved, status=_statuses(target)[0], message="已登记启停意图，尚未发送", rows=rows)
         if not reused:
             operation_id = binding(strategy)["operation_id"]
             try:
@@ -844,7 +868,7 @@ def request_restart(strategy, *, context=None, expected_restart=None):
             attempted=False,
             readback_target={},
         )
-        _save(current, strategy, saved, status=StrategyStatusChoices.UPDATING, message="重启：准备停止原 Flow")
+        _save(current, strategy, saved, status=StrategyStatusChoices.UPDATING, message="重启：准备停止原 Flow", rows=rows)
     _send_restart_step(context, strategy, operation_id)
     enqueue(strategy)
 

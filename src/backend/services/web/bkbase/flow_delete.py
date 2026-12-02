@@ -112,6 +112,7 @@ def reserve(strategy):
     ref = operations.binding(strategy).get("flow")
     if ref:
         resource_params(get_bkbase_context(), ref, kind="Flow")
+        flow.ensure_unresolved_edit_not_applying(strategy)
     with operations.locked_rows(strategy) as (current, rows):
         operations.assert_active(current)
         saved = deepcopy(operations.binding(current))
@@ -170,6 +171,7 @@ def reserve(strategy):
             saved,
             status=None if local_only else StrategyStatusChoices.STOPPING,
             message="已预约删除；停止期望态明确保存后才执行本地级联",
+            rows=rows,
         )
         return operation_id
 

@@ -90,7 +90,9 @@ class FlowDeploymentTests(SimpleTestCase):
         ), mock.patch.object(
             flow, "get_rule_flow_status", return_value={"task_state": TaskState.STOPPED}
         ), mock.patch.object(
-            flow, "_write_flow_request", return_value={}
+            flow,
+            "_write_flow_request",
+            side_effect=lambda _context, _strategy, _api, **params: {**params, "status": {"phase": "Pending"}},
         ) as write, mock.patch.object(
             flow, "operation_result"
         ):
