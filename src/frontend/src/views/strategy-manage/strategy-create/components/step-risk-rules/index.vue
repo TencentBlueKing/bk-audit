@@ -1522,6 +1522,16 @@
       background: var(--bk-theme-table-header-bg);
       overflow: visible;
 
+      /* 规则卡内 placeholder 统一 12（含 audit-form 外的通知组多选） */
+      :deep(.bk-input .bk-input--text::placeholder),
+      :deep(.bk-textarea > textarea::placeholder),
+      :deep(.bk-select .bk-input--text::placeholder),
+      :deep(.bk-select .bk-select-tag-input::placeholder),
+      :deep(input::placeholder),
+      :deep(textarea::placeholder) {
+        font-size: var(--bk-theme-font-size-sm);
+      }
+
       .rule-section {
         width: 100%;
         margin-bottom: 0;
@@ -1590,16 +1600,6 @@
           max-height: 60px;
           overflow: auto;
           resize: none;
-          font-size: var(--bk-theme-font-size-sm);
-        }
-
-        /* 同表单 placeholder 统一 12，避免 select / textarea / 自定义占位字号不一致 */
-        :deep(.bk-input .bk-input--text::placeholder),
-        :deep(.bk-textarea > textarea::placeholder),
-        :deep(.bk-select .bk-input--text::placeholder),
-        :deep(.bk-select .angle-up::placeholder),
-        :deep(input::placeholder),
-        :deep(textarea::placeholder) {
           font-size: var(--bk-theme-font-size-sm);
         }
 
