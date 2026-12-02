@@ -368,9 +368,15 @@ class FlowUserRetryTests(TransactionTestCase):
         self.assertEqual(self.strategy.backend_data["bkbase_v4"]["operation_id"], operation_id)
         self.assertIsNone(self.strategy.backend_data["bkbase_v4"]["edit_receipt"]["accepted"])
         self.assertEqual(self.calls.count("PUT"), 1)
-        # 远端稳定后不再锁死，允许用户重新提交编辑、停用或删除预约。
+        # 远端稳定后不再锁死，允许走 UpdateStrategy 的预约与后续 prepare_controller_update 链路。
         self.remote["metadata"]["annotations"]["task_stopped"] = "true"
         self.remote["status"].update(phase="Ok", history_id=20, start_time=BEFORE_EDIT_START)
+        flow.ensure_unresolved_edit_not_applying(self.strategy)
+        flow.lock_strategy_configuration(self.strategy)
+        flow.reserve_configuration_update(self.strategy, need_update_remote=True, draft_save=False)
+        self.strategy.refresh_from_db()
+        self.assertEqual(self.strategy.status, StrategyStatusChoices.UPDATING)
+        self.assertNotIn("edit_receipt", self.strategy.backend_data["bkbase_v4"])
         flow.prepare_controller_update(self.strategy, StrategyStatusChoices.UPDATING)
         self.strategy.refresh_from_db()
         self.assertEqual(self.strategy.status, StrategyStatusChoices.UPDATING)
