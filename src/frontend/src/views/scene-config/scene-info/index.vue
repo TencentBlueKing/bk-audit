@@ -161,7 +161,7 @@
     {
       name: t('系统管理员'),
       id: 'managers',
-      placeholder: t('请选择系统管理员'),
+      placeholder: t('请输入系统管理员'),
       children: [] as Array<{ id: string; name: string }>,
     },
     { name: t('系统域名'), id: 'system_url', placeholder: t('请输入系统域名') },
@@ -273,7 +273,9 @@
       match: (row: Record<string, any>, kw: string) => {
         const lower = kw.toLowerCase();
         return String(row.result_table_name_alias || '').toLowerCase()
-          .includes(lower);
+          .includes(lower)
+          || String(row.result_table_id || '').toLowerCase()
+            .includes(lower);
       },
     },
     {
@@ -290,7 +292,7 @@
     {
       name: t('管理员'),
       id: 'managers',
-      placeholder: t('请选择管理员'),
+      placeholder: t('请输入管理员'),
       children: [] as Array<{ id: string; name: string }>,
     },
   ];
