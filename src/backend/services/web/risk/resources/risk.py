@@ -2383,7 +2383,7 @@ def _complete_bulk(payloads: Sequence[dict], failed: List[Dict[str, str]], run_i
             if parent_request is not None:
                 request_local.request = parent_request
             try:
-                run_item(validated_request_data)
+                run_item({k: v for k, v in validated_request_data.items() if k != "_request"})
             except Exception as exc:
                 logger.exception("bulk item failed for %s", validated_request_data.get("risk_id"))
                 return {"success": False, "reason": str(exc)}
