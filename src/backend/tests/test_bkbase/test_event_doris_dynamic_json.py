@@ -213,8 +213,12 @@ class EventDorisJsonRequestTests(TransactionTestCase):
         for index, value in enumerate(values):
             raw_json = json.dumps(value, ensure_ascii=False)
             sql = f"SELECT '{raw_json}' AS event_data, '{raw_json}' AS event_evidence FROM {self.logical}"
+            self.strategy.refresh_from_db()
             self.strategy.sql = sql
-            self.strategy.save(update_record=False, update_fields=["sql"])
+            backend = deepcopy(self.strategy.backend_data)
+            backend["bkbase_v4"]["operation_id"] = f"json_operation_{index}"
+            self.strategy.backend_data = backend
+            self.strategy.save(update_record=False, update_fields=["sql", "backend_data"])
             if self.flow_resource:
                 self.flow_resource["status"] = {"phase": "Ok"}
                 self.flow_resource["metadata"]["annotations"]["task_stopped"] = "true"
