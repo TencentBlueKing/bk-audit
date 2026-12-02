@@ -867,6 +867,8 @@ class UpdateStrategy(StrategyV2Base):
         # 不允许修改策略类型（草稿保存允许变更：草稿期类型未锁定，提交时再锁定）
         if not draft_save and validated_request_data["strategy_type"] != strategy.strategy_type:
             raise StrategyTypeCanNotChange()
+        if not draft_save:
+            bkbase_flow.ensure_unresolved_edit_not_applying(strategy)
         # save origin data
         instance_origin_data = StrategyInfoSerializer(strategy).data
         # 策略更新和 BKSEC 同步放在同一事务。启用配置同步失败时整次保存回滚，不继续部署。
