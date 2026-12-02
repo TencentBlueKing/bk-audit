@@ -134,13 +134,6 @@ def _v4_get_default(node):
     return str(value) if type(value) is int else value
 
 
-def _v4_json_decode_operator(node):
-    operator = {"type": "json_de"}
-    if node.get("error_strategy") == "null":
-        operator["error_strategy"] = "null"
-    return operator
-
-
 def convert_rules(config, *, fields=()):
     """展开V3树式规则，保留扇出行为及业务字段的别名、维度定义。"""
     config = json.loads(config) if isinstance(config, str) else config
@@ -167,7 +160,7 @@ def convert_rules(config, *, fields=()):
             method = node.get("method")
             args = node.get("args", [])
             if method == "from_json":
-                operator = _v4_json_decode_operator(node)
+                operator = {"type": "json_de"}
             elif method == "iterate":
                 operator = {
                     "type": "iter",
