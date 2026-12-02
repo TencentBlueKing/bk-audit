@@ -193,6 +193,40 @@ def _reject_builtin_edit(pa: ProcessApplication) -> None:
         )
 
 
+def _build_legacy_rule_q(pa_ids: list) -> Q:
+    """规则链路：目标套餐当前/历史版本绑定的 (rule_id, version) 精确匹配"""
+    legacy_rule_q = Q()
+    for item in RiskRule.objects.filter(pa_id__in=pa_ids).exclude(rule_id__isnull=True).values("rule_id", "version"):
+        if item["version"] is None:
+            legacy_rule_q |= Q(rule_id=item["rule_id"], rule_version__isnull=True)
+        else:
+            legacy_rule_q |= Q(rule_id=item["rule_id"], rule_version=item["version"])
+    # 风险无 rule_version：按规则最新版本归属（升序遍历，最后写入即最新版本）
+    latest_pa = {}
+    for item in RiskRule.objects.exclude(rule_id__isnull=True).order_by("version").values("rule_id", "pa_id"):
+        latest_pa[item["rule_id"]] = item["pa_id"]
+    for rule_id, pa_of_latest in latest_pa.items():
+        if pa_of_latest in pa_ids:
+            legacy_rule_q |= Q(rule_id=rule_id, rule_version__isnull=True)
+    return legacy_rule_q
+
+
+def _legacy_pa_filter_q(pa_ids: list) -> Q:
+    """未回填记录（pa_id 为空）的套餐归属：执行快照 JSON 优先，无快照走规则链路"""
+    if not pa_ids:
+        return Q(pk__in=[])
+    # pa_id 写入为 int，JSON 路径查询类型敏感，兼容 str（同 task_id 筛选）
+    snapshot_q = Q()
+    for value in pa_ids:
+        snapshot_q |= Q(process_result__pa_id=value) | Q(process_result__pa_id=str(value))
+    # 无快照判定：与展示的 `process_result.get("pa_id") or 兜底` 语义一致（缺失/None/0/空串）
+    no_snapshot_q = Q(process_result__pa_id__isnull=True) | Q(process_result__pa_id=0) | Q(process_result__pa_id="")
+    legacy_rule_q = _build_legacy_rule_q(pa_ids)
+    if legacy_rule_q:
+        snapshot_q |= no_snapshot_q & Q(risk_id__in=Risk.objects.filter(legacy_rule_q).values("risk_id"))
+    return snapshot_q
+
+
 def _pa_filter_q(pa_ids: list) -> Q:
     """套餐归属过滤条件：与展示口径一致（快照优先，无快照走规则链路兜底）
 
@@ -207,32 +241,7 @@ def _pa_filter_q(pa_ids: list) -> Q:
     """
     if not pa_ids:
         return Q(pk__in=[])
-    # 已回填快照：pa_id 为物化列，直接走索引
-    snapshot_q = Q(pa_id__in=pa_ids)
-    # 未回填历史行：列 pa_id 为空，执行时快照仍在 JSON；pa_id 写入为 int，兼容 str（同 task_id 筛选）
-    legacy_snapshot_q = Q()
-    for value in pa_ids:
-        legacy_snapshot_q |= Q(process_result__pa_id=value) | Q(process_result__pa_id=str(value))
-    # 无快照判定：与展示的 `process_result.get("pa_id") or 兜底` 语义一致（缺失/None/0/空串）
-    no_snapshot_q = Q(process_result__pa_id__isnull=True) | Q(process_result__pa_id=0) | Q(process_result__pa_id="")
-    # 规则链路：目标套餐当前/历史版本绑定的 (rule_id, version) 精确匹配
-    legacy_rule_q = Q()
-    for item in RiskRule.objects.filter(pa_id__in=pa_ids).exclude(rule_id__isnull=True).values("rule_id", "version"):
-        if item["version"] is None:
-            legacy_rule_q |= Q(rule_id=item["rule_id"], rule_version__isnull=True)
-        else:
-            legacy_rule_q |= Q(rule_id=item["rule_id"], rule_version=item["version"])
-    # 风险无 rule_version：按规则最新版本归属（升序遍历，最后写入即最新版本）
-    latest_pa = {}
-    for item in RiskRule.objects.exclude(rule_id__isnull=True).order_by("version").values("rule_id", "pa_id"):
-        latest_pa[item["rule_id"]] = item["pa_id"]
-    for rule_id, pa_of_latest in latest_pa.items():
-        if pa_of_latest in pa_ids:
-            legacy_rule_q |= Q(rule_id=rule_id, rule_version__isnull=True)
-    # 未回填行：优先按执行时快照命中；无快照再走规则链兜底
-    if legacy_rule_q:
-        legacy_snapshot_q |= no_snapshot_q & Q(risk_id__in=Risk.objects.filter(legacy_rule_q).values("risk_id"))
-    return snapshot_q | (Q(pa_id__isnull=True) & legacy_snapshot_q)
+    return Q(pa_id__in=pa_ids) | (Q(pa_id__isnull=True) & _legacy_pa_filter_q(pa_ids))
 
 
 def _filter_execution_nodes_by_scope(nodes, pa_ids, scene_id, risk_id=""):
@@ -257,9 +266,14 @@ def _filter_execution_nodes_by_scope(nodes, pa_ids, scene_id, risk_id=""):
     pa_ids = list(pa_queryset.values_list("id", flat=True))
     if not pa_ids:
         return nodes.none()
-    # 历史无快照记录尚未回填 pa_id 时保留旧规则链路兜底；完成回填后只走 pa_id 索引。
+    # 已回填记录直接走 pa_id 索引；未回填的历史行单独解析后按主键并回。
+    # 若把两者写成 pa_id IN (...) OR (pa_id IS NULL AND ...)，优化器会放弃 pa_id 索引。
     if nodes.filter(pa_id__isnull=True).exists():
-        return nodes.filter(_pa_filter_q(pa_ids))
+        legacy_ids = list(
+            nodes.filter(pa_id__isnull=True).filter(_legacy_pa_filter_q(pa_ids)).values_list("id", flat=True)
+        )
+        if legacy_ids:
+            return nodes.filter(Q(pa_id__in=pa_ids) | Q(id__in=legacy_ids))
     return nodes.filter(pa_id__in=pa_ids)
 
 
@@ -523,9 +537,8 @@ class ListPAExecutionRecords(ProcessApplicationMeta):
         # 执行记录 ID 精确过滤（TicketNode.id 为 UUID；空值不过滤）
         nodes = self._filter_by_record_id(nodes, record_id)
 
-        # 场景先按风险所属场景收窄，再按该场景可见套餐过滤。没有候选套餐时返回空结果。
-        nodes = _filter_execution_nodes_by_scope(nodes, pa_ids, scene_id, risk_id=risk_id)
         # 开始时间闭区间：from <= sops_start_time <= to。套餐列表缺省近 30 天；风险入口不套默认。
+        # 先按时间收敛，再做套餐/场景过滤，避免历史空 pa_id 行在更大范围内被扫描。
         time_from = validated_request_data.get("from")
         time_to = validated_request_data.get("to")
         if not risk_id and time_from is None and time_to is None:
@@ -535,6 +548,8 @@ class ListPAExecutionRecords(ProcessApplicationMeta):
             nodes = nodes.filter(sops_start_time__gte=time_from.timestamp())
         if time_to is not None:
             nodes = nodes.filter(sops_start_time__lte=time_to.timestamp())
+        # 场景先按风险所属场景收窄，再按该场景可见套餐过滤。没有候选套餐时返回空结果。
+        nodes = _filter_execution_nodes_by_scope(nodes, pa_ids, scene_id, risk_id=risk_id)
 
         # 执行人筛选
         if operator:
