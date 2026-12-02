@@ -1212,6 +1212,45 @@ class TestDrillSourceValidation(TestCase):
             should_skip_permission_from(data, username="u1")
 
     @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
+    def test_time_ranger_category_variable_skips_value_check(self, _):
+        """time-ranger 类别的时间范围变量同样豁免值校验（BKVision 工具的实际类别）
+
+        生产实例：工具变量 date_summary 类别为 time-ranger，下钻配置默认值 ['now-1y','now']，
+        前端弹窗会把默认值展开为具体起止时刻传参——不豁免则与配置的相对值不匹配被误拒。
+        """
+        _, risk = self._create_drill_env(
+            strategy_configs={
+                "risk_meta_field_config": [
+                    self._field_config(
+                        "risk_id",
+                        self.TOOL_UID,
+                        [
+                            {
+                                "source_field": "date_summary",
+                                "target_value": ["now-1y", "now"],
+                                "target_field_type": "",
+                                "target_value_type": "fixed_value",
+                            }
+                        ],
+                    )
+                ]
+            },
+        )
+        # 工具变量 date_summary 为 time-ranger（生产 BKVision 工具实际类别）
+        from services.web.tool.models import Tool
+
+        tool = Tool.objects.filter(uid=self.TOOL_UID, version=1).first()
+        tool.config = dict(tool.config, input_variable=[{"raw_name": "date_summary", "field_category": "time-ranger"}])
+        tool.save()
+        # 前端把 now-1y/now 展开为具体时刻传参：应豁免放行
+        data = self._build_request(
+            risk,
+            "risk_id",
+            [{"raw_name": "date_summary", "value": ["2026-12-02 08:24:21", "2026-12-02 14:24:21"]}],
+        )
+        self.assertTrue(should_skip_permission_from(data, username="u1"))
+
+    @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
     def test_field_ref_missing_value_rejected_not_500(self, _):
         """FIELD 引用的字段在事件记录与风险快照均无值：正常拒绝（而非 expected=None 遍历 TypeError）"""
         _, risk = self._create_drill_env(

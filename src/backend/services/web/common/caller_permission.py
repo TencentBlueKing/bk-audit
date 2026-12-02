@@ -404,7 +404,11 @@ def _collect_check_rules(risk, tool_uid: str, drill_field: Optional[str] = None)
         False 表示 drill_field 与该工具无绑定（字段名编造或配置已删除），调用方应拒绝。
     """
     from services.web.strategy_v2.models import Strategy
-    from services.web.tool.constants import FieldCategory, TargetValueTypeEnum
+    from services.web.tool.constants import (
+        BKVisionFieldCategory,
+        FieldCategory,
+        TargetValueTypeEnum,
+    )
     from services.web.tool.models import Tool
 
     strategy = (
@@ -428,7 +432,15 @@ def _collect_check_rules(risk, tool_uid: str, drill_field: Optional[str] = None)
     for item in cfg.get("input_variable") or []:
         name = (item or {}).get("raw_name")
         ftype = (item or {}).get("field_category")
-        if ftype in [FieldCategory.TIME_RANGE_SELECT, FieldCategory.TIME_SELECT]:
+        # 时间（范围）选择器类变量豁免值校验：常会有 NOW 等非具体值，且前端会把默认值
+        # 展开为具体时间传参（如 now-1y/now → 起止时刻）；工具存在两套前端类别枚举
+        # （FieldCategory 与 BKVision 报表类工具使用的 BKVisionFieldCategory），时间类均需豁免
+        if ftype in [
+            FieldCategory.TIME_RANGE_SELECT,
+            FieldCategory.TIME_SELECT,
+            BKVisionFieldCategory.TIME_RANGER,
+            BKVisionFieldCategory.TIME_PICKER,
+        ]:
             uncheck_field.add(name)
 
     # 收集所有字段的 drill_config 中与 tool_uid 匹配的映射（source_field -> (type, target, source_field_type)）
