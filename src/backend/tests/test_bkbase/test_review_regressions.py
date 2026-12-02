@@ -87,6 +87,35 @@ class ReviewRegressionTests(TestCase):
         self.assertIsNone(owner.bkbase_table_id)
         self.assertNotIn("bkbase_v4_resources", response[0])
 
+    def test_system_data_id_list_includes_registered_sources_without_ready_clean(self):
+        def create_collector(bk_data_id, **overrides):
+            return CollectorConfig.objects.create(
+                **{
+                    "system_id": "system_a",
+                    "bk_biz_id": 1,
+                    "collector_plugin_id": 1,
+                    "collector_config_id": -bk_data_id,
+                    "collector_config_name": "source",
+                    "source_platform": SourcePlatformChoices.BKBASE,
+                    "bk_data_id": bk_data_id,
+                    **overrides,
+                }
+            )
+
+        create_collector(100)
+        create_collector(101, bkbase_v4_resources={"clean": self.ref, "clean_ready": False})
+        create_collector(102, is_deleted=True)
+        create_collector(103, system_id="system_b")
+        create_collector(104, source_platform=SourcePlatformChoices.BKLOG)
+
+        for version in ("v3", "v4"):
+            with self.subTest(version=version), override_settings(BKBASE_API_VERSION=version):
+                response = GetSystemDataIdList().request({"system_id": "system_a"})
+                self.assertCountEqual(
+                    [(item["bk_data_id"], item["bkbase_table_id"]) for item in response],
+                    [(100, None), (101, None)],
+                )
+
     def test_storage_keeps_key_and_chinese_analyzer_from_existing_config(self):
         params = {"fields": [{"field_name": "id", "is_key": True}, {"field_name": "log", "is_zh_analyzed": True}]}
         result = storage.convert_storage_config(params)

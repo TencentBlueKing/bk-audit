@@ -1063,15 +1063,6 @@ def delete_collector(collector):
     return result
 
 
-def configured_collectors(queryset):
-    """结果表选择只暴露清洗已实际运行的V4来源。"""
-    return (
-        queryset.filter(bkbase_v4_resources__clean_ready=True)
-        if get_bkbase_version() == BKBaseVersion.V4
-        else queryset.filter(bkbase_table_id__isnull=False)
-    )
-
-
 def pending_plugins(queryset):
     """周期任务只推进尚未完成的V4插件，不反复重发已运行规则。"""
     if get_bkbase_version() == BKBaseVersion.V3:
