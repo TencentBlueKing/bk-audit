@@ -313,6 +313,8 @@
   }
   interface Emits {
     (e: 'addExpectedResult', item: DatabaseTableFieldModel, index?: number): void;
+    /** 「+」弹窗确认：右侧含回显项，整表覆盖避免重复 push */
+    (e: 'syncExpectedResult', items: Array<DatabaseTableFieldModel>): void;
   }
   interface Props {
     aggregateList: Array<Record<string, any>>
@@ -452,10 +454,10 @@
       typeAggs.includes(item.value) || isNoAggregateOption(item)
     ));
 
-    // 检测重复聚合算法
+    // 检测重复聚合算法（排除当前字段自身已占用的同聚合，避免回显时把当前项禁用）
     const existingAggregates = new Set(props.expectedResultList
       .filter(item => `${item.table}${item.raw_name}` === `${field.table}${field.raw_name}`
-        && (!field.aggregate || item.aggregate !== field.aggregate))
+        && toSelectAggregate(item.aggregate) !== toSelectAggregate(field.aggregate))
       .map(item => toSelectAggregate(item.aggregate)));
 
     // 禁用已存在的选项；不聚合统一用空字符串，避免 bk-select 无法回显 null
@@ -486,13 +488,30 @@
         ?? NO_AGGREGATE_VALUE;
     }
 
-    // 字段别名：编辑保留已有值；新增默认使用字段名
+    // 字段别名：编辑 / 「+」回显已有项保留别名；新勾选才按字段名生成
+    const fieldKeys = Array.isArray(field.keys) ? field.keys.filter(Boolean).join('/') : '';
+    const isEchoedExpected = !isEdit.value && props.expectedResultList.some((item) => {
+      const itemKeys = Array.isArray(item.keys) ? item.keys.filter(Boolean).join('/') : '';
+      return item.table === field.table
+        && item.raw_name === field.raw_name
+        && itemKeys === fieldKeys;
+    });
+
     let displayName: string;
     if (isEdit.value) {
       if ('textValue' in field) {
         processedField.display_name = field.textValue as string;
       }
       displayName = processedField.display_name;
+    } else if (isEchoedExpected && field.display_name) {
+      // #44：打开 + 回显时不要覆盖策略里已有别名
+      processedField.display_name = field.display_name;
+      const echoFieldKey = `${processedField.table}_${processedField.raw_name}`;
+      fieldComplianceMap.value.set(echoFieldKey, validateInput(processedField.display_name));
+      return {
+        ...processedField,
+        aggregateList: processedField.aggregateList,
+      };
     } else {
       displayName = `${processedField.raw_name}${processedField.aggregate ? `_${processedField.aggregate}` : ''}`;
     }
@@ -619,15 +638,16 @@
 
   const handleAddField = () => {
     if (!isEdit.value) {
-      tableData.value.forEach((item) => {
+      const items = tableData.value.map((item) => {
         // 过滤不需要的属性；提交时把不聚合占位值还原为 null
         // eslint-disable-next-line @typescript-eslint/no-unused-vars
         const { isDuplicate, aggregateList, ...pureItem } = item;
-        emits('addExpectedResult', {
+        return {
           ...pureItem,
           aggregate: fromSelectAggregate(pureItem.aggregate),
-        });
+        };
       });
+      emits('syncExpectedResult', items);
     } else {
       // 处理编辑模式
       const [currentItem] = tableData.value;
@@ -679,6 +699,10 @@
     handleEditShowPop: (index: number) => {
       isShow.value = true;
       editIndex.value = index;
+      // 确保编辑单条时右侧立即回显（不依赖 tableFields watch 时序）
+      if (editNode.value) {
+        handleSelectField();
+      }
     },
     handleEditNode: (node: Record<string, any>) => {
       editNode.value = node;

@@ -49,7 +49,8 @@
         :config-type="configType"
         :expected-result-list="expectedResultList"
         :table-fields="localTableFields"
-        @add-expected-result="handleAdd" />
+        @add-expected-result="handleAdd"
+        @sync-expected-result="handleSync" />
       <span
         v-if="!expectedResultList.length"
         class="expected-result-placeholder">
@@ -144,6 +145,11 @@
     } else {
       expectedResultList.value.push(item);
     }
+    updateExpectedResult();
+  };
+
+  const handleSync = (items: Array<DatabaseTableFieldModel>) => {
+    expectedResultList.value = items;
     updateExpectedResult();
   };
 
