@@ -38,6 +38,8 @@ from apps.meta.utils.fields import (
 )
 from core.constants import DEFAULT_JSON_EXPAND_SEPARATOR
 from core.models import get_request_username
+from services.web.bkbase.common import get_bkbase_version
+from services.web.bkbase.constants import BKBaseVersion
 from services.web.databus.collector.snapshot.join.base import JoinConfig
 from services.web.databus.collector.snapshot.system.v4 import system_snapshot_table
 from services.web.databus.collector_plugin.handlers import PluginEtlHandler
@@ -459,6 +461,9 @@ class BkBaseConfig:
 
     def trans_config(self, next_config: dict) -> dict:
         config = self.build_config(next_config)
+        if get_bkbase_version() == BKBaseVersion.V4:
+            # 解析错误可产出 null，必填时间字段仍由赋值规则校验。
+            config["error_strategy"] = "custom"
         resource_type_rt = self._append_system_snapshot_join(
             config, "resource_type", "resource_type_id", SNAPSHOT_RESOURCE_TYPE_INFO.field_name
         )
