@@ -932,12 +932,10 @@ class GetSystemDataIdList(DataIdResource):
     many_response_data = True
 
     def perform_request(self, validated_request_data):
-        # 没有配置清洗的不算完成接入
-        return bkbase_clean.configured_collectors(
-            CollectorConfig.objects.filter(
-                system_id=validated_request_data["system_id"],
-                source_platform=SourcePlatformChoices.BKBASE.value,
-            )
+        # 日志上报列表也展示已登记、等待配置或就绪的采集项。
+        return CollectorConfig.objects.filter(
+            system_id=validated_request_data["system_id"],
+            source_platform=SourcePlatformChoices.BKBASE.value,
         )
 
 
