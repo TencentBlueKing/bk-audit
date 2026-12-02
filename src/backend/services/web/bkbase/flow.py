@@ -1915,6 +1915,7 @@ def lock_strategy_configuration(strategy):
     with flow_operation.locked_rows(strategy) as (current, rows):
         flow_operation.assert_active(current)
         flow_operation.assert_writable(rows)
+        flow_operation.assert_edit_can_be_superseded(rows)
         if current.status in (
             StrategyStatusChoices.STARTING,
             StrategyStatusChoices.STOPPING,
@@ -1930,8 +1931,19 @@ def lock_strategy_configuration(strategy):
 def reserve_configuration_update(strategy, need_update_remote, draft_save):
     """配置事务提交时同时标记待改图，避免队列之前插入纯启停。"""
     if get_bkbase_version() == BKBaseVersion.V4 and need_update_remote and not draft_save:
+        fields = ["status"]
         strategy.status = StrategyStatusChoices.UPDATING
-        strategy.save(update_record=False, update_fields=["status"])
+        saved = flow_operation.binding(strategy)
+        receipt = _unresolved_edit(saved)
+        if receipt and "message" in receipt:
+            # 远端已核实非 Pending，随本次预约原子清理过时的未决编辑回执，避免后续 prepare 被误判为仍在途。
+            backend = deepcopy(strategy.backend_data or {})
+            v4 = deepcopy(saved)
+            v4.pop("edit_receipt", None)
+            backend["bkbase_v4"] = v4
+            strategy.backend_data = backend
+            fields.append("backend_data")
+        strategy.save(update_record=False, update_fields=fields)
 
 
 def prepare_controller_delete(strategy):
