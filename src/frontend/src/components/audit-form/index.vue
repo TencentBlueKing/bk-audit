@@ -95,8 +95,28 @@
 </script>
 
 <style scoped lang="postcss">
-/* f统一设置form中label字号 */
+/* 统一 label / 输入正文 / placeholder 为 12，覆盖新建编辑表单 */
 :deep(.bk-form-label) {
-  font-size: 12px;
+  font-size: var(--bk-theme-font-size-sm);
+}
+
+:deep(.bk-input .bk-input--text),
+:deep(.bk-textarea > textarea),
+:deep(.bk-select .bk-input--text),
+:deep(.bk-select .bk-select-tag-input),
+:deep(.bk-tag-input input),
+:deep(.bk-date-picker-editor) {
+  font-size: var(--bk-theme-font-size-sm);
+}
+
+:deep(.bk-input .bk-input--text::placeholder),
+:deep(.bk-textarea > textarea::placeholder),
+:deep(.bk-select .bk-input--text::placeholder),
+:deep(.bk-select .bk-select-tag-input::placeholder),
+:deep(.bk-tag-input input::placeholder),
+:deep(.bk-date-picker-editor::placeholder),
+:deep(input::placeholder),
+:deep(textarea::placeholder) {
+  font-size: var(--bk-theme-font-size-sm);
 }
 </style>

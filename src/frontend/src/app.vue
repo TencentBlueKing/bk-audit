@@ -68,7 +68,7 @@
           style="flex: 1;" />
         <div
           id="teleport-generate-report"
-          style="align-self: flex-end;" />
+          style="align-self: center;" />
       </template>
       <template #headerRight>
         <bk-dropdown class="site-top-dropdown-menu">
