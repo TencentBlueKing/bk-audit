@@ -1,4 +1,5 @@
 """共享Clean删除顺序、规则转换与发布版本验证。"""
+import json
 from copy import deepcopy
 from types import SimpleNamespace
 from unittest import mock
@@ -15,6 +16,13 @@ from services.web.bkbase.exceptions import (
 from services.web.databus.collector.etl.etl_config_handler.base import BkBaseConfig
 from services.web.databus.collector.etl.etl_config_handler.bk_base_json import (
     BkBaseJsonConfig,
+)
+from services.web.databus.collector.etl.etl_config_handler.bk_log_delimiter import (
+    DelimiterConfig,
+)
+from services.web.databus.collector.etl.etl_config_handler.bk_log_json import JsonConfig
+from services.web.databus.collector.etl.etl_config_handler.bk_log_regexp import (
+    RegexpConfig,
 )
 from services.web.databus.collector_plugin.handlers import PluginEtlHandler
 from services.web.databus.constants import (
@@ -96,7 +104,7 @@ class CleanTests(SimpleTestCase):
             },
         )
 
-    def test_normal_dataid_only_tolerates_invalid_strings_in_optional_audit_json_fields(self):
+    def test_normal_dataid_uses_custom_strategy_and_keeps_required_time_validation(self):
         optional_fields = ("instance_data", "instance_origin_data", "extend_data")
         producer = BkBaseJsonConfig.__new__(BkBaseJsonConfig)
         producer.label_ids = set()
@@ -127,13 +135,67 @@ class CleanTests(SimpleTestCase):
             if rule["output_id"] in nullable_decoders:
                 rule["operator"]["error_strategy"] = "null"
 
-        self.assertEqual(clean.convert_rules(v4_config), expected)
+        self.assertNotIn("error_strategy", legacy_config)
+        data_ref = {**self.ref, "kind": "DataId", "name": "input_a"}
+        spec = clean.build_clean_spec(
+            {"json_config": json.dumps(v4_config), "raw_data_id": 11},
+            data_ref=data_ref,
+            logical_id="1_output",
+            rt_owner=False,
+        )
+        self.assertEqual(spec["error_strategy"], "custom")
+        self.assertEqual(spec["rules"], expected)
+        [time_rule] = [rule["operator"] for rule in spec["rules"] if rule["output_id"] == "timestamp"]
+        self.assertTrue(time_rule["is_time_field"])
+        self.assertNotIn("fallback", time_rule)
+        self.assertNotIn("time_fallback", time_rule)
         for rule in legacy_rules:
             self.assertNotIn("error_strategy", rule["operator"])
+        self.assertEqual(object_config["error_strategy"], "custom")
         self.assertEqual(
             [rule["output_id"] for rule in clean.convert_rules(object_config) if rule["operator"]["type"] == "json_de"],
             ["json_data"],
         )
+
+    def test_bklog_templates_share_custom_strategy_without_time_fallback(self):
+        cases = (
+            (JsonConfig, "ts", {}, "json_de"),
+            (DelimiterConfig, "0", {"delimiter": "|"}, "split_str"),
+            (RegexpConfig, "ts", {"regexp": "^(?<ts>[0-9]+)$", "regexp_keys": ["ts"]}, "regex"),
+        )
+        for handler, path, etl_params, parser in cases:
+            with self.subTest(handler=handler.__name__):
+                producer = handler.__new__(handler)
+                producer.label_ids = set()
+                producer.fields = [
+                    {
+                        "field_name": "timestamp",
+                        "field_type": FIELD_TYPE_STRING,
+                        "is_time": True,
+                        "option": {"path": path},
+                    }
+                ]
+                producer.etl_params = etl_params
+                producer.join_data_rt = None
+                with mock.patch.object(BkBaseConfig, "assign_other_fields", []), mock.patch.object(
+                    BkBaseConfig, "assign_build_in_fields", []
+                ), mock.patch.object(BkBaseConfig, "build_custom_field_config", return_value=[]), mock.patch(
+                    "services.web.databus.collector.etl.etl_config_handler.base.system_snapshot_table",
+                    return_value=None,
+                ):
+                    config = producer.json_config
+                    with self.settings(BKBASE_API_VERSION="v3"):
+                        legacy_config = producer.json_config
+
+                self.assertEqual(config["error_strategy"], "custom")
+                self.assertNotIn("error_strategy", legacy_config)
+                rules = clean.convert_rules(config)
+                self.assertEqual(rules, clean.convert_rules(legacy_config))
+                self.assertIn(parser, {rule["operator"]["type"] for rule in rules})
+                [time_rule] = [rule["operator"] for rule in rules if rule["output_id"] == "timestamp"]
+                self.assertTrue(time_rule["is_time_field"])
+                self.assertNotIn("fallback", time_rule)
+                self.assertNotIn("time_fallback", time_rule)
 
     def test_whole_object_log_reuses_formal_readback_but_does_not_hide_explicit_path_changes(self):
         data_ref = {**self.ref, "kind": "DataId", "name": "input_a"}
