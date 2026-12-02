@@ -5,6 +5,7 @@ from unittest import mock
 
 from django.test import SimpleTestCase, override_settings
 
+from apps.meta.utils.fields import FIELD_TYPE_OBJECT, FIELD_TYPE_STRING
 from services.web.bkbase import clean
 from services.web.bkbase.constants import BKBASE_V4_MAX_POLLS, TaskState
 from services.web.bkbase.exceptions import (
@@ -93,6 +94,45 @@ class CleanTests(SimpleTestCase):
                 "output_id": "log",
                 "operator": {"type": "assign", "key_index": None, "output_type": "text"},
             },
+        )
+
+    def test_normal_dataid_only_tolerates_invalid_strings_in_optional_audit_json_fields(self):
+        optional_fields = ("instance_data", "instance_origin_data", "extend_data")
+        producer = BkBaseJsonConfig.__new__(BkBaseJsonConfig)
+        producer.label_ids = set()
+        producer.fields = [
+            {"field_name": "timestamp", "field_type": FIELD_TYPE_STRING, "is_time": True, "option": {"path": "ts"}},
+            *[
+                {"field_name": name, "field_type": FIELD_TYPE_OBJECT, "option": {"path": name}}
+                for name in (*optional_fields, "other_payload")
+            ],
+        ]
+        producer.etl_params = {"use_json_string": True}
+        producer.join_data_rt = None
+        with mock.patch.object(BkBaseJsonConfig, "assign_other_fields", []), mock.patch.object(
+            BkBaseJsonConfig, "build_custom_field_config", return_value=[]
+        ), mock.patch(
+            "services.web.databus.collector.etl.etl_config_handler.base.system_snapshot_table", return_value=None
+        ):
+            with self.settings(BKBASE_API_VERSION="v3"):
+                legacy_config = producer.json_config
+            v4_config = producer.json_config
+            producer.etl_params["use_json_string"] = False
+            object_config = producer.json_config
+
+        legacy_rules = clean.convert_rules(legacy_config)
+        expected = deepcopy(legacy_rules)
+        nullable_decoders = {f"{field}_extract_json_tmp" for field in optional_fields}
+        for rule in expected:
+            if rule["output_id"] in nullable_decoders:
+                rule["operator"]["error_strategy"] = "null"
+
+        self.assertEqual(clean.convert_rules(v4_config), expected)
+        for rule in legacy_rules:
+            self.assertNotIn("error_strategy", rule["operator"])
+        self.assertEqual(
+            [rule["output_id"] for rule in clean.convert_rules(object_config) if rule["operator"]["type"] == "json_de"],
+            ["json_data"],
         )
 
     def test_whole_object_log_reuses_formal_readback_but_does_not_hide_explicit_path_changes(self):
