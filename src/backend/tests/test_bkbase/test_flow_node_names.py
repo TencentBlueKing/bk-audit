@@ -1,5 +1,7 @@
-"""V4 Flow节点50字符限制：保留既有短名及摘要，构图引用一致，V3不变。"""
+"""V4 Flow 与节点命名规则：2-50字符、小写字母开头、仅含小写字母/数字/中划线，构图引用一致，存量兼容，V3不变。"""
 
+import re
+from contextlib import nullcontext
 from copy import deepcopy
 from types import SimpleNamespace
 from unittest import mock
@@ -10,6 +12,8 @@ from django.test import SimpleTestCase, override_settings
 from services.web.analyze.constants import FlowDataSourceNodeType
 from services.web.bkbase import common, flow
 from services.web.bkbase.exceptions import BKBaseResourceMappingError
+
+NODE_NAME_RE = re.compile(r"^[a-z][a-z0-9-]{1,49}$")
 
 
 class FlowNodeNameTests(SimpleTestCase):
@@ -63,6 +67,8 @@ class FlowNodeNameTests(SimpleTestCase):
             result = flow.build_controller_spec(controller, context={"tenant": "tenant_a", "namespace": "audit"})
         sources, sql, saved_storage = result["nodes"][:2], result["nodes"][2], result["nodes"][3]
         self.assertTrue(all(len(node["name"]) <= 50 for node in result["nodes"]))
+        self.assertTrue(all(NODE_NAME_RE.fullmatch(node["name"]) for node in result["nodes"]))
+        self.assertTrue(all("--" not in node["name"] and not node["name"].endswith("-") for node in result["nodes"]))
         self.assertEqual(len({node["name"] for node in sources}), 2)
         self.assertEqual(controller.rt_node_map, seen)
         self.assertEqual(controller.rt_node_map, dict(zip(ids, [node["name"] for node in sources])))
@@ -71,30 +77,124 @@ class FlowNodeNameTests(SimpleTestCase):
         self.assertEqual([node["data"] for node in sources], list(refs.values()))
         self.assertEqual(saved_storage["storage"], cluster)
 
-    def test_short_and_exactly_fifty_names_keep_original_stable_identity(self):
-        for prefix in ("src", "sql", "store"):
-            for count in (1, 10, 50 - len(prefix) - 14):
-                parts = "x" * count
-                with self.subTest(prefix=prefix, count=count):
-                    original = common.stable_name(prefix, parts)
-                    self.assertLessEqual(len(original), 50)
-                    self.assertEqual(flow.node_name(prefix, parts), original)
+    def test_generated_node_names_follow_lowercase_hyphen_rule_and_keep_digest(self):
+        cases = [
+            ("src", ("591_BkLog_Audit",), "src-591-bklog-audit-"),
+            ("sql", (7,), "sql-7-"),
+            ("store", (7, "doris"), "store-7-doris-"),
+            ("src", ("1_MyTable.Event__V2",), "src-1-mytable-event-v2-"),
+            ("src", ("___",), "src-"),
+            ("src", ("",), "src-"),
+        ]
+        for prefix, parts, expected_prefix in cases:
+            with self.subTest(prefix=prefix, parts=parts):
+                name = flow.node_name(prefix, *parts)
+                digest = common.stable_name(prefix, *parts)[-12:]
+                self.assertLessEqual(len(name), 50)
+                self.assertRegex(name, NODE_NAME_RE)
+                self.assertNotIn("--", name)
+                self.assertEqual(name, f"{expected_prefix}{digest}")
+
+    def test_case_and_separator_differences_remain_distinct_via_digest(self):
+        first = flow.node_name("src", "1_Foo_Bar")
+        second = flow.node_name("src", "1_foo-bar")
+        self.assertRegex(first, NODE_NAME_RE)
+        self.assertRegex(second, NODE_NAME_RE)
+        self.assertTrue(first.startswith("src-1-foo-bar-"))
+        self.assertTrue(second.startswith("src-1-foo-bar-"))
+        self.assertNotEqual(first, second)
+
+    def test_invalid_or_overlong_prefix_is_rejected(self):
+        for prefix in ("1src", "___", "", "a" * 38):
+            with self.subTest(prefix=prefix), self.assertRaises(BKBaseResourceMappingError):
+                flow.node_name(prefix, "x")
 
     def test_all_node_families_bound_long_names_without_losing_hash_suffix(self):
         for prefix in ("src", "sql", "store"):
             first, second = "same_readable_" * 8 + "a", "same_readable_" * 8 + "b"
             with self.subTest(prefix=prefix):
                 a, b = flow.node_name(prefix, first), flow.node_name(prefix, second)
-                self.assertEqual(len(a), 50)
-                self.assertEqual(len(b), 50)
+                self.assertLessEqual(len(a), 50)
+                self.assertLessEqual(len(b), 50)
+                self.assertRegex(a, NODE_NAME_RE)
+                self.assertRegex(b, NODE_NAME_RE)
+                self.assertNotIn("--", a)
+                self.assertNotIn("--", b)
                 self.assertEqual(a[-12:], common.stable_name(prefix, first)[-12:])
                 self.assertEqual(b[-12:], common.stable_name(prefix, second)[-12:])
                 self.assertNotEqual(a, b)
                 self.assertEqual(a, flow.node_name(prefix, first))
+        exact = flow.node_name("src", "x" * 100)
+        self.assertEqual(len(exact), 50)
+        self.assertRegex(exact, NODE_NAME_RE)
 
-    def test_flow_resource_name_also_fits_fifty_character_limit(self):
+    def test_flow_name_follows_same_rule_and_other_resources_keep_stable_name(self):
+        generated = flow.flow_name(7)
+        self.assertRegex(generated, NODE_NAME_RE)
+        self.assertEqual(generated, f"flow-7-{common.stable_name('flow', 7)[-12:]}")
+        long_flow = flow.flow_name("x" * 100)
+        self.assertEqual(len(long_flow), 50)
+        self.assertRegex(long_flow, NODE_NAME_RE)
         value = "resource_name_" * 8
-        self.assertEqual(len(flow.stable_name("flow", value)), 50)
+        original = common.stable_name("c", value)
+        self.assertEqual(len(original), 50)
+        self.assertEqual(flow.stable_name("c", value), original)
+
+    @override_settings(BKBASE_V4_STREAM_CLUSTER="synthetic_stream")
+    def test_apply_rule_flow_creates_new_flow_with_compliant_metadata_name(self):
+        strategy = SimpleNamespace(strategy_id=7, namespace="audit", backend_data={})
+        spec = {
+            "operation_config": {"start_position": "continue"},
+            "nodes": [
+                {
+                    "kind": "StreamSourceNode",
+                    "name": flow.node_name("src", "1_input"),
+                    "data": {"kind": "ResultTable", "tenant": "tenant_a", "namespace": "inputs", "name": "input"},
+                },
+                {
+                    "kind": "StreamNode",
+                    "name": flow.node_name("sql", 7),
+                    "inputs": [flow.node_name("src", "1_input")],
+                    "output": "1_output",
+                    "config": {"sql": "SELECT 1"},
+                },
+            ],
+        }
+        expected_name = flow.flow_name(7)
+        created = {}
+
+        def save_binding(context, target, patch, *, remove=(), before_flow_edit=False):
+            binding = target.backend_data.setdefault("bkbase_v4", {})
+            binding.update(deepcopy(patch))
+            for key in remove:
+                binding.pop(key, None)
+            return binding
+
+        def create_flow(**kwargs):
+            created.update(kwargs)
+            return {
+                "kind": "Flow",
+                "metadata": deepcopy(kwargs["metadata"]),
+                "spec": deepcopy(kwargs["spec"]),
+                "status": {"phase": "Pending"},
+            }
+
+        with mock.patch.object(flow.flow_operation, "assert_detached"), mock.patch.object(
+            flow, "_save_operation_binding", side_effect=save_binding
+        ), mock.patch.object(flow, "_validate_flow_inputs"), mock.patch.object(
+            flow.GlobalMetaConfig, "get", return_value={}
+        ), mock.patch.object(
+            flow, "resource_lock", return_value=nullcontext()
+        ), mock.patch.object(
+            flow, "get_resource_or_none", return_value=None
+        ), mock.patch.object(
+            flow, "_write_flow_request", side_effect=lambda ctx, st, fn, **kw: create_flow(**kw)
+        ):
+            flow.apply_rule_flow({"tenant": "tenant_a", "namespace": "audit"}, strategy, spec)
+
+        self.assertEqual(created["metadata"]["name"], expected_name)
+        self.assertRegex(created["metadata"]["name"], NODE_NAME_RE)
+        self.assertEqual(strategy.backend_data["bkbase_v4"]["flow"]["name"], expected_name)
 
     def test_existing_fifty_character_formal_node_names_are_preserved_by_alignment(self):
         source = {
