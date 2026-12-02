@@ -4,6 +4,8 @@
 状态表示正式资源的应用结果；引擎内部状态与非空数据链另行验证。
 """
 
+import hashlib
+import re
 from copy import deepcopy
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -123,13 +125,27 @@ def _flow_profile(namespace):
     return profile
 
 
+_FLOW_NODE_NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
+
+
 def node_name(prefix, *parts):
-    """仅缩短超出Flow上限的可读部分，保留既有短名及原稳定摘要。"""
-    name = stable_name(prefix, *parts)
-    if len(name) <= BKBASE_V4_FLOW_NODE_NAME_MAX_LENGTH:
-        return name
-    readable, _, digest = name.rpartition("_")
-    return f"{readable[:BKBASE_V4_FLOW_NODE_NAME_MAX_LENGTH - len(digest) - 1]}_{digest}"
+    """生成符合 V4 节点命名规则（小写字母开头，仅含小写字母、数字、中划线且不超过 50 字符）的稳定名称。"""
+    normalized_prefix = re.sub(r"[^a-z0-9-]+", "-", str(prefix).lower()).strip("-")
+    if not _FLOW_NODE_NAME_RE.fullmatch(normalized_prefix):
+        raise BKBaseResourceMappingError(message="Invalid Flow node name prefix")
+    text = "_".join(str(p) for p in parts)
+    digest = hashlib.sha256(text.encode()).hexdigest()[:12]
+    if len(normalized_prefix) + len(digest) + 1 > BKBASE_V4_FLOW_NODE_NAME_MAX_LENGTH:
+        raise BKBaseResourceMappingError(message="Flow node name prefix is too long")
+    readable = re.sub(r"[^a-z0-9-]+", "-", text.lower()).strip("-")
+    budget = max(0, BKBASE_V4_FLOW_NODE_NAME_MAX_LENGTH - len(normalized_prefix) - len(digest) - 2)
+    readable = readable[:budget].rstrip("-")
+    return f"{normalized_prefix}-{readable}-{digest}" if readable else f"{normalized_prefix}-{digest}"
+
+
+def flow_name(strategy_id):
+    """生成符合 V4 Flow 命名规则（2-50 字符，小写字母开头，仅含小写字母、数字、中划线）的资源名。"""
+    return node_name("flow", strategy_id)
 
 
 def validate_graph(nodes):
@@ -180,7 +196,32 @@ def build_rule_flow(strategy, *, rt_metadata, binding_map):
     }
 
 
-def _save_binding(strategy, patch, *, remove=(), expected_operation_id=None):
+def _current_edit_receipt(binding):
+    receipt = binding.get("edit_receipt") or {}
+    return receipt if receipt.get("operation_id") == binding.get("operation_id") else {}
+
+
+def _unresolved_edit(binding):
+    receipt = _current_edit_receipt(binding)
+    return receipt if receipt and receipt["accepted"] is None and not receipt.get("confirmed") else {}
+
+
+def _blocking_unresolved_edit(strategy):
+    """发送未结束或仍在处理中时阻止换代；已落失败终态后放行用户重试、编辑或启停。"""
+    receipt = _unresolved_edit(flow_operation.binding(strategy))
+    if not receipt:
+        return {}
+    if "message" not in receipt:
+        return receipt
+    in_progress = (
+        StrategyStatusChoices.STARTING,
+        StrategyStatusChoices.UPDATING,
+        StrategyStatusChoices.STOPPING,
+    )
+    return receipt if getattr(strategy, "status", None) in in_progress else {}
+
+
+def _save_binding(strategy, patch, *, remove=(), expected_operation_id=None, before_flow_edit=False):
     """短事务合并V4绑定并校验原操作身份，保留旧ID和其他backend_data。"""
     with flow_operation.locked_rows(strategy) as (current, rows):
         flow_operation.assert_active(current)
@@ -189,18 +230,27 @@ def _save_binding(strategy, patch, *, remove=(), expected_operation_id=None):
         binding = backend.setdefault("bkbase_v4", {})
         if expected_operation_id is not None and binding.get("operation_id") != expected_operation_id:
             raise BKBaseOperationSuperseded()
-        binding.update(deepcopy(patch))
-        for key in remove:
-            binding.pop(key, None)
-        current.backend_data = backend
-        current.save(update_record=False, update_fields=["backend_data"])
+        if "operation_id" in patch and patch["operation_id"] != binding.get("operation_id"):
+            flow_operation.assert_edit_can_be_superseded(rows)
+        if not (before_flow_edit and _current_edit_receipt(binding)):
+            binding.update(deepcopy(patch))
+            for key in remove:
+                binding.pop(key, None)
+            current.backend_data = backend
+            current.save(update_record=False, update_fields=["backend_data"])
     strategy.backend_data = backend
     return binding
 
 
-def _save_operation_binding(context, strategy, patch, *, remove=()):
+def _save_operation_binding(context, strategy, patch, *, remove=(), before_flow_edit=False):
     """异步推进的每次绑定写入都校验原操作，不能污染新操作阶段和预算。"""
-    return _save_binding(strategy, patch, remove=remove, expected_operation_id=context.get("operation_id"))
+    return _save_binding(
+        strategy,
+        patch,
+        remove=remove,
+        expected_operation_id=context.get("operation_id"),
+        before_flow_edit=before_flow_edit,
+    )
 
 
 def get_rule_flow_status(context, strategy, *, resource=None):
@@ -247,6 +297,9 @@ def operate_rule_flow(context, strategy, *, action, start_position=None):
         current = api.bk_base_v4.flow_get(**params)
         binding = (strategy.backend_data or {}).get("bkbase_v4", {})
         if action == "stop" and binding.get("pending_spec") and binding.get("requested_action") != "stop":
+            binding = _save_operation_binding(context, strategy, {}, before_flow_edit=True)
+            if _current_edit_receipt(binding):
+                return _edit_waiting()
             _validate_flow_inputs(context, binding["pending_spec"])
         metadata, spec = deepcopy(current["metadata"]), deepcopy(current["spec"])
         metadata.setdefault("annotations", {})["task_stopped"] = "true" if action == "stop" else "false"
@@ -351,9 +404,12 @@ def _merged_spec(old, desired, *, preserve_storage_targets=False):
             dedicated["schedule_config"]["start_time"] = _batch_start_time(
                 dedicated["schedule_config"], saved.get("schedule_config", {})
             )
-            merged["windows_info"] = _preserve_batch_windows(previous, merged["windows_info"])
-            if isinstance(saved.get("output_config"), dict):
-                dedicated["output_config"] = deepcopy(saved["output_config"])
+            merged["windows_info"] = _preserve_batch_windows(
+                previous, merged["windows_info"], schedule=dedicated["schedule_config"]
+            )
+            for key in ("output_config", "self_dependence", "recovery_config"):
+                if isinstance(saved.get(key), dict):
+                    dedicated[key] = deepcopy(saved[key])
         if (
             same_target
             and preserve_storage_targets
@@ -420,6 +476,144 @@ def _same_flow_spec(before, after):
     return compared[0] == compared[1]
 
 
+def _edit_waiting(message="", *, resource_phase=None):
+    return {"task_state": None, "message": message, "resource_phase": resource_phase}
+
+
+def _edit_generation(status):
+    history = str(status.get("history_id"))
+    start = status.get("start_time")
+    return {
+        "history_id": (history.lstrip("0") or None) if history.isascii() and history.isdecimal() else None,
+        "start_time": start if isinstance(start, str) and start.strip() else None,
+    }
+
+
+def _new_edit_evidence(generation, before):
+    return {field: value for field, value in generation.items() if value and value != before[field]}
+
+
+def _stale_edit_generation(generation, before):
+    """缺写回执代次时，拒绝将停止前的缓存状态当作本次 Pending。"""
+    history, previous_history = generation["history_id"], before["history_id"]
+    if history and previous_history and (len(history), history) < (len(previous_history), previous_history):
+        return True
+    start, previous_start = generation["start_time"], before["start_time"]
+    if not start or not previous_start or start == previous_start:
+        return False
+    try:
+        return datetime.fromisoformat(start.replace(" UTC", "+00:00")) <= datetime.fromisoformat(
+            previous_start.replace(" UTC", "+00:00")
+        )
+    except (TypeError, ValueError):
+        return True
+
+
+def _write_flow_edit(context, strategy, current, spec, binding, ref, params):
+    """同一编辑只认领一次整图 PUT，由后续 GET 确认终态。"""
+    receipt = {
+        "operation_id": binding.get("operation_id"),
+        "ref": ref,
+        "accepted": None,
+        "before": _edit_generation(current["status"]),
+    }
+    _save_operation_binding(
+        context, strategy, {"operation": "wait_running", "edit_receipt": receipt}, remove=["pending_spec"]
+    )
+    metadata = deepcopy(current["metadata"])
+    metadata.setdefault("annotations", {})["task_stopped"] = "false"
+    try:
+        result = _write_flow_request(
+            context, strategy, api.bk_base_v4.flow_update, **params, metadata=metadata, spec=spec, status=None
+        )
+        if (
+            not isinstance(result, dict)
+            or not isinstance(result.get("metadata"), dict)
+            or not isinstance(result.get("status"), dict)
+            or (result["metadata"].get("annotations") or {}).get("task_stopped") != "false"
+        ):
+            raise BKBaseResourceMappingError(message="Flow edit receipt does not match the operation")
+        flow_operation._validate_resource(result, ref)
+    except (BKBaseFlowWriteFailed, BKBaseResourceMappingError) as error:
+        rejection = getattr(error.__cause__, "flow_rejection_code", None)
+        message = f"BKBase 拒绝 Flow 编辑（{rejection}）" if rejection else "Flow 编辑受理结果未知，需先核实原操作"
+        receipt.update(accepted=False if rejection else None, message=message)
+        _save_operation_binding(context, strategy, {"edit_receipt": receipt})
+        if rejection:
+            raise BKBaseFlowWriteFailed(message=message) from error
+        return _edit_waiting(message)
+    receipt.update(accepted=True, **_new_edit_evidence(_edit_generation(result["status"]), receipt["before"]))
+    _save_operation_binding(context, strategy, {"edit_receipt": receipt})
+    return {**operation_result(result, ref, "update"), "task_state": None}
+
+
+def _record_edit_readback(strategy, receipt, **readback):
+    """回读证据和终态确认只写回尚未变化的编辑记录。"""
+    with flow_operation.locked_rows(strategy) as (current, _):
+        saved = flow_operation.binding(current)
+        if _current_edit_receipt(saved) == receipt and not current.is_deleted:
+            flow_operation._save(current, strategy, {**saved, "edit_receipt": {**receipt, **readback}})
+            return True
+    return False
+
+
+def _observe_flow_edit(context, strategy, receipt):
+    """优先使用 PUT 代次；字段缺省时只采信可关联的时间或目标 Pending。"""
+    if receipt["ref"] != flow_operation.binding(strategy).get("flow"):
+        return _edit_waiting()
+    if receipt.get("confirmed_failure"):
+        return {"task_state": TaskState.FAILED, "message": receipt["confirmed_failure"]}
+    if receipt["accepted"] is False:
+        return {"task_state": TaskState.FAILED, "message": receipt.get("message", "")}
+    unresolved = receipt["accepted"] is None and not receipt.get("confirmed")
+    waiting = receipt.get("message", "Flow 编辑受理结果未知，需先核实原操作") if unresolved else ""
+    if unresolved and "message" not in receipt:
+        # 发送者仍持有认领时，由它先记录回执或未知结果。
+        return _edit_waiting(waiting)
+    try:
+        observed = get_rule_flow_status(context, strategy)
+    except BKBaseResourceMappingError as error:
+        return _edit_waiting(waiting or str(error))
+    resource = observed["resource"]
+    status = resource.get("status") or {}
+    target = (resource["metadata"].get("annotations") or {}).get("task_stopped") == "false"
+    phase = observed["resource_phase"]
+    actual = _edit_generation(status)
+    pending = receipt.get("pending") or {}
+    expected_history = receipt.get("history_id") or pending.get("history_id")
+    if (
+        phase in ("Pending", "Reconciling")
+        and target
+        and not pending
+        and (not expected_history or expected_history == actual["history_id"])
+    ):
+        if not _stale_edit_generation(actual, receipt["before"]):
+            evidence = _new_edit_evidence(actual, receipt["before"])
+            if expected_history:
+                evidence.pop("history_id", None)
+            if evidence:
+                _record_edit_readback(strategy, receipt, pending=evidence)
+        return _edit_waiting(waiting, resource_phase=phase)
+    if expected_history and actual["history_id"]:
+        related = expected_history == actual["history_id"]
+    else:
+        start = actual["start_time"]
+        related = bool(
+            start
+            and start in (receipt.get("start_time"), pending.get("start_time"))
+            and not _stale_edit_generation(actual, receipt["before"])
+        )
+    if related and (phase == "Failed" or (phase == "Ok" and target)):
+        if not receipt.get("confirmed") and (unresolved or phase == "Failed"):
+            readback = {"confirmed": True}
+            if phase == "Failed":
+                readback["confirmed_failure"] = str(observed["message"])
+            if not _record_edit_readback(strategy, receipt, **readback):
+                return _edit_waiting(waiting, resource_phase=phase)
+        return observed
+    return _edit_waiting(waiting, resource_phase=phase)
+
+
 def apply_rule_flow(context, strategy, spec):
     """按正式Ref维护策略独占整图，依次停止、发布和观察应用结果。"""
     flow_operation.assert_detached()
@@ -431,7 +625,9 @@ def apply_rule_flow(context, strategy, spec):
         raise BKBaseResourceMappingError(message="Existing V3 Flow requires explicit migration binding")
     # 沿用原入口的短事务代次校验，旧任务不能先落入新一代的归属校验。
     _save_operation_binding(context, strategy, {"requested_action": "start"})
-    binding = (strategy.backend_data or {}).get("bkbase_v4", {})
+    binding = flow_operation.binding(strategy)
+    if _current_edit_receipt(binding):
+        return _edit_waiting()
     ref = binding.get("flow")
     if not ref:
         validate_graph(spec["nodes"])
@@ -440,7 +636,7 @@ def apply_rule_flow(context, strategy, spec):
             "kind": "Flow",
             "tenant": context["tenant"],
             "namespace": context["namespace"],
-            "name": stable_name("flow", strategy.strategy_id),
+            "name": flow_name(strategy.strategy_id),
         }
         _save_operation_binding(
             context,
@@ -490,7 +686,9 @@ def apply_rule_flow(context, strategy, spec):
     _validate_flow_inputs(context, merged)
     if phase != "Ok":
         # 未收敛的正式配置只观察，保留待发布整图供后续Ok后推进。
-        _save_operation_binding(context, strategy, {"pending_spec": desired, "operation": "wait_stopped"})
+        _save_operation_binding(
+            context, strategy, {"pending_spec": desired, "operation": "wait_stopped"}, before_flow_edit=True
+        )
         return observed
     if (
         _same_flow_spec(merged, current["spec"])
@@ -501,14 +699,24 @@ def apply_rule_flow(context, strategy, spec):
             strategy,
             {"operation": "wait_running"},
             remove=["pending_spec"],
+            before_flow_edit=True,
         )
         return observed
     if observed["task_state"] != TaskState.STOPPED:
-        _save_operation_binding(context, strategy, {"pending_spec": desired, "operation": "wait_stopped"})
-        if current["metadata"].get("annotations", {}).get("task_stopped") != "true":
+        _save_operation_binding(
+            context, strategy, {"pending_spec": desired, "operation": "wait_stopped"}, before_flow_edit=True
+        )
+        if (
+            not _current_edit_receipt(flow_operation.binding(strategy))
+            and current["metadata"].get("annotations", {}).get("task_stopped") != "true"
+        ):
             return operate_rule_flow(context, strategy, action="stop")
         return observed
     with resource_lock(context, ref):
+        _save_operation_binding(context, strategy, {}, before_flow_edit=True)
+        binding = flow_operation.binding(strategy)
+        if _current_edit_receipt(binding):
+            return _edit_waiting()
         current = api.bk_base_v4.flow_get(**params)
         phase = (current.get("status") or {}).get("phase")
         if phase == "Failed":
@@ -525,18 +733,7 @@ def apply_rule_flow(context, strategy, spec):
         _validate_flow_inputs(context, desired)
         merged = _merge_controller_spec(context, strategy, current["spec"], desired)
         _validate_flow_inputs(context, merged)
-        metadata = deepcopy(current["metadata"])
-        metadata.setdefault("annotations", {})["task_stopped"] = "false"
-        result = _write_flow_request(
-            context, strategy, api.bk_base_v4.flow_update, **params, metadata=metadata, spec=merged, status=None
-        )
-        _save_operation_binding(
-            context,
-            strategy,
-            {"operation": "wait_running"},
-            remove=["pending_spec"],
-        )
-    return operation_result(result, ref, "update")
+        return _write_flow_edit(context, strategy, current, merged, binding, ref, params)
 
 
 def advance_rule_flow(context, strategy):
@@ -544,10 +741,13 @@ def advance_rule_flow(context, strategy):
     binding = (strategy.backend_data or {}).get("bkbase_v4", {})
     if flow_operation.is_pure(strategy):
         return get_rule_flow_status(context, strategy)
-    if binding.get("pending_spec") and binding.get("requested_action") != "stop":
+    if not _current_edit_receipt(binding) and binding.get("pending_spec") and binding.get("requested_action") != "stop":
         result = apply_rule_flow(context, strategy, binding["pending_spec"])
         if result["task_state"] == TaskState.FAILED:
             return result
+    receipt = _current_edit_receipt(flow_operation.binding(strategy))
+    if receipt:
+        return _observe_flow_edit(context, strategy, receipt)
     return get_rule_flow_status(context, strategy)
 
 
@@ -848,42 +1048,53 @@ def _batch_start_time(schedule, previous=None):
 
 
 def _batch_window_key(window):
-    """只复用同一输入、窗口类型及业务时间范围的正式窗口。"""
-    return tuple(
-        _batch_period(window.get(key)) if key.endswith("_unit") else window.get(key)
-        for key in (
-            "result_table_id",
-            "window_type",
-            "window_size",
-            "window_size_unit",
-            "window_offset",
-            "window_offset_unit",
-        )
-    )
+    """按输入表身份定位已有窗口，保留用户在 BKBase 侧调整的未开放窗口配置。"""
+    return window.get("result_table_id")
 
 
 def _batch_offsets_valid(window):
     """偏移必须完整且单位明确，缺项不能被候选值自动补齐。"""
     return all(
-        type(window.get(key)) is int and window.get(f"{key}_unit") in ("hour", "day", "H", "D")
+        type(window.get(key)) is int
+        and window.get(f"{key}_unit") in ("hour", "day", "week", "month", "H", "D", "W", "M")
         for key in ("window_start_offset", "window_end_offset")
     )
 
 
-def _preserve_batch_windows(previous, windows):
-    """按语义复用存量窗口，禁止用新建候选或profile回填已存在的窗口。"""
+def _batch_schedule_changed(previous, schedule):
+    if not isinstance(schedule, dict):
+        return False
+    saved = (previous.get("dedicated_config") or {}).get("schedule_config") or {}
+    if not saved:
+        return False
+    return (_batch_period(saved.get("schedule_period")), saved.get("count_freq"),) != (
+        _batch_period(schedule.get("schedule_period")),
+        schedule.get("count_freq"),
+    )
+
+
+def _preserve_batch_windows(previous, windows, *, schedule=None):
+    """按输入表保留远端窗口；仅在审计切换调度周期时同步 scroll 窗口长度，不重置手改配置。"""
     saved = {}
     for window in previous.get("windows_info", []):
         key = _batch_window_key(window)
         if key in saved:
             raise BKBaseResourceMappingError(message="Ambiguous existing batch window")
         saved[key] = window
+    schedule_changed = _batch_schedule_changed(previous, schedule)
     result = []
     for window in windows:
         existing = saved.get(_batch_window_key(window))
-        if existing is not None and not _batch_offsets_valid(existing):
+        if existing is None:
+            result.append(deepcopy(window))
+            continue
+        if not _batch_offsets_valid(existing):
             raise BKBaseResourceMappingError(message="V4 existing batch window boundaries are invalid")
-        result.append(deepcopy(existing if existing is not None else window))
+        kept = deepcopy(existing)
+        if schedule_changed and kept.get("window_type") == "scroll":
+            kept["window_size"] = schedule["count_freq"]
+            kept["window_size_unit"] = schedule["schedule_period"]
+        result.append(kept)
     return result
 
 
@@ -923,6 +1134,12 @@ def _batch_node(controller, old, profile, *, existing=None):
     schedule = deepcopy(old["dedicated_config"]["schedule_config"])
     previous_schedule = existing.get("dedicated_config", {}).get("schedule_config", {}) if existing else None
     schedule["start_time"] = _batch_start_time(schedule, previous_schedule)
+    period = _batch_period(schedule.get("schedule_period"))
+    count_freq = schedule.get("count_freq")
+    if type(count_freq) is not int or count_freq < 1:
+        raise BKBaseResourceMappingError(message="Invalid V4 batch schedule count_freq")
+    if period == "day" and count_freq != 1:
+        raise BKBaseResourceMappingError(message="V4 batch daily schedule only supports count_freq=1")
     dedicated = deepcopy(old["dedicated_config"])
     dedicated["schedule_config"] = schedule
     dedicated["self_dependence"]["self_dependency_config"]["dependency_rule"] = "self_no_failed"
@@ -932,11 +1149,15 @@ def _batch_node(controller, old, profile, *, existing=None):
         output["output_baseline"] = "schedule_time"
     elif output["output_baseline_type"] == "upstream_result_table":
         output["output_baseline_type"] = "upstream"
+    saved_dedicated = existing.get("dedicated_config") or {}
+    for key in ("output_config", "self_dependence", "recovery_config"):
+        if isinstance(saved_dedicated.get(key), dict):
+            dedicated[key] = deepcopy(saved_dedicated[key])
     windows = []
     for window in old["window_info"]:
         item = {k: deepcopy(v) for k, v in window.items() if k != "color"}
         if any(_batch_window_key(saved) == _batch_window_key(item) for saved in existing.get("windows_info", [])):
-            windows.extend(_preserve_batch_windows(existing, [item]))
+            windows.extend(_preserve_batch_windows(existing, [item], schedule=schedule))
             continue
         item["accumulate_start_time"] = "" if item["window_type"] != "accumulate" else item["accumulate_start_time"]
         item["dependency_rule"] = controller.strategy.configs.get("schedule_config", {}).get(
@@ -951,12 +1172,12 @@ def _batch_node(controller, old, profile, *, existing=None):
             raise BKBaseResourceMappingError(message="Invalid V4 batch window boundaries configuration")
         if wkey in configured:
             offsets = configured[wkey]
-        elif wkey in ("scroll:1:hour:0:hour", "whole:1:hour:0:hour"):
-            # 仅覆盖已确认的一小时零偏移组合；日/多小时不从该样本外推。
+        elif item.get("window_type") in ("scroll", "whole"):
+            # BKBase V4 确认 scroll/whole 的起止偏移不参与计算，但接口要求保留字段，统一填 0H/0H。
             offsets = {
                 "window_start_offset": 0,
                 "window_start_offset_unit": "hour",
-                "window_end_offset": 1,
+                "window_end_offset": 0,
                 "window_end_offset_unit": "hour",
             }
         else:
@@ -1324,15 +1545,33 @@ def persist_operation_status(strategy, operation_id, status, message=None):
         current = Strategy.objects.select_for_update().get(pk=strategy.pk)
         if not is_current_operation(current, operation_id) or flow_operation.is_pure(current):
             return False
-        graph_became_running = (
+        saved = flow_operation.binding(current)
+        receipt = _current_edit_receipt(saved)
+        # 同代的较慢轮询可能仍拿到 Pending 或已耗尽预算。
+        failure = receipt.get("confirmed_failure")
+        if failure:
+            failed_statuses = (StrategyStatusChoices.START_FAILED, StrategyStatusChoices.UPDATE_FAILED)
+            if status not in failed_statuses or (current.status in failed_statuses and current.status_msg == failure):
+                return False
+            message = failure
+        elif receipt.get("confirmed") and current.status == StrategyStatusChoices.RUNNING and status != current.status:
+            return False
+        recovered_edit = receipt.get("confirmed") and receipt["accepted"] is None
+        graph_became_running = status == StrategyStatusChoices.RUNNING and (
             current.status in (StrategyStatusChoices.STARTING, StrategyStatusChoices.UPDATING)
-            and status == StrategyStatusChoices.RUNNING
+            or (recovered_edit and current.status != StrategyStatusChoices.RUNNING)
         )
         current.status = status
         fields = ["status"]
         if message is not None:
             current.status_msg = message
             fields.append("status_msg")
+        if status == StrategyStatusChoices.RUNNING and receipt.get("accepted") is True and not receipt.get("confirmed"):
+            current.backend_data = {
+                **current.backend_data,
+                "bkbase_v4": {**saved, "edit_receipt": {**receipt, "confirmed": True}},
+            }
+            fields.append("backend_data")
         current.save(update_record=False, update_fields=fields)
         if graph_became_running:
             flow_operation.enqueue_monitor_after_commit(
@@ -1526,6 +1765,71 @@ def route_pure_toggle(controller, target):
     return False
 
 
+def _clear_unresolved_edit(strategy, receipt):
+    """远端确认未在应用中时清理未决编辑回执，放行用户显式重试重发整图 PUT。"""
+    with flow_operation.locked_rows(strategy) as (current, _):
+        saved = flow_operation.binding(current)
+        if _current_edit_receipt(saved) != receipt or current.is_deleted:
+            return False
+        updated = {key: value for key, value in saved.items() if key != "edit_receipt"}
+        flow_operation._save(current, strategy, updated)
+        return True
+
+
+def ensure_unresolved_edit_not_applying(strategy):
+    """停用或删除在换代前核对远端：未决编辑仍在发送或远端仍在 Pending/Reconciling 时拒绝换代。"""
+    if get_bkbase_version() != BKBaseVersion.V4:
+        return
+    holder, receipt = flow_operation.unresolved_edit_holder(strategy)
+    if not receipt:
+        return
+    if "message" not in receipt:
+        raise BKBaseFlowOperationPending(message="上一笔 Flow 编辑仍在发送中，请稍后再试")
+    context = {**get_bkbase_context(), "operation_id": receipt["operation_id"]}
+    try:
+        observed = _observe_flow_edit(context, holder, receipt)
+    except (APIRequestError, LockError):
+        raise BKBaseFlowOperationPending(message="无法核实 Flow 状态，请稍后重试")
+    if observed["task_state"] is None:
+        phase = observed.get("resource_phase")
+        if phase in ("Pending", "Reconciling"):
+            raise BKBaseFlowOperationPending(message="Flow 正在应用中，请稍后再试")
+        if phase is None:
+            raise BKBaseFlowOperationPending(message="无法核实 Flow 状态，请稍后重试")
+
+
+def retry_unresolved_edit(strategy):
+    """显式重试先核对远端：已生效则直接收敛，仍在应用中则等待，未生效则放行重发整图 PUT。"""
+    receipt = _unresolved_edit(flow_operation.binding(strategy))
+    if not receipt or get_bkbase_version() != BKBaseVersion.V4:
+        return False
+    if "message" not in receipt:
+        raise BKBaseFlowOperationPending(message="上一笔 Flow 编辑仍在发送中，请稍后再试")
+    context = {**get_bkbase_context(), "operation_id": receipt["operation_id"]}
+    try:
+        with resource_lock(context, receipt["ref"]):
+            flow_operation.check_writable(strategy)
+            observed = _observe_flow_edit(context, strategy, receipt)
+    except (APIRequestError, LockError):
+        raise BKBaseFlowOperationPending(message="无法核实 Flow 状态，请稍后重试")
+    state = observed["task_state"]
+    if state is None:
+        phase = observed.get("resource_phase")
+        if phase in ("Pending", "Reconciling"):
+            raise BKBaseFlowOperationPending(message="Flow 正在应用中，请稍后再试")
+        if phase is None:
+            raise BKBaseFlowOperationPending(message="无法核实 Flow 状态，请稍后重试")
+        if not _clear_unresolved_edit(strategy, receipt):
+            raise BKBaseFlowOperationPending(message="Flow 状态已变更，请刷新后重试")
+        return False
+    status = StrategyStatusChoices.RUNNING if state == TaskState.RUNNING else StrategyStatusChoices.UPDATE_FAILED
+    if persist_operation_status(strategy, receipt["operation_id"], status, observed.get("message")):
+        from services.web.analyze.tasks import _sync_bksec_rule_after_status_change
+
+        _sync_bksec_rule_after_status_change(strategy)
+    return True
+
+
 def retry_failed_pure(strategy):
     """正式Failed先恢复原图，既有纯操作失败继续按原目标重试。"""
     if get_bkbase_version() != BKBaseVersion.V4 or strategy.strategy_type != StrategyType.RULE:
@@ -1567,6 +1871,7 @@ def prepare_controller_update(strategy, status):
     with flow_operation.locked_rows(strategy) as (current, rows):
         flow_operation.assert_active(current)
         flow_operation.assert_writable(rows)
+        flow_operation.assert_edit_can_be_superseded(rows)
         expected = getattr(strategy, "_bkbase_missing_create_expected", None)
         if expected is not None or flow_operation.pending_create(current):
             expected = expected or (

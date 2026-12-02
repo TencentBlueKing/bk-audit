@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from django.test import SimpleTestCase, override_settings
+from rest_framework.settings import api_settings
 
 from services.web.analyze import utils as analyze_utils
 from services.web.analyze.constants import AUDIT_EVENT_QUEUE_TOPIC_PATTERN
@@ -14,9 +15,10 @@ from services.web.analyze.controls.rule_audit import RuleAuditController
 from services.web.analyze.storage_node import HDFSStorageNode
 from services.web.bkbase import flow
 from services.web.bkbase.exceptions import BKBaseResourceMappingError
+from services.web.strategy_v2 import serializers as strategy_serializers
 
 
-def offsets(start=0, end=1, unit="hour"):
+def offsets(start=0, end=0, unit="hour"):
     return {
         "window_start_offset": start,
         "window_start_offset_unit": unit,
@@ -143,34 +145,54 @@ class InitialBatchScheduleTests(SimpleTestCase):
         with self.assertRaisesMessage(BKBaseResourceMappingError, "schedule period"):
             self.graph()
 
-    def test_hourly_new_scroll_and_whole_use_only_the_confirmed_combination(self):
+    def test_scroll_and_whole_default_to_zero_hour_boundaries_across_supported_periods(self):
         for source, expected in ((NodeType.BATCH_REAL, "scroll"), (NodeType.BATCH, "whole")):
-            self.controller.check_source_type = lambda rt: source
+            self.controller.check_source_type = lambda rt, s=source: s
+            for period, count in (("hour", 1), ("hour", 2), ("hour", 12), ("hour", 24), ("day", 1)):
+                self.configure_schedule(period, count)
+                with self.subTest(source=source, period=period, count=count):
+                    window = self.sql_node(self.graph())["windows_info"][0]
+                    self.assertEqual(window["window_type"], expected)
+                    self.assertEqual({k: window[k] for k in offsets()}, offsets(0, 0))
+                    self.assertEqual(window["window_size"], count)
+                    self.assertEqual(window["window_size_unit"], period)
+                    self.assertEqual(window["dependency_rule"], "no_failed")
+
+    @override_settings(BKBASE_V4_BATCH_CLUSTER="synthetic_batch")
+    def test_daily_scroll_and_whole_use_zero_hour_boundaries_without_flow_profile(self):
+        self.profile = {}
+        self.configure_schedule("day")
+        for source, expected in ((NodeType.BATCH_REAL, "scroll"), (NodeType.BATCH, "whole")):
+            self.controller.check_source_type = lambda rt, s=source: s
             with self.subTest(source=source):
                 window = self.sql_node(self.graph())["windows_info"][0]
                 self.assertEqual(window["window_type"], expected)
-                self.assertEqual({k: window[k] for k in offsets()}, offsets())
-                self.assertEqual(window["window_size_unit"], "hour")
-                self.assertEqual(window["dependency_rule"], "no_failed")
+                self.assertEqual(window["window_size"], 1)
+                self.assertEqual(window["window_size_unit"], "day")
+                self.assertEqual({key: window[key] for key in offsets()}, offsets(0, 0))
 
-    def test_explicit_hourly_override_is_respected_and_bad_override_never_falls_back(self):
-        self.configured_window("hour", start=-2, end=-1)
-        self.assertEqual(self.sql_node(self.graph())["windows_info"][0]["window_end_offset"], -1)
-        self.profile["batch_window_offsets"]["scroll:1:hour:0:hour"] = {}
-        with self.assertRaisesMessage(BKBaseResourceMappingError, "batch window boundaries"):
-            self.graph()
+    def test_explicit_override_is_respected_and_bad_override_never_falls_back(self):
+        for period in ("hour", "day"):
+            with self.subTest(period=period):
+                self.configure_schedule(period)
+                self.configured_window(period, start=-2, end=-1)
+                window = self.sql_node(self.graph())["windows_info"][0]
+                self.assertEqual({key: window[key] for key in offsets()}, offsets(-2, -1))
+                self.profile["batch_window_offsets"][f"scroll:1:{period}:0:hour"] = {}
+                with self.assertRaisesMessage(BKBaseResourceMappingError, "batch window boundaries"):
+                    self.graph()
 
-    def test_day_multi_hour_and_nonzero_offset_have_no_inferred_defaults(self):
-        for period, count, offset_unit in (
-            ("day", 1, "hour"),
-            ("hour", 2, "hour"),
-            ("hour", 12, "hour"),
-            ("hour", 1, "day"),
-        ):
-            self.configure_schedule(period, count)
-            self.strategy.configs["schedule_config"]["window_offset_unit"] = offset_unit
-            with self.subTest(period=period, count=count, unit=offset_unit), self.assertRaisesMessage(
-                BKBaseResourceMappingError, "batch window boundaries"
+    def test_multi_day_schedule_is_rejected_and_non_scroll_whole_still_requires_config(self):
+        for invalid_count in (2, 3):
+            self.configure_schedule("day", invalid_count)
+            with self.subTest(count=invalid_count), self.assertRaisesMessage(
+                BKBaseResourceMappingError, "daily schedule only supports count_freq=1"
+            ):
+                self.graph()
+        for invalid_count in (0, -1, True, "1"):
+            self.configure_schedule("hour", invalid_count)
+            with self.subTest(invalid_count=invalid_count), self.assertRaisesMessage(
+                BKBaseResourceMappingError, "count_freq"
             ):
                 self.graph()
         self.configure_schedule("hour", 2)
@@ -178,6 +200,66 @@ class InitialBatchScheduleTests(SimpleTestCase):
         node = self.sql_node(self.graph())
         self.assertEqual(node["dedicated_config"]["schedule_config"]["start_time"], 1)
         self.assertEqual(node["windows_info"][0]["window_end_offset"], 4)
+        old = self.controller._build_sql_node_config(47)
+        old["window_info"][0]["window_type"] = "slide"
+        with self.assertRaisesMessage(BKBaseResourceMappingError, "batch window boundaries"):
+            flow._batch_node(self.controller, old, {})
+
+    def test_mixed_scroll_and_whole_link_table_windows_default_to_zero_hour(self):
+        self.controller.rt_ids = ["47_event_stream", "47_asset_dim"]
+        self.controller.rt_node_map = {rt: f"src_{rt}" for rt in self.controller.rt_ids}
+        self.controller.check_source_type = lambda rt: (NodeType.BATCH if rt == "47_asset_dim" else NodeType.BATCH_REAL)
+        for period, count in (("day", 1), ("hour", 2), ("hour", 12)):
+            self.configure_schedule(period, count)
+            with self.subTest(period=period, count=count):
+                windows = {w["result_table_id"]: w for w in self.sql_node(self.graph())["windows_info"]}
+                self.assertEqual(windows["47_event_stream"]["window_type"], "scroll")
+                self.assertEqual(windows["47_asset_dim"]["window_type"], "whole")
+                for rt in self.controller.rt_ids:
+                    self.assertEqual(windows[rt]["window_size"], count)
+                    self.assertEqual(windows[rt]["window_size_unit"], period)
+                    self.assertEqual({k: windows[rt][k] for k in offsets()}, offsets(0, 0))
+
+    def test_rule_audit_serializer_rejects_multi_day_only_in_v4_without_affecting_aiops(self):
+        def build_rule_payload(schedule_config):
+            return {
+                "config_type": "BizRt",
+                "data_source": {"source_type": "batch_join_source", "rt_id": "47_input"},
+                "select": [
+                    {
+                        "table": "47_input",
+                        "raw_name": "username",
+                        "display_name": "username",
+                        "field_type": "string",
+                    }
+                ],
+                "schedule_config": schedule_config,
+            }
+
+        with mock.patch.object(strategy_serializers, "STRATEGY_SCHEDULE_TIME", 7):
+            for schedule_config in (
+                {"schedule_period": "day", "count_freq": 1},
+                {"schedule_period": "hour", "count_freq": 2},
+                {"schedule_period": "hour", "count_freq": 12},
+                {"schedule_period": "hour", "count_freq": 24},
+            ):
+                serializer = strategy_serializers.RuleAuditSerializer(data=build_rule_payload(schedule_config))
+                self.assertTrue(serializer.is_valid(), serializer.errors)
+            invalid_v4 = strategy_serializers.RuleAuditSerializer(
+                data=build_rule_payload({"schedule_period": "day", "count_freq": 3})
+            )
+            self.assertFalse(invalid_v4.is_valid())
+            non_field_key = api_settings.NON_FIELD_ERRORS_KEY
+            self.assertIn(non_field_key, invalid_v4.errors)
+            self.assertNotIn("schedule_config", invalid_v4.errors)
+            self.assertIn("1 天", str(invalid_v4.errors[non_field_key][0]))
+            aiops_v4 = strategy_serializers.AIOPSSceneConfigSerializer(data={"schedule_period": "day", "count_freq": 3})
+            self.assertTrue(aiops_v4.is_valid(), aiops_v4.errors)
+            with override_settings(BKBASE_API_VERSION="v3"):
+                valid_v3 = strategy_serializers.RuleAuditSerializer(
+                    data=build_rule_payload({"schedule_period": "day", "count_freq": 3})
+                )
+                self.assertTrue(valid_v3.is_valid(), valid_v3.errors)
 
     def test_missing_flow_deployment_config_reports_the_batch_environment_variable(self):
         self.profile = {}
@@ -227,10 +309,21 @@ class InitialBatchScheduleTests(SimpleTestCase):
                 self.assertEqual(node["processing_info"], self.strategy.sql)
                 self.existing = []
 
-    def test_period_switch_does_not_reuse_start_in_old_units_or_old_window_offsets(self):
+    def test_period_switch_resets_start_syncs_scroll_size_and_keeps_remote_window_tuning(self):
         for before, after, anchor, expected in (("hour", "day", 17, 0), ("day", "hour", 0, 1)):
             self.existing = []
             previous = self.existing_graph(before, anchor)
+            old_node = self.sql_node(previous)
+            old_node["windows_info"][0].update(window_offset=2, window_offset_unit="H", dependency_rule="all_finished")
+            old_node["dedicated_config"]["self_dependence"] = {
+                "self_dependency": True,
+                "self_dependency_config": {"fields": ["dt"], "dependency_rule": "self_finished"},
+            }
+            old_node["dedicated_config"]["recovery_config"] = {
+                "recovery_enable": True,
+                "recovery_times": 3,
+                "recovery_interval": 5,
+            }
             self.configure_schedule(after)
             self.configured_window(after, start=3, end=4)
             self.existing = deepcopy(previous["nodes"])
@@ -238,14 +331,54 @@ class InitialBatchScheduleTests(SimpleTestCase):
             merged = flow._merged_spec(previous, desired)
             node = self.sql_node(merged)
             self.assertEqual(node["dedicated_config"]["schedule_config"]["start_time"], expected)
-            self.assertEqual(node["windows_info"][0]["window_end_offset"], 4)
-            self.assertNotIn("retained_option", node["windows_info"][0])
+            self.assertEqual(node["windows_info"][0]["window_size"], 1)
+            self.assertEqual(node["windows_info"][0]["window_size_unit"], after)
+            self.assertEqual(node["windows_info"][0]["window_offset"], 2)
+            self.assertEqual(node["windows_info"][0]["dependency_rule"], "all_finished")
+            self.assertEqual(node["windows_info"][0]["retained_option"], "keep")
+            self.assertEqual(
+                node["dedicated_config"]["self_dependence"], old_node["dedicated_config"]["self_dependence"]
+            )
+            self.assertEqual(
+                node["dedicated_config"]["recovery_config"], old_node["dedicated_config"]["recovery_config"]
+            )
 
-    def test_period_switch_without_confirmed_new_window_is_rejected(self):
-        self.existing = self.existing_graph()["nodes"]
-        self.configure_schedule("day")
+    def test_bkbase_manual_slide_window_and_dedicated_options_are_preserved_across_edits(self):
+        previous = self.existing_graph("hour", anchor=17)
+        old_node = self.sql_node(previous)
+        old_node["windows_info"][0].update(
+            window_type="slide",
+            window_size=6,
+            window_size_unit="H",
+            window_offset=1,
+            window_offset_unit="H",
+            window_start_offset=1,
+            window_start_offset_unit="W",
+            window_end_offset=0,
+            window_end_offset_unit="H",
+        )
+        old_node["dedicated_config"]["recovery_config"] = {
+            "recovery_enable": True,
+            "recovery_times": 2,
+            "recovery_interval": 10,
+        }
+        self.configure_schedule("day", 1)
         self.profile.pop("batch_window_offsets", None)
-        with self.assertRaisesMessage(BKBaseResourceMappingError, "batch window boundaries"):
+        self.existing = deepcopy(previous["nodes"])
+        self.strategy.sql = "SELECT id FROM 47_input"
+        desired = self.graph()
+        merged = flow._merged_spec(previous, desired)
+        node = self.sql_node(merged)
+        self.assertEqual(node["dedicated_config"]["schedule_config"]["start_time"], 0)
+        self.assertEqual(node["windows_info"][0], old_node["windows_info"][0])
+        self.assertEqual(node["dedicated_config"]["recovery_config"], old_node["dedicated_config"]["recovery_config"])
+        self.assertEqual(node["processing_info"], self.strategy.sql)
+
+    def test_period_switch_to_multi_day_is_rejected(self):
+        self.existing = self.existing_graph()["nodes"]
+        self.configure_schedule("day", 2)
+        self.profile.pop("batch_window_offsets", None)
+        with self.assertRaisesMessage(BKBaseResourceMappingError, "daily schedule only supports count_freq=1"):
             self.graph()
 
     def test_existing_window_wins_over_an_explicit_profile_override(self):
@@ -268,10 +401,11 @@ class InitialBatchScheduleTests(SimpleTestCase):
 
     def test_new_input_does_not_inherit_the_other_tables_window(self):
         self.existing = self.existing_graph()["nodes"]
+        self.sql_node({"nodes": self.existing})["windows_info"][0].update(offsets(2, 3, "H"))
         self.controller.rt_ids.append("47_new")
         windows = {w["result_table_id"]: w for w in self.sql_node(self.graph())["windows_info"]}
-        self.assertEqual(windows["47_input"]["window_end_offset"], 0)
-        self.assertEqual(windows["47_new"]["window_end_offset"], 1)
+        self.assertEqual(windows["47_input"]["window_end_offset"], 3)
+        self.assertEqual(windows["47_new"]["window_end_offset"], 0)
 
     def test_invalid_same_period_anchor_is_not_reset(self):
         desired = self.graph()
@@ -309,7 +443,9 @@ class InitialBatchScheduleTests(SimpleTestCase):
             "get_rule_flow_status",
             side_effect=lambda context, strategy, resource: {"task_state": "stopped", "resource": resource},
         ), mock.patch.object(
-            flow, "_write_flow_request", return_value=resource(3, 0)
+            flow,
+            "_write_flow_request",
+            side_effect=lambda _context, _strategy, _api, **params: {**params, "status": {"phase": "Pending"}},
         ) as write:
             flow.apply_rule_flow(self.context, self.strategy, desired)
         node = self.sql_node(write.call_args.kwargs["spec"])

@@ -14,7 +14,6 @@ from blueapps.utils.logger import logger
 from django.db import connection, transaction
 from django.db.models import Q
 
-from api.bk_base_v4.default import flow_spec_for_write
 from services.web.analyze.constants import (
     BKBASE_FLOW_CONSUMING_MODE,
     CHECK_FLOW_STATUS_SLEEP_SECONDS,
@@ -62,15 +61,30 @@ def unsent_cancelled(strategy):
     )
 
 
-@contextmanager
-def locked_rows(strategy):
-    """按固定顺序锁定当前业务中正式Flow的已知稳定关联行。"""
-    ref = binding(strategy).get("flow")
+def _same_flow_query(strategy, ref):
     query = Q(pk=strategy.pk)
     if ref:
         query |= Q(
             **{f"backend_data__bkbase_v4__flow__{key}": ref[key] for key in ("kind", "tenant", "namespace", "name")}
         )
+    return query
+
+
+def unresolved_edit_holder(strategy):
+    """只读定位当前策略或同 Flow Ref 别名上未确认的整图编辑记录。"""
+    ref = binding(strategy).get("flow")
+    for row in Strategy.objects.get_queryset().filter(_same_flow_query(strategy, ref)).order_by("pk"):
+        receipt = flow._unresolved_edit(binding(row))
+        if receipt:
+            return row, receipt
+    return None, {}
+
+
+@contextmanager
+def locked_rows(strategy):
+    """按固定顺序锁定当前业务中正式Flow的已知稳定关联行。"""
+    ref = binding(strategy).get("flow")
+    query = _same_flow_query(strategy, ref)
     with transaction.atomic():
         # 普通读取定位别名，再按主键加锁；不对JSON扫描结果执行FOR UPDATE。
         # 此QuerySet保留软删绑定，删除本地策略不能撤销尚未结束的远端写。
@@ -117,8 +131,16 @@ def assert_detached():
         raise BKBaseFlowOperationPending(message="Flow操作必须在外层事务提交后独立执行，当前请求未发送")
 
 
-def _save(current, strategy, saved, *, status=None, message=None):
+def assert_edit_can_be_superseded(rows):
+    """同一正式 Flow 有发送中或处理中的未确认整图编辑时，保留原操作代次。"""
+    if any(flow._blocking_unresolved_edit(row) for row in rows):
+        raise BKBaseFlowOperationPending(message="上一笔 Flow 编辑受理结果未知，请先核实原操作")
+
+
+def _save(current, strategy, saved, *, status=None, message=None, rows=()):
     """只合并本阶段状态；调用方必须已经持有当前行锁。"""
+    if binding(current).get("operation_id") != saved.get("operation_id"):
+        assert_edit_can_be_superseded(rows or (current,))
     backend = deepcopy(current.backend_data or {})
     backend["bkbase_v4"] = saved
     current.backend_data = backend
@@ -201,11 +223,6 @@ def write_guard(context, strategy):
 def _digest(value):
     """配置摘要不保存额外业务数据，也不把状态和处理人当作图变更。"""
     return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
-
-
-def _matches_flow_spec_digest(spec, expected):
-    """兼容原摘要以及新发送时补全、GET 时省略未启用侧的表示。"""
-    return expected == _digest(spec) or expected == _digest(flow_spec_for_write(spec))
 
 
 def _configuration(strategy):
@@ -416,6 +433,7 @@ def request(strategy, target, *, expected_restart=None, expected_recovery=None, 
     params = resource_params(context, ref, kind="Flow")
     monitor_accepted = False
     with flow.resource_lock(context, ref):
+        flow.ensure_unresolved_edit_not_applying(strategy)
         with locked_rows(strategy) as (current, rows):
             assert_active(current)
             _check_restart_retry(current, expected_restart)
@@ -468,14 +486,14 @@ def request(strategy, target, *, expected_restart=None, expected_recovery=None, 
                         saved["pure_operation"]["failure_baseline"] = deepcopy(known_failure)
                     elif current.status_msg:
                         saved["pure_operation"]["failure_baseline"] = {"message": current.status_msg}
-                _save(current, strategy, saved, status=_statuses(target)[0], message="已登记启停意图，尚未发送")
+                _save(current, strategy, saved, status=_statuses(target)[0], message="已登记启停意图，尚未发送", rows=rows)
         if not reused:
             operation_id = binding(strategy)["operation_id"]
             try:
                 remote = api.bk_base_v4.flow_get(**params)
                 _validate_resource(remote, ref)
-                if target == "stop" and not isinstance(remote["spec"].get("nodes"), list):
-                    raise BKBaseResourceMappingError(message="完整Flow节点不可用，未发送停止声明")
+                if not isinstance(remote["spec"].get("nodes"), list):
+                    raise BKBaseResourceMappingError(message="完整Flow节点不可用，未发送启停声明")
                 if target == "start":
                     phase = (remote.get("status") or {}).get("phase")
                     if phase not in ("Ok", "Failed"):
@@ -514,19 +532,17 @@ def request(strategy, target, *, expected_restart=None, expected_recovery=None, 
                         attempted=True,
                         outcome_unknown=True,
                         writer=writer_token,
-                        spec_digest=_digest(flow_spec_for_write(spec)),
+                        readback_target=_action_readback_target(target, spec),
                     )
                     _save(current, strategy, saved, message="启停声明正在发送，远端结果待核实")
                 try:
                     result = api.bk_base_v4.flow_update(**params, metadata=metadata, spec=spec, status=None)
                     _validate_resource(result, ref)
                     if (
-                        (result["metadata"].get("annotations") or {}).get("task_stopped")
-                        != ("true" if target == "stop" else "false")
-                        or flow_spec_for_write(result["spec"]) != flow_spec_for_write(spec)
+                        not _action_readback_matches(result, pure)
                         or (result.get("status") or {}).get("phase") != "Pending"
                     ):
-                        raise BKBaseResourceMappingError(message="启停声明响应与本次完整请求不一致")
+                        raise BKBaseResourceMappingError(message="启停声明响应与本次目标不一致")
                 except Exception:
                     _receipt(strategy, operation_id, attempted=True, writer_token=writer_token)
                 else:
@@ -737,10 +753,29 @@ def _restart_receipt(resource):
     return {key: status.get(key) for key in ("history_id", "version", "start_time")}
 
 
-def _restart_matches(resource, target, spec_digest):
-    return (resource["metadata"].get("annotations") or {}).get("task_stopped") == (
-        "true" if target == "stop" else "false"
-    ) and _matches_flow_spec_digest(resource["spec"], spec_digest)
+def _action_readback_target(target, spec):
+    """停止只改 task_stopped；启动还必须确认这次写入的消费位置。"""
+    return {"start_position": spec["operation_config"]["start_position"]} if target == "start" else {}
+
+
+def _action_readback_matches(resource, pure):
+    """使用启停目标核对回执和回读。"""
+    target = pure["target"]
+    stopped = (resource["metadata"].get("annotations") or {}).get("task_stopped")
+    if stopped != ("true" if target == "stop" else "false"):
+        return False
+    if target == "stop":
+        return True
+    readback = pure.get("readback_target")
+    if not isinstance(readback, dict):
+        # 旧记录可能没有单独保存目标，当时的请求固定使用 continue。
+        readback = {"start_position": BKBASE_FLOW_CONSUMING_MODE}
+    operation_config = resource["spec"].get("operation_config")
+    return (
+        "start_position" in readback
+        and isinstance(operation_config, dict)
+        and operation_config.get("start_position") == readback["start_position"]
+    )
 
 
 def can_retry_unsent_restart(strategy):
@@ -831,8 +866,9 @@ def request_restart(strategy, *, context=None, expected_restart=None):
             observing=True,
             write_fence=True,
             attempted=False,
+            readback_target={},
         )
-        _save(current, strategy, saved, status=StrategyStatusChoices.UPDATING, message="重启：准备停止原 Flow")
+        _save(current, strategy, saved, status=StrategyStatusChoices.UPDATING, message="重启：准备停止原 Flow", rows=rows)
     _send_restart_step(context, strategy, operation_id)
     enqueue(strategy)
 
@@ -870,19 +906,16 @@ def _send_restart_step(context, strategy, operation_id):
             remote = api.bk_base_v4.flow_get(**params)
             _validate_resource(remote, ref)
             metadata, spec = deepcopy(remote["metadata"]), deepcopy(remote["spec"])
-            spec_digest = _digest(flow_spec_for_write(spec))
             if (remote.get("status") or {}).get("phase") != "Ok" or not isinstance(spec.get("nodes"), list):
                 raise BKBaseResourceMappingError(message="Flow 未处于已生效状态或完整节点不可用")
             if target == "stop" and (metadata.get("annotations") or {}).get("task_stopped") == "true":
                 raise BKBaseResourceMappingError(message="Flow 已声明停止，不能发起新的重启")
             if target == "start" and (
-                not pure.get("stop_receipt") or not _restart_matches(remote, "stop", pure.get("spec_digest"))
+                not pure.get("stop_receipt") or (metadata.get("annotations") or {}).get("task_stopped") != "true"
             ):
-                raise BKBaseResourceMappingError(message="重启停止凭证或 Flow 配置已变化")
+                raise BKBaseResourceMappingError(message="重启停止凭证缺失或 Flow 已不处于停止状态")
             if target == "start":
-                # 先核对原停止凭证，再按本次启用配置生成摘要，避免沿用旧消费位置。
                 spec.setdefault("operation_config", {})["start_position"] = BKBASE_FLOW_CONSUMING_MODE
-                spec_digest = _digest(flow_spec_for_write(spec))
             metadata["annotations"] = {
                 **(metadata.get("annotations") or {}),
                 "task_stopped": "true" if target == "stop" else "false",
@@ -902,13 +935,13 @@ def _send_restart_step(context, strategy, operation_id):
                 _end_restart(current, strategy, saved, f"重启：未发送{target}。{reason}")
                 return
             writer = uuid4().hex
-            pure.update(attempted=True, writer=writer, spec_digest=spec_digest)
+            pure.update(attempted=True, writer=writer, readback_target=_action_readback_target(target, spec))
             _save(current, strategy, saved, message="重启：正在发送停止" if target == "stop" else "重启：正在发送启动")
         receipt = None
         try:
             result = api.bk_base_v4.flow_update(**params, metadata=metadata, spec=spec, status=None)
             _validate_resource(result, ref)
-            if (result.get("status") or {}).get("phase") == "Pending" and _restart_matches(result, target, spec_digest):
+            if (result.get("status") or {}).get("phase") == "Pending" and _action_readback_matches(result, pure):
                 receipt = _restart_receipt(result)
         except Exception:
             pass  # 已发起的 PUT 可能成功；没有可关联回执时绝不补发。
@@ -955,7 +988,7 @@ def observe_restart(strategy):
         try:
             remote = api.bk_base_v4.flow_get(**resource_params(context, ref, kind="Flow"))
             _validate_resource(remote, ref)
-            if _restart_matches(remote, target, pure["spec_digest"]):
+            if _action_readback_matches(remote, pure):
                 observed_phase = remote["status"].get("phase")
         except Exception:
             pass  # GET 失败只消耗本地观察预算。
@@ -1024,10 +1057,7 @@ def observe(strategy):
         saved["poll_count"] = saved.get("poll_count", 0) + 1
         config_matches = _configuration(current) == pure["configuration"]
         resource = observed.get("resource", {})
-        declared = resource.get("metadata", {}).get("annotations", {}).get("task_stopped")
-        target_matches = declared == ("true" if pure["target"] == "stop" else "false") and (
-            not pure.get("spec_digest") or _matches_flow_spec_digest(resource.get("spec"), pure["spec_digest"])
-        )
+        target_matches = not error and _action_readback_matches(resource, pure)
         goal = (
             not error
             and config_matches

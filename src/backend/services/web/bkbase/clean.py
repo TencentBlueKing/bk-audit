@@ -134,6 +134,13 @@ def _v4_get_default(node):
     return str(value) if type(value) is int else value
 
 
+def _v4_json_decode_operator(node):
+    operator = {"type": "json_de"}
+    if node.get("error_strategy") == "null":
+        operator["error_strategy"] = "null"
+    return operator
+
+
 def convert_rules(config, *, fields=()):
     """展开V3树式规则，保留扇出行为及业务字段的别名、维度定义。"""
     config = json.loads(config) if isinstance(config, str) else config
@@ -160,7 +167,7 @@ def convert_rules(config, *, fields=()):
             method = node.get("method")
             args = node.get("args", [])
             if method == "from_json":
-                operator = {"type": "json_de"}
+                operator = _v4_json_decode_operator(node)
             elif method == "iterate":
                 operator = {
                     "type": "iter",
@@ -820,6 +827,8 @@ def build_clean_spec(params, *, data_ref, logical_id, rt_owner, _legacy_json_dec
         "result_table_alias": params.get("result_table_name_alias", ""),
         "rules": convert_rules(raw_config, fields=params.get("fields", ())),
     }
+    if raw_config.get("error_strategy") == "custom":
+        spec["error_strategy"] = "custom"
     if _legacy_json_decoders is not None:
         _legacy_json_decoders.update(
             (rule["input_id"], rule["output_id"]) for rule in spec["rules"] if rule["operator"]["type"] == "json_de"
