@@ -448,7 +448,7 @@ export default (config: ConfigModel) => {
       // 离开确认取消会 reject，不能进外层 catch，否则首屏 next(false) 可能回退到 /
       let confirmed = true;
       try {
-        confirmed = await changeConfirm({ route: from, router });
+        confirmed = await changeConfirm();
       } catch {
         confirmed = false;
       }
