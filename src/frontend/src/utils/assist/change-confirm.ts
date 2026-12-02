@@ -15,14 +15,11 @@
   to the current version of the project delivered to anyone in the future.
 */
 import { InfoBox } from 'bkui-vue';
-import type { RouteLocationNormalizedLoaded, Router } from 'vue-router';
 
 import i18n from '@language/index.js';
 
 interface ChangeConfirmOptions {
   message?: string;
-  route?: RouteLocationNormalizedLoaded;
-  router?: Router;
 }
 
 export const changeConfirm = (options?: string | ChangeConfirmOptions): Promise<boolean> => {
@@ -32,7 +29,7 @@ export const changeConfirm = (options?: string | ChangeConfirmOptions): Promise<
   const opts: ChangeConfirmOptions = typeof options === 'string'
     ? { message: options }
     : options || {};
-  const { message = '离开将会导致未保存信息丢失', route, router } = opts;
+  const { message = '离开将会导致未保存信息丢失' } = opts;
 
   if (!window.changeConfirm || window.changeConfirm === 'popover') {
     return Promise.resolve(true);
@@ -50,14 +47,6 @@ export const changeConfirm = (options?: string | ChangeConfirmOptions): Promise<
       class: 'change-confirm-info-box',
       onConfirm() {
         window.changeConfirm = false;
-        if (route && route.meta.changeSceneIsBackedList && router) {
-          // 延迟跳转，等待 syncSceneIdToRoute 的 router.replace 及 route.query watcher 完成后再导航
-          setTimeout(() => {
-            router.push({
-              name: route.meta.ListPageName as string,
-            });
-          }, 0);
-        }
         resolve(true);
       },
       onClose() {
