@@ -53,7 +53,7 @@ class FlowLifecycleTests(TransactionTestCase):
         self.strategy.backend_data = {"flow_id": 7, "bkbase_v4": {"flow": ref, "managed_nodes": ["source", "old_sql"]}}
         self.strategy.save(update_fields=["backend_data"])
         remote = {
-            "metadata": {"name": "flow_a", "annotations": {"keep": "value"}},
+            "metadata": {**ref, "annotations": {"keep": "value"}},
             "spec": {
                 "nodes": [{"name": "source"}, {"name": "old_sql", "inputs": ["source"]}, {"name": "other"}],
                 "operation_config": {"keep": True},
@@ -70,7 +70,7 @@ class FlowLifecycleTests(TransactionTestCase):
             "services.web.bkbase.flow.operate_rule_flow"
         ) as stop, mock.patch(
             "services.web.bkbase.flow.api.bk_base_v4.flow_update",
-            side_effect=lambda **kw: {"metadata": kw["metadata"], "spec": kw["spec"]},
+            side_effect=lambda **kw: {"metadata": kw["metadata"], "spec": kw["spec"], "status": {"phase": "Pending"}},
         ) as put:
             flow.apply_rule_flow(self.context, self.strategy, self.spec)
             stop.assert_called_once_with(self.context, self.strategy, action="stop")

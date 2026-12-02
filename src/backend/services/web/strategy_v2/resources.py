@@ -1555,7 +1555,7 @@ class RetryStrategy(StrategyV2Base):
         # 草稿未部署无远端资源，无重试语义
         if strategy.status == StrategyStatusChoices.DRAFT:
             raise serializers.ValidationError(gettext("草稿策略未部署，无需重试；请在编辑页提交部署"))
-        if bkbase_flow.retry_failed_pure(strategy):
+        if bkbase_flow.retry_unresolved_edit(strategy) or bkbase_flow.retry_failed_pure(strategy):
             strategy.updated_by = get_request_username()
             strategy.save(update_fields=["updated_by"])
             return
