@@ -404,9 +404,12 @@ def _merged_spec(old, desired, *, preserve_storage_targets=False):
             dedicated["schedule_config"]["start_time"] = _batch_start_time(
                 dedicated["schedule_config"], saved.get("schedule_config", {})
             )
-            merged["windows_info"] = _preserve_batch_windows(previous, merged["windows_info"])
-            if isinstance(saved.get("output_config"), dict):
-                dedicated["output_config"] = deepcopy(saved["output_config"])
+            merged["windows_info"] = _preserve_batch_windows(
+                previous, merged["windows_info"], schedule=dedicated["schedule_config"]
+            )
+            for key in ("output_config", "self_dependence", "recovery_config"):
+                if isinstance(saved.get(key), dict):
+                    dedicated[key] = deepcopy(saved[key])
         if (
             same_target
             and preserve_storage_targets
@@ -1045,42 +1048,53 @@ def _batch_start_time(schedule, previous=None):
 
 
 def _batch_window_key(window):
-    """只复用同一输入、窗口类型及业务时间范围的正式窗口。"""
-    return tuple(
-        _batch_period(window.get(key)) if key.endswith("_unit") else window.get(key)
-        for key in (
-            "result_table_id",
-            "window_type",
-            "window_size",
-            "window_size_unit",
-            "window_offset",
-            "window_offset_unit",
-        )
-    )
+    """按输入表身份定位已有窗口，保留用户在 BKBase 侧调整的未开放窗口配置。"""
+    return window.get("result_table_id")
 
 
 def _batch_offsets_valid(window):
     """偏移必须完整且单位明确，缺项不能被候选值自动补齐。"""
     return all(
-        type(window.get(key)) is int and window.get(f"{key}_unit") in ("hour", "day", "H", "D")
+        type(window.get(key)) is int
+        and window.get(f"{key}_unit") in ("hour", "day", "week", "month", "H", "D", "W", "M")
         for key in ("window_start_offset", "window_end_offset")
     )
 
 
-def _preserve_batch_windows(previous, windows):
-    """按语义复用存量窗口，禁止用新建候选或profile回填已存在的窗口。"""
+def _batch_schedule_changed(previous, schedule):
+    if not isinstance(schedule, dict):
+        return False
+    saved = (previous.get("dedicated_config") or {}).get("schedule_config") or {}
+    if not saved:
+        return False
+    return (_batch_period(saved.get("schedule_period")), saved.get("count_freq"),) != (
+        _batch_period(schedule.get("schedule_period")),
+        schedule.get("count_freq"),
+    )
+
+
+def _preserve_batch_windows(previous, windows, *, schedule=None):
+    """按输入表保留远端窗口；仅在审计切换调度周期时同步 scroll 窗口长度，不重置手改配置。"""
     saved = {}
     for window in previous.get("windows_info", []):
         key = _batch_window_key(window)
         if key in saved:
             raise BKBaseResourceMappingError(message="Ambiguous existing batch window")
         saved[key] = window
+    schedule_changed = _batch_schedule_changed(previous, schedule)
     result = []
     for window in windows:
         existing = saved.get(_batch_window_key(window))
-        if existing is not None and not _batch_offsets_valid(existing):
+        if existing is None:
+            result.append(deepcopy(window))
+            continue
+        if not _batch_offsets_valid(existing):
             raise BKBaseResourceMappingError(message="V4 existing batch window boundaries are invalid")
-        result.append(deepcopy(existing if existing is not None else window))
+        kept = deepcopy(existing)
+        if schedule_changed and kept.get("window_type") == "scroll":
+            kept["window_size"] = schedule["count_freq"]
+            kept["window_size_unit"] = schedule["schedule_period"]
+        result.append(kept)
     return result
 
 
@@ -1135,11 +1149,15 @@ def _batch_node(controller, old, profile, *, existing=None):
         output["output_baseline"] = "schedule_time"
     elif output["output_baseline_type"] == "upstream_result_table":
         output["output_baseline_type"] = "upstream"
+    saved_dedicated = existing.get("dedicated_config") or {}
+    for key in ("output_config", "self_dependence", "recovery_config"):
+        if isinstance(saved_dedicated.get(key), dict):
+            dedicated[key] = deepcopy(saved_dedicated[key])
     windows = []
     for window in old["window_info"]:
         item = {k: deepcopy(v) for k, v in window.items() if k != "color"}
         if any(_batch_window_key(saved) == _batch_window_key(item) for saved in existing.get("windows_info", [])):
-            windows.extend(_preserve_batch_windows(existing, [item]))
+            windows.extend(_preserve_batch_windows(existing, [item], schedule=schedule))
             continue
         item["accumulate_start_time"] = "" if item["window_type"] != "accumulate" else item["accumulate_start_time"]
         item["dependency_rule"] = controller.strategy.configs.get("schedule_config", {}).get(
