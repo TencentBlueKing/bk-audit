@@ -404,7 +404,7 @@ def _collect_check_rules(risk, tool_uid: str, drill_field: Optional[str] = None)
         False 表示 drill_field 与该工具无绑定（字段名编造或配置已删除），调用方应拒绝。
     """
     from services.web.strategy_v2.models import Strategy
-    from services.web.tool.constants import FieldCategory
+    from services.web.tool.constants import FieldCategory, TargetValueTypeEnum
     from services.web.tool.models import Tool
 
     strategy = (
@@ -464,6 +464,17 @@ def _collect_check_rules(risk, tool_uid: str, drill_field: Optional[str] = None)
                 target_value = item.get("target_value")
                 target_field_type = item.get("target_field_type")
                 if not src or not tv_type:
+                    continue
+                if tv_type == TargetValueTypeEnum.FIELD.value and not target_value:
+                    # 字段引用未选择目标字段（配置端可保存的残缺映射）：视为未配置值约束，
+                    # 不参与校验（与"绑定工具无变量映射"的放行语义一致），避免空目标字段
+                    # 取值落空导致该变量任意值均被拒绝
+                    logger.warning(
+                        "[drill_perm_diag] skip incomplete field mapping: risk=%s tool=%s source_field=%s",
+                        risk.risk_id,
+                        tool_uid,
+                        src,
+                    )
                     continue
                 mapping[src].append({"type": tv_type, "target": target_value, "target_field_type": target_field_type})
     # 返回顺序需与调用方保持一致：(uncheck_field, mapping, has_binding)

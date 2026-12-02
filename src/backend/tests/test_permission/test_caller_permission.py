@@ -1177,6 +1177,41 @@ class TestDrillSourceValidation(TestCase):
                 should_skip_permission_from(data, username="u1")
 
     @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
+    def test_field_ref_empty_target_treated_as_unconstrained(self, _):
+        """字段引用未选择目标字段（target_value 为空）：视为未配置值约束，变量放行
+
+        配置端可保存 target_value_type=field 但 target_value 为空的残缺映射，
+        该变量按"未配置值约束"处理（与"绑定工具无变量映射放行"语义一致）；
+        线上实例：operator 为 input 类变量（用户自由输入的过滤条件），残缺引用导致任意值被拒。
+        """
+        _, risk = self._create_drill_env(
+            strategy_configs={
+                "risk_meta_field_config": [
+                    self._field_config(
+                        "risk_id",
+                        self.TOOL_UID,
+                        [
+                            {"source_field": "dtEventTime", "target_value_type": "fixed_value", "target_value": "v"},
+                            {"source_field": "operator", "target_value_type": "field", "target_value": ""},
+                        ],
+                    )
+                ]
+            },
+        )
+        # dtEventTime 配置了固定值约束（正常校验），operator 为残缺引用（放行）
+        variables = [
+            {"raw_name": "dtEventTime", "value": "v"},
+            {"raw_name": "operator", "value": "any-user-input"},
+        ]
+        data = self._build_request(risk, "risk_id", variables)
+        self.assertTrue(should_skip_permission_from(data, username="u1"))
+        # dtEventTime 的固定值约束不受残缺规则影响：传错值仍拒绝
+        variables[0]["value"] = "hacked"
+        data = self._build_request(risk, "risk_id", variables)
+        with self.assertRaises(PermissionException):
+            should_skip_permission_from(data, username="u1")
+
+    @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
     def test_field_ref_missing_value_rejected_not_500(self, _):
         """FIELD 引用的字段在事件记录与风险快照均无值：正常拒绝（而非 expected=None 遍历 TypeError）"""
         _, risk = self._create_drill_env(
