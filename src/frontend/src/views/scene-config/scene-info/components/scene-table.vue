@@ -74,7 +74,7 @@
       :resizable="resizable"
       row-key="id"
       :stripe="stripe"
-      :style="{ '--row-height': rowHeight + 'px' }" />
+      :style="{ '--row-height': `${rowHeight}px` }" />
     <!-- 分页器 -->
     <div
       v-if="showPagination && filteredData.length > 0"
@@ -392,11 +392,21 @@
       table-layout: fixed !important;
     }
 
+    /* 空态固定约 6 行高度（对齐 table-skeleton），减轻搜索无结果时高度塌陷 */
     .t-table__empty {
       position: static;
+      display: flex;
+      align-items: center;
+      justify-content: center;
       width: 100% !important;
       min-width: 0;
       max-width: none;
+      min-height: calc(var(--row-height, 36px) * 6);
+      box-sizing: border-box;
+    }
+
+    .t-table__empty-row > td {
+      height: auto !important;
     }
 
     /* TDesign ellipsis 样式（tdesign-vue-next 原生 CSS 未被引入时需要手动补充） */

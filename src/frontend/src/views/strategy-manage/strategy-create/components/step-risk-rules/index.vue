@@ -1522,6 +1522,16 @@
       background: var(--bk-theme-table-header-bg);
       overflow: visible;
 
+      /* 规则卡内 placeholder 统一 12（含 audit-form 外的通知组多选） */
+      :deep(.bk-input .bk-input--text::placeholder),
+      :deep(.bk-textarea > textarea::placeholder),
+      :deep(.bk-select .bk-input--text::placeholder),
+      :deep(.bk-select .bk-select-tag-input::placeholder),
+      :deep(input::placeholder),
+      :deep(textarea::placeholder) {
+        font-size: var(--bk-theme-font-size-sm);
+      }
+
       .rule-section {
         width: 100%;
         margin-bottom: 0;
@@ -1590,6 +1600,7 @@
           max-height: 60px;
           overflow: auto;
           resize: none;
+          font-size: var(--bk-theme-font-size-sm);
         }
 
         :deep(.rule-text-count .bk-input-word-limit),

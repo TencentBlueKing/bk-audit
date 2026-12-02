@@ -199,11 +199,11 @@
   // 在 script setup 部分添加
   const headerTipsRef = ref<HTMLElement | null>(null);
 
-
   const scrollStyles = computed(() => {
-    // 提示节点始终存在，没有内容时高度是 0，不能按 32px 预扣，否则滚动区比视口矮一截
+    // 提示节点始终存在，没有内容时高度是 0，不能按标题带预扣，否则滚动区比视口矮一截
+    // 顶栏 52 + 标题带 64（上下各 16 padding + 32 行）；有公告时再加 40
     const headerTipsHeight = headerTipsRef.value?.offsetHeight ?? 0;
-    const contentHeaderHeight = showNotice.value.enabled && showAlert.value ? 140 : 100;
+    const contentHeaderHeight = showNotice.value.enabled && showAlert.value ? 156 : 116;
     return {
       width: `calc(100vw - ${realSideWidth.value}px)`,
       height: `calc(100vh - ${contentHeaderHeight + headerTipsHeight}px)`,
@@ -306,18 +306,24 @@
     }
   }
 
+  /*
+   * 标题必须静态（避免滚动改高度抖动）。
+   * 上下各 16 padding + 32 行 = 64，文案在 fix 带内垂直居中。
+   */
   .page-title {
     position: relative;
     z-index: 1;
     display: flex;
-    height: var(--bk-theme-page-title-height);
-    padding: 0 var(--bk-theme-space-24);
-    margin-top: var(--bk-theme-space-16);
+    box-sizing: border-box;
+    flex-shrink: 0;
+    height: calc(var(--bk-theme-page-title-height) + var(--bk-theme-space-16) * 2);
+    padding: var(--bk-theme-space-16) var(--bk-theme-space-24);
+    margin-top: 0;
     font-size: var(--bk-theme-page-title-size);
     font-weight: var(--bk-theme-page-title-weight);
     line-height: var(--bk-theme-line-height-xl);
     color: var(--bk-theme-page-title-color);
-    background: transparent;
+    background: var(--bk-theme-surface-page);
     align-items: center;
   }
 
@@ -515,7 +521,9 @@
       position: relative;
       box-sizing: border-box;
       height: 100%;
+      /* 顶距已由 .page-title padding-bottom 承担，避免不滚动时下间距叠成两倍 */
       padding: var(--bk-theme-page-padding);
+      padding-top: 0;
     }
   }
 

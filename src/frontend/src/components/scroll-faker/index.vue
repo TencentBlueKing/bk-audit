@@ -62,6 +62,8 @@
 <script lang="ts">
   import _ from 'lodash';
   import {
+    nextTick,
+    onBeforeUnmount,
     onMounted,
     ref,
   } from 'vue';
@@ -115,8 +117,45 @@
     mouseleave: handleHorizontalMouseleave,
   } = useHorizotal();
 
-  // 初始化滚动状态
-  const handleCalcScroller = _.throttle(initState, 100);
+  // 内容高度变化后校正 scrollTop，避免自定义滑块滞后（空表搜索后常见）
+  const clampContentScroll = () => {
+    const el = scrollContent.value as HTMLElement | undefined;
+    if (!el) return;
+    const maxScrollTop = Math.max(0, el.scrollHeight - el.clientHeight);
+    if (el.scrollTop > maxScrollTop) {
+      el.scrollTop = maxScrollTop;
+    }
+    if (verticalScroll.value) {
+      const maxBar = Math.max(0, verticalScroll.value.scrollHeight - verticalScroll.value.clientHeight);
+      if (verticalScroll.value.scrollTop > maxBar) {
+        verticalScroll.value.scrollTop = maxBar;
+      } else {
+        verticalScroll.value.scrollTop = el.scrollTop;
+      }
+    }
+  };
+
+  const refreshScroller = async () => {
+    initState();
+    // 等假滑块 inner 高度落到 DOM 后再 clamp，否则会用旧 scrollHeight 算导致不同步
+    await nextTick();
+    clampContentScroll();
+  };
+
+  // mouseenter 可节流；尺寸变化需立刻重算，否则空表塌陷后假滑块会滞后一拍
+  const handleCalcScroller = _.throttle(() => {
+    void refreshScroller();
+  }, 100);
+  let resizeRafId = 0;
+  const handleContentResize = () => {
+    if (resizeRafId) {
+      cancelAnimationFrame(resizeRafId);
+    }
+    resizeRafId = requestAnimationFrame(() => {
+      resizeRafId = 0;
+      void refreshScroller();
+    });
+  };
   // 内容区滚动
   const handleContentScroll = _.throttle((event) => {
     const {
@@ -151,8 +190,64 @@
     }
   }, 30);
 
+  let contentResizeObserver: ResizeObserver | undefined;
+  let contentMutationObserver: MutationObserver | undefined;
+  let lastContentScrollHeight = 0;
+  let lastContentScrollWidth = 0;
+
+  // 容器常是 height:100%，内部变矮不会触发 ResizeObserver，需靠 scrollHeight 变化补检
+  const syncIfContentMetricsChanged = () => {
+    const el = scrollContent.value as HTMLElement | undefined;
+    if (!el) return;
+    if (
+      el.scrollHeight === lastContentScrollHeight
+      && el.scrollWidth === lastContentScrollWidth
+    ) {
+      return;
+    }
+    lastContentScrollHeight = el.scrollHeight;
+    lastContentScrollWidth = el.scrollWidth;
+    handleContentResize();
+  };
+
   onMounted(() => {
     handleCalcScroller();
+    if (scrollContent.value) {
+      lastContentScrollHeight = scrollContent.value.scrollHeight;
+      lastContentScrollWidth = scrollContent.value.scrollWidth;
+      // 容器尺寸变化
+      if (typeof ResizeObserver !== 'undefined') {
+        contentResizeObserver = new ResizeObserver(() => {
+          syncIfContentMetricsChanged();
+        });
+        contentResizeObserver.observe(scrollContent.value);
+        const firstChild = scrollContent.value.firstElementChild;
+        if (firstChild) {
+          contentResizeObserver.observe(firstChild);
+        }
+      }
+      // 子树增删/替换（空搜换空态）时补检 scrollHeight
+      if (typeof MutationObserver !== 'undefined') {
+        contentMutationObserver = new MutationObserver(() => {
+          syncIfContentMetricsChanged();
+        });
+        contentMutationObserver.observe(scrollContent.value, {
+          childList: true,
+          subtree: true,
+        });
+      }
+    }
+  });
+
+  onBeforeUnmount(() => {
+    if (resizeRafId) {
+      cancelAnimationFrame(resizeRafId);
+      resizeRafId = 0;
+    }
+    contentResizeObserver?.disconnect();
+    contentResizeObserver = undefined;
+    contentMutationObserver?.disconnect();
+    contentMutationObserver = undefined;
   });
 
   const getScroll = () => {
@@ -173,6 +268,7 @@
   defineExpose({
     getScroll,
     scrollTo,
+    refresh: refreshScroller,
     boxState,
   });
 </script>
