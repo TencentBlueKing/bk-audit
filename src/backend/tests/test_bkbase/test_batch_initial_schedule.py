@@ -313,10 +313,21 @@ class InitialBatchScheduleTests(SimpleTestCase):
                 self.assertEqual(node["processing_info"], self.strategy.sql)
                 self.existing = []
 
-    def test_period_switch_does_not_reuse_start_in_old_units_or_old_window_offsets(self):
+    def test_period_switch_resets_start_syncs_scroll_size_and_keeps_remote_window_tuning(self):
         for before, after, anchor, expected in (("hour", "day", 17, 0), ("day", "hour", 0, 1)):
             self.existing = []
             previous = self.existing_graph(before, anchor)
+            old_node = self.sql_node(previous)
+            old_node["windows_info"][0].update(window_offset=2, window_offset_unit="H", dependency_rule="all_finished")
+            old_node["dedicated_config"]["self_dependence"] = {
+                "self_dependency": True,
+                "self_dependency_config": {"fields": ["dt"], "dependency_rule": "self_finished"},
+            }
+            old_node["dedicated_config"]["recovery_config"] = {
+                "recovery_enable": True,
+                "recovery_times": 3,
+                "recovery_interval": 5,
+            }
             self.configure_schedule(after)
             self.configured_window(after, start=3, end=4)
             self.existing = deepcopy(previous["nodes"])
@@ -324,21 +335,48 @@ class InitialBatchScheduleTests(SimpleTestCase):
             merged = flow._merged_spec(previous, desired)
             node = self.sql_node(merged)
             self.assertEqual(node["dedicated_config"]["schedule_config"]["start_time"], expected)
-            self.assertEqual(node["windows_info"][0]["window_end_offset"], 4)
-            self.assertNotIn("retained_option", node["windows_info"][0])
+            self.assertEqual(node["windows_info"][0]["window_size"], 1)
+            self.assertEqual(node["windows_info"][0]["window_size_unit"], after)
+            self.assertEqual(node["windows_info"][0]["window_offset"], 2)
+            self.assertEqual(node["windows_info"][0]["dependency_rule"], "all_finished")
+            self.assertEqual(node["windows_info"][0]["retained_option"], "keep")
+            self.assertEqual(
+                node["dedicated_config"]["self_dependence"], old_node["dedicated_config"]["self_dependence"]
+            )
+            self.assertEqual(
+                node["dedicated_config"]["recovery_config"], old_node["dedicated_config"]["recovery_config"]
+            )
 
-    def test_period_switch_from_hour_to_day_without_profile_override_uses_zero_hour(self):
+    def test_bkbase_manual_slide_window_and_dedicated_options_are_preserved_across_edits(self):
         previous = self.existing_graph("hour", anchor=17)
+        old_node = self.sql_node(previous)
+        old_node["windows_info"][0].update(
+            window_type="slide",
+            window_size=6,
+            window_size_unit="H",
+            window_offset=1,
+            window_offset_unit="H",
+            window_start_offset=1,
+            window_start_offset_unit="W",
+            window_end_offset=0,
+            window_end_offset_unit="H",
+        )
+        old_node["dedicated_config"]["recovery_config"] = {
+            "recovery_enable": True,
+            "recovery_times": 2,
+            "recovery_interval": 10,
+        }
         self.configure_schedule("day", 1)
         self.profile.pop("batch_window_offsets", None)
         self.existing = deepcopy(previous["nodes"])
+        self.strategy.sql = "SELECT id FROM 47_input"
         desired = self.graph()
         merged = flow._merged_spec(previous, desired)
         node = self.sql_node(merged)
         self.assertEqual(node["dedicated_config"]["schedule_config"]["start_time"], 0)
-        self.assertEqual(node["windows_info"][0]["window_size"], 1)
-        self.assertEqual(node["windows_info"][0]["window_size_unit"], "day")
-        self.assertEqual({k: node["windows_info"][0][k] for k in offsets()}, offsets(0, 0))
+        self.assertEqual(node["windows_info"][0], old_node["windows_info"][0])
+        self.assertEqual(node["dedicated_config"]["recovery_config"], old_node["dedicated_config"]["recovery_config"])
+        self.assertEqual(node["processing_info"], self.strategy.sql)
 
     def test_period_switch_to_multi_day_is_rejected(self):
         self.existing = self.existing_graph()["nodes"]
