@@ -672,6 +672,15 @@ class ToolResourceTestCase(TestCase):
         with self.assertRaises(ToolDoesNotExist):
             RecordToolRecentUsage().request({"uid": "not-exist-uid"})
 
+    def test_execute_tool_rejects_unpublished_tool(self):
+        """展示关闭（unpublished）的工具在执行入口等价「工具不存在」"""
+        from services.web.tool.exceptions import ToolDoesNotExist
+        from services.web.tool.resources import ExecuteTool
+
+        Tool.objects.filter(uid=self.sql_tool.uid).update(status=PanelStatus.UNPUBLISHED)
+        with self.assertRaises(ToolDoesNotExist):
+            ExecuteTool().perform_request({"uid": self.sql_tool.uid, "params": {}})
+
     def test_list_tool_filter_only_created_by_me(self):
         with patch("services.web.tool.resources.get_request_username", return_value=self.uid):
             data = {

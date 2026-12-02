@@ -57,6 +57,7 @@ from services.web.common.scope_permission import ScopeContext, ScopePermission
 from services.web.scene.binding_validation import assert_binding_relation_integrity
 from services.web.scene.constants import (
     BindingType,
+    PanelStatus,
     ResourceVisibilityType,
     SceneStatus,
 )
@@ -1284,7 +1285,10 @@ class ExecuteTool(ToolBase):
         uid = validated_request_data["uid"]
         params = validated_request_data["params"]
         tool: Tool = Tool.last_version_tool(uid=uid)
-        if not tool:
+        # status 表示「是否展示（上架）」；关闭展示的工具体验上等价于不存在，
+        # 统一按 ToolDoesNotExist 处理（经执行视图 mixin 追加为「工具不存在，联系场景管理员」），
+        # 仅在 API 工具执行入口生效，不改动列表/管理端等按 last_version_tool 取版本的其他链路。
+        if not tool or tool.status != PanelStatus.PUBLISHED:
             raise ToolDoesNotExist()
 
         # 特殊权限分支：当来自调用方上下文（目前支持 risk）时，校验其权限，命中则跳过原有工具权限校验
