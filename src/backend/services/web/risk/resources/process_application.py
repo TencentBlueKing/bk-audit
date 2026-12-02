@@ -197,17 +197,22 @@ def _pa_filter_q(pa_ids: list) -> Q:
     """套餐归属过滤条件：与展示口径一致（快照优先，无快照走规则链路兜底）
 
     执行记录列表筛选与「有无执行记录」判定共用本口径（单一来源，防口径漂移）：
-    - 执行时快照 process_result.pa_id 优先：覆盖手动分派 / 测试单 / 规则改绑后的历史记录
-    - 无快照的历史节点走规则链路：按 (rule_id, rule_version) 精确命中；
-      风险无 rule_version 时按规则最新版本归属（与展示兜底一致）
+    - 已回填记录：直接按物化列 pa_id 命中，走 action+pa_id+sops_start_time 索引
+    - 未回填记录（pa_id 为空）：仍按执行时快照 process_result.pa_id 判定，覆盖手动分派 /
+      测试单 / 规则改绑后的历史记录；无快照再走规则链路，按 (rule_id, rule_version)
+      精确命中，风险无 rule_version 时按规则最新版本归属（与展示兜底一致）
     - 候选套餐为空时不命中任何记录。空 Q() 会被 filter 当成不过滤
+
+    JSON 快照与规则链兜底仅作用于 pa_id 为空的行，避免全表 JSON_EXTRACT 导致慢查询。
     """
     if not pa_ids:
         return Q(pk__in=[])
-    # 快照命中：pa_id 写入为 int，JSON 路径查询类型敏感，兼容 str（同 task_id 筛选）
-    snapshot_q = Q()
+    # 已回填快照：pa_id 为物化列，直接走索引
+    snapshot_q = Q(pa_id__in=pa_ids)
+    # 未回填历史行：列 pa_id 为空，执行时快照仍在 JSON；pa_id 写入为 int，兼容 str（同 task_id 筛选）
+    legacy_snapshot_q = Q()
     for value in pa_ids:
-        snapshot_q |= Q(process_result__pa_id=value) | Q(process_result__pa_id=str(value))
+        legacy_snapshot_q |= Q(process_result__pa_id=value) | Q(process_result__pa_id=str(value))
     # 无快照判定：与展示的 `process_result.get("pa_id") or 兜底` 语义一致（缺失/None/0/空串）
     no_snapshot_q = Q(process_result__pa_id__isnull=True) | Q(process_result__pa_id=0) | Q(process_result__pa_id="")
     # 规则链路：目标套餐当前/历史版本绑定的 (rule_id, version) 精确匹配
@@ -224,10 +229,10 @@ def _pa_filter_q(pa_ids: list) -> Q:
     for rule_id, pa_of_latest in latest_pa.items():
         if pa_of_latest in pa_ids:
             legacy_rule_q |= Q(rule_id=rule_id, rule_version__isnull=True)
-    if not legacy_rule_q:
-        return snapshot_q
-    legacy_q = no_snapshot_q & Q(risk_id__in=Risk.objects.filter(legacy_rule_q).values("risk_id"))
-    return snapshot_q | legacy_q
+    # 未回填行：优先按执行时快照命中；无快照再走规则链兜底
+    if legacy_rule_q:
+        legacy_snapshot_q |= no_snapshot_q & Q(risk_id__in=Risk.objects.filter(legacy_rule_q).values("risk_id"))
+    return snapshot_q | (Q(pa_id__isnull=True) & legacy_snapshot_q)
 
 
 def _filter_execution_nodes_by_scope(nodes, pa_ids, scene_id, risk_id=""):
