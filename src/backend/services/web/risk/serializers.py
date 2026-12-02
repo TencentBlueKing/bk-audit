@@ -873,9 +873,12 @@ class ListBkSecProjectsReqSerializer(serializers.Serializer):
 
 
 class PreviewTicketReqSerializer(serializers.Serializer):
-    """预览工单（按 BKSEC 配置 + 样例风险单渲染，不实际发送）"""
+    """预览工单（按 BKSEC 配置 + 样例风险单渲染，不实际发送）
 
-    bksec_config = serializers.DictField(label=gettext_lazy("BKSEC工单配置"), required=True)
+    手动发单场景可不传 bksec_config，由服务端按风险所属策略反查已保存配置。
+    """
+
+    bksec_config = serializers.DictField(label=gettext_lazy("BKSEC工单配置"), required=False, allow_null=True, default=None)
     risk_id = serializers.CharField(label=gettext_lazy("样例风险单ID"), required=True)
 
 
@@ -1109,6 +1112,23 @@ class ListRiskResponseSerializer(serializers.ModelSerializer):
     has_report = serializers.SerializerMethodField()
     report_enabled = serializers.BooleanField(source="strategy.report_enabled", default=False, read_only=True)
     report_auto_render = serializers.BooleanField(source="strategy.report_auto_render", default=True, read_only=True)
+    bksec_enabled = serializers.SerializerMethodField()
+
+    def get_bksec_enabled(self, obj: Risk) -> bool:
+        """该风险是否可展示 BKSEC 发单入口：全局 feature 开启且所属策略开启 BKSEC。"""
+
+        feature_enabled = self.context.get("_bksec_feature_enabled")
+        if feature_enabled is None:
+            from apps.feature.constants import FeatureTypeChoices
+            from apps.feature.handlers import FeatureHandler
+
+            feature_enabled = FeatureHandler(FeatureTypeChoices.BKSEC).check()
+            self.context["_bksec_feature_enabled"] = feature_enabled
+        if not feature_enabled:
+            return False
+        strategy = getattr(obj, "strategy", None)
+        config = getattr(strategy, "bksec_config", None) if strategy else None
+        return bool(isinstance(config, dict) and config.get("enabled"))
 
     def get_has_report(self, obj: Risk):
         """
@@ -1187,6 +1207,7 @@ class ListRiskResponseSerializer(serializers.ModelSerializer):
             "report_auto_render",
             "risk_level",
             "bksec_push_status",
+            "bksec_enabled",
         ]
 
 
@@ -1328,6 +1349,10 @@ class CreateRiskRuleReqSerializer(RuleScopeValidator, serializers.ModelSerialize
             raise serializers.ValidationError(gettext("规则名称重复"))
         return name
 
+    def validate_pa_id(self, value):
+        _reject_builtin_process_application(value)
+        return value
+
     def validate(self, attrs: dict) -> dict:
         data = super().validate(attrs)
         return data
@@ -1337,6 +1362,10 @@ class UpdateRiskRuleReqSerializer(RuleScopeValidator, serializers.ModelSerialize
     class Meta:
         model = RiskRule
         fields = ["rule_id", "name", "scope", "pa_id", "pa_params", "auto_close_risk"]
+
+    def validate_pa_id(self, value):
+        _reject_builtin_process_application(value)
+        return value
 
     def validate(self, attrs: dict) -> dict:
         data = super().validate(attrs)
@@ -1424,8 +1453,16 @@ class ListRiskRuleReqSerializer(serializers.Serializer):
 BULK_ACTION_DESCRIPTION_MAX_LENGTH = 1000
 BULK_ACTION_MAX_RISK_IDS = 500
 BULK_AUTO_PROCESS_MAX_RISK_IDS = 100
+BKSEC_DISPATCH_MAX_RISK_IDS = 100
 BULK_SELECTION_REQUIRED = "请选择至少一条风险"
 PROCESS_APPLICATION_NOT_FOUND = "处理套餐不存在"
+
+
+def _reject_builtin_process_application(pa_id) -> None:
+    """内置套餐（BKSEC 发单）仅供系统自动流程使用，用户入口禁止选择。"""
+
+    if pa_id and ProcessApplication.objects.filter(id=pa_id, is_builtin=True).exists():
+        raise serializers.ValidationError(gettext("内置套餐仅用于 BKSEC 发单，请使用「BKSEC发单」"))
 
 
 class PersonnelRefSerializer(serializers.Serializer):
@@ -1552,6 +1589,10 @@ class CustomAutoProcessReqSerializer(serializers.Serializer):
     pa_id = serializers.IntegerField()
     pa_params = serializers.JSONField()
     auto_close_risk = serializers.BooleanField()
+
+    def validate_pa_id(self, value):
+        _reject_builtin_process_application(value)
+        return value
 
 
 class ToggleProcessApplicationReqSerializer(serializers.Serializer):
@@ -1944,6 +1985,8 @@ class ListAllProcessApplicationsReqSerializer(serializers.Serializer):
     has_execution_records = serializers.BooleanField(
         label=gettext_lazy("是否有执行记录"), required=False, allow_null=True, default=None
     )
+    # 是否包含内置套餐（BKSEC 发单）。选择套餐的场景传 False。
+    include_builtin = serializers.BooleanField(label=gettext_lazy("是否包含内置套餐"), required=False, default=True)
 
 
 class ListRiskBriefResponseSerializer(serializers.ModelSerializer):
@@ -2657,6 +2700,16 @@ class BulkAutoProcessReqSerializer(BulkRiskSelectionSerializer):
     pa_params = serializers.JSONField(label=gettext_lazy("处理套餐参数"))
     auto_close_risk = serializers.BooleanField(required=False, default=False)
 
+    def validate_pa_id(self, value):
+        _reject_builtin_process_application(value)
+        return value
+
+
+class BkSecDispatchReqSerializer(BulkRiskSelectionSerializer):
+    """手动发送 BKSEC 工单（单条/批量共用）"""
+
+    risk_id_limit = BKSEC_DISPATCH_MAX_RISK_IDS
+
 
 class BatchActionsPreviewReqSerializer(BulkRiskSelectionSerializer):
     """批量处理按钮预览。确认、关单、转单、误报超过 500 条返回 400。"""
@@ -2682,6 +2735,7 @@ class BulkActionRespSerializer(serializers.Serializer):
 
 
 class BatchActionAvailabilitySerializer(serializers.Serializer):
+    visible = serializers.BooleanField(label=gettext_lazy("是否展示"), required=False, default=True)
     enabled = serializers.BooleanField(label=gettext_lazy("是否可用"))
     disabled_reason = serializers.CharField(label=gettext_lazy("不可用原因"), required=False, allow_blank=True, default="")
 

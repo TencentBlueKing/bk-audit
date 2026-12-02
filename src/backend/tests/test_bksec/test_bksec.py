@@ -26,7 +26,6 @@ from django.http import Http404
 from rest_framework import serializers
 
 from apps.permission.handlers.actions import ActionEnum
-from apps.permission.handlers.drf import InstanceActionPermission
 from apps.permission.handlers.resource_types import ResourceEnum
 from core.exceptions import PermissionException, ValidationError
 from services.web.risk.bksec import sync_bksec_rule
@@ -1591,7 +1590,7 @@ class TestBkSecResources:
             create_task.assert_called_once()
 
     def test_preview_permission_binds_sample_risk_strategy(self):
-        """预览按请求体里的样例风险做策略编辑和风险查看鉴权，查询参数不参与。"""
+        """预览只需风险查看权限；测试发送仍需策略编辑 + 风险查看。"""
         from services.web.risk.models import Risk
         from services.web.strategy_v2.models import Strategy
         from tests.test_risk.test_tickets.constants import RISK_INFO
@@ -1608,12 +1607,8 @@ class TestBkSecResources:
             assert view.get_sample_risk_id() == risk_b.risk_id
             assert view.get_sample_strategy_id() == risk_b.strategy_id
             permissions = view.get_permissions()
-            assert len(permissions) == 2
-            strategy_permission, risk_permission = permissions
-            assert isinstance(strategy_permission, InstanceActionPermission)
-            assert strategy_permission.actions == [ActionEnum.EDIT_STRATEGY]
-            assert strategy_permission.resource_meta is ResourceEnum.STRATEGY
-            assert strategy_permission.get_instance_id() == risk_b.strategy_id
+            assert len(permissions) == 1
+            (risk_permission,) = permissions
             assert isinstance(risk_permission, RiskViewPermission)
             assert risk_permission.actions == [ActionEnum.LIST_RISK]
             assert risk_permission.resource_meta is ResourceEnum.RISK

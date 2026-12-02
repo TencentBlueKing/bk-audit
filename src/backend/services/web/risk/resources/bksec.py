@@ -149,9 +149,9 @@ class PreviewTicket(TicketResourceMeta):
     """
     预览工单（按 BKSEC 配置 + 指定样例风险单渲染，不实际发送）
 
-    配置来源二选一（用于支持保存前预览）：
-    - 传 bksec_config：用前端当前表单配置（未保存也可预览）；
-    - 传 strategy_id：反查该策略已保存的 bksec_config。
+    配置来源二选一：
+    - 传 bksec_config：用前端当前表单配置（策略页保存前预览）；
+    - 不传：按风险所属策略反查已保存的 bksec_config（手动发单列表预览）。
     """
 
     name = gettext_lazy("预览工单")
@@ -160,8 +160,16 @@ class PreviewTicket(TicketResourceMeta):
     ResponseSerializer = PreviewTicketResponseSerializer
 
     def perform_request(self, validated_request_data):
-        config = parse_bksec_config(validated_request_data["bksec_config"])
         risk = get_object_or_404(Risk, risk_id=validated_request_data["risk_id"])
+        bksec_config = validated_request_data.get("bksec_config")
+        if bksec_config:
+            config = parse_bksec_config(bksec_config)
+        else:
+            from services.web.risk.bksec.rules import load_bksec_config
+
+            config = load_bksec_config(getattr(risk, "strategy", None))
+            if config is None or not config.enabled:
+                raise serializers.ValidationError(gettext_lazy("该风险所属策略未开启 BKSEC 安全工单"))
         return build_ticket_preview(config, risk)
 
 

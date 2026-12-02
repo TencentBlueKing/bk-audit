@@ -150,6 +150,7 @@ from services.web.risk.models import (
 )
 from services.web.risk.permissions import ensure_user_may_confirm_risk
 from services.web.risk.serializers import (
+    BKSEC_DISPATCH_MAX_RISK_IDS,
     BULK_ACTION_MAX_RISK_IDS,
     BULK_AUTO_PROCESS_MAX_RISK_IDS,
     BULK_SELECTION_REQUIRED,
@@ -158,6 +159,7 @@ from services.web.risk.serializers import (
     BatchActionsPreviewRespSerializer,
     BatchConfirmAsMisReportRequestSerializer,
     BatchConfirmRiskRequestSerializer,
+    BkSecDispatchReqSerializer,
     BulkActionRespSerializer,
     BulkAutoProcessReqSerializer,
     BulkCloseReqSerializer,
@@ -2549,8 +2551,57 @@ def _reject_reason(action: str, risk: Risk) -> str:
     )
 
 
-def _disabled_preview(reason: str, selected_count: int) -> Dict[str, Any]:
-    return {
+def _build_bksec_batch_action(risks: Sequence[Risk]) -> Dict[str, Any]:
+    """BKSEC 批量选项准入，严格按 TAPD 顺序：同策略 -> 策略开启 -> 状态 -> 数量上限。"""
+
+    if not risks:
+        return {"visible": False, "enabled": False, "disabled_reason": ""}
+
+    strategy_unique, strategy_token = _selection_token([risk.strategy_id for risk in risks])
+    if not strategy_unique:
+        return {
+            "visible": True,
+            "enabled": False,
+            "disabled_reason": gettext("所选风险单必须属于同一个审计策略"),
+        }
+
+    from apps.feature.constants import FeatureTypeChoices
+    from apps.feature.handlers import FeatureHandler
+    from services.web.risk.bksec.rules import load_bksec_config
+    from services.web.risk.bksec.service import is_risk_bksec_sendable
+
+    if not FeatureHandler(FeatureTypeChoices.BKSEC).check():
+        return {"visible": False, "enabled": False, "disabled_reason": ""}
+
+    strategy = Strategy.objects.filter(strategy_id=int(strategy_token)).first() if strategy_token else None
+    config = load_bksec_config(strategy)
+    if config is None or not config.enabled:
+        return {"visible": False, "enabled": False, "disabled_reason": ""}
+
+    if any(not is_risk_bksec_sendable(risk) for risk in risks):
+        return {
+            "visible": True,
+            "enabled": False,
+            "disabled_reason": gettext("所选风险单状态必须均为「待处理」或「处理中」"),
+        }
+
+    if len(risks) > BKSEC_DISPATCH_MAX_RISK_IDS:
+        return {
+            "visible": True,
+            "enabled": False,
+            "disabled_reason": str(BulkSelectionOverLimit.MESSAGE),
+        }
+
+    return {"visible": True, "enabled": True, "disabled_reason": ""}
+
+
+def _attach_bksec_action(payload: Dict[str, Any], risks: Sequence[Risk]) -> Dict[str, Any]:
+    payload.setdefault("actions", {})["bksec_dispatch"] = _build_bksec_batch_action(risks)
+    return payload
+
+
+def _disabled_preview(reason: str, selected_count: int, risks: Sequence[Risk] = ()) -> Dict[str, Any]:
+    payload = {
         "batch_enabled": False,
         "batch_disabled_reason": reason,
         "actions": {act: {"enabled": False, "disabled_reason": reason} for act in _BATCH_ACTIONS},
@@ -2558,6 +2609,7 @@ def _disabled_preview(reason: str, selected_count: int) -> Dict[str, Any]:
         "scene_id": None,
         "selected_count": selected_count,
     }
+    return _attach_bksec_action(payload, risks)
 
 
 def _auto_process_extra_reasons(risks: Sequence[Risk], strategy_unique: bool, scene_unique: bool) -> List[str]:
@@ -2586,6 +2638,7 @@ def _build_batch_actions_preview(risks: Sequence[Risk]) -> Dict[str, Any]:
                 fallback=_blocking_status_labels(),
             ),
             selected_count,
+            risks,
         )
 
     allowed = set.intersection(*(_risk_batch_actions(risk) or set() for risk in risks)) if risks else set()
@@ -2641,14 +2694,17 @@ def _build_batch_actions_preview(risks: Sequence[Risk]) -> Dict[str, Any]:
             reasons.extend(auto_reasons)
         actions[act] = {"enabled": False, "disabled_reason": "；".join(reasons) or batch_reason}
 
-    return {
-        "batch_enabled": bool(allowed),
-        "batch_disabled_reason": batch_reason,
-        "actions": actions,
-        "unique_strategy_id": token_int(strategy_unique, strategy_token),
-        "scene_id": token_int(scene_unique, scene_token),
-        "selected_count": selected_count,
-    }
+    return _attach_bksec_action(
+        {
+            "batch_enabled": bool(allowed),
+            "batch_disabled_reason": batch_reason,
+            "actions": actions,
+            "unique_strategy_id": token_int(strategy_unique, strategy_token),
+            "scene_id": token_int(scene_unique, scene_token),
+            "selected_count": selected_count,
+        },
+        risks,
+    )
 
 
 class BatchActionsPreviewResource(RiskMeta):
@@ -2663,9 +2719,9 @@ class BatchActionsPreviewResource(RiskMeta):
         if pick.error is _SelectionError.OVER_LIMIT:
             raise BulkSelectionOverLimit()
         if pick.error is _SelectionError.MISSING:
-            return _disabled_preview(gettext(BATCH_REASON_MISSING), pick.selected_count)
+            return _disabled_preview(gettext(BATCH_REASON_MISSING), pick.selected_count, pick.risks)
         if pick.error is _SelectionError.EMPTY:
-            return _disabled_preview(gettext(BULK_SELECTION_REQUIRED), 0)
+            return _disabled_preview(gettext(BULK_SELECTION_REQUIRED), 0, pick.risks)
         return _build_batch_actions_preview(pick.risks)
 
 
@@ -2917,3 +2973,86 @@ class BulkAutoProcessResource(RiskMeta):
 
         payloads, failed = _collect_payloads(risk_ids, risk_map, build)
         return _complete_bulk(payloads, failed, lambda item: CustomAutoProcess().request(item))
+
+
+class BkSecDispatch(RiskMeta):
+    """手动发送 BKSEC 工单（单条/批量共用）。
+
+    - 预览已按 TAPD 顺序拦截不同策略/未开启/状态不符；这里再复核防直调与竞态。
+    - 逐条独立事务执行；前置/建任务失败只返回 failed，不写执行记录。
+    """
+
+    name = gettext_lazy("手动发送BKSEC工单")
+    RequestSerializer = BkSecDispatchReqSerializer
+    ResponseSerializer = BulkActionRespSerializer
+
+    def perform_request(self, validated_request_data):
+        from services.web.risk.bksec.contract import build_pa_params
+        from services.web.risk.bksec.rules import load_bksec_config
+        from services.web.risk.bksec.service import (
+            ensure_bksec_enabled,
+            ensure_preset_pa,
+            has_running_bksec_dispatch,
+            is_risk_bksec_sendable,
+        )
+
+        risk_ids, risks, risk_map = _prepare_bulk_risks(validated_request_data, BKSEC_DISPATCH_MAX_RISK_IDS)
+        if not risks:
+            return _fail_all(risk_ids, gettext("风险不存在"))
+
+        try:
+            ensure_bksec_enabled()
+        except drf_serializers.ValidationError as exc:
+            detail = exc.detail
+            if isinstance(detail, (list, tuple)) and detail:
+                detail = detail[0]
+            return _fail_all(risk_ids, str(detail))
+
+        strategy_unique, strategy_token = _selection_token([risk.strategy_id for risk in risks])
+        if not strategy_unique:
+            return _fail_all(risk_ids, gettext("所选风险单必须属于同一个审计策略"))
+
+        strategy = Strategy.objects.filter(strategy_id=int(strategy_token)).first() if strategy_token else None
+        config = load_bksec_config(strategy)
+        if config is None or not config.enabled:
+            return _fail_all(risk_ids, gettext("该风险所属策略未开启 BKSEC 安全工单"))
+
+        preset_pa = ensure_preset_pa()
+        if preset_pa is None:
+            return _fail_all(risk_ids, gettext("BKSEC 内置发单套餐未就绪，请配置 BKAPP_BKSEC_SOPS_TEMPLATE_ID"))
+
+        pa_params = build_pa_params(config)
+        username = get_request_username()
+
+        def build(risk):
+            if not is_risk_bksec_sendable(risk):
+                return _Reject(gettext("仅「待处理」「处理中」状态的风险单支持发送至BKSEC"))
+            if has_running_bksec_dispatch(risk.risk_id):
+                return _Reject(gettext("该风险已有执行中的 BKSEC 发单任务"))
+            return {"risk_id": risk.risk_id}
+
+        def run_item(item):
+            risk_id = item["risk_id"]
+            with transaction.atomic():
+                locked_risk = Risk.objects.select_for_update().get(risk_id=risk_id)
+                if not is_risk_bksec_sendable(locked_risk):
+                    raise ValueError(gettext("仅「待处理」「处理中」状态的风险单支持发送至BKSEC"))
+                if has_running_bksec_dispatch(risk_id):
+                    raise ValueError(gettext("该风险已有执行中的 BKSEC 发单任务"))
+                CustomProcess(risk_id=risk_id, operator=username).run(
+                    custom_action=AutoProcess.__name__,
+                    pa_id=preset_pa.id,
+                    pa_params=pa_params,
+                    auto_close_risk=True,
+                )
+                AutoProcess(risk_id=risk_id, operator=username).run(
+                    pa_config={
+                        "pa_id": preset_pa.id,
+                        "pa_params": pa_params,
+                        "auto_close_risk": True,
+                        "bksec_manual": True,
+                    }
+                )
+
+        payloads, failed = _collect_payloads(risk_ids, risk_map, build)
+        return _complete_bulk(payloads, failed, run_item)

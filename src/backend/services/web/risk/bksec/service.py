@@ -46,8 +46,13 @@ from services.web.risk.bksec.constants import (
     BKSEC_RISK_TYPES_CACHE_KEY,
 )
 from services.web.risk.bksec.contract import build_plugin_constants
-from services.web.risk.constants import BkSecPushStatus
-from services.web.risk.models import ProcessApplication, Risk
+from services.web.risk.constants import (
+    BkSecPushStatus,
+    RiskDisplayStatus,
+    RiskStatus,
+    TicketNodeStatus,
+)
+from services.web.risk.models import ProcessApplication, Risk, TicketNode
 from services.web.strategy_v2.models import Strategy
 
 logger = logging.getLogger("celery")
@@ -401,3 +406,26 @@ def has_bksec_ticket_sent(risk: Risk) -> bool:
     """
 
     return risk.bksec_push_status == BkSecPushStatus.SUCCESS
+
+
+def is_risk_bksec_sendable(risk: Risk) -> bool:
+    """风险当前是否处于可发单状态（待处理 / 处理中）。
+
+    展示状态二者都来自 RiskStatus.AWAIT_PROCESS，双查防历史数据漂移。
+    """
+
+    return risk.status == RiskStatus.AWAIT_PROCESS and risk.display_status in (
+        RiskDisplayStatus.AWAIT_PROCESS,
+        RiskDisplayStatus.PROCESSING,
+    )
+
+
+def has_running_bksec_dispatch(risk_id: str) -> bool:
+    """该风险是否存在执行中的正式发单任务，避免重复创建 SOPS 任务。"""
+
+    return TicketNode.objects.filter(
+        risk_id=risk_id,
+        action="AutoProcess",
+        is_test=False,
+        status=TicketNodeStatus.RUNNING,
+    ).exists()
