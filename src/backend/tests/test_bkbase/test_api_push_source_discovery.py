@@ -6,13 +6,17 @@ from unittest import mock
 from bk_resource.exceptions import APIRequestError
 from django.test import TestCase, override_settings
 
+from api.bk_base_v4.default import DataSourceList
 from services.web.bkbase import source
 from services.web.bkbase.exceptions import BKBaseResourceMappingError
 from services.web.databus.constants import CustomTypeEnum, SourcePlatformChoices
 from services.web.databus.models import CollectorConfig
 
 
-@override_settings(BKBASE_V4_DATA_SOURCE_NAMESPACE="audit_ingest", BKBASE_V4_API_PUSH_SOURCE_PROJECTS=())
+@override_settings(
+    BKBASE_V4_DATA_SOURCE_NAMESPACE="audit_ingest",
+    BKBASE_V4_API_PUSH_SOURCE_PROJECTS=("audit", "audit_ingest", "bklog"),
+)
 class ApiPushSourceDiscoveryTests(TestCase):
     def setUp(self):
         self.context = {"version": "v4", "tenant": "tenant_a", "namespace": "audit"}
@@ -35,44 +39,45 @@ class ApiPushSourceDiscoveryTests(TestCase):
             },
             "spec": {"data_id": self.data_ref},
         }
-        self.native = {
-            "kind": "DataId",
-            "metadata": {key: self.data_ref[key] for key in ("tenant", "namespace", "name")},
-            "spec": {"predefined": {"dataId": 631}},
-            "status": {"phase": "Ok"},
-        }
         self.rows = {"bklog": [self.remote]}
-        self.sdk = source.api.bk_base_v4
         self.projects = self.patch_api("namespaces_list", side_effect=AssertionError("Unexpected project discovery"))
-        self.list_sources = self.patch_api("data_source_list", side_effect=self.list_project_sources)
-        self.get_data = self.patch_api("data_id_get", return_value=self.native)
+        self.get_data = self.patch_api("data_id_get", side_effect=AssertionError("Unexpected DataId read"))
+        patcher = mock.patch.object(
+            DataSourceList, "perform_request", autospec=True, side_effect=self.list_project_sources
+        )
+        self.addCleanup(patcher.stop)
+        self.list_sources = patcher.start()
 
     def ref(self, kind, namespace, name):
         return {"kind": kind, "tenant": self.context["tenant"], "namespace": namespace, "name": name}
 
     def assert_searched(self, *projects):
-        self.assertCountEqual([call.kwargs["namespace"] for call in self.list_sources.call_args_list], projects)
+        self.assertCountEqual([call.args[1]["namespace"] for call in self.list_sources.call_args_list], projects)
         self.projects.assert_not_called()
 
     def patch_api(self, name, **kwargs):
-        patcher = mock.patch.object(self.sdk, name, **kwargs)
+        patcher = mock.patch.object(source.api.bk_base_v4, name, **kwargs)
         self.addCleanup(patcher.stop)
         return patcher.start()
 
-    def list_project_sources(self, *, tenant, namespace, label_selector):
-        self.assertEqual(tenant, self.context["tenant"])
-        self.assertEqual(label_selector, "raw_data_id=631")
-        return self.rows.get(namespace, [])
+    def list_project_sources(self, _, params):
+        self.assertEqual(params["tenant"], self.context["tenant"])
+        self.assertEqual(params["label_selector"], "raw_data_id=631")
+        return self.rows.get(params["namespace"], [])
 
     def assert_unbound(self):
         self.collector.refresh_from_db()
         self.assertEqual(self.collector.bkbase_v4_resources, {})
 
-    def test_unique_external_api_push_source_is_verified_and_persisted(self):
-        binding = source.resolve_synced_source(self.context, self.collector)
+    def test_unique_external_api_push_source_is_found_via_bulk_request(self):
+        with mock.patch.object(
+            DataSourceList, "bulk_request", autospec=True, side_effect=DataSourceList.bulk_request
+        ) as batch:
+            binding = source.resolve_synced_source(self.context, self.collector)
 
+        batch.assert_called_once()
         self.assert_searched("audit", "audit_ingest", "bklog")
-        self.get_data.assert_called_once_with(namespace="shared_raw", name="data_opaque")
+        self.get_data.assert_not_called()
         self.collector.refresh_from_db()
         self.assertEqual(
             binding,
@@ -80,8 +85,8 @@ class ApiPushSourceDiscoveryTests(TestCase):
         )
         self.assertEqual(self.collector.bkbase_v4_resources, binding)
 
-    @override_settings(BKBASE_V4_API_PUSH_SOURCE_PROJECTS=("shared_sync", "shared_sync"))
-    def test_explicit_projects_replace_defaults_and_are_deduplicated(self):
+    @override_settings(BKBASE_V4_API_PUSH_SOURCE_PROJECTS=("audit", "audit_ingest", "bklog", "shared_sync"))
+    def test_extra_configured_project_is_searched(self):
         self.remote["metadata"]["namespace"] = "shared_sync"
         self.rows = {"shared_sync": [self.remote]}
 
@@ -89,7 +94,7 @@ class ApiPushSourceDiscoveryTests(TestCase):
 
         self.assertEqual(binding["data_source"]["namespace"], "shared_sync")
         self.assertEqual(binding["data_id"], self.data_ref)
-        self.assert_searched("shared_sync")
+        self.assert_searched("audit", "audit_ingest", "bklog", "shared_sync")
 
     @override_settings(BKBASE_V4_API_PUSH_SOURCE_PROJECTS=("shared_sync",))
     def test_explicit_project_miss_does_not_search_defaults_or_catalog(self):
@@ -129,10 +134,10 @@ class ApiPushSourceDiscoveryTests(TestCase):
         self.assert_unbound()
 
     def test_incomplete_project_scan_cannot_confirm_a_candidate(self):
-        def list_with_error(**kwargs):
-            if kwargs["namespace"] == "audit_ingest":
+        def list_with_error(resource, params):
+            if params["namespace"] == "audit_ingest":
                 raise APIRequestError(module_name="bkbase_v4", url="/datasources/", result={})
-            return self.list_project_sources(**kwargs)
+            return self.list_project_sources(resource, params)
 
         self.list_sources.side_effect = list_with_error
         with self.assertRaises(APIRequestError):
@@ -140,14 +145,11 @@ class ApiPushSourceDiscoveryTests(TestCase):
         self.get_data.assert_not_called()
         self.assert_unbound()
 
-    def test_mismatched_or_pending_native_data_id_is_not_bound(self):
-        for raw_id, phase, message in (
-            (632, "Ok", "matching spec.predefined.dataId"),
-            (631, "Pending", "Synced DataId is not ready"),
-        ):
-            with self.subTest(raw_id=raw_id, phase=phase):
-                self.native["spec"]["predefined"]["dataId"] = raw_id
-                self.native["status"]["phase"] = phase
-                with self.assertRaisesMessage(BKBaseResourceMappingError, message):
-                    source.resolve_synced_source(self.context, self.collector)
-                self.assert_unbound()
+    def test_invalid_data_id_reference_is_not_bound(self):
+        self.remote["spec"]["data_id"] = {**self.data_ref, "name": None}
+
+        with self.assertRaises(BKBaseResourceMappingError):
+            source.resolve_synced_source(self.context, self.collector)
+
+        self.get_data.assert_not_called()
+        self.assert_unbound()

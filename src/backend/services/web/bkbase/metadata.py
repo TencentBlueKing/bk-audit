@@ -139,11 +139,8 @@ def list_read_scope():
             READ_DEADLINE.reset(token)
 
 
-def bounded_read_map(function, items, *, expand=None, max_workers=None):
-    """按入队顺序返回；初始批次全部完成后，同池读取 expand 派生的下一批。
-
-    max_workers 可以将本次并发上限降到服务配置以下。
-    """
+def bounded_read_map(function, items, *, expand=None):
+    """按入队顺序返回；初始批次全部完成后，同池读取expand派生的下一批。"""
     items = list(items)
     if not items:
         return []
@@ -152,8 +149,6 @@ def bounded_read_map(function, items, *, expand=None, max_workers=None):
         limit = settings.BKBASE_V4_LIST_READ_WORKERS
         if type(limit) is not int or limit <= 0:
             raise ImproperlyConfigured("BKBASE_V4_LIST_READ_WORKERS must be a positive integer")
-        if max_workers is not None:
-            limit = min(limit, max_workers)
         workers = limit if expand is not None else min(limit, len(items))
         executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="bkbase-list")
         pending, index = {}, 0
