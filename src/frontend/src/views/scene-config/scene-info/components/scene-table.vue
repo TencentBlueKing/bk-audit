@@ -82,7 +82,7 @@
       <bk-pagination
         v-model="currentPage"
         align="left"
-        :count="total !== undefined ? total : filteredData.length"
+        :count="paginationCount"
         :layout="['total', 'limit', 'list']"
         :limit="currentLimit"
         :limit-list="limitList"
@@ -275,6 +275,15 @@
     }
     const start = (currentPage.value - 1) * currentLimit.value;
     return filteredData.value.slice(start, start + currentLimit.value);
+  });
+
+  // 有搜索条件时用过滤后条数；否则优先用外部 total（分批加载）
+  const hasActiveSearch = computed(() => (searchKeyword.value?.length || 0) > 0);
+  const paginationCount = computed(() => {
+    if (hasActiveSearch.value) {
+      return filteredData.value.length;
+    }
+    return props.total !== undefined ? props.total : filteredData.value.length;
   });
 
   const handlePageChange = (page: number) => {
