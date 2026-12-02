@@ -31,38 +31,40 @@
       :scene-data="sceneData"
       @update:scene-data="handleUpdateSceneData" />
 
-    <!-- 关联系统 -->
+    <!-- 关联系统；key 随场景变化，避免旧搜索条件带到新场景 -->
     <scene-table
+      :key="`system-${sceneId}`"
       :columns="systemColumns"
       :data="systemTableData"
       enable-search
       :loading="isSkeletonLoading || systemDetailLoading"
-        resizable
-        :search-data="systemSearchData"
-        :search-loading="!systemAllLoaded"
-        :search-placeholder="t('搜索 系统名称、系统管理员、系统域名')"
-        show-pagination
-        stripe
-        :title="t('关联系统')"
-        :tooltip="t('由蓝鲸审计中心管理员配置，场景管理员仅可查看，如需调整请联系 审计中心平台管理员: ') + configData.platform_admin_users.join(',')"
-        :total="systemTotal" />
+      resizable
+      :search-data="systemSearchData"
+      :search-loading="!systemAllLoaded"
+      :search-placeholder="t('搜索 系统名称、系统管理员、系统域名')"
+      show-pagination
+      stripe
+      :title="t('关联系统')"
+      :tooltip="t('由蓝鲸审计中心管理员配置，场景管理员仅可查看，如需调整请联系 审计中心平台管理员: ') + configData.platform_admin_users.join(',')"
+      :total="systemTotal" />
 
-      <!-- 关联数据报表 -->
-      <scene-table
-        :columns="dataTableColumns"
-        :data="dataTableData"
-        enable-search
-        :loading="isSkeletonLoading || dataTableDetailLoading"
-        resizable
-        :search-data="dataTableSearchData"
-        :search-loading="!dataTableAllLoaded"
-        :search-placeholder="t('搜索 数据表名称、数据表ID、管理员')"
-        show-pagination
-        stripe
-        :title="t('关联数据表')"
-        :tooltip="t('由蓝鲸审计中心管理员配置，场景管理员仅可查看，可基于数据表配置审计策略，在工具广场创建 SQL 工具，如需调整请联系 审计中心平台管理员: ')
-          + configData.platform_admin_users.join(',')"
-        :total="dataTableTotal" />
+    <!-- 关联数据报表 -->
+    <scene-table
+      :key="`table-${sceneId}`"
+      :columns="dataTableColumns"
+      :data="dataTableData"
+      enable-search
+      :loading="isSkeletonLoading || dataTableDetailLoading"
+      resizable
+      :search-data="dataTableSearchData"
+      :search-loading="!dataTableAllLoaded"
+      :search-placeholder="t('搜索 数据表名称、数据表ID、管理员')"
+      show-pagination
+      stripe
+      :title="t('关联数据表')"
+      :tooltip="t('由蓝鲸审计中心管理员配置，场景管理员仅可查看，可基于数据表配置审计策略，在工具广场创建 SQL 工具，如需调整请联系 审计中心平台管理员: ')
+        + configData.platform_admin_users.join(',')"
+      :total="dataTableTotal" />
   </div>
 </template>
 
