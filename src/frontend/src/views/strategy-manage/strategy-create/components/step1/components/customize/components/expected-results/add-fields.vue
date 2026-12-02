@@ -318,7 +318,7 @@
   }
   interface Props {
     aggregateList: Array<Record<string, any>>
-    expectedResultList: Array<DatabaseTableFieldModel>
+    expectedResultList: Array<DatabaseTableFieldModel & { keys?: string[] }>
     tableFields: Array<DatabaseTableFieldModel>
     configType: string,
   }
