@@ -128,6 +128,11 @@ class FailedFlowRecoveryTests(FlowFixture, TransactionTestCase):
         self.assertNotEqual(self.binding()["operation_id"], "original")
         self.controller.assert_not_called()
         self.remote["status"]["phase"] = "Ok"
+        self.remote["spec"]["nodes"][0]["description"] = "updated remotely"
+        self.remote["spec"]["operation_config"]["start_position"] = "unrequested"
+        self.observe_current()
+        self.assertEqual(self.strategy.status, StrategyStatusChoices.STARTING)
+        self.remote["spec"]["operation_config"]["start_position"] = original_spec["operation_config"]["start_position"]
         self.observe_current()
         self.assertEqual(self.strategy.status, StrategyStatusChoices.RUNNING)
         self.assertEqual(self.binding()["pending_spec"], pending)
