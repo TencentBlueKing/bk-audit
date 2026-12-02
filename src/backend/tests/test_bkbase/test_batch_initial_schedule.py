@@ -405,7 +405,9 @@ class InitialBatchScheduleTests(SimpleTestCase):
             "get_rule_flow_status",
             side_effect=lambda context, strategy, resource: {"task_state": "stopped", "resource": resource},
         ), mock.patch.object(
-            flow, "_write_flow_request", return_value=resource(3, 0)
+            flow,
+            "_write_flow_request",
+            side_effect=lambda _context, _strategy, _api, **params: {**params, "status": {"phase": "Pending"}},
         ) as write:
             flow.apply_rule_flow(self.context, self.strategy, desired)
         node = self.sql_node(write.call_args.kwargs["spec"])
