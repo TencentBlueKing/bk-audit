@@ -446,16 +446,50 @@
         treeData.value = transformData(initTreeData);
         storageTreeData.value = transformData(treeData.value);
       }
-      // 遍历treeData.value并为每个节点添加checkBoxMode属性
-      const traverseAndSetCheckboxMode = (nodes: any[]) => {
+      // 遍历 tree，初始化勾选态；再按已选预期结果回显（#44）
+      const flattenNodes = (nodes: any[], acc: any[] = []) => {
         nodes.forEach((node) => {
-          checkBoxMode.value[node.check_box_mode_name] =  false;
-          if (node.children && node.children.length > 0) {
-            traverseAndSetCheckboxMode(node.children);
+          acc.push(node);
+          if (node.children?.length) {
+            flattenNodes(node.children, acc);
           }
         });
+        return acc;
       };
-      traverseAndSetCheckboxMode(treeData.value);
+      const allNodes = flattenNodes(treeData.value);
+      allNodes.forEach((node) => {
+        checkBoxMode.value[node.check_box_mode_name] = false;
+      });
+
+      // 打开「+」时：左侧勾选已有项，并写入 changeBoxData 触发右侧回显
+      // 数量 = expectedResultList 条数，不是数据源全字段
+      const matchedNodes: any[] = [];
+      (newData.expectedResultList || []).forEach((expected: any) => {
+        const expectedKeys = Array.isArray(expected.keys) ? expected.keys.filter(Boolean) : [];
+        const expectedKeyPath = expectedKeys.join('/');
+        const node = allNodes.find((item) => {
+          if (item.raw_name !== expected.raw_name) return false;
+          if ((item.table || '') !== (expected.table || '')) return false;
+          const itemKeys = Array.isArray(item.keys) ? item.keys.filter(Boolean) : [];
+          const itemKeyPath = itemKeys.join('/');
+          if (expectedKeyPath) {
+            return itemKeyPath === expectedKeyPath
+              || item.check_box_mode_name === `${expected.raw_name}-${expected.display_name}-${expectedKeyPath}`;
+          }
+          // 普通字段：不要误匹配带 keys 的下级节点
+          return itemKeyPath === '';
+        });
+        if (!node) return;
+        checkBoxMode.value[node.check_box_mode_name] = true;
+        matchedNodes.push({
+          ...node,
+          ...expected,
+          check_box_mode_name: node.check_box_mode_name,
+        });
+      });
+      changeBoxData.value = matchedNodes;
+      // props immediate 时下方 watch 可能尚未注册，显式同步右侧
+      handleNodeChecked(matchedNodes);
     },
     {
       deep: true,
