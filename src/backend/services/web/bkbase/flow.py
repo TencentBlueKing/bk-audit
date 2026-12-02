@@ -4,6 +4,8 @@
 状态表示正式资源的应用结果；引擎内部状态与非空数据链另行验证。
 """
 
+import hashlib
+import re
 from copy import deepcopy
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -123,13 +125,27 @@ def _flow_profile(namespace):
     return profile
 
 
+_FLOW_NODE_NAME_RE = re.compile(r"^[a-z][a-z0-9-]*$")
+
+
 def node_name(prefix, *parts):
-    """仅缩短超出Flow上限的可读部分，保留既有短名及原稳定摘要。"""
-    name = stable_name(prefix, *parts)
-    if len(name) <= BKBASE_V4_FLOW_NODE_NAME_MAX_LENGTH:
-        return name
-    readable, _, digest = name.rpartition("_")
-    return f"{readable[:BKBASE_V4_FLOW_NODE_NAME_MAX_LENGTH - len(digest) - 1]}_{digest}"
+    """生成符合 V4 节点命名规则（小写字母开头，仅含小写字母、数字、中划线且不超过 50 字符）的稳定名称。"""
+    normalized_prefix = re.sub(r"[^a-z0-9-]+", "-", str(prefix).lower()).strip("-")
+    if not _FLOW_NODE_NAME_RE.fullmatch(normalized_prefix):
+        raise BKBaseResourceMappingError(message="Invalid Flow node name prefix")
+    text = "_".join(str(p) for p in parts)
+    digest = hashlib.sha256(text.encode()).hexdigest()[:12]
+    if len(normalized_prefix) + len(digest) + 1 > BKBASE_V4_FLOW_NODE_NAME_MAX_LENGTH:
+        raise BKBaseResourceMappingError(message="Flow node name prefix is too long")
+    readable = re.sub(r"[^a-z0-9-]+", "-", text.lower()).strip("-")
+    budget = max(0, BKBASE_V4_FLOW_NODE_NAME_MAX_LENGTH - len(normalized_prefix) - len(digest) - 2)
+    readable = readable[:budget].rstrip("-")
+    return f"{normalized_prefix}-{readable}-{digest}" if readable else f"{normalized_prefix}-{digest}"
+
+
+def flow_name(strategy_id):
+    """生成符合 V4 Flow 命名规则（2-50 字符，小写字母开头，仅含小写字母、数字、中划线）的资源名。"""
+    return node_name("flow", strategy_id)
 
 
 def validate_graph(nodes):
@@ -617,7 +633,7 @@ def apply_rule_flow(context, strategy, spec):
             "kind": "Flow",
             "tenant": context["tenant"],
             "namespace": context["namespace"],
-            "name": stable_name("flow", strategy.strategy_id),
+            "name": flow_name(strategy.strategy_id),
         }
         _save_operation_binding(
             context,
