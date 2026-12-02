@@ -2719,9 +2719,9 @@ class BatchActionsPreviewResource(RiskMeta):
         if pick.error is _SelectionError.OVER_LIMIT:
             raise BulkSelectionOverLimit()
         if pick.error is _SelectionError.MISSING:
-            return _disabled_preview(gettext(BATCH_REASON_MISSING), pick.selected_count, pick.risks)
+            return _disabled_preview(gettext(BATCH_REASON_MISSING), pick.selected_count)
         if pick.error is _SelectionError.EMPTY:
-            return _disabled_preview(gettext(BULK_SELECTION_REQUIRED), 0, pick.risks)
+            return _disabled_preview(gettext(BULK_SELECTION_REQUIRED), 0)
         return _build_batch_actions_preview(pick.risks)
 
 
