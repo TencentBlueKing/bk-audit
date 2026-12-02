@@ -45,10 +45,18 @@ from services.web.bkbase.constants import (
     TaskState,
 )
 from services.web.bkbase.exceptions import BKBaseException, BKBaseResourceMappingError
+from services.web.bkbase.metadata import bounded_read_map, list_read_scope
 from services.web.bkbase.permissions import require_user
-from services.web.databus.constants import JoinDataType, SnapshotRunningStatus
+from services.web.databus.constants import (
+    CustomTypeEnum,
+    JoinDataType,
+    SnapshotRunningStatus,
+    SourcePlatformChoices,
+)
 from services.web.databus.models import CollectorConfig, CollectorPlugin, Snapshot
 
+API_PUSH_BKLOG_PROJECT = "bklog"
+API_PUSH_SOURCE_DISCOVERY_MAX_WORKERS = 8
 LEGACY_SCENARIO_BY_REPORT_TYPE = {"log_collection": "log", "rest_api": "http"}
 
 
@@ -307,7 +315,16 @@ def resolve_synced_source(context, collector, *, raw_data_id=None):
     )
     if isinstance(raw_id, bool) or _positive_raw_data_id(str(raw_id)) is None:
         raise BKBaseResourceMappingError(message="Invalid synced raw DataID")
-    return bind_source(collector, _synced_source_binding(context, raw_id))
+    is_api_push = (
+        isinstance(collector, CollectorConfig)
+        and collector.source_platform == SourcePlatformChoices.BKLOG
+        and collector.custom_type == CustomTypeEnum.OTLP_LOG
+    )
+    if not is_api_push:
+        return bind_source(collector, _synced_source_binding(context, raw_id))
+    with list_read_scope():
+        binding = _synced_source_binding(context, raw_id, api_push=True)
+    return bind_source(collector, binding)
 
 
 def _source_desires_stopped(resource):
@@ -2262,25 +2279,48 @@ def update_deploy_plan(request_data=None, *, snapshot=None, **params):
     return True
 
 
-def _synced_source_binding(context, raw_data_id):
-    """核对已知链接项目中的唯一同步来源，保留 DataId 自身的真实 Ref。"""
+def _synced_source_binding(context, raw_data_id, *, api_push=False):
+    """按数字 ID 核对同步来源，API Push 只查指定项目并回读 DataId。"""
     if _positive_raw_data_id(str(raw_data_id)) is None:
         raise BKBaseResourceMappingError(message="Invalid raw_data_id")
-    matches = []
-    for project in data_source_projects(context):
+
+    def find_matches(project):
         scoped = {**context, "namespace": project}
         rows = _source_list(
             api.bk_base_v4.data_source_list(**resource_params(scoped), label_selector=f"raw_data_id={raw_data_id}")
         )
-        matches.extend(
-            (scoped, r)
-            for r in rows
-            if str(r.get("metadata", {}).get("labels", {}).get("raw_data_id")) == str(raw_data_id)
-        )
+        return [
+            (scoped, row)
+            for row in rows
+            if str(row.get("metadata", {}).get("labels", {}).get("raw_data_id")) == str(raw_data_id)
+        ]
+
+    projects = data_source_projects(context)
+    if api_push:
+        projects = dict.fromkeys(settings.BKBASE_V4_API_PUSH_SOURCE_PROJECTS or (API_PUSH_BKLOG_PROJECT, *projects))
+        batches = bounded_read_map(find_matches, projects, max_workers=API_PUSH_SOURCE_DISCOVERY_MAX_WORKERS)
+    else:
+        batches = map(find_matches, projects)
+    matches = [match for batch in batches for match in batch]
     if len(matches) != 1:
-        raise BKBaseResourceMappingError(message="Synced DataSource missing or ambiguous")
-    scoped, native = matches[0]
-    return _source_binding(scoped, native, raw_data_id)
+        if not api_push:
+            raise BKBaseResourceMappingError(message="Synced DataSource missing or ambiguous")
+        if not matches:
+            raise BKBaseResourceMappingError(message="Synced DataSource not found in configured projects")
+        raise BKBaseResourceMappingError(message="Ambiguous synced DataSource in configured projects")
+
+    scoped, source_row = matches[0]
+    binding = _source_binding(scoped, source_row, raw_data_id)
+    if api_push:
+        data_ref = binding["data_id"]
+        params = resource_params(context, data_ref, kind="DataId")
+        params.pop("tenant")
+        data = api.bk_base_v4.data_id_get(**params)
+        verify_native_data_id(context, data, data_ref=data_ref, raw_data_id=raw_data_id)
+        status = data.get("status")
+        if not isinstance(status, dict) or status.get("phase") != "Ok":
+            raise BKBaseResourceMappingError(message="Synced DataId is not ready")
+    return binding
 
 
 def stop_collector(**params):
