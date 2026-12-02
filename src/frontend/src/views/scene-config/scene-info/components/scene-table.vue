@@ -49,7 +49,7 @@
           class="scene-table-search"
           clearable
           :data="searchData"
-          :defaut-using-item="{ inputHtml: t('请选择') }"
+          :defaut-using-item="{ inputHtml: t('请输入') }"
           :get-menu-list="getMenuList"
           :placeholder="searchPlaceholder || t('请输入关键字搜索')"
           unique-select />
@@ -208,7 +208,32 @@
     emit('search-change', val);
   }, { deep: true });
 
-  // 搜索过滤
+  /** 按指定字段做包含匹配（支持字符串 / 人员数组） */
+  const matchFieldValue = (row: Record<string, any>, fieldKey: string, keyword: string) => {
+    const lower = keyword.toLowerCase();
+    const value = row[fieldKey];
+    if (value == null) return false;
+    if (Array.isArray(value)) {
+      return value.some((item) => {
+        const text = typeof item === 'string'
+          ? item
+          : String(item?.username || item?.id || item?.name || '');
+        const username = text.split('(')[0];
+        return text.toLowerCase().includes(lower) || username.toLowerCase().includes(lower);
+      });
+    }
+    return String(value).toLowerCase().includes(lower);
+  };
+
+  /** 自由关键字：在所有可搜索字段中匹配 */
+  const matchFreeKeyword = (row: Record<string, any>, keyword: string) => (
+    props.searchData.some((item) => {
+      if (item.match) return item.match(row, keyword);
+      return matchFieldValue(row, item.field || item.id, keyword);
+    })
+  );
+
+  // 搜索过滤：按所选字段匹配，避免整行 JSON 误伤（如 description 命中「系统名称」）
   const filteredData = computed(() => {
     if (!props.enableSearch || !searchKeyword.value || searchKeyword.value.length === 0) {
       return props.data;
@@ -217,32 +242,30 @@
     props.searchData.forEach((item) => {
       searchDataMap.set(item.id, item);
     });
-    return props.data.filter((row) => {
-      // 用 JSON.stringify 将整行序列化为字符串，确保兼容 Vue Proxy 响应式对象
-      // 预计算：避免每个关键字重复序列化
-      const rowJsonStr = JSON.stringify(row).toLowerCase();
-      return searchKeyword.value.every((cond) => {
-        const cfg = searchDataMap.get(cond.id);
-        const isRemoteUserField = !!cfg?.children;
-        // 远程搜索人员字段用 v.id（纯 username），其他字段用 v.name
-        const keywords = (cond.values || []).map((v: any) => {
-          if (isRemoteUserField) return v.id || '';
-          return v.name || v.id;
-        }).filter(Boolean);
-        // 自由输入：cond.id 本身就是关键字
-        const freeKeyword = (!cond.values || cond.values.length === 0) ? cond.id : '';
-        const matchKeywords = freeKeyword ? [freeKeyword] : keywords;
-        if (matchKeywords.length === 0) return true;
+    return props.data.filter(row => searchKeyword.value.every((cond) => {
+      const cfg = searchDataMap.get(cond.id);
+      const isRemoteUserField = !!cfg?.children;
+      // 远程搜索人员字段用 v.id（纯 username），其他字段用 v.name
+      const keywords = (cond.values || []).map((v: any) => {
+        if (isRemoteUserField) return v.id || '';
+        return v.name || v.id;
+      }).filter(Boolean);
+      // 自由输入：未选字段时 cond.id 本身就是关键字
+      const freeKeyword = (!cond.values || cond.values.length === 0) && !cfg ? cond.id : '';
+      const matchKeywords = freeKeyword ? [freeKeyword] : keywords;
+      if (matchKeywords.length === 0) return true;
 
-        // 自定义匹配函数优先
-        if (cfg?.match) {
-          return matchKeywords.some((kw: string) => cfg.match!(row, kw));
-        }
+      if (!cfg) {
+        return matchKeywords.some((kw: string) => matchFreeKeyword(row, kw));
+      }
 
-        // 全行 JSON 匹配：兼容所有数据类型（数组、Proxy、嵌套对象）
-        return matchKeywords.some((kw: string) => rowJsonStr.includes(kw.toLowerCase()));
-      });
-    });
+      if (cfg.match) {
+        return matchKeywords.some((kw: string) => cfg.match!(row, kw));
+      }
+
+      const fieldKey = cfg.field || cfg.id;
+      return matchKeywords.some((kw: string) => matchFieldValue(row, fieldKey, kw));
+    }));
   });
 
   // 计算当前页数据
