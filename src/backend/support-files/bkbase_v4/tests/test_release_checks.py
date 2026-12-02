@@ -867,6 +867,101 @@ class ReleaseChecksTests(unittest.TestCase):
             self.assertEqual(json.loads((root / "report.json").read_text())["status"], "NOT_CHECKED")
 
 
+class TenantRouteReceiptTests(unittest.TestCase):
+    """default 租户与多租户模式的 200 回执路径必须与实际客户端一致。"""
+
+    def setUp(self):
+        self.checks = load("release_checks")
+        self.context = {
+            "environment": "formal-a",
+            "database": {"host": "db-a", "port": "3306", "name": "audit"},
+            "source": {"tenant": "old-a", "project_id": 18},
+            "tenant": "default",
+            "namespaces": ["audit"],
+            "release_version": "release-2",
+            "source_version": "old-1",
+            "application": "audit-a",
+            "api_origin": "https://platform.example",
+        }
+        self.now = datetime(2026, 11, 17, 10, tzinfo=timezone.utc)
+
+    def inspect(self, context, kind, operation, url, logical_id=None):
+        ref = {"kind": kind, "tenant": context["tenant"], "namespace": "audit", "name": "source"}
+        body = {"kind": kind, "metadata": {key: ref[key] for key in ("tenant", "namespace", "name")}}
+        item = {
+            "ref": ref,
+            "method": "GET",
+            "operation": operation,
+            "url": url,
+            "http_status": 200,
+            "collected_at": "2026-11-17T09:00:00+00:00",
+            "body": body,
+            "body_sha256": self.checks.digest(body),
+        }
+        if logical_id is not None:
+            item["logical_id"] = logical_id
+        inspector = self.checks.Inspector(context, self.now)
+        inspector.load_receipts({"schema_version": 1, "context": context, "items": [item]})
+        return [entry["code"] for entry in inspector.checks]
+
+    def test_default_tenant_200_receipts_use_legacy_paths(self):
+        origin = self.context["api_origin"]
+        cases = [
+            ("DataId", "resource_get", origin + "/v4/namespaces/audit/dataids/source/", None),
+            ("ResultTable", "resource_get", origin + "/v4/namespaces/audit/resulttables/source/", None),
+            ("ResultTable", "result_table_info", origin + "/v4/result_tables/22_logs/", "22_logs"),
+        ]
+        for kind, operation, url, logical_id in cases:
+            with self.subTest(kind=kind, operation=operation):
+                self.assertEqual(self.inspect(self.context, kind, operation, url, logical_id), [])
+
+    def test_multi_tenant_accepts_tenant_scoped_paths(self):
+        context = {**self.context, "tenant": "tencent", "multi_tenant_mode": True}
+        origin = context["api_origin"]
+        for kind, plural in (("DataId", "dataids"), ("ResultTable", "resulttables")):
+            with self.subTest(kind=kind):
+                legacy = origin + f"/v4/namespaces/audit/{plural}/source/"
+                scoped = origin + f"/v4/tenants/tencent/namespaces/audit/{plural}/source/"
+                self.assertEqual(self.inspect(context, kind, "resource_get", scoped), [])
+                self.assertEqual(self.inspect(context, kind, "resource_get", legacy), ["RECEIPT_URL"])
+        self.assertEqual(
+            self.inspect(context, "ResultTable", "result_table_info", origin + "/v4/result_tables/22_logs/", "22_logs"),
+            [],
+        )
+        self.assertEqual(
+            self.inspect(
+                context,
+                "ResultTable",
+                "result_table_info",
+                origin + "/v4/tenants/tencent/result_tables/22_logs/",
+                "22_logs",
+            ),
+            ["RECEIPT_URL"],
+        )
+
+    def test_single_tenant_non_default_id_keeps_legacy_paths(self):
+        context = {**self.context, "tenant": "custom_single", "multi_tenant_mode": False}
+        origin = context["api_origin"]
+        for kind, plural in (("DataId", "dataids"), ("ResultTable", "resulttables")):
+            with self.subTest(kind=kind):
+                legacy = origin + f"/v4/namespaces/audit/{plural}/source/"
+                scoped = origin + f"/v4/tenants/custom_single/namespaces/audit/{plural}/source/"
+                self.assertEqual(self.inspect(context, kind, "resource_get", legacy), [])
+                self.assertEqual(self.inspect(context, kind, "resource_get", scoped), ["RECEIPT_URL"])
+        self.assertEqual(
+            self.inspect(context, "ResultTable", "result_table_info", origin + "/v4/result_tables/22_logs/", "22_logs"),
+            [],
+        )
+
+    def test_missing_multi_tenant_mode_defaults_to_single_tenant(self):
+        context = {**self.context, "tenant": "tencent"}
+        origin = context["api_origin"]
+        legacy = origin + "/v4/namespaces/audit/dataids/source/"
+        scoped = origin + "/v4/tenants/tencent/namespaces/audit/dataids/source/"
+        self.assertEqual(self.inspect(context, "DataId", "resource_get", legacy), [])
+        self.assertEqual(self.inspect(context, "DataId", "resource_get", scoped), ["RECEIPT_URL"])
+
+
 class InitFieldsHookTests(unittest.TestCase):
     """Only the actual init_fields effects may differ in an otherwise frozen inventory."""
 

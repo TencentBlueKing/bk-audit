@@ -30,6 +30,11 @@ ROUTES = {
     "DataId": "/v4/namespaces/{namespace}/dataids/{name}/",
     "ResultTable": "/v4/namespaces/{namespace}/resulttables/{name}/",
 }
+# 多租户下 namespace 资源类接口带租户层级；result_table_info 按逻辑 ID 查询，不参与该路由调整。
+MULTI_TENANT_ROUTE_OVERRIDES = {
+    "DataId": "/v4/tenants/{tenant}/namespaces/{namespace}/dataids/{name}/",
+    "ResultTable": "/v4/tenants/{tenant}/namespaces/{namespace}/resulttables/{name}/",
+}
 OWNER_MODELS = {
     "flow": "strategy_v2.strategy",
     "plugin": "databus.collectorplugin",
@@ -228,7 +233,10 @@ class Inspector:
                     path = "/v4/result_tables/{}/".format(quote(item["logical_id"], safe=""))
                 else:
                     self.require(key[1] == "resource_get" and ref["kind"] in ROUTES, "RECEIPT_OPERATION")
-                    path = ROUTES[ref["kind"]].format(**{k: quote(v, safe="") for k, v in ref.items()})
+                    routes = ROUTES
+                    if self.context.get("multi_tenant_mode", False):
+                        routes = {**ROUTES, **MULTI_TENANT_ROUTE_OVERRIDES}
+                    path = routes[ref["kind"]].format(**{k: quote(v, safe="") for k, v in ref.items()})
                 self.require(item.get("url") == self.context["api_origin"].rstrip("/") + path, "RECEIPT_URL")
                 age = (self.now - timestamp(item["collected_at"])).total_seconds()
                 self.require(0 <= age <= self.context.get("max_evidence_age_seconds", 14400), "RECEIPT_TIME")
@@ -1094,6 +1102,7 @@ def verify(context, plan, before, receipts, *, after=None, now=None):
             and not origin.password
             and not origin.query
             and not origin.fragment
+            and type(context.get("multi_tenant_mode", False)) is bool
             and isinstance(context["namespaces"], list)
             and bool(context["namespaces"])
             and len(set(context["namespaces"])) == len(context["namespaces"])

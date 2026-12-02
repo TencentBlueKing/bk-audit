@@ -7,6 +7,7 @@ import abc
 import re
 from contextvars import ContextVar
 from time import monotonic
+from urllib.parse import quote
 
 from bk_resource.exceptions import APIRequestError
 from bk_resource.settings import bk_resource_settings
@@ -569,18 +570,36 @@ class DataSourceNotifiesUpdate(DataSourceNotifies):
     RequestSerializer = NotifyUpdateRequestSerializer
 
 
-class DataIdTail(BkBaseV4Resource):
-    action = "/v4/namespaces/{namespace}/dataids/{name}/tail_kafka/"
+class _TenantScopedActionResource(BkBaseV4Resource, abc.ABC):
+    """仅多租户模式使用 tenant-scoped 路由；单租户保留旧路径。"""
+
+    action_path = ""
+
+    @property
+    def action(self):
+        path = self.action_path
+        if not self.use_multi_tenant_mode():
+            return path
+        tenant = get_bkbase_v4_tenant()
+        if not tenant:
+            raise ImproperlyConfigured("BKBase V4 tenant-scoped action requires a tenant")
+        return f"/v4/tenants/{quote(tenant, safe='')}/{path[len('/v4/'):]}"
+
+
+class DataIdTail(_TenantScopedActionResource):
+    action_path = "/v4/namespaces/{namespace}/dataids/{name}/tail_kafka/"
+
     method = "GET"
     url_keys = ["namespace", "name"]
     RequestSerializer = DataIdTailRequestSerializer
     ResponseSerializer = PayloadResponseSerializer
 
 
-class DataIdGet(BkBaseV4Resource):
-    """读取通用资源详情；无tenant路径的使用范围由Service限定。"""
+class DataIdGet(_TenantScopedActionResource):
+    """读取通用资源详情；单租户无 tenant 路径的使用范围由 Service 限定。"""
 
-    action = "/v4/namespaces/{namespace}/dataids/{name}/"
+    action_path = "/v4/namespaces/{namespace}/dataids/{name}/"
+
     method = "GET"
     url_keys = ["namespace", "name"]
     RequestSerializer = DataIdTailRequestSerializer
@@ -590,7 +609,7 @@ class DataIdGet(BkBaseV4Resource):
 class ResultTableResourceGet(DataIdGet):
     """读取正式ResultTable资源，区别于逻辑ID的MCP元数据。"""
 
-    action = "/v4/namespaces/{namespace}/resulttables/{name}/"
+    action_path = "/v4/namespaces/{namespace}/resulttables/{name}/"
 
 
 class CleanDebug(BkBaseV4Resource):
