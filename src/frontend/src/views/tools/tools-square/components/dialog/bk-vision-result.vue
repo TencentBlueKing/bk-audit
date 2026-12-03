@@ -248,6 +248,9 @@
         const fieldCategory = props.toolDetails?.config.input_variable
           .find((i: any) => i.raw_name === item.source_field)?.field_category;
 
+        // 字段引用未选择目标字段：按未映射变量处理，保留工具默认值（与执行时参数组装口径一致）
+        if (item.target_value_type === 'field' && !item.target_value) return;
+
         if (item.target_value_type === 'field') { // 目标值为字段引用类型
           if (item.target_field_type === 'basic' || !item.target_field_type) {
             // 从根对象中获取字段值
