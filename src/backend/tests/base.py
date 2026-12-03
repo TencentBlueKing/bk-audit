@@ -46,15 +46,32 @@ class TestCase(_TestCase):
 
 
 def _seed_models():
-    """post_migrate 会写回的表。顺序满足权限行对 ContentType 的外键。"""
+    """迁移与 post_migrate 会写入的种子表。顺序满足外键依赖。"""
     from django.contrib.auth.models import Permission
     from django.contrib.contenttypes.models import ContentType
     from django.contrib.sites.models import Site
 
+    from apps.meta.models import GlobalMetaConfig
     from apps.notice.models import NoticeGroup
+    from services.web.analyze.models import Control, ControlVersion
+    from services.web.risk.models import AnalyseReportScenario
+    from services.web.scene.models import Scene
     from services.web.version.models import VersionLog
+    from services.web.vision.models import SceneReportGroup
 
-    return (ContentType, Site, Permission, NoticeGroup, VersionLog)
+    return (
+        ContentType,
+        Site,
+        Permission,
+        NoticeGroup,
+        VersionLog,
+        GlobalMetaConfig,
+        Control,
+        ControlVersion,
+        AnalyseReportScenario,
+        Scene,
+        SceneReportGroup,
+    )
 
 
 def _plain_manager(model):
