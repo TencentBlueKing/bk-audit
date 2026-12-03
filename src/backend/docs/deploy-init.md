@@ -74,7 +74,7 @@ Doris 首装示例（`BKAPP_INIT_BKBASE_V4_CONFIG` 的片段）。`storage_refs.
 
 ### BKBase V4 默认插件 DataID 临时续跑
 
-此能力只由**包含该实现版本的 `deploy_init`** 在 BKBase V4 finalize 阶段读取。旧镜像、V3 和 `init_system --strict` 不读取这两个变量。它不创建 DataSource/DataId；它按当前租户和已配置的数据源接入项目回查资源、核对正式 Ref 后保存到现有插件登记，再沿用原 ETL 清洗和入库流程。
+这两个变量只由支持此能力的 `deploy_init` 在 BKBase V4 finalize 阶段读取。旧镜像、V3 和 `init_system --strict` 不读取。它们用于绑定 BKLog 已同步的数据源，不会新建 DataSource 或 DataId。
 
 | 默认插件 | 临时环境变量 |
 | --- | --- |
@@ -83,7 +83,11 @@ Doris 首装示例（`BKAPP_INIT_BKBASE_V4_CONFIG` 的片段）。`storage_refs.
 
 仅当按原插件英文名发现 **0 个**候选时，部署失败摘要才会建议设置对应变量。多候选、权限错误、网络错误和其他平台错误继续报告原失败，不提示用 DataID 绕过。每个值必须是 ASCII 正十进制整数。由 BKLog 确认插件与 DataID 的配对后再填；不能交换两个插件的 ID，也不能让两项相同。
 
-首次不填时，`deploy_init` 仍先登记普通采集和事件插件。摘要会指出未命中的插件及对应变量。BKLog 确认同步完成后，在该租户的部署环境变量中填入 DataID，再重跑同一 `deploy_init`。入口只复用本地原插件 ID；每个数字 ID 必须在配置的数据源项目中唯一命中 DataSource，并从平台回包核对 Source/DataId 完整 Ref、DataId 数字 ID、来源业务和就绪状态。绑定已存在且 ID 相同则不改写，之后由原 ETL 路径回读；ID 不同、引用不完整或两个插件冲突时会失败，不自动换绑或重新创建插件。
+首次不填时，`deploy_init` 仍先登记普通采集和事件插件，再沿原规则按插件英文名查找。BKLog 确认同步完成后，在该租户的部署环境变量中填入对应的 DataID，再重跑同一 `deploy_init`。已有插件登记会复用。
+
+填了 DataID 后，初始化只在当前租户内按数字 ID 查找 DataSource。项目优先级为：审计数据源项目 `BKAPP_BKBASE_V4_DATA_SOURCE_NAMESPACE`（未配置则沿用 Flow 项目）→ 审计 Flow 项目 `BKAPP_BKBASE_V4_NAMESPACE` → `bklog` → `BKAPP_BKBASE_V4_API_PUSH_SOURCE_PROJECTS` 按逗号追加的项目。候选项目按此顺序去重。某个项目的列表接口报错，不妨碍其他项目命中；如果没有任何命中，则报告查询错误或未找到。多个项目命中时，按上述顺序取首个命中项目；该项目有多条候选就报歧义，不换项目。
+
+选中候选后，按正式 Ref 回读 DataSource 和 DataId，核对租户、实际引用、数字 ID 和来源业务。DataSource 的 `raw_data_id` 标签支持正整数和十进制字符串。首次绑定时，经过身份核对的资源若返回 `Pending` 或 `Reconciling`，复用本轮 `BKAPP_BKBASE_V4_INIT_TIMEOUT_SECONDS` 等待预算；超时退出，不回退到按名称查找。回读错误或身份冲突直接失败。同一 ID 已绑定时由原 ETL 路径回读，不改写；ID 不同、引用不完整或两个插件冲突时不自动换绑。
 
 放量前应在隔离租户用已确认的两组配对验证：首轮无配置能完成插件登记并给出准确变量提示；补配后重跑仍使用同一插件登记 ID，只绑定各自 DataID，随后 Clean/入库按原链路完成。首次绑定已保存且 Clean/入库确认后，当前租户也可移除这两个变量；下次重跑会直接读取已保存引用。此仓库回归不等于 BKBase 现场验证或 Chart 已接线。BKLog 自动回传稳定插件标识后，新部署可取消手工配置；届时再评估删除兼容代码。
 
@@ -95,7 +99,7 @@ Doris 首装示例（`BKAPP_INIT_BKBASE_V4_CONFIG` 的片段）。`storage_refs.
 | --- | --- | --- | --- |
 | Helm | 前置迁移、工作负载启动、现有业务 Job 按 `init.mode: post-deploy` 改为后置；单租户/system 跑 `sync_apigw --strict`，多租户非 system 跑 `fetch_apigw_public_key` | Pod 不等后置业务 Job；初始化超时或失败算本次发布失败 | 修复本租户配置或平台依赖后重跑同一 Helm 发布，不手拼阶段命令 |
 | 环境配置负责人 | PaaS/部署声明与密钥配置；按部署空间与已启用能力填写 Kafka/HDFS、存储、V4 Ref 与计算集群 | 预检给出变量及字段位置并非零退出，不输出凭据；校验在业务初始化写入前完成 | 修正同一租户配置后重跑同一 Helm 发布；已有一致登记会复用，冲突不自动覆盖 |
-| 审计初始化 | 本租户现有 Helm Job 调用 `deploy_init`，统一检查配置、初始化资源并按原登记续跑 | 明确错误、业务资源等待超时或配置错误均非零退出 | 原绑定的已确认失败按安全规则续跑；未知结果只观察，不删除登记或换 Ref |
+| 审计初始化 | 本租户现有 Helm Job 调用 `deploy_init`，统一检查配置、初始化资源并按原登记续跑 | 明确错误、业务资源等待超时或配置错误均非零退出 | 重跑同一命令，由初始化按资源状态续跑；不要手动删除登记或更换 Ref |
 | 运维验收 | 隔离环境及放量前现场验收 | 本地单测不等于 Chart 已接线或平台真实可用 | 验证空库 Doris、原 Ref 失败恢复、API/Puller 回调（及实际启用审批时的 ITSM 审批回写）后，再按发布流程放量 |
 
 本仓库只交付后端命令和接入契约；外部发布仓仍须将旧业务 init 与新入口二选一，并在真实镜像/编排验证后自动接入。没有该接线前，不能声称命令会被每次部署自动触发。
