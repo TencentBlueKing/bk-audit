@@ -1719,14 +1719,24 @@ def _observe_source_generation(operation, status):
         return False, pending
     pending_history, pending_start = pending or (None, None)
     if status.get("phase") in ("Pending", "Reconciling"):
-        if not pending or (
+        if not pending:
+            pending = generation
+        elif (
             history
             and history == pending_history
             and (not pending_start or pending_start == old_start)
             and start
             and start != old_start
         ):
-            pending = generation
+            pending = [pending_history, start]
+        elif (
+            start
+            and start == pending_start
+            and (not pending_history or pending_history == old_history)
+            and history
+            and history != old_history
+        ):
+            pending = [history, pending_start]
         return False, pending
     receipt = _source_generation(
         {"history_id": operation.get("history_id"), "start_time": operation.get("source_receipt_start_time")}
