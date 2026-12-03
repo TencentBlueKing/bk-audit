@@ -1211,44 +1211,74 @@ class TestDrillSourceValidation(TestCase):
         with self.assertRaises(PermissionException):
             should_skip_permission_from(data, username="u1")
 
-    @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
-    def test_time_ranger_category_variable_skips_value_check(self, _):
-        """time-ranger 类别的时间范围变量同样豁免值校验（BKVision 工具的实际类别）
-
-        生产实例：工具变量 date_summary 类别为 time-ranger，下钻配置默认值 ['now-1y','now']，
-        前端弹窗会把默认值展开为具体起止时刻传参——不豁免则与配置的相对值不匹配被误拒。
-        """
-        _, risk = self._create_drill_env(
-            strategy_configs={
-                "risk_meta_field_config": [
-                    self._field_config(
-                        "risk_id",
-                        self.TOOL_UID,
-                        [
-                            {
-                                "source_field": "date_summary",
-                                "target_value": ["now-1y", "now"],
-                                "target_field_type": "",
-                                "target_value_type": "fixed_value",
-                            }
-                        ],
-                    )
-                ]
-            },
-        )
-        # 工具变量 date_summary 为 time-ranger（生产 BKVision 工具实际类别）
+    def _create_time_ranger_env(self, mapping_config: dict):
+        """构造 time-ranger 时间变量工具的下钻环境（变量名 date_summary），返回 risk"""
         from services.web.tool.models import Tool
 
+        _, risk = self._create_drill_env(
+            strategy_configs={
+                "risk_meta_field_config": [self._field_config("risk_id", self.TOOL_UID, [mapping_config])]
+            },
+        )
         tool = Tool.objects.filter(uid=self.TOOL_UID, version=1).first()
         tool.config = dict(tool.config, input_variable=[{"raw_name": "date_summary", "field_category": "time-ranger"}])
         tool.save()
-        # 前端把 now-1y/now 展开为具体时刻传参：应豁免放行
+        return risk
+
+    @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
+    def test_time_ranger_relative_default_not_checked(self, _):
+        """BKVision time-ranger 变量：相对时间表达式默认值（now-1y/now）不参与值校验
+
+        前端弹窗会把相对默认值展开为具体起止时刻传参，相对表达式属默认值声明而非硬约束。
+        """
+        risk = self._create_time_ranger_env(
+            {"source_field": "date_summary", "target_value": ["now-1y", "now"], "target_value_type": "fixed_value"}
+        )
         data = self._build_request(
             risk,
             "risk_id",
             [{"raw_name": "date_summary", "value": ["2026-12-02 08:24:21", "2026-12-02 14:24:21"]}],
         )
         self.assertTrue(should_skip_permission_from(data, username="u1"))
+
+    @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
+    def test_time_ranger_absolute_time_still_checked(self, _):
+        """BKVision time-ranger 变量：固定绝对时间范围是硬约束，不匹配拒绝"""
+        absolute = ["2026-01-01 00:00:00", "2026-01-31 23:59:59"]
+        risk = self._create_time_ranger_env(
+            {"source_field": "date_summary", "target_value": absolute, "target_value_type": "fixed_value"}
+        )
+
+        def _req(value):
+            return self._build_request(risk, "risk_id", [{"raw_name": "date_summary", "value": value}])
+
+        # 传配置的绝对时间：放行
+        self.assertTrue(should_skip_permission_from(_req(list(absolute)), username="u1"))
+        # 传其他时间范围：拒绝
+        with self.assertRaises(PermissionException):
+            should_skip_permission_from(_req(["2026-02-01 00:00:00", "2026-02-28 23:59:59"]), username="u1")
+
+    @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
+    def test_time_ranger_field_reference_still_checked(self, _):
+        """BKVision time-ranger 变量：字段引用规则（引用风险时间字段）照常校验，不因时间类别跳过"""
+        from django.utils import timezone
+
+        risk = self._create_time_ranger_env(
+            {
+                "source_field": "date_summary",
+                "target_value": "event_time",
+                "target_field_type": "basic",
+                "target_value_type": "field",
+            }
+        )
+        # 传风险事件时间（本地时区串）：放行
+        local_str = timezone.localtime(risk.event_time).strftime("%Y-%m-%d %H:%M:%S")
+        data = self._build_request(risk, "risk_id", [{"raw_name": "date_summary", "value": local_str}])
+        self.assertTrue(should_skip_permission_from(data, username="u1"))
+        # 传其他时间：拒绝
+        data = self._build_request(risk, "risk_id", [{"raw_name": "date_summary", "value": "2000-01-01 00:00:00"}])
+        with self.assertRaises(PermissionException):
+            should_skip_permission_from(data, username="u1")
 
     @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
     def test_field_ref_missing_value_rejected_not_500(self, _):

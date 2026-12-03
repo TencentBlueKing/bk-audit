@@ -395,6 +395,16 @@ def validate_tool_variables_with_risk(
     return True
 
 
+def _is_relative_time_value(value: Any) -> bool:
+    """时间（范围）选择器的相对时间表达式（如 now / now-6h / now-1y / now-3M / now-93d）。
+
+    相对表达式随当前时刻变化，属选择器的默认值声明而非固定约束：前端初始化时会将其
+    展开为具体时刻传参，无法也不应与配置字符串直接比对。
+    """
+    items = value if isinstance(value, list) else [value]
+    return any(isinstance(v, str) and v.strip().lower().startswith("now") for v in items)
+
+
 def _collect_check_rules(risk, tool_uid: str, drill_field: Optional[str] = None):
     """生成检查规则
 
@@ -426,22 +436,27 @@ def _collect_check_rules(risk, tool_uid: str, drill_field: Optional[str] = None)
 
     # 某些字段类型不检查值，比如时间范围选择器常会有NOW等非具体值
     uncheck_field = set()
+    # 全部时间类变量（含 BKVision 报表工具的两类）：用于识别"相对时间表达式"规则
+    time_fields = set()
 
     tool = Tool.last_version_tool(tool_uid)
     cfg = (tool.config if tool else {}) or {}
+    all_time_categories = {
+        FieldCategory.TIME_RANGE_SELECT,
+        FieldCategory.TIME_SELECT,
+        BKVisionFieldCategory.TIME_RANGER,
+        BKVisionFieldCategory.TIME_PICKER,
+    }
     for item in cfg.get("input_variable") or []:
         name = (item or {}).get("raw_name")
         ftype = (item or {}).get("field_category")
-        # 时间（范围）选择器类变量豁免值校验：常会有 NOW 等非具体值，且前端会把默认值
-        # 展开为具体时间传参（如 now-1y/now → 起止时刻）；工具存在两套前端类别枚举
-        # （FieldCategory 与 BKVision 报表类工具使用的 BKVisionFieldCategory），时间类均需豁免
-        if ftype in [
-            FieldCategory.TIME_RANGE_SELECT,
-            FieldCategory.TIME_SELECT,
-            BKVisionFieldCategory.TIME_RANGER,
-            BKVisionFieldCategory.TIME_PICKER,
-        ]:
+        if ftype in all_time_categories:
+            time_fields.add(name)
+        # 数据查询类工具的时间（范围）选择器变量按原设计整体豁免值校验
+        if ftype in [FieldCategory.TIME_RANGE_SELECT, FieldCategory.TIME_SELECT]:
             uncheck_field.add(name)
+    # BKVision 工具的时间变量不做整体豁免：仅"相对时间表达式"的固定值规则视为默认值声明
+    # 不参与校验（见下方收集逻辑），固定绝对时间与字段引用规则照常校验
 
     # 收集所有字段的 drill_config 中与 tool_uid 匹配的映射（source_field -> (type, target, source_field_type)）
     # 遍历范围含四份字段配置：风险详情字段（risk_meta）+ 三组事件字段；
@@ -487,6 +502,15 @@ def _collect_check_rules(risk, tool_uid: str, drill_field: Optional[str] = None)
                         tool_uid,
                         src,
                     )
+                    continue
+                if (
+                    src in time_fields
+                    and tv_type == TargetValueTypeEnum.FIXED_VALUE.value
+                    and _is_relative_time_value(target_value)
+                ):
+                    # 时间变量的相对时间表达式（如 now / now-6h / now-1y）：前端会展开为具体时刻传参，
+                    # 属时间选择器的默认值声明而非硬约束，不作为校验规则；
+                    # 固定绝对时间与字段引用规则照常收集校验
                     continue
                 mapping[src].append({"type": tv_type, "target": target_value, "target_field_type": target_field_type})
     # 返回顺序需与调用方保持一致：(uncheck_field, mapping, has_binding)
