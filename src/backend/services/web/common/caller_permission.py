@@ -23,7 +23,7 @@ from blueapps.utils.logger import logger
 
 from apps.permission.handlers.actions import ActionEnum
 from apps.permission.handlers.resource_types import ResourceEnum
-from core.exceptions import PermissionException
+from core.exceptions import PermissionException, ValidationError
 from services.web.common.constants import CallerResourceType
 from services.web.scene.constants import ResourceVisibilityType, SceneStatus
 from services.web.scene.filters import CompositeScopeFilter
@@ -68,13 +68,14 @@ class RiskCallerPermission(BaseCallerPermission):
         try:
             ct = CurrentType(current_type)
         except ValueError:
-            return False
+            raise ValidationError("下钻上下文类型非法")
         if ct == CurrentType.STRATEGY:
             return is_risk_related_to_strategy(instance_id, current_object_id)
         if ct == CurrentType.TOOL:
-            # 先校验工具与风险所属策略是否建立关联，且当前场景仍具备该工具可见性
+            # 工具与风险「非关联 / 变量不匹配」属于业务性不可用，非越权：
+            # 直接抛 ValidationError（400），绕开 should_skip_permission 的统一 403 包装
             if not is_tool_related_to_risk(instance_id, current_object_id):
-                return False
+                raise ValidationError("该工具与当前风险无关联，无法下钻")
             # 如调用方传入了工具变量值，则基于策略字段 drill_config 与风险事件进行值校验
             tool_variable_items = kwargs.get("tool_variables") or []
             variable_values = {item["raw_name"]: item["value"] for item in tool_variable_items}
@@ -102,7 +103,7 @@ class RiskCallerPermission(BaseCallerPermission):
                         event_end_time,
                         list(variable_values.keys()),
                     )
-                return valid
+                    raise ValidationError("下钻参数与当前风险不匹配，无法下钻")
             return True
 
 

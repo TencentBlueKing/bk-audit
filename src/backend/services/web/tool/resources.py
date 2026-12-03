@@ -1209,7 +1209,7 @@ class ExecuteTool(ToolBase):
         3. 用户可访问范围内所有场景/系统都配置了限制：
            - 非空列表：实际使用的账号类型必须 ⊆ 允许集合，越界则抛权限异常。
         """
-        from core.exceptions import PermissionException
+        from core.exceptions import ValidationError as BusinessValidationError
         from services.web.common.default_value_validator import DefaultValueValidator
         from services.web.tool.constants import PROFILE_ACCOUNT_TYPES
 
@@ -1270,9 +1270,8 @@ class ExecuteTool(ToolBase):
         # 5. 校验
         illegal_account_types = used_account_types - allowed_account_types
         if illegal_account_types:
-            raise PermissionException(
-                action_name=gettext_lazy("使用无权限的账号类型"),
-                permission=gettext("当前用户无权使用账号类型: %s") % ", ".join(sorted(illegal_account_types)),
+            raise BusinessValidationError(
+                message=gettext("当前用户无权使用账号类型: %s") % ", ".join(sorted(illegal_account_types)),
             )
 
     def perform_request(self, validated_request_data):
