@@ -97,7 +97,7 @@ class StorageCustomOptionSerializer(serializers.Serializer):
     source_type = serializers.CharField()
     setup_config = StorageSetupResponseSerializer()
     admin = serializers.ListField(child=serializers.CharField(allow_blank=True))
-    description = serializers.CharField()
+    description = serializers.CharField(allow_blank=True)
     option = serializers.JSONField(required=False)
     cluster_namespace = serializers.CharField(required=False)
     bkbase_tags = serializers.ListField(required=False, child=serializers.CharField())
