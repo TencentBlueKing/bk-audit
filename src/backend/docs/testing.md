@@ -16,7 +16,15 @@ make test-deps-down
 make test TEST_ARGS=--reuse-db
 ```
 
-迁移或表结构变化后去掉该参数，让 pytest 重建测试库。
+迁移或表结构变化、跑过全库 `flush` 的原生 `TransactionTestCase`（如 `special` 套件）、或上次测试中途异常中断后，复用库可能缺失数据迁移种子，使用 `--create-db` 重建一次测试库：
+
+```bash
+make test TEST_ARGS="--reuse-db --create-db"
+```
+
+### 事务测试基类
+
+常规测试若因 `assert_detached()`、真实提交或行锁必须脱离外层事务，优先继承 `tests.base.FastTransactionTestCase`。它在 `flush` 时跳过重复的 `post_migrate` 信号，并按迁移完成时的快照插回种子表。确实需要重放 `post_migrate` 副作用的用例，在测试类上设置 `fast_flush = False` 或继续使用原生 `TransactionTestCase`。若新增 `RunPython` 数据迁移向新表写入了其他测试共同依赖的种子行，需将该模型同步补入 `src/backend/tests/base.py` 的 `_seed_models()`。
 
 测试中间件使用 `restart: unless-stopped`。首次执行 `make test-deps-up` 后，Docker daemon 重启时会自动恢复容器；Docker Desktop 本身仍需配置为登录后启动。执行 `make test-deps-down` 会删除容器，之后需要重新执行 `make test-deps-up`。
 
@@ -44,7 +52,7 @@ GitHub Actions 使用 x86 runner 和官方 `mysql:5.7.44` service，不受本地
 
 多个 worktree 可以共享同一个 RabbitMQ Broker，但不能共享 `CELERY_TEST_QUEUE_PREFIX`，否则并发测试可能消费其他 worktree 的任务。
 
-开始有状态验证前，核对本次进程使用的测试库、队列前缀，以及缓存、直接 Redis 客户端和普通开发 Broker（如使用 Redis）的实际实例与 DB。部分 Redis 客户端在设置导入时按环境变量初始化，需在启动前设置独立的 `REDIS_DB`，并核对 `.env`、进程环境变量和 `local_settings.py` 的覆盖关系。检查 DB 是否可用时以对应实例和当前占用为准，记录时省略密码和完整连接串。
+开始有状态验证前，核对本次进程使用的测试库、队列前缀，以及缓存、直接 Redis 客户端和普通开发 Broker（如使用 Redis）的实际实例与 DB。部分 Redis 客户端在设置导入时按环境变量初始化，需在启动前设置独立的 `REDIS_DB`，并核对 `.env`、进程环境变量和 `local_settings.py` 的覆盖关系。本地使用 `-n` 并行时，通过 `BKAPP_PYTEST_XDIST_REDIS_DBS` 分配本 worktree 专享的空闲逻辑库，不要在 `config/local_settings.py` 中硬覆盖 `REDIS_DB` 或 `CACHES` 的 Redis DB，避免覆盖 `config/default.py` 按 worker 分配的逻辑库。检查 DB 是否可用时以对应实例和当前占用为准，记录时省略密码和完整连接串。
 
 ## 重置中间件
 
