@@ -63,12 +63,16 @@ def clean_rejection_diagnosis(rejection):
     return None
 
 
+def _is_builtin_asset(snapshot):
+    return (
+        snapshot.join_data_type == JoinDataType.ASSET
+        and snapshot.system_id == get_builtin_asset_system_id()
+        and any(snapshot.resource_type_id == asset.id for asset in BUILTIN_ASSET_RESOURCE_TYPES)
+    )
+
+
 def _log_snapshot(snapshot, operation, message, *, ref=None):
-    if (
-        snapshot.join_data_type != JoinDataType.ASSET
-        or snapshot.system_id != get_builtin_asset_system_id()
-        or not any(snapshot.resource_type_id == asset.id for asset in BUILTIN_ASSET_RESOURCE_TYPES)
-    ):
+    if not _is_builtin_asset(snapshot):
         return
     identity = snapshot_provision_identity(snapshot, operation)
     if isinstance(ref, dict):
@@ -566,6 +570,29 @@ def _rejected_clean_spec(step):
     return spec
 
 
+def can_resume_before_clean(snapshot):
+    """只接续原来源已落库、但从未认领过 Clean 的内置资产。"""
+    binding = snapshot.bkbase_v4_resources
+    operation = binding.get("source_provision") or {}
+    return (
+        _is_builtin_asset(snapshot)
+        and snapshot.status == SnapshotRunningStatus.FAILED
+        and operation.get("stage") in ("ready", "clean_failed")
+        and bool(operation.get("operation_id"))
+        and not operation.get("completed")
+        and not operation.get("handoff_ready")
+        and "clean_step" not in operation
+        and not operation.get("storage_steps")
+        and not binding.get("clean")
+        and not binding.get("clean_ready")
+        and not (binding.get("asset_etl_maintenance") or {}).get("active")
+        and snapshot.bkbase_data_id is not None
+        and isinstance(binding.get("data_source"), dict)
+        and operation.get("accepted_source") == binding["data_source"]
+        and isinstance(binding.get("data_id"), dict)
+    )
+
+
 def retry(snapshot, request_data, pull_handler, pre_check):
     """按原代次显式继续首次启动；结果未知时继续观察原 Ref。"""
     binding = snapshot.bkbase_v4_resources or {}
@@ -586,7 +613,7 @@ def retry(snapshot, request_data, pull_handler, pre_check):
     step = operation.get("clean_step") or {}
     context, params = get_bkbase_context(), pull_handler.config
     expected = _input_digest(snapshot, params, context)
-    if step.get("input_digest") != expected:
+    if not can_resume_before_clean(snapshot) and step.get("input_digest") != expected:
         raise BKBaseResourceMappingError(message="Initial Snapshot retry inputs changed")
     pre_check()
     steps = {

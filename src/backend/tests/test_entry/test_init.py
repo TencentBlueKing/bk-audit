@@ -239,13 +239,27 @@ class InitSnapshotRedisSelectionTests(TestCase):
                 {},
                 {"registration_state": "registering", "resource_ref": ref},
                 {"registration_state": "bound", "resource_ref": {**ref, "tenant": "other"}},
-                {"registration_state": "bound", "resource_ref": {**ref, "namespace": "other"}},
                 {"registration_state": "bound", "resource_ref": {**ref, "kind": "Kafka"}},
             ):
                 row.extra = {"bkbase_v4": binding}
                 row.save(update_fields=["extra"])
                 with self.subTest(binding=binding), self.assertRaises(BKBaseResourceMappingError):
                     handler._resolve_snapshot_redis(context)
+
+    def test_init_fallback_reuses_a_registered_redis_from_another_project_in_the_same_tenant(self):
+        context = {"tenant": "demo", "namespace": "audit"}
+        ref = {"kind": "Redis", "tenant": "demo", "namespace": "clusters", "name": "registered"}
+        RedisConfig.objects.create(
+            namespace="default",
+            redis_name_en="registered",
+            redis_name="fixture",
+            connection_info={},
+            version="6",
+            extra={"bkbase_v4": {"registration_state": "bound", "resource_ref": ref}},
+        )
+        declaration = {"namespace": "default", "redis_name_en": "registered"}
+        with mock.patch("services.web.entry.init.base.get_secret_json", return_value=[declaration]):
+            self.assertEqual(SystemInitHandler()._resolve_snapshot_redis(context), ref)
 
 
 @override_settings(BKAPP_INIT_SYSTEM="True")

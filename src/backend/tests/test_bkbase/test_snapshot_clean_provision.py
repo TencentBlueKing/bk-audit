@@ -758,6 +758,35 @@ class SnapshotDeployDiagnosisTests(SnapshotCleanProvisionFixture, TransactionTes
         self.system_id = get_builtin_asset_system_id()
         super().setUp()
 
+    def test_enable_resumes_failed_before_first_clean_on_the_original_source(self):
+        self.start()
+        snapshot = self.snapshot()
+        original = deepcopy(snapshot.bkbase_v4_resources)
+        data_ref = original["data_id"]
+        self.resources[data_ref["name"]]["status"]["phase"] = "Pending"
+        with mock.patch("services.web.bkbase.snapshot_clean_provision.BKBASE_V4_MAX_POLLS", 1):
+            tasks.start_snapshot.run()
+        failed = self.snapshot()
+        self.assertEqual(failed.status, SnapshotRunningStatus.FAILED)
+        self.assertEqual(failed.bkbase_v4_resources["source_provision"]["stage"], "clean_failed")
+        self.assertFalse(self.clean_posts())
+
+        self.resources[data_ref["name"]]["status"]["phase"] = "Ok"
+        before_retry = len(self.requests)
+        self.assertEqual(self.enable()["status"], SnapshotRunningStatus.PREPARING)
+        self.assertEqual(len(self.requests), before_retry)
+        tasks.start_snapshot.run()
+        tasks.start_snapshot.run()
+
+        resumed = self.snapshot().bkbase_v4_resources
+        self.assertEqual(resumed["data_source"], original["data_source"])
+        self.assertEqual(resumed["data_id"], original["data_id"])
+        self.assertEqual(resumed["source_provision"]["operation_id"], original["source_provision"]["operation_id"])
+        self.assertEqual(len(self.clean_posts()), 1)
+        self.assertFalse(
+            any(method == "POST" and "/datasources/" in url for method, url, _ in self.requests[before_retry:])
+        )
+
     def test_worker_reports_curated_rejection_for_builtin_asset(self):
         self.start()
         self.clean_error = {

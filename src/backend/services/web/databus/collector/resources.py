@@ -625,7 +625,9 @@ class ToggleJoinDataResource(CollectorMeta):
                     provision = (existing.bkbase_v4_resources or {}).get("source_provision") or {}
                     if not isinstance(provision, dict):
                         raise BKBaseResourceMappingError(message="Invalid Snapshot source provision operation")
-                    if provision.get("clean_step") and not provision.get("completed"):
+                    if not provision.get("completed") and (
+                        provision.get("clean_step") or snapshot_clean_provision.can_resume_before_clean(existing)
+                    ):
                         return snapshot_clean_provision.retry(
                             existing,
                             validated_request_data,

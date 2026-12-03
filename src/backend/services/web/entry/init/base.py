@@ -448,7 +448,7 @@ class SystemInitHandler:
         self.post_init(INIT_SNAPSHOT_FINISHED_KEY)
 
     def _resolve_snapshot_redis(self, context: dict) -> dict:
-        """仅复用本审计空间部署声明中唯一、已登记且属于当前租户和项目的 Redis。"""
+        """仅复用本审计空间唯一且已登记的同租户 Redis，允许 Redis 在其他项目。"""
         message = (
             "BKAPP_INIT_REDIS_CONFIG requires exactly one registered Redis in the snapshot space; "
             "set BKAPP_BKBASE_V4_SYSTEM_SNAPSHOT_CREATE for an explicit Redis reference"
@@ -474,7 +474,7 @@ class SystemInitHandler:
         if not isinstance(saved, dict) or saved.get("registration_state") != RedisRegistrationState.BOUND:
             raise BKBaseResourceMappingError(message=message)
         try:
-            return _explicit_ref(context, saved.get("resource_ref"), "Redis")
+            return _explicit_ref(context, saved.get("resource_ref"), "Redis", in_project=False)
         except BKBaseResourceMappingError:
             raise BKBaseResourceMappingError(message=message) from None
 
