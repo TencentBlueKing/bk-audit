@@ -376,10 +376,31 @@ DATABASES["default"]['POOL_OPTIONS'] = {
     'RECYCLE': 60 * 60,
 }
 
+
+def _pytest_xdist_worker_index(worker_id: str) -> int:
+    """gw0、gw1… 映射到互不重叠的 Redis 逻辑库。未并行时偏移为 0。"""
+    if worker_id.startswith("gw") and worker_id[2:].isdigit():
+        return int(worker_id[2:])
+    return 0
+
+
+# pytest-xdist 的每个 worker 是独立进程，会在导入 settings 前设置该变量。
+# 直接 Redis 客户端不走 cache key prefix，必须换逻辑库；前缀只作额外隔离。
+_PYTEST_XDIST_WORKER = os.getenv("PYTEST_XDIST_WORKER", "")
+_REDIS_DB_NUMBER = int(os.getenv("REDIS_DB", "0")) + _pytest_xdist_worker_index(_PYTEST_XDIST_WORKER)
+if _PYTEST_XDIST_WORKER and _REDIS_DB_NUMBER > 15:
+    raise RuntimeError(
+        f"xdist worker {_PYTEST_XDIST_WORKER} 需要 Redis DB {_REDIS_DB_NUMBER}，"
+        "超过默认的 0-15。请降低 REDIS_DB，或用 --maxprocesses 限制 worker 数。"
+    )
+
 REDIS_HOST = get_env_or_raise("REDIS_HOST")
 REDIS_PORT = os.getenv("REDIS_PORT", "6379")
 REDIS_PASSWORD = get_secret("REDIS_PASSWORD", "")
-REDIS_DB = os.getenv("REDIS_DB", "0")
+REDIS_DB = str(_REDIS_DB_NUMBER)
+_REDIS_KEY_PREFIX = os.getenv("REDIS_KEY_PREFIX", "")
+if _PYTEST_XDIST_WORKER:
+    _REDIS_KEY_PREFIX = f"{_REDIS_KEY_PREFIX}:{_PYTEST_XDIST_WORKER}" if _REDIS_KEY_PREFIX else _PYTEST_XDIST_WORKER
 
 CACHES["db"] = {
     "BACKEND": "django.core.cache.backends.db.DatabaseCache",
@@ -391,7 +412,7 @@ CACHES["redis"] = {
     "BACKEND": "django_redis.cache.RedisCache",
     "LOCATION": f"redis://{REDIS_HOST}:{REDIS_PORT}/{REDIS_DB}",
     "OPTIONS": {"CLIENT_CLASS": "django_redis.client.DefaultClient", "PASSWORD": REDIS_PASSWORD},
-    "KEY_PREFIX": os.getenv("REDIS_KEY_PREFIX", ""),
+    "KEY_PREFIX": _REDIS_KEY_PREFIX,
     "TIMEOUT": 3600,
 }
 CACHES["default"] = CACHES["redis"]

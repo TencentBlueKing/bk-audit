@@ -66,7 +66,8 @@ review 修改、重新暂存，再次提交。禁止使用 `git commit --no-veri
 ```bash
 make quality      # 只检查暂存文件，等价于提交 hook
 make quality-all  # 检查全部文件，本地复现 CI
-make test         # 运行后端常规测试，不含 special
+make test         # 运行后端常规测试，不含 special，不收集覆盖率
+make test-cov     # 常规测试并生成 coverage.xml
 make check        # 检查暂存文件并运行常规测试
 make test-all     # 顺序运行常规与 special 测试
 ```
