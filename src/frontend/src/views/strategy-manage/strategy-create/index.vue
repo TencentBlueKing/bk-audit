@@ -1026,7 +1026,8 @@
   z-index: 20;
   display: flex;
   max-width: none;
-  margin: -20px -8px var(--bk-theme-space-8) -24px;padding: var(--bk-theme-space-16) var(--bk-theme-space-24) var(--bk-theme-space-8);
+  margin: 0 -8px var(--bk-theme-space-8) -24px;
+  padding: var(--bk-theme-space-16) var(--bk-theme-space-24) var(--bk-theme-space-8);
   background: var(--bk-theme-surface-page);
   align-items: center;
   justify-content: center;
