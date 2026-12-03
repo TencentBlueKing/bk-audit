@@ -239,12 +239,19 @@ class StrictSystemInit:
         self.handler.init_asset(strict=True)
         set_deploy_step("finalize / 默认采集与事件插件登记")
         plugins = self.ensure_plugins()
-        enable_data_id_recovery = self.allow_default_plugin_data_id_binding and get_bkbase_version() == BKBaseVersion.V4
-        if enable_data_id_recovery:
-            self.bind_configured_default_plugin_data_ids(plugins)
+        enable_data_id_recovery = self.allow_default_plugin_data_id_binding and is_v4
+        data_id_binding_pending = enable_data_id_recovery
         retry_candidates = self.plugin_retry_candidates(plugins)
 
         def advance():
+            nonlocal data_id_binding_pending
+            if data_id_binding_pending:
+                pending = self.bind_configured_default_plugin_data_ids(plugins)
+                if pending:
+                    # 显式 DataID 未就绪时，不能让插件回退到按名称查找。
+                    return pending
+                data_id_binding_pending = False
+                set_deploy_step("finalize / 确认资源就绪")
             pending = self.plugins_pending(
                 plugins,
                 retry_candidates=retry_candidates,
@@ -260,9 +267,9 @@ class StrictSystemInit:
         print("[InitSystem] Finalize 完成：默认采集、事件入库、内置资产和默认策略已就绪")
 
     def bind_configured_default_plugin_data_ids(self, plugins):
-        """仅在 deploy_init 的 V4 finalize 中解析临时 ID，并保留已登记绑定。"""
+        """解析临时 ID，保留已有绑定，并返回尚待同步的插件。"""
         if not self.allow_default_plugin_data_id_binding or get_bkbase_version() != BKBaseVersion.V4:
-            return
+            return {}
 
         values = []
         for plugin in plugins:
@@ -271,7 +278,7 @@ class StrictSystemInit:
             if value not in (None, ""):
                 values.append((plugin, variable, value))
         if not values:
-            return
+            return {}
         set_deploy_step("finalize / 默认插件 DataID 回读")
         configured = []
         for plugin, variable, value in values:
@@ -307,9 +314,13 @@ class StrictSystemInit:
             if saved_id is None:
                 to_bind.append((plugin, raw_data_id, variable))
 
+        pending = {}
         for plugin, raw_data_id, variable in to_bind:
             try:
                 bkbase_source.bind_default_plugin_by_data_id(plugin, raw_data_id)
+            except BKBasePluginSourceNotReady:
+                pending[f"plugin {plugin.collector_plugin_id}"] = f"等待 BKBase DataSource/DataId 就绪，DataID={raw_data_id}"
+                continue
             except Exception:
                 message = (
                     f"默认插件 ID={log_identifier(plugin.collector_plugin_id)} 的 BKBase DataID 回读失败（{variable}）；"
@@ -324,6 +335,7 @@ class StrictSystemInit:
                 plugin.collector_plugin_id,
                 raw_data_id,
             )
+        return pending
 
     def ensure_plugins(self):
         """只认正式登记 ID；未落库的 BKLog 创建允许下次 finalize 重试。"""

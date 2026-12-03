@@ -17,6 +17,7 @@ from services.web.bkbase import snapshot_clean_provision
 from services.web.bkbase import source as bkbase_source
 from services.web.bkbase.exceptions import (
     BKBasePluginSourceNotFound,
+    BKBasePluginSourceNotReady,
     BKBaseResourceMappingError,
 )
 from services.web.databus.collector_plugin.handlers import (
@@ -41,6 +42,7 @@ from services.web.entry.init.deploy_diagnostics import (
     log_deploy_result,
     set_deploy_step,
 )
+from services.web.entry.init.v4_wait import V4InitWait
 from services.web.strategy_v2.constants import (
     StrategySource,
     StrategyStatusChoices,
@@ -246,7 +248,14 @@ class StrictDeployInitTests(TestCase):
         self.assertEqual(regular.bkbase_v4_resources, {})
         self.assertEqual(event.bkbase_v4_resources, {})
 
+        collector_attempts = 0
+
         def bind(plugin, raw_data_id):
+            nonlocal collector_attempts
+            if plugin.pk == regular.pk:
+                collector_attempts += 1
+                if collector_attempts == 1:
+                    raise BKBasePluginSourceNotReady(message="Plugin DataId is not ready")
             binding = {
                 "data_source": {
                     "kind": "DataSource",
@@ -268,6 +277,10 @@ class StrictDeployInitTests(TestCase):
             plugin.save(update_fields=["bkbase_v4_resources"])
             return binding
 
+        def require_binding(handler, **kwargs):
+            self.assertEqual(handler.plugin.bkbase_v4_resources.get("source_raw_data_id"), 8011)
+
+        self.init.wait = V4InitWait(30)
         with mock.patch.dict(os.environ, {collector_variable: "8011", event_variable: "8022"},), mock.patch.object(
             self.init, "apply_deployment"
         ), mock.patch.object(self.handler, "init_snapshot"), mock.patch.object(
@@ -279,7 +292,7 @@ class StrictDeployInitTests(TestCase):
         ), mock.patch.object(
             StrictSystemInit, "rule_pending", return_value={}
         ), mock.patch.object(
-            PluginEtlHandler, "create_or_update", return_value=None
+            PluginEtlHandler, "create_or_update", autospec=True, side_effect=require_binding
         ), mock.patch.object(
             EventCollectorEtlHandler, "create_or_update", return_value=None
         ), mock.patch.object(
@@ -291,14 +304,16 @@ class StrictDeployInitTests(TestCase):
         ) as create_plugin, mock.patch(
             "services.web.entry.init.deploy.EventHandler",
             side_effect=AssertionError("Event plugin was already registered"),
-        ) as create_event:
+        ) as create_event, mock.patch(
+            "services.web.entry.init.v4_wait.sleep"
+        ):
             output = StringIO()
             with deploy_command(output, "deploy_init", "测试"):
                 self.init.finalize()
 
-        self.assertEqual(
+        self.assertCountEqual(
             [(call.args[0].collector_plugin_id, call.args[1]) for call in bind_source.call_args_list],
-            [(801, 8011), (802, 8022)],
+            [(801, 8011), (801, 8011), (802, 8022)],
         )
         regular.refresh_from_db()
         event.refresh_from_db()

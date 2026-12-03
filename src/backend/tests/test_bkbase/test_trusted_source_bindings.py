@@ -203,6 +203,20 @@ class TrustedSourceBindingTests(TestCase):
         self.plugin.refresh_from_db()
         self.assertEqual(self.plugin.bkbase_v4_resources["data_id"], self.data_ref)
 
+    @override_settings(BKBASE_V4_DATA_SOURCE_NAMESPACE="integration_project")
+    def test_default_plugin_replays_binding_with_integer_raw_data_id_label(self):
+        source_resource, data_resource = self._default_plugin_data_id_resources()
+        source_resource["metadata"]["labels"]["raw_data_id"] = 11
+        with (
+            mock.patch.object(source.api.bk_base_v4, "data_source_list", return_value=[source_resource]),
+            mock.patch.object(source.api.bk_base_v4, "data_source_get", return_value=source_resource),
+            mock.patch.object(source.api.bk_base_v4, "data_id_get", return_value=data_resource),
+        ):
+            self._bind_default_plugin_by_data_id()
+            self.plugin.refresh_from_db()
+            self.assertEqual(PluginEtlHandler(plugin=self.plugin).get_bk_data_id(), 11)
+            self.assertEqual(self.plugin.bkbase_v4_resources["data_id"], self.data_ref)
+
     def test_default_plugin_data_id_rejects_zero_or_multiple_sources_without_binding(self):
         source_resource, _ = self._default_plugin_data_id_resources()
         context = {"tenant": "tenant_a", "namespace": "integration_project", "version": "v4"}

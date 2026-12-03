@@ -139,7 +139,8 @@ def _source_binding(context, resource, raw_data_id):
     """仅从已查询的当前项目来源提取并校验真实引用。"""
     raw_id = _positive_raw_data_id(str(raw_data_id))
     label = (resource.get("metadata") or {}).get("labels", {}).get("raw_data_id")
-    if raw_id is None or _positive_raw_data_id(label) != raw_id:
+    # 与按 DataID 首绑一致：平台的数字标签和十进制字符串表示同一个 ID。
+    if raw_id is None or _positive_raw_data_id(str(label)) != raw_id:
         raise BKBaseResourceMappingError(message="Invalid or mismatched raw_data_id")
     source_ref = reference(resource, context, "DataSource")
     if source_ref["namespace"] != context["namespace"]:
