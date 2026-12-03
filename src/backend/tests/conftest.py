@@ -16,6 +16,8 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 import importlib
+import os
+import sys
 from unittest import mock
 
 import pytest
@@ -29,6 +31,11 @@ from tests.constants import MOCK_PROCESSING_ID, RISK_EVENT_TIMESTAMP
 
 @pytest.hookimpl(trylast=True)
 def pytest_configure(config: pytest.Config) -> None:
+    # pytest-xdist 通过 execnet 启动 worker 时 sys.argv[0] 是 "-c"，
+    # bk_resource.utils.common_utils.is_backend() 依赖入口名包含 "pytest" 识别测试进程。
+    if os.getenv("PYTEST_XDIST_WORKER") and sys.argv and "pytest" not in os.path.basename(sys.argv[0]):
+        sys.argv[0] = "pytest"
+
     from django.conf import settings
 
     importlib.import_module(settings.ROOT_URLCONF)

@@ -8,7 +8,7 @@ make test
 make test-deps-down
 ```
 
-`make test` 运行不带 `special` 标记的常规测试，不收集覆盖率，仍包括真实 RabbitMQ/Celery 集成用例。`make test-cov` 同样运行常规测试，并写出终端缺失行和 `coverage.xml`。CI 的 regular 套件使用 `make test-cov`，并加上 `-n 2 --dist loadfile`：同一个文件留在同一个 worker，Celery 集成测试不会被拆开。不同 worker 使用不同的 Redis 逻辑库、key 前缀和 `CELERY_TEST_QUEUE_PREFIX`。`make test-special` 只运行专项测试，完整验证使用 `make test-all`，顺序运行常规与专项。缺少所需中间件时测试会失败，不会静默跳过。
+`make test` 运行不带 `special` 标记的常规测试，不收集覆盖率，仍包括真实 RabbitMQ/Celery 集成用例。`make test-cov` 同样运行常规测试，并写出终端缺失行和 `coverage.xml`。CI 的 regular 套件使用 `make test-cov`，并加上 `-n 2 --dist loadfile`：同一个文件留在同一个 worker，Celery 集成测试不会被拆开。使用 `-n` 并行时，必须显式通过 `BKAPP_PYTEST_XDIST_REDIS_DBS`（如 `0,1`）为各 worker 分配互不重叠且不与其他 worktree 冲突的 Redis 逻辑库，同时按 worker 自动追加 key 前缀和 `CELERY_TEST_QUEUE_PREFIX`。`make test-special` 只运行专项测试，完整验证使用 `make test-all`，顺序运行常规与专项。缺少所需中间件时测试会失败，不会静默跳过。
 
 本地已经建过测试库时，加上 `--reuse-db` 可跳过建库和迁移：
 
