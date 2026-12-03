@@ -205,9 +205,16 @@ class DataIdBase:
 
 
 class DataIdsViewSet(DataIdBase, ResourceViewSet):
+    def get_list_system_id(self):
+        # 列表查询仅使用 query_params 中的 system_id，避免借用有权限的 bk_data_id 跨系统越权读取。
+        system_id = (self.request.query_params.get("system_id") or "").strip()
+        if system_id:
+            return system_id
+        raise ValidationError(message=gettext("无法获取系统ID"))
+
     def get_permissions(self):
         if self.action in ["list"]:
-            return SystemPermissionHandler.system_view_permissions(get_instance_id=self.get_system_id)
+            return SystemPermissionHandler.system_view_permissions(get_instance_id=self.get_list_system_id)
         if self.action in ["tail", "destroy"]:
             return [
                 SystemPermissionHandler.generate_permission(
