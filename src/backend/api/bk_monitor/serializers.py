@@ -21,6 +21,10 @@ import datetime
 from django.utils.translation import gettext_lazy
 from rest_framework import serializers
 
+# 单批上报 HTTP 预算的接口边界；tasks.py 下发前复用同一范围，避免配置派生值越界。
+REPORT_REQUEST_TIMEOUT_MIN = 0.001
+REPORT_REQUEST_TIMEOUT_MAX = 300
+
 
 class MetricDataSerializer(serializers.Serializer):
     target = serializers.CharField(label=gettext_lazy("来源标识如IP"))
@@ -39,6 +43,13 @@ class ReportMetricSerializer(serializers.Serializer):
     data_id = serializers.IntegerField(label=gettext_lazy("数据通道标识"), min_value=0)
     access_token = serializers.CharField(label=gettext_lazy("数据通道标识验证码"))
     data = MetricDataSerializer(label=gettext_lazy("指标数据"), many=True)
+    # 内部参数：单批上报的 HTTP 预算，不发给监控平台。
+    request_timeout = serializers.FloatField(
+        required=False,
+        min_value=REPORT_REQUEST_TIMEOUT_MIN,
+        max_value=REPORT_REQUEST_TIMEOUT_MAX,
+        write_only=True,
+    )
 
 
 # 事件数据序列化器

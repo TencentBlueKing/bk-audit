@@ -26,6 +26,7 @@ from bk_resource.utils.common_utils import ignored
 from django.conf import settings
 from django.utils.translation import gettext_lazy
 from rest_framework import serializers
+from urllib3.util import Timeout
 
 from api.bk_log.constants import (
     BK_AUDIT_TAGS,
@@ -388,6 +389,14 @@ class GetCollectorTailLog(CollectorsBaseResource):
     RequestSerializer = CollectorRequestSerializer
     ResponseSerializer = GetCollectorTailLogResponseSerializer
     many_response_data = True
+
+    def before_request(self, kwargs):
+        """按剩余时间设置 HTTP 超时，内部参数不外发。"""
+        params = kwargs.get("params") or {}
+        request_timeout = params.pop("request_timeout", None)
+        if request_timeout is not None:
+            kwargs["timeout"] = Timeout(total=request_timeout)
+        return super().before_request(kwargs)
 
     def perform_request(self, validated_request_data):
         try:
