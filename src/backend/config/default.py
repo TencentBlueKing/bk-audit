@@ -384,20 +384,33 @@ def _pytest_xdist_worker_index(worker_id: str) -> int:
     return 0
 
 
+def _resolve_redis_db(worker_id: str) -> str:
+    """单进程直接用 REDIS_DB；xdist 并行必须显式声明各 worker 专享的 Redis 逻辑库，避免越界撞上其他 worktree。"""
+    if not worker_id:
+        return os.getenv("REDIS_DB", "0")
+    worker_index = _pytest_xdist_worker_index(worker_id)
+    raw = os.getenv("BKAPP_PYTEST_XDIST_REDIS_DBS", "")
+    reserved = [item.strip() for item in raw.split(",") if item.strip()]
+    if len(reserved) <= worker_index or len(set(reserved)) != len(reserved):
+        raise RuntimeError(
+            f"xdist worker {worker_id} 缺少独立的 Redis DB 分配。"
+            "请显式设置互不重复的 BKAPP_PYTEST_XDIST_REDIS_DBS（例如 0,1），"
+            "且不要与其他 worktree 的 REDIS_DB 重叠。"
+        )
+    selected = reserved[worker_index]
+    if not selected.isdigit() or not 0 <= int(selected) <= 15:
+        raise RuntimeError(f"BKAPP_PYTEST_XDIST_REDIS_DBS 包含非法 Redis DB：{selected!r}（需为 0-15 的整数）")
+    return selected
+
+
 # pytest-xdist 的每个 worker 是独立进程，会在导入 settings 前设置该变量。
-# 直接 Redis 客户端不走 cache key prefix，必须换逻辑库；前缀只作额外隔离。
+# 直接 Redis 客户端不走 cache key prefix，必须换显式分配的逻辑库；前缀只作额外隔离。
 _PYTEST_XDIST_WORKER = os.getenv("PYTEST_XDIST_WORKER", "")
-_REDIS_DB_NUMBER = int(os.getenv("REDIS_DB", "0")) + _pytest_xdist_worker_index(_PYTEST_XDIST_WORKER)
-if _PYTEST_XDIST_WORKER and _REDIS_DB_NUMBER > 15:
-    raise RuntimeError(
-        f"xdist worker {_PYTEST_XDIST_WORKER} 需要 Redis DB {_REDIS_DB_NUMBER}，"
-        "超过默认的 0-15。请降低 REDIS_DB，或用 --maxprocesses 限制 worker 数。"
-    )
 
 REDIS_HOST = get_env_or_raise("REDIS_HOST")
 REDIS_PORT = os.getenv("REDIS_PORT", "6379")
 REDIS_PASSWORD = get_secret("REDIS_PASSWORD", "")
-REDIS_DB = str(_REDIS_DB_NUMBER)
+REDIS_DB = _resolve_redis_db(_PYTEST_XDIST_WORKER)
 _REDIS_KEY_PREFIX = os.getenv("REDIS_KEY_PREFIX", "")
 if _PYTEST_XDIST_WORKER:
     _REDIS_KEY_PREFIX = f"{_REDIS_KEY_PREFIX}:{_PYTEST_XDIST_WORKER}" if _REDIS_KEY_PREFIX else _PYTEST_XDIST_WORKER
