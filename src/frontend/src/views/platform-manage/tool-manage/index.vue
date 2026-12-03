@@ -15,13 +15,9 @@
   to the current version of the project delivered to anyone in the future.
 -->
 <template>
-  <skeleton-loading
-    fullscreen
-    :loading="isLoading"
-    name="storageList">
-    <div class="report-config">
+  <div class="report-config bk-theme-card">
       <!-- 头部操作区 -->
-      <div class="report-config-header">
+      <div class="report-config-header bk-theme-list-toolbar">
         <div class="header-left">
           <bk-button
             class="mr8"
@@ -105,12 +101,10 @@
           @edit-visibility="handleEditVisibility"
           @filter-change="handleTableFilterChange"
           @preview="handlePreview"
-          @request-success="handleRequestSuccess"
           @status-changed="handleStatusChanged"
           @tags-change="fetchTagsEnums" />
       </div>
     </div>
-  </skeleton-loading>
 
   <!-- 工具预览抽屉 -->
   <tool-preview-drawer
@@ -237,7 +231,6 @@
   const { t } = useI18n();
   const router = useRouter();
   const route = useRoute();
-  const isLoading = ref(true);
   const initialListSearchCache = loadListSearchCache();
   const searchValue = ref<SearchKey[]>(initialListSearchCache.search);
 
@@ -675,10 +668,6 @@
     searchValue.value = [];
     statusFilter.value = 'all';
     toolListRef.value?.fetchData({ sort: ['name'] });
-  };
-
-  const handleRequestSuccess = () => {
-    isLoading.value = false;
   };
 
   const fetchStatusCounts = () => {

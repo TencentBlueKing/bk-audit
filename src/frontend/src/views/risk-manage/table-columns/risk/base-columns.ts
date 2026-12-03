@@ -138,28 +138,36 @@ export const createBaseRiskColumns = (deps: RiskColumnDeps, t: RiskColumnTransla
         const config = statusToMap[row.status] || {};
         const name = resolveRiskStatusName(row.status, riskStatusCommon.value) || '--';
 
+        if (row.status === 'stand_by') {
+          return h('span', { class: 'risk-status-creating' }, [
+            h(AuditIcon as any, { type: 'loading' }),
+            t('风险创建中'),
+          ]);
+        }
+
         const tagNode = h(BkTag as any, {
           theme: config.tag,
-          style: 'max-width: 100%; min-width: 0;',
+          class: 'risk-status-tag',
         }, () => [
-          h('p', { style: 'display: flex; align-items: center; min-width: 0; max-width: 100%; overflow: hidden;' }, [
-            h(AuditIcon as any, {
-              class: config.icon === 'loading' ? 'rotate-loading' : '',
-              type: config.icon,
-              style: `flex-shrink: 0; margin-right: 6px; color: ${config.color || ''}`,
-            }),
+          h('span', { class: 'risk-status-tag__body' }, [
+            config.icon
+              ? h(AuditIcon as any, {
+                class: 'risk-status-tag__icon',
+                type: config.icon,
+                style: `color: ${config.color || ''}`,
+              })
+              : null,
             h(Tooltips, {
-              class: 'status-name',
+              class: 'risk-status-tag__text',
               data: name,
               maxWidth: 240,
-              style: 'min-width: 0; overflow: hidden;',
             }),
           ]),
         ]);
 
         if (row.status === 'closed' && row.experiences > 0) {
           const bkTooltips = resolveDirective('bk-tooltips');
-          return h('div', { style: 'display: flex; align-items: center; height: 100%;' }, [
+          return h('div', { class: 'risk-status-tag-wrap' }, [
             tagNode,
             h(BkButton as any, {
               text: true,

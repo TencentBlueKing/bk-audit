@@ -118,7 +118,6 @@
   import Tooltips from '@components/show-tooltips-text/index.vue';
   import TdesignList from '@components/tdesign-list/index.vue';
 
-  import { RISK_STATUS_TAG_MAP, resolveRiskStatusName } from '@views/risk-manage/constants';
   import { useRiskColumns, touchRiskColumnDeps } from '@views/risk-manage/table-columns/risk/use-columns';
   import { useRefreshRiskListOnActivated } from '@views/risk-manage/hooks/use-refresh-risk-list-on-activated';
   import { useRiskListStrategyList } from '@views/risk-manage/hooks/use-risk-list-strategy-list';
@@ -146,7 +145,6 @@
   const router = useRouter();
   const aiAnalyzesRef = ref<InstanceType<typeof aiAnalyzes> | null>(null);
   let timeout: number | undefined = undefined;
-  const statusToMap = RISK_STATUS_TAG_MAP;
 
   const actionColumn = {
     title: t('操作'),
@@ -302,7 +300,7 @@
           list: riskLevelFilterList.value,
         },
       },
-      // status 列：宽 130，增加 stand_by 状态处理
+      // 状态列只保留列宽和筛选，展示走公共列
       status: {
         width: 130,
         filter: {
@@ -311,37 +309,6 @@
           resetValue: [],
           list: statusFilterList.value,
         },
-        cell: (h: any, { row }: { row: RiskManageModel }) => (
-          // eslint-disable-next-line no-nested-ternary
-          row.status === 'stand_by' ? (
-             <span class="risk-status-creating">
-             <audit-icon class="risk-status-creating__icon" type="loading" />  {t('风险创建中')}
-            </span>
-          )
-            : (row.status === 'closed' && row.experiences > 0
-              ? (
-                <div style='display: flex;align-items: center;height: 100%;'>
-                  <bk-tag
-                    theme={statusToMap[row.status]?.tag}>
-                    <p style='display: flex;align-items: center;'>
-                      <audit-icon type={statusToMap[row.status]?.icon} style={`margin-right: 6px;color: ${statusToMap[row.status]?.color || ''}`} />
-                      <span>{resolveRiskStatusName(row.status, riskStatusCommon.value) || '--'}</span>
-                    </p>
-                  </bk-tag>
-                  <bk-button text theme='primary' onClick={() => handleToDetail(row, true)}>
-                    <audit-icon v-bk-tooltips={t('已填写"风险总结"')} type="report" style='font-size: 14px;' />
-                  </bk-button>
-                </div>
-              )
-              : (
-                <bk-tag
-                  theme={statusToMap[row.status]?.tag}>
-                  <p style='display: flex;align-items: center;'>
-                    <audit-icon type={statusToMap[row.status]?.icon} style={`margin-right: 6px;color: ${statusToMap[row.status]?.color || ''}`} />
-                    <span>{resolveRiskStatusName(row.status, riskStatusCommon.value) || '--'}</span>
-                  </p>
-                </bk-tag>))
-        ),
       },
       risk_label: {
         filter: {
@@ -798,29 +765,9 @@
   });
 </script>
 <style lang='postcss'>
-@keyframes spin {
-  0% {
-    transform: rotate(0deg);
-  }
-
-  100% {
-    transform: rotate(360deg);
-  }
-}
-
 .risk-manage-list-page-wrap {
   position: relative;
   padding-bottom: var(--bk-theme-space-32);
-}
-
-.risk-status-creating,
-.risk-status-creating__icon {
-  font-size: var(--bk-theme-font-size-base);
-  color: var(--bk-theme-color-brand-2);
-}
-
-.risk-status-creating__icon {
-  animation: spin 1s linear infinite;
 }
 
 .risk-label-status {
