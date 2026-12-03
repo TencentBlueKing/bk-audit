@@ -556,7 +556,7 @@ def _is_provisioned_source(binding, ref):
     )
 
 
-def _replay_inputs(snapshot, params, context, *, legacy=False, restore=False):
+def _replay_inputs(snapshot, params, context, *, legacy=False, restore=False, initial_start=False):
     """校验本地纯重放前置，摘要覆盖配置、绑定和全部存储集合。"""
     binding = snapshot.bkbase_v4_resources or {}
     if not isinstance(binding, dict):
@@ -573,7 +573,7 @@ def _replay_inputs(snapshot, params, context, *, legacy=False, restore=False):
         if binding.get("clean_pending_create"):
             raise BKBaseResourceMappingError(message="Snapshot Clean has an unresolved creation")
     if (basic or restore) and (
-        context["tenant"] != "default"
+        (context["tenant"] != "default" and (basic or not initial_start))
         or binding.get("clean_role") not in ("owner", "existing")
         or any(
             not isinstance(value, str) or not value or any(c.isspace() or c in ",=" for c in value)

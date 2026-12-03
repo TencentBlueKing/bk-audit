@@ -6,6 +6,7 @@ from unittest import mock
 
 import requests
 from bk_resource.exceptions import APIRequestError
+from django.conf import settings
 from django.core.management.base import CommandError
 from django.db import connection
 from django.test import SimpleTestCase, TransactionTestCase, override_settings
@@ -109,7 +110,7 @@ class SnapshotCleanProvisionFixture:
                 value["spec"]["current_status"] = "Stopped"
                 value["spec"]["data_id"] = {
                     "kind": "DataId",
-                    "tenant": "default",
+                    "tenant": settings.BKBASE_V4_TENANT,
                     "namespace": "project_a",
                     "name": "data_a",
                 }
@@ -139,7 +140,7 @@ class SnapshotCleanProvisionFixture:
                 )
                 value = {
                     "metadata": {
-                        "tenant": "default",
+                        "tenant": output["metadata"]["tenant"],
                         "namespace": output["metadata"]["namespace"],
                         "name": "actual_snapshot_rt",
                     },
