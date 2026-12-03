@@ -155,6 +155,25 @@ class FlowUserRetryTests(TransactionTestCase):
         self.poll_edit(StrategyStatusChoices.RUNNING)
         self.assertEqual(self.calls.count("PUT"), 1)
 
+    def test_edit_enriches_partial_pending_evidence_for_same_generation(self):
+        self.begin_edit()
+        self.remote["status"].update(phase="Pending", history_id=21, start_time=BEFORE_EDIT_START)
+        self.poll_edit(StrategyStatusChoices.UPDATING)
+        self.assertEqual(
+            self.strategy.backend_data["bkbase_v4"]["edit_receipt"]["pending"],
+            {"history_id": "21"},
+        )
+        self.remote["status"].update(phase="Pending", history_id=21, start_time=EDIT_START)
+        self.poll_edit(StrategyStatusChoices.UPDATING)
+        self.assertEqual(
+            self.strategy.backend_data["bkbase_v4"]["edit_receipt"]["pending"],
+            {"history_id": "21", "start_time": EDIT_START},
+        )
+        self.remote["status"].update(phase="Ok", start_time=EDIT_START)
+        self.remote["status"].pop("history_id")
+        self.poll_edit(StrategyStatusChoices.RUNNING)
+        self.assertEqual(self.calls.count("PUT"), 1)
+
     def test_edit_terminal_read_cannot_update_a_superseding_operation(self):
         self.begin_edit(history_id=21)
         self.remote["status"].update(history_id=21, phase="Ok")
