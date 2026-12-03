@@ -12,7 +12,6 @@ import time
 import uuid
 from collections import Counter
 from copy import deepcopy
-from http import HTTPStatus
 
 from bk_resource import api
 from bk_resource.exceptions import APIRequestError, ValidateException
@@ -2464,14 +2463,8 @@ def update_deploy_plan(request_data=None, *, snapshot=None, **params):
     return True
 
 
-def _is_missing_project_error(error: APIRequestError) -> bool:
-    """仅当单项目列表明确返回项目不存在（HTTP 404 或原生 resource_not_found）时跳过；403/5xx/超时仍阻断。"""
-    return getattr(error, "resource_not_found", False) or getattr(error, "http_status", None) == HTTPStatus.NOT_FOUND
-
-
 def _list_sources_across_projects(context, projects, raw_data_id, *, use_bulk: bool = False):
-    """按预定义项目列表查询匹配的 DataSource；仅对可选 bklog 项目 404 跳过，其余项目错误 fail-closed。"""
-    required_projects = set(data_source_projects(context))
+    """按预定义项目优先级列表查询匹配的 DataSource：单项目报错记 warning 跳过不阻塞，返回 (matches, first_error)。"""
     requests = [
         {**resource_params({**context, "namespace": project}), "label_selector": f"raw_data_id={raw_data_id}"}
         for project in projects
@@ -2484,33 +2477,30 @@ def _list_sources_across_projects(context, projects, raw_data_id, *, use_bulk: b
             if isinstance(candidate, list) and len(candidate) == len(requests):
                 batches = candidate
         except APIRequestError:
-            # 并发批次中若存在可选项目缺失，回退逐项目查询以精确区分“可选 bklog 404”与“必要项目/403/超时阻断错”。
+            # 并发批次中有项目失败时，回退逐项目查询，让已成功查询的项目不被单个失败项目阻塞。
             batches = None
 
-    matches = []
+    first_error = None
     if batches is not None:
         pairs = list(zip(requests, batches, strict=True))
     else:
         pairs = []
-        missing_errors = []
         for params in requests:
             try:
                 rows = list_sources(**params)
             except APIRequestError as error:
-                project = params.get("namespace")
-                if project == "bklog" and project not in required_projects and _is_missing_project_error(error):
-                    logger.warning(
-                        "[BKBaseV4] 跳过不存在的可选 bklog 数据源项目: tenant=%s project=%s",
-                        params.get("tenant"),
-                        project,
-                    )
-                    missing_errors.append(error)
-                    continue
-                raise
+                if first_error is None:
+                    first_error = error
+                logger.warning(
+                    "[BKBaseV4] 跳过查询失败的数据源项目: tenant=%s project=%s error=%s",
+                    params.get("tenant"),
+                    params.get("namespace"),
+                    error,
+                )
+                continue
             pairs.append((params, rows))
-        if not pairs and missing_errors:
-            return []
 
+    matches = []
     for params, rows in pairs:
         for row in _source_list(rows):
             meta = row.get("metadata", {})
@@ -2519,13 +2509,13 @@ def _list_sources_across_projects(context, projects, raw_data_id, *, use_bulk: b
             label = meta.get("labels", {}).get("raw_data_id")
             if _positive_raw_data_id(str(label)) == int(raw_data_id):
                 matches.append((params["namespace"], row))
-    return matches
+    return matches, first_error
 
 
 def _synced_source_binding(
     context, raw_data_id, *, api_push=False, strict_identity=False, use_predefined_projects=False
 ):
-    """按数字 ID 精确查找唯一的 DataSource，并提取其 DataId 引用；日志接入与默认插件 DataID 续跑共用。"""
+    """按数字 ID 沿预定义项目优先级查找 DataSource；单项目查失败不阻塞，跨项目多命中按优先级取首个。"""
     if _positive_raw_data_id(str(raw_data_id)) is None:
         raise BKBaseResourceMappingError(message="Invalid raw_data_id")
 
@@ -2536,15 +2526,33 @@ def _synced_source_binding(
         projects = tuple(dict.fromkeys((*data_source_projects(context), *settings.BKBASE_V4_API_PUSH_SOURCE_PROJECTS)))
     else:
         projects = data_source_projects(context)
-    matches = _list_sources_across_projects(context, projects, raw_data_id, use_bulk=use_bulk)
-    if len(matches) != 1:
+    matches, first_error = _list_sources_across_projects(context, projects, raw_data_id, use_bulk=use_bulk)
+    if not matches:
+        if first_error is not None:
+            raise first_error
         if not use_bulk:
             raise BKBaseResourceMappingError(message="Synced DataSource missing or ambiguous")
-        if not matches:
-            raise BKBaseResourceMappingError(message="Synced DataSource not found in configured projects")
-        raise BKBaseResourceMappingError(message="Ambiguous synced DataSource in configured projects")
+        raise BKBaseResourceMappingError(message="Synced DataSource not found in configured projects")
 
-    project, row = matches[0]
+    # 按项目列表顺序分组：同项目内多条不同 DataSource 仍视为脏数据冲突；跨项目多命中按优先级取第一个项目。
+    by_project = {}
+    for project, row in matches:
+        by_project.setdefault(project, []).append(row)
+    selected_project = next(iter(by_project))
+    selected_rows = by_project[selected_project]
+    if len(selected_rows) != 1:
+        if not use_bulk:
+            raise BKBaseResourceMappingError(message="Synced DataSource missing or ambiguous")
+        raise BKBaseResourceMappingError(message="Ambiguous synced DataSource in configured projects")
+    if len(by_project) > 1:
+        logger.warning(
+            "[BKBaseV4] 多个项目命中同一 raw_data_id=%s，按优先级选用 %s，忽略其他候选项目 %s",
+            raw_data_id,
+            selected_project,
+            list(by_project)[1:],
+        )
+
+    project, row = selected_project, selected_rows[0]
     if strict_identity:
         source_ref = _binding_resource_ref(context, row, "DataSource")
         if source_ref["namespace"] != project:

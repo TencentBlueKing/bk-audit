@@ -434,6 +434,21 @@ def _create_storage(snapshot, context, operation, kind, handler, ref, target, ve
             _log_snapshot(snapshot, current, f"{kind} DataStorage 已受理；等待回读确认入库。", ref=ref)
 
 
+def _should_retry_missing_storage(context, ref, step) -> bool:
+    """仅在显式重试且平台原生返回不存在（HTTP 200 resource_not_found）时允许按原 Ref 重发。"""
+    if not step.get("retry_allowed"):
+        return False
+    try:
+        return (
+            get_native_resource_or_none(
+                api.bk_base_v4.data_storage_get, **resource_params(context, ref, kind="DataStorage")
+            )
+            is None
+        )
+    except APIRequestError:
+        return False
+
+
 def _advance_storages(snapshot, params, context, operation, verify):
     """每项存储以正式 GET 确认；全部就绪才转交首次 Source/Basic 启动。"""
     binding = snapshot.bkbase_v4_resources
@@ -486,6 +501,9 @@ def _advance_storages(snapshot, params, context, operation, verify):
             api.bk_base_v4.data_storage_get, **resource_params(context, ref, kind="DataStorage")
         )
         if current is None:
+            if _should_retry_missing_storage(context, ref, step):
+                _create_storage(snapshot, context, operation, kind, handler, ref, target, verify)
+                return
             all_ready = False
             # 未知受理先定位该 Ref；不对其他存储发新写。
             _wait(snapshot, operation, verify, waiting_for=f"{kind} DataStorage 回读", ref=ref)

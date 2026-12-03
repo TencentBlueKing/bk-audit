@@ -81,10 +81,10 @@ def _data_source_namespace(context):
 
 
 def data_source_projects(context):
-    """有序列出当前配置的 Flow 项目、独立接入项目及上下文项目，避免上下文覆盖吃掉 Flow 项目。"""
+    """按「审计数据源项目 → 审计 Flow 项目 → 上下文项目」优先级去重列出项目。"""
     flow_project = (getattr(settings, "BKBASE_V4_NAMESPACE", "") or "").strip()
     return tuple(
-        dict.fromkeys(name for name in (flow_project, context["namespace"], _data_source_namespace(context)) if name)
+        dict.fromkeys(name for name in (_data_source_namespace(context), flow_project, context["namespace"]) if name)
     )
 
 

@@ -702,6 +702,40 @@ class RedisRegistrationTests(FastTransactionTestCase):
                 self.create()
         self.assertEqual(len(self.posts()), 1)
 
+    def test_concurrent_in_flight_registering_waits_and_stale_failure_cannot_overwrite(self):
+        row = self.unknown_registration()
+        # 模拟进程 A 刚落 REGISTERING 且仍在途（租约未过期）
+        row.extra["bkbase_v4"]["registration_state"] = "registering"
+        row.extra["bkbase_v4"]["inflight_until"] = 9999999999
+        row.save(update_fields=["extra"])
+        self.asset = None
+        before_posts = len(self.posts())
+        with self.assertRaises(RedisRegistrationPending):
+            self.create()
+        self.assertEqual(len(self.posts()), before_posts)
+
+        # 模拟进程 A 持旧快照迟到返回 1553003，此时库已被进程 B 推进到 BOUND，CAS 拒绝覆盖
+        stale_config = RedisConfig.objects.get(pk=row.pk)
+        row.extra["bkbase_v4"]["registration_state"] = "bound"
+        row.extra["bkbase_v4"]["resource_ref"] = deepcopy(self.ref)
+        row.extra["bkbase_v4"]["inflight_until"] = 0
+        row.save(update_fields=["extra"])
+        conflict = self.response("https://gateway.test/register", None, False, "1553003")
+        conflict.status_code = 409
+        conflict.request = requests.Request("POST", conflict.url).prepare()
+        self.post_response = conflict
+        stale_params = {
+            "resource_set_id": self.data["redis_name_en"],
+            "resource_set_name": self.data["redis_name"],
+            "connection_info": deepcopy(self.data["connection_info"]),
+            "tag": [],
+        }
+        with self.assertRaises(BKBaseResourceMappingError):
+            storage._submit_redis_registration(stale_config, stale_params)
+        row.refresh_from_db()
+        self.assertEqual(row.extra["bkbase_v4"]["registration_state"], "bound")
+        self.assertEqual(row.extra["bkbase_v4"]["resource_ref"], self.ref)
+
     def test_unknown_retry_loses_atomic_qualification_without_reposting(self):
         row = self.unknown_registration(route_rejected=True)
 

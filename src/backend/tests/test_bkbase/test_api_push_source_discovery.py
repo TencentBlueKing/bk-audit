@@ -122,27 +122,50 @@ class ApiPushSourceDiscoveryTests(TestCase):
         self.get_data.assert_not_called()
         self.assert_unbound()
 
-    def test_duplicate_external_candidates_fail_without_persisting(self):
+    def test_duplicate_candidates_pick_first_by_project_priority_and_reject_same_project_duplicates(self):
+        # 跨项目命中同一 raw_data_id 时按项目列表顺序选第一个（不阻塞链路）
         another = deepcopy(self.remote)
         another["metadata"]["namespace"] = "audit_ingest"
         self.rows["audit_ingest"] = [another]
 
-        with self.assertRaisesMessage(BKBaseResourceMappingError, "Ambiguous synced DataSource"):
-            source.resolve_synced_source(self.context, self.collector)
+        with override_settings(BKBASE_V4_API_PUSH_SOURCE_PROJECTS=("audit_ingest", "audit", "bklog")):
+            binding = source.resolve_synced_source(self.context, self.collector)
+        self.assertEqual(binding["data_source"]["namespace"], "audit_ingest")
 
-        self.get_data.assert_not_called()
+        # 同一项目内出现两条不同 DataSource 共享同一 raw_data_id 仍报错
+        self.collector.bkbase_v4_resources = {}
+        self.collector.save(update_fields=["bkbase_v4_resources"])
+        dup = deepcopy(another)
+        dup["metadata"]["name"] = "source_opaque_2"
+        self.rows = {"audit_ingest": [another, dup]}
+        with override_settings(BKBASE_V4_API_PUSH_SOURCE_PROJECTS=("audit_ingest", "audit", "bklog")):
+            with self.assertRaisesMessage(BKBaseResourceMappingError, "Ambiguous synced DataSource"):
+                source.resolve_synced_source(self.context, self.collector)
         self.assert_unbound()
 
-    def test_incomplete_project_scan_cannot_confirm_a_candidate(self):
-        def list_with_error(resource, params):
-            if params["namespace"] == "audit_ingest":
-                raise APIRequestError(module_name="bkbase_v4", url="/datasources/", result={})
+    def test_partial_project_error_does_not_block_matched_project_and_raises_when_none_matched(self):
+        # bklog 返回 403 不阻塞 audit_ingest 已找到的唯一匹配
+        self.remote["metadata"]["namespace"] = "audit_ingest"
+        self.rows = {"audit_ingest": [self.remote]}
+
+        def list_with_403(resource, params):
+            if params["namespace"] == "bklog":
+                error = APIRequestError(module_name="bkbase_v4", url="/datasources/", result="forbidden")
+                error.http_status = 403
+                raise error
             return self.list_project_sources(resource, params)
 
-        self.list_sources.side_effect = list_with_error
+        self.list_sources.side_effect = list_with_403
+        binding = source.resolve_synced_source(self.context, self.collector)
+        self.assertEqual(binding["data_source"]["namespace"], "audit_ingest")
+        self.assertEqual(binding["data_id"], self.data_ref)
+
+        # 若所有项目均未命中且存在查询失败，抛出首个查询异常区分“确实不存在”与“有项目查询失败”
+        self.collector.bkbase_v4_resources = {}
+        self.collector.save(update_fields=["bkbase_v4_resources"])
+        self.rows = {}
         with self.assertRaises(APIRequestError):
             source.resolve_synced_source(self.context, self.collector)
-        self.get_data.assert_not_called()
         self.assert_unbound()
 
     def test_invalid_data_id_reference_is_not_bound(self):
@@ -169,19 +192,3 @@ class ApiPushSourceDiscoveryTests(TestCase):
         binding = source.resolve_synced_source(self.context, self.collector)
         self.assertEqual(binding["data_source"]["namespace"], "audit_ingest")
         self.assertEqual(binding["data_id"], self.data_ref)
-
-    def test_required_project_404_still_fails_closed(self):
-        self.remote["metadata"]["namespace"] = "bklog"
-        self.rows = {"bklog": [self.remote]}
-
-        def list_with_required_404(resource, params):
-            if params["namespace"] == "audit_ingest":
-                error = APIRequestError(module_name="bkbase_v4", url="/datasources/", result="gateway 404")
-                error.http_status = 404
-                raise error
-            return self.list_project_sources(resource, params)
-
-        self.list_sources.side_effect = list_with_required_404
-        with self.assertRaises(APIRequestError):
-            source.resolve_synced_source(self.context, self.collector)
-        self.assert_unbound()

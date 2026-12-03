@@ -515,13 +515,13 @@ BKBASE_V4_INIT_TIMEOUT_SECONDS = os.getenv("BKAPP_BKBASE_V4_INIT_TIMEOUT_SECONDS
 BKBASE_V4_SYSTEM_SNAPSHOT_CREATE = os.getenv("BKAPP_BKBASE_V4_SYSTEM_SNAPSHOT_CREATE", "{}")
 BKBASE_V4_NAMESPACE = os.getenv("BKAPP_BKBASE_V4_NAMESPACE", "")
 BKBASE_V4_DATA_SOURCE_NAMESPACE = os.getenv("BKAPP_BKBASE_V4_DATA_SOURCE_NAMESPACE", "").strip() or BKBASE_V4_NAMESPACE
-# API Push 默认查询审计和 BKLog 的项目，环境变量可追加同步项目。
+# API Push / 默认插件 DataID 默认按「审计数据源项目 → 审计 Flow 项目 → bklog → 环境变量追加」优先级查找。
 BKBASE_V4_API_PUSH_SOURCE_PROJECTS = tuple(
     dict.fromkeys(
         project.strip()
         for project in (
-            BKBASE_V4_NAMESPACE,
             BKBASE_V4_DATA_SOURCE_NAMESPACE,
+            BKBASE_V4_NAMESPACE,
             "bklog",
             *os.getenv("BKAPP_BKBASE_V4_API_PUSH_SOURCE_PROJECTS", "").split(","),
         )

@@ -355,6 +355,22 @@ class SnapshotInitialStorageTests(SnapshotCleanProvisionFixture, FastTransaction
         self.assertEqual(len(self.storage_posts()), 1)
         self.assertFalse(self.source_puts())
 
+    def test_explicit_retry_of_timed_out_initial_storage_reissues_when_native_missing(self):
+        self.ready_clean(join_data_type="basic")
+        self.timeout_storage = True
+        self.tick()
+        with mock.patch("services.web.bkbase.snapshot_clean_provision.BKBASE_V4_MAX_POLLS", 2):
+            self.tick(3)
+        self.assertEqual(self.snapshot().status, SnapshotRunningStatus.FAILED)
+        self.timeout_storage = False
+        result = self.enable_again()
+        self.assertEqual(result["status"], SnapshotRunningStatus.PREPARING)
+        # 仅当显式重试 + 原生确认 DataStorage 不存在（HTTP 200 resource_not_found）时按原 Ref 重发
+        with mock.patch("services.web.bkbase.snapshot_clean_provision.get_native_resource_or_none", return_value=None):
+            self.tick(1)
+        self.assertEqual(len(self.storage_posts()), 2)
+        self.assertEqual(self.storage_posts()[0][1]["metadata"], self.storage_posts()[1][1]["metadata"])
+
     def enable_again(self):
         return ToggleJoinDataResource().request(
             {

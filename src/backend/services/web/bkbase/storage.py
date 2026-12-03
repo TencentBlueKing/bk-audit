@@ -6,6 +6,7 @@
 
 import hashlib
 import json
+import time
 from copy import deepcopy
 
 from bk_resource import api
@@ -811,12 +812,17 @@ def _get_or_create_redis_registration(namespace, actor, payload, params):
                     raise BKBaseResourceMappingError(
                         message="Redis name already exists locally; explicit binding or update is required"
                     )
-                # 已 BOUND 禁止静默更改已确认连接参数；未完成/失败登记允许运维修正连接参数后续跑。
+                # 已 BOUND 禁止静默更改已确认连接参数；在途 REGISTERING 保持原样等待。
                 if saved.get("registration_state") == RedisRegistrationState.BOUND:
                     if saved.get("request_digest") != fingerprint:
                         raise BKBaseResourceMappingError(
                             message="Redis name already exists locally; explicit binding or update is required"
                         )
+                    return config, saved
+                if (
+                    saved.get("registration_state") == RedisRegistrationState.REGISTERING
+                    and (saved.get("inflight_until") or 0) > time.time()
+                ):
                     return config, saved
                 # 未完成/失败登记只允许同 tenant/project_name/asset_name/namespace 修正连接参数续跑，禁止跨项目迁移。
                 same_identity = (
@@ -856,6 +862,7 @@ def _get_or_create_redis_registration(namespace, actor, payload, params):
                         "tenant": payload["tenant"],
                         "project_name": payload["project_name"],
                         "asset_name": payload["asset_name"],
+                        "inflight_until": int(time.time()) + 60,
                     }
                 },
             )
@@ -920,7 +927,7 @@ def _bind_redis_or_claim_retry(config, context, payload, saved):
             else:
                 message = f"Redis registration {config.pk} is unknown; asset lookup failed, creation retry disabled"
             raise BKBaseResourceMappingError(message=message) from None
-        # 明确原生不存在（HTTP 200 + 1553002）时允许按原资产名 CAS 认领重试，不再被特定网关码永久锁死。
+        # 明确原生不存在（HTTP 200 + 1553002）时允许按原资产名 CAS 认领重试，并写入在途租约防并发重发。
         _save_redis_registration(
             config,
             {
@@ -930,6 +937,7 @@ def _bind_redis_or_claim_retry(config, context, payload, saved):
                 "init_not_dispatched": False,
                 # 另一个进程重试后即使收到相同结果，旧的查询结果也不能再用来认领。
                 "retry_attempt": saved.get("retry_attempt", 0) + 1,
+                "inflight_until": int(time.time()) + 60,
             },
             expected=saved,
         )
@@ -944,14 +952,17 @@ def _bind_redis_or_claim_retry(config, context, payload, saved):
         raise
 
     _save_redis_registration(
-        config, {"registration_state": RedisRegistrationState.BOUND, "resource_ref": ref}, expected=saved
+        config,
+        {"registration_state": RedisRegistrationState.BOUND, "resource_ref": ref, "inflight_until": 0},
+        expected=saved,
     )
     _report_redis_ref(config, ref, "已回读原资产，正式 Ref 已保存")
     return True
 
 
 def _submit_redis_registration(config, params):
-    """提交已认领的登记，只保存受理结果，不把回执当正式资产引用。"""
+    """提交已认领的登记，只保存受理结果，所有回写均按本次认领快照做 CAS，防止过期结果覆盖新代次。"""
+    claimed_saved = deepcopy(config.extra[BKBASE_V4_REDIS_BINDING])
     try:
         receipt = create_resource_set(**params)
         if not isinstance(receipt, dict) or receipt.get("asset_name") != config.redis_name_en:
@@ -960,8 +971,12 @@ def _submit_redis_registration(config, params):
         if is_init_deadline_before_send(error):
             _save_redis_registration(
                 config,
-                {"registration_state": RedisRegistrationState.UNKNOWN, "init_not_dispatched": True},
-                expected=config.extra[BKBASE_V4_REDIS_BINDING],
+                {
+                    "registration_state": RedisRegistrationState.UNKNOWN,
+                    "init_not_dispatched": True,
+                    "inflight_until": 0,
+                },
+                expected=claimed_saved,
             )
             _report_redis_deploy(config, "等待预算在提交发送前耗尽；同一部署配置续跑会先回读原资产。", failure=True)
             raise
@@ -973,7 +988,14 @@ def _submit_redis_registration(config, params):
         # 1553003 是明确的同名冲突，不进行自动接管。
         state = RedisRegistrationState.REJECTED if code == "1553003" else RedisRegistrationState.UNKNOWN
         _save_redis_registration(
-            config, {"registration_state": state, "error_code": code, "error_http_status": http_status}
+            config,
+            {
+                "registration_state": state,
+                "error_code": code,
+                "error_http_status": http_status,
+                "inflight_until": 0,
+            },
+            expected=claimed_saved,
         )
         if in_deploy_init():
             evidence = _redis_error_evidence(error)
@@ -996,7 +1018,11 @@ def _submit_redis_registration(config, params):
             )
             message = f"Redis registration {config.pk} is {state}; {retry_hint}"
         raise BKBaseResourceMappingError(message=message) from None
-    _save_redis_registration(config, {"registration_state": RedisRegistrationState.ACCEPTED})
+    _save_redis_registration(
+        config,
+        {"registration_state": RedisRegistrationState.ACCEPTED, "inflight_until": 0},
+        expected=claimed_saved,
+    )
     _report_redis_deploy(config, "平台已受理登记，准备回读正式 Ref。")
 
 
@@ -1017,6 +1043,12 @@ def register_redis_config(data, params):
         resource_params(context, ref, kind="Redis")
         _report_redis_ref(config, ref, "复用已登记的正式 Ref")
         return config
+    elif state == RedisRegistrationState.REGISTERING and (saved.get("inflight_until") or 0) > time.time():
+        _report_redis_deploy(config, "另一初始化进程正在提交同一 Redis 资产登记，等待完成。")
+        raise RedisRegistrationPending(
+            payload["asset_name"],
+            message=f"Redis registration {config.pk} is currently in flight; waiting for completion",
+        )
     elif state in (RedisRegistrationState.UNKNOWN, RedisRegistrationState.REGISTERING):
         if _bind_redis_or_claim_retry(config, context, payload, saved):
             return config
