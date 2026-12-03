@@ -8,7 +8,6 @@ from copy import deepcopy
 
 from bk_resource import api
 from bk_resource.exceptions import APIRequestError, ValidateException
-from blueapps.utils.logger import logger
 from django.core.exceptions import ImproperlyConfigured, ObjectDoesNotExist
 from django.db import transaction
 
@@ -41,7 +40,7 @@ from services.web.databus.collector.snapshot.join.etl_storage import (
 )
 from services.web.databus.constants import JoinDataType, SnapshotRunningStatus
 from services.web.databus.models import Snapshot
-from services.web.entry.init.deploy_diagnostics import log_identifier
+from services.web.entry.init.deploy_diagnostics import log_deploy_info, log_identifier
 
 
 def snapshot_provision_identity(snapshot, operation):
@@ -76,7 +75,7 @@ def _log_snapshot(snapshot, operation, message, *, ref=None):
     identity = snapshot_provision_identity(snapshot, operation)
     if isinstance(ref, dict):
         identity += f"，BKBase Ref={log_identifier(ref.get('namespace'))}/{log_identifier(ref.get('name'))}"
-    logger.info("[SnapshotProvision] %s｜%s", identity, message)
+    log_deploy_info("[SnapshotProvision] %s｜%s", identity, message)
 
 
 def _observed_phase(phase):

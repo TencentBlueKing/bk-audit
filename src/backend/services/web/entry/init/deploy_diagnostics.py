@@ -1,7 +1,7 @@
 """部署命令上下文只用于日志，不参与初始化决策。"""
 
 import re
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 
 from blueapps.utils.logger import logger
@@ -36,12 +36,18 @@ def in_deploy_init() -> bool:
     return _ACTIVE.get() is not None
 
 
+def log_deploy_info(message, *args):
+    """日志处理器故障不应改变初始化或 Worker 的结果。"""
+    with suppress(Exception):
+        logger.info(message, *args)
+
+
 def set_deploy_step(step):
     """记录确实执行到的步骤，供命令失败摘要引用。"""
     if (progress := _ACTIVE.get()) is not None:
         progress.step = step
         progress.detail = None
-        logger.info("[%s] 步骤开始｜%s｜%s", progress.label, progress.scope, step)
+        log_deploy_info("[%s] 步骤开始｜%s｜%s", progress.label, progress.scope, step)
 
 
 def set_deploy_failure(detail):
@@ -53,7 +59,7 @@ def set_deploy_failure(detail):
 def log_deploy_result(label, space, message, *args):
     """用同一租户、审计空间格式记录声明判断或本地持久化结果。"""
     tenant, _ = _tenant_scope()
-    logger.info("[%s] tenant=%s, space=%s｜" + message, label, tenant, log_identifier(space), *args)
+    log_deploy_info("[%s] tenant=%s, space=%s｜" + message, label, tenant, log_identifier(space), *args)
 
 
 class _DeployProgress:

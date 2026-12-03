@@ -12,10 +12,12 @@ from django.test import SimpleTestCase, TestCase, override_settings
 from apps.meta.models import Field, GlobalMetaConfig
 from apps.meta.utils.builtin_assets import get_builtin_asset_system_id
 from apps.permission.handlers.resource_types import ResourceEnum
+from services.web.bkbase import snapshot_clean_provision
 from services.web.bkbase.exceptions import BKBaseResourceMappingError
 from services.web.databus.constants import (
     COLLECTOR_PLUGIN_ID,
     DORIS_EVENT_PHYSICAL_TABLE_NAME_KEY,
+    JoinDataType,
     PluginSceneChoices,
 )
 from services.web.databus.models import CollectorPlugin, Snapshot
@@ -24,7 +26,11 @@ from services.web.entry.constants import (
     INIT_SYSTEM_RULE_AUDIT_STRATEGY_ID_KEY,
 )
 from services.web.entry.init.base import SystemInitHandler
-from services.web.entry.init.deploy_diagnostics import deploy_command
+from services.web.entry.init.deploy_diagnostics import (
+    deploy_command,
+    log_deploy_result,
+    set_deploy_step,
+)
 from services.web.strategy_v2.constants import (
     StrategySource,
     StrategyStatusChoices,
@@ -35,6 +41,28 @@ from tests.test_entry.test_deploy_storage import deployment_env
 
 
 class DeployDiagnosticCallbackTests(SimpleTestCase):
+    def test_process_logger_failure_preserves_command_and_worker_progress(self):
+        stdout = StringIO()
+        snapshot = Snapshot(
+            id=1,
+            system_id=get_builtin_asset_system_id(),
+            resource_type_id=ResourceEnum.RISK.id,
+            join_data_type=JoinDataType.ASSET,
+        )
+        with (
+            deploy_command(stdout, "deploy_init", "测试") as progress,
+            mock.patch(
+                "services.web.entry.init.deploy_diagnostics.logger.info",
+                side_effect=RuntimeError("synthetic broken log handler"),
+            ),
+        ):
+            set_deploy_step("Redis")
+            log_deploy_result("InitRedis", "default", "已登记")
+            snapshot_clean_provision._log_snapshot(snapshot, {"operation_id": "existing"}, "等待 DataId")
+            progress.finish("测试完成")
+        self.assertIn("步骤：Redis", stdout.getvalue())
+        self.assertIn("测试完成", stdout.getvalue())
+
     def test_metadata_log_failure_does_not_break_remaining_commit_callbacks(self):
         connection = DatabaseWrapper({})
         connection.in_atomic_block = True
