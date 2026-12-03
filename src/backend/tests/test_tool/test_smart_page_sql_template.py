@@ -22,6 +22,7 @@ from unittest.mock import patch
 from django.test import SimpleTestCase, TestCase
 from pydantic import ValidationError
 
+from services.web.scene.constants import PanelStatus
 from services.web.tool.constants import SmartPageToolConfig, ToolTypeEnum
 from services.web.tool.exceptions import (
     InputVariableDataSourceNotConfiguredError,
@@ -325,6 +326,7 @@ class SmartPageAPITestCase(TestCase):
                 ],
             ).model_dump(),
             description="smart page existing tool",
+            status=PanelStatus.PUBLISHED,
         )
 
     def test_create_smart_page_tool_not_support(self):

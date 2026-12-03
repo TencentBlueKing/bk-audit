@@ -1,15 +1,24 @@
 # -*- coding: utf-8 -*-
 import uuid
 from types import SimpleNamespace
+from unittest.mock import patch
 
+from django.test import SimpleTestCase
 from rest_framework.test import APIRequestFactory
 
 from apps.permission.handlers.drf import AnyOfPermissions, InstanceActionPermission
+from core.exceptions import PermissionException, ValidationError
+from services.web.common.scope_permission import ScopeInstancePermission
 from services.web.scene.constants import BindingType, ResourceVisibilityType
 from services.web.scene.models import ResourceBinding, ResourceBindingScene, Scene
 from services.web.tool.models import Tool
 from services.web.tool.permissions import CallerContextPermission, UseToolPermission
-from services.web.tool.views import SceneScopeToolViewSet, ToolViewSet
+from services.web.tool.views import (
+    SceneScopeToolViewSet,
+    ToolExecuteContactMixin,
+    ToolViewSet,
+    _append_scene_admin_contact,
+)
 from tests.base import TestCase
 
 
@@ -114,6 +123,131 @@ class TestToolViewPermissions(TestCase):
                 "services.web.common.scope_permission.ScopePermission.check_resource_permission", return_value=True
             ),
             mock.patch("services.web.common.scope_permission.get_request_username", return_value="alice"),
+            mock.patch.object(Tool, "last_version_tool", return_value=SimpleNamespace(status="unpublished")),
         ):
-            # 修复前：_is_resource_published 会因工具非 published 拦截；修复后由可见性/资源范围决定
+            # 广场隐藏的工具仍可由可见性/资源范围决定是否放行，不再因 published 拦截
             self.assertTrue(permission.has_permission(request, view))
+
+
+class TestUseToolEmptyApplyWindow(SimpleTestCase):
+    def _call(self, uid="tool-1"):
+        request = SimpleNamespace()
+        view = SimpleNamespace(kwargs={"uid": uid}, lookup_field="uid", lookup_url_kwarg=None)
+        return UseToolPermission().has_permission(request, view)
+
+    def test_missing_tool_is_plain_message(self):
+        with patch.object(Tool, "last_version_tool", return_value=None):
+            with self.assertRaises(ValidationError) as raised:
+                self._call()
+
+        self.assertEqual(raised.exception.message, "工具不存在，联系场景管理员")
+        self.assertEqual(raised.exception.STATUS_CODE, 400)
+        self.assertNotEqual(raised.exception.code, "9900403")
+
+    def test_empty_apply_url_keeps_original_message(self):
+        denied = PermissionException(action_name="访问资源(tool:tool-1)", permission={}, apply_url="")
+        with (
+            patch.object(Tool, "last_version_tool", return_value=SimpleNamespace(status="published")),
+            patch.object(UseToolPermission, "_is_scene_binding_enabled", return_value=True),
+            patch.object(ScopeInstancePermission, "has_permission", side_effect=denied),
+        ):
+            with self.assertRaises(ValidationError) as raised:
+                self._call()
+
+        self.assertEqual(raised.exception.message, "当前用户无 [访问资源(tool:tool-1)] 权限，联系场景管理员")
+        self.assertEqual(raised.exception.STATUS_CODE, 400)
+        self.assertIsNone(raised.exception.data)
+        self.assertNotEqual(raised.exception.code, "9900403")
+
+    def test_inner_apply_url_is_not_returned(self):
+        denied = PermissionException(
+            action_name="访问资源(tool:tool-1)",
+            permission={"id": "tool"},
+            apply_url="https://iam.example/apply",
+        )
+        with (
+            patch.object(Tool, "last_version_tool", return_value=SimpleNamespace(status="published")),
+            patch.object(UseToolPermission, "_is_scene_binding_enabled", return_value=True),
+            patch.object(ScopeInstancePermission, "has_permission", side_effect=denied),
+        ):
+            with self.assertRaises(ValidationError) as raised:
+                self._call()
+
+        self.assertEqual(raised.exception.STATUS_CODE, 400)
+        self.assertIsNone(raised.exception.data)
+        self.assertEqual(raised.exception.message, "当前用户无 [访问资源(tool:tool-1)] 权限，联系场景管理员")
+
+    def test_disabled_or_deleted_scene_binding_is_400(self):
+        with (
+            patch.object(Tool, "last_version_tool", return_value=SimpleNamespace(status="published")),
+            patch.object(UseToolPermission, "_is_scene_binding_enabled", return_value=False),
+        ):
+            with self.assertRaises(ValidationError) as raised:
+                self._call()
+
+        self.assertEqual(raised.exception.message, "绑定场景停用或被删除，联系场景管理员")
+        self.assertEqual(raised.exception.STATUS_CODE, 400)
+
+    def test_execute_contact_does_not_rewrite_these_messages(self):
+        self.assertEqual(_append_scene_admin_contact("工具不存在"), "工具不存在，联系场景管理员")
+        self.assertEqual(
+            _append_scene_admin_contact("当前用户无 [访问资源(tool:tool-1)] 权限，联系场景管理员"),
+            "当前用户无 [访问资源(tool:tool-1)] 权限，联系场景管理员",
+        )
+
+
+class TestExecuteContactAppend(SimpleTestCase):
+    """执行/调试接口异常统一补充「请联系场景管理员处理」，不区分工具类型、不查库。
+
+    仅两类保持原文案：非 execute/debug action，以及带权限申请链接（apply_url）的 IAM 响应。
+    """
+
+    class _Base:
+        # mixin.handle_exception 调用 super().handle_exception(exc)，这里返回带 message 的替身响应
+        def handle_exception(self, exc):
+            return SimpleNamespace(data={"message": str(exc)})
+
+    class _View(ToolExecuteContactMixin, _Base):
+        def __init__(self, action="execute", request=None):
+            self.action = action
+            # 正式执行按 uid，草稿调试只带 tool_type/config/params 而无 uid
+            self.request = request or SimpleNamespace(
+                data={"uid": "u1"}, query_params={}, parser_context={"kwargs": {}}
+            )
+
+    def _result_message(self, action="execute", request=None):
+        view = self._View(action=action, request=request)
+        return view.handle_exception("查询失败").data["message"]
+
+    def test_execute_appends_contact(self):
+        self.assertEqual(self._result_message(), "查询失败，请联系场景管理员处理")
+
+    def test_debug_without_uid_still_appends(self):
+        # 草稿调试不传 uid，仅 tool_type/config/params：业务异常仍应补充提示
+        debug_request = SimpleNamespace(
+            data={"tool_type": "data_search", "config": {}, "params": {}},
+            query_params={},
+            parser_context={"kwargs": {}},
+        )
+        self.assertEqual(
+            self._result_message(action="tool_execute_debug", request=debug_request),
+            "查询失败，请联系场景管理员处理",
+        )
+
+    def test_non_execute_action_not_touched(self):
+        view = self._View(action="list")
+        response = view.handle_exception("查询失败")
+        self.assertEqual(response.data["message"], "查询失败")
+
+    def test_apply_url_response_not_touched(self):
+        # 已有权限申请链接的 IAM 响应保持原样，不追加提示
+        class _IamBase:
+            def handle_exception(self, exc):
+                return SimpleNamespace(data={"message": "无权限", "apply_url": "http://iam/apply"})
+
+        class _IamView(ToolExecuteContactMixin, _IamBase):
+            action = "execute"
+            request = SimpleNamespace(data={"uid": "u1"}, query_params={}, parser_context={"kwargs": {}})
+
+        response = _IamView().handle_exception("无权限")
+        self.assertEqual(response.data["message"], "无权限")

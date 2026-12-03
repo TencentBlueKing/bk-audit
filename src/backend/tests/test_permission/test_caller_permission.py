@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 from unittest import mock
 
-from core.exceptions import PermissionException
+from core.exceptions import PermissionException, ValidationError
 from services.web.common.caller_permission import (
     extract_extra_variables,
     is_tool_related_to_risk,
@@ -130,8 +130,9 @@ class TestCallerPermission(TestCase):
             "current_type": "tool",
             "current_object_id": "UnRelatedTool",
         }
-        with self.assertRaises(PermissionException):
-            self.assertFalse(should_skip_permission_from(data, username="u1"))
+        # 工具与风险无关联：业务性不可用，应抛业务 400（ValidationError），而非空白权限弹窗
+        with self.assertRaises(ValidationError):
+            should_skip_permission_from(data, username="u1")
 
     def test_is_tool_related_to_risk_edge_cases(self):
         # 风险不存在
@@ -613,7 +614,7 @@ class TestCallerPermission(TestCase):
                     {"raw_name": "env", "value": "dev"},
                 ],
             }
-            with self.assertRaises(PermissionException):
+            with self.assertRaises(ValidationError):
                 should_skip_permission_from(data, username="u1")
 
 
@@ -733,7 +734,7 @@ class TestDrillSourceValidation(TestCase):
             }
         )
         data = self._build_request(risk, "operator", [{"raw_name": "username", "value": "wangwu"}])
-        with self.assertRaises(PermissionException):
+        with self.assertRaises(ValidationError):
             should_skip_permission_from(data, username="u1")
 
     @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
@@ -752,7 +753,7 @@ class TestDrillSourceValidation(TestCase):
         )
         # drill_field 传四份配置中都不存在的字段名（修复前此请求被静默放行）
         data = self._build_request(risk, "nonexistent_field", [{"raw_name": "username", "value": "anything"}])
-        with self.assertRaises(PermissionException):
+        with self.assertRaises(ValidationError):
             should_skip_permission_from(data, username="u1")
 
     @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
@@ -784,7 +785,7 @@ class TestDrillSourceValidation(TestCase):
         self.assertTrue(should_skip_permission_from(data, username="u1"))
         # 两个配置之外的值：拒绝
         data = self._build_request(risk, "operator", [{"raw_name": "username", "value": "wangwu"}])
-        with self.assertRaises(PermissionException):
+        with self.assertRaises(ValidationError):
             should_skip_permission_from(data, username="u1")
 
     @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
@@ -866,7 +867,7 @@ class TestDrillSourceValidation(TestCase):
         data = self._build_request(risk, "env", [{"raw_name": "env", "value": "prod"}])
         self.assertTrue(should_skip_permission_from(data, username="u1"))
         data = self._build_request(risk, "env", [{"raw_name": "env", "value": "dev"}])
-        with self.assertRaises(PermissionException):
+        with self.assertRaises(ValidationError):
             should_skip_permission_from(data, username="u1")
 
     @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
@@ -1084,7 +1085,7 @@ class TestDrillSourceValidation(TestCase):
             self.assertTrue(should_skip_permission_from(data, username="u1"))
             # 传风险快照旧值：拒绝（事件扩展已命中，快照旧值不参与该场景校验）
             data = self._build_request(risk, "client_ip", [{"raw_name": "ip", "value": "snap-old"}])
-            with self.assertRaises(PermissionException):
+            with self.assertRaises(ValidationError):
                 should_skip_permission_from(data, username="u1")
 
     @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
@@ -1125,7 +1126,7 @@ class TestDrillSourceValidation(TestCase):
             self.assertTrue(should_skip_permission_from(data, username="u1"))
             # 传事件扩展同名巧合值：拒绝
             data = self._build_request(risk, "risk_level", [{"raw_name": "level", "value": "LOW"}])
-            with self.assertRaises(PermissionException):
+            with self.assertRaises(ValidationError):
                 should_skip_permission_from(data, username="u1")
 
     @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
@@ -1173,7 +1174,7 @@ class TestDrillSourceValidation(TestCase):
             self.assertTrue(should_skip_permission_from(data, username="u1"))
             # 传事件扩展的巧合值：拒绝（不在期望集合内）
             data = self._build_request(risk, "risk_level", [{"raw_name": "level", "value": "LOW"}])
-            with self.assertRaises(PermissionException):
+            with self.assertRaises(ValidationError):
                 should_skip_permission_from(data, username="u1")
 
     @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
@@ -1197,7 +1198,7 @@ class TestDrillSourceValidation(TestCase):
             return_value={"page": 1, "num_pages": 1, "total": 1, "results": [mocked_event]},
         ):
             data = self._build_request(risk, "client_ip", [{"raw_name": "ip", "value": "anything"}])
-            with self.assertRaises(PermissionException):
+            with self.assertRaises(ValidationError):
                 should_skip_permission_from(data, username="u1")
 
     @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)

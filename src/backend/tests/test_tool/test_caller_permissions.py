@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 from unittest import mock
 
-from core.exceptions import PermissionException
+from core.exceptions import PermissionException, ValidationError
 from core.models import get_request_username
+from services.web.scene.constants import PanelStatus
 from services.web.tool.constants import ToolTypeEnum
 from services.web.tool.exceptions import BkVisionSearchPermissionProhibited
 from services.web.tool.models import BkVisionToolConfig, Tool
@@ -23,6 +24,7 @@ class TestToolViewPermissions(TestCase):
             version=1,
             tool_type=ToolTypeEnum.BK_VISION.value,
             config={"uid": "owner_panel_uid", "input_variable": []},
+            status=PanelStatus.PUBLISHED,
             updated_by=self.current_user,
         )
         self.owner_panel = VisionPanel.objects.create(
@@ -40,6 +42,7 @@ class TestToolViewPermissions(TestCase):
             version=1,
             tool_type=ToolTypeEnum.BK_VISION.value,
             config={"uid": "other_panel_uid", "input_variable": []},
+            status=PanelStatus.PUBLISHED,
             updated_by="someone_else",
         )
         self.other_panel = VisionPanel.objects.create(
@@ -254,7 +257,8 @@ class TestToolViewPermissions(TestCase):
             result = self.resource.tool.execute_tool(pass_params)
             self.assertEqual(result["tool_type"], ToolTypeEnum.DATA_SEARCH.value)
             self.assertEqual(result["data"]["total"], 1)
-            with self.assertRaises(PermissionException):
+            # 工具已关联，但下钻变量值与风险事件不匹配：业务性不可用，返回 400 而非空白权限弹窗
+            with self.assertRaises(ValidationError):
                 self.resource.tool.execute_tool(block_params)
 
     def test_execute_with_caller_and_drill_fixed_value(self):
@@ -392,7 +396,8 @@ class TestToolViewPermissions(TestCase):
             self.assertEqual(result["tool_type"], ToolTypeEnum.DATA_SEARCH.value)
             self.assertEqual(result["data"]["total"], 1)
 
-            with self.assertRaises(PermissionException):
+            # fixed_value 不匹配（env=dev）：同样返回业务 400，不再弹权限窗
+            with self.assertRaises(ValidationError):
                 self.resource.tool.execute_tool(
                     {
                         "uid": sql_tool.uid,
