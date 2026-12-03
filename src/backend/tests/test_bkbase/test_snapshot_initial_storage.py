@@ -8,7 +8,7 @@ import requests
 from bk_resource import api
 from django.conf import settings
 from django.db import connection
-from django.test import TransactionTestCase, override_settings
+from django.test import override_settings
 
 from apps.meta.constants import ConfigLevelChoices
 from apps.meta.models import GlobalMetaConfig
@@ -22,6 +22,7 @@ from services.web.databus.constants import (
 )
 from services.web.databus.models import CollectorConfig
 from services.web.databus.storage.handler.redis import RedisHandler
+from tests.base import FastTransactionTestCase
 from tests.test_bkbase.test_snapshot_clean_provision import (
     SnapshotCleanProvisionFixture,
 )
@@ -35,7 +36,7 @@ from tests.test_bkbase.test_snapshot_clean_provision import (
     ASSET_RT_STORAGE_CLUSTER="legacy_hdfs",
     ASSET_RT_EXPIRE_TIME="7d",
 )
-class SnapshotInitialStorageTests(SnapshotCleanProvisionFixture, TransactionTestCase):
+class SnapshotInitialStorageTests(SnapshotCleanProvisionFixture, FastTransactionTestCase):
     def setUp(self):
         super().setUp()
         self.timeout_storage = False

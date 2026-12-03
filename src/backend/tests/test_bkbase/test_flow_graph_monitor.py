@@ -4,17 +4,18 @@ from types import SimpleNamespace
 from unittest import mock
 
 from django.db import connection, transaction
-from django.test import TransactionTestCase, override_settings
+from django.test import override_settings
 
 from services.web.analyze import tasks
 from services.web.bkbase import flow
 from services.web.strategy_v2.constants import StrategyStatusChoices
 from services.web.strategy_v2.models import Strategy
+from tests.base import FastTransactionTestCase
 from tests.test_bkbase.test_flow_pure_operation import FlowFixture
 
 
 @override_settings(BKBASE_API_VERSION="v4", BKBASE_V4_TENANT="tenant_a", BKBASE_V4_NAMESPACE="audit")
-class FlowGraphMonitorTests(FlowFixture, TransactionTestCase):
+class FlowGraphMonitorTests(FlowFixture, FastTransactionTestCase):
     def setUp(self):
         super().setUp()
         backend = deepcopy(self.strategy.backend_data)

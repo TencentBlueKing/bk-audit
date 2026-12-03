@@ -3,7 +3,7 @@ from copy import deepcopy
 from types import SimpleNamespace
 from unittest import mock
 
-from django.test import TestCase, TransactionTestCase, override_settings
+from django.test import TestCase, override_settings
 
 from services.web.bkbase import clean, flow, source, storage
 from services.web.bkbase.common import update_owner_binding
@@ -12,10 +12,11 @@ from services.web.databus.collector.resources import DeleteCollectorResource
 from services.web.databus.constants import SourcePlatformChoices
 from services.web.databus.models import CollectorConfig, Snapshot
 from services.web.strategy_v2.models import Strategy
+from tests.base import FastTransactionTestCase
 
 
 @override_settings(BKBASE_API_VERSION="v4", BKBASE_V4_TENANT="tenant_a", BKBASE_V4_NAMESPACE="audit")
-class FlowConsumptionPositionTests(TransactionTestCase):
+class FlowConsumptionPositionTests(FastTransactionTestCase):
     def test_restart_changed_position_updates_cr_instead_of_mcp(self):
         """改变消费位置仍走待发布图；只验证停止声明和本地配置登记。"""
         context = {"version": "v4", "tenant": "tenant_a", "namespace": "audit"}

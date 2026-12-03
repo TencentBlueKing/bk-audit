@@ -2,16 +2,17 @@
 from copy import deepcopy
 from unittest import mock
 
-from django.test import SimpleTestCase, TransactionTestCase, override_settings
+from django.test import SimpleTestCase, override_settings
 
 from services.web.bkbase import flow
 from services.web.bkbase.exceptions import BKBaseResourceMappingError
 from services.web.strategy_v2.constants import StrategyStatusChoices
 from services.web.strategy_v2.models import Strategy
+from tests.base import FastTransactionTestCase
 
 
 @override_settings(BKBASE_API_VERSION="v4", BKBASE_V4_TENANT="tenant_a", BKBASE_V4_NAMESPACE="audit")
-class FlowLifecycleTests(TransactionTestCase):
+class FlowLifecycleTests(FastTransactionTestCase):
     def setUp(self):
         transport = mock.patch(
             "requests.sessions.Session.request", side_effect=AssertionError("Unexpected unmocked HTTP request")
@@ -115,7 +116,7 @@ class FlowLifecycleTests(TransactionTestCase):
 
 
 @override_settings(BKBASE_API_VERSION="v4", BKBASE_V4_TENANT="tenant_a", BKBASE_V4_NAMESPACE="audit")
-class LegacyFlowBindingTests(TransactionTestCase):
+class LegacyFlowBindingTests(FastTransactionTestCase):
     def test_old_flow_id_does_not_enable_v4_legacy_fallback(self):
         strategy = Strategy.objects.create(namespace="audit", strategy_name="rule", backend_data={"flow_id": 7})
         context = {"version": "v4", "tenant": "tenant_a", "namespace": "audit"}

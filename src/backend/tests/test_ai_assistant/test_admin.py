@@ -6,7 +6,7 @@ from django.contrib import admin, messages
 from django.contrib.admin.models import LogEntry
 from django.contrib.auth import get_user_model
 from django.contrib.messages.storage.fallback import FallbackStorage
-from django.test import RequestFactory, TransactionTestCase
+from django.test import RequestFactory
 
 from services.web.ai_assistant.admin import AttachmentAdmin
 from services.web.ai_assistant.constants import (
@@ -15,6 +15,7 @@ from services.web.ai_assistant.constants import (
     MessageType,
 )
 from services.web.ai_assistant.models import Attachment, Message
+from tests.base import FastTransactionTestCase
 from tests.test_ai_assistant.factories import create_conversation
 from tests.test_ai_assistant.handlers import (
     EchoAttachmentAsyncHandler,
@@ -22,7 +23,7 @@ from tests.test_ai_assistant.handlers import (
 )
 
 
-class AttachmentAdminTest(TransactionTestCase):
+class AttachmentAdminTest(FastTransactionTestCase):
     """管理员可按原用户身份重试失败附件，并获得准确反馈和操作日志。"""
 
     def setUp(self):

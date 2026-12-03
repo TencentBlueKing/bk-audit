@@ -19,7 +19,7 @@ from django.conf import settings
 from django.core.cache import cache
 from django.db import connection, connections
 from django.http import Http404
-from django.test import RequestFactory, TransactionTestCase, override_settings
+from django.test import RequestFactory, override_settings
 
 from apps.meta.models import Tag
 from services.web.analyze import tasks
@@ -33,6 +33,7 @@ from services.web.strategy_v2.constants import StrategyStatusChoices, StrategyTy
 from services.web.strategy_v2.models import Strategy, StrategyRule, StrategyTag
 from services.web.strategy_v2.resources import DeleteStrategy, ToggleStrategy
 from services.web.strategy_v2.tasks import StrategyStatusChecker
+from tests.base import FastTransactionTestCase
 from tests.test_bkbase.test_flow_pure_operation import FlowFixture
 
 
@@ -42,7 +43,7 @@ from tests.test_bkbase.test_flow_pure_operation import FlowFixture
     BKBASE_V4_NAMESPACE="audit",
     BKBASE_V4_MCP_PROJECT_ID=11,
 )
-class StrategyDeleteDeclarationTests(FlowFixture, TransactionTestCase):
+class StrategyDeleteDeclarationTests(FlowFixture, FastTransactionTestCase):
     def setUp(self):
         super().setUp()
         self.endpoint = DeleteStrategy()

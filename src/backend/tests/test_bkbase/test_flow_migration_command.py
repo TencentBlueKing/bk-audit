@@ -12,7 +12,7 @@ import requests
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import connection
-from django.test import TransactionTestCase, override_settings
+from django.test import override_settings
 
 from services.web.bkbase import flow_migration
 from services.web.strategy_v2.constants import (
@@ -21,6 +21,7 @@ from services.web.strategy_v2.constants import (
     StrategyType,
 )
 from services.web.strategy_v2.models import Strategy
+from tests.base import FastTransactionTestCase
 from tests.test_bkbase.test_flow_migration import migration_manifest
 
 
@@ -37,7 +38,7 @@ from tests.test_bkbase.test_flow_migration import migration_manifest
         "PLATFORM_AUTH_ACCESS_TOKEN": "synthetic_token",
     },
 )
-class FlowMigrationCommandTests(TransactionTestCase):
+class FlowMigrationCommandTests(FastTransactionTestCase):
     def setUp(self):
         self.strategy = Strategy.objects.create(
             namespace="audit",

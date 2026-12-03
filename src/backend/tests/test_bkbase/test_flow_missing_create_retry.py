@@ -8,7 +8,7 @@ import requests
 from bk_resource.exceptions import APIRequestError
 from django.db import connection
 from django.http import Http404
-from django.test import TransactionTestCase, override_settings
+from django.test import override_settings
 
 from api.bk_base_v4.default import BkBaseV4Resource
 from services.web.analyze import tasks
@@ -35,6 +35,7 @@ from services.web.strategy_v2.constants import (
 )
 from services.web.strategy_v2.models import Strategy
 from services.web.strategy_v2.resources import RetryStrategy
+from tests.base import FastTransactionTestCase
 
 
 @override_settings(
@@ -43,7 +44,7 @@ from services.web.strategy_v2.resources import RetryStrategy
     BKBASE_V4_NAMESPACE="audit",
     BKBASE_V4_STREAM_CLUSTER="synthetic_stream",
 )
-class MissingCreateRetryTests(TransactionTestCase):
+class MissingCreateRetryTests(FastTransactionTestCase):
     def setUp(self):
         self.logical = "1_" + "long_input_" * 6
         self.ref = {"kind": "Flow", "tenant": "tenant_a", "namespace": "audit", "name": "original_flow"}
