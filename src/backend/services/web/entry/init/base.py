@@ -46,7 +46,7 @@ from core.kms import (
 )
 from core.sql.constants import Operator
 from core.utils.distutils import strtobool
-from services.web.bkbase.common import get_bkbase_version
+from services.web.bkbase.common import get_bkbase_context, get_bkbase_version
 from services.web.bkbase.constants import (
     BKBASE_V4_REDIS_BINDING,
     BKBaseVersion,
@@ -377,13 +377,42 @@ class SystemInitHandler:
         resource.databus.storage.create_or_update_redis(redis_config)
         print("[InitRedis] Finished")
 
+    def _v4_redis_all_bound(self, redis_configs: list) -> bool:
+        """V4 声明中的每项 Redis 必须已真实 BOUND 且含有效 Ref，不能只信全局完成标记。"""
+        if not redis_configs:
+            return True
+        context = get_bkbase_context()
+        for item in redis_configs:
+            if not isinstance(item, dict):
+                return False
+            space = item.get("namespace") or settings.DEFAULT_NAMESPACE
+            name = item.get("redis_name_en")
+            if not isinstance(name, str) or not name.strip():
+                return False
+            config = RedisConfig.objects.filter(namespace=space, redis_name_en=name, is_deleted=False).first()
+            saved = (
+                (config.extra or {}).get(BKBASE_V4_REDIS_BINDING) if config and isinstance(config.extra, dict) else None
+            )
+            if not isinstance(saved, dict) or saved.get("registration_state") != RedisRegistrationState.BOUND:
+                return False
+            try:
+                _explicit_ref(context, saved.get("resource_ref"), "Redis", in_project=False)
+            except BKBaseResourceMappingError:
+                return False
+        return True
+
     def init_redis(self, *, v4_wait: V4InitWait | None = None) -> None:
         set_deploy_step("Redis 登记")
-        if self.pre_check(INIT_REDIS_FISHED_KEY):
+        is_v4 = get_bkbase_version() == BKBaseVersion.V4
+        if not is_v4 and self.pre_check(INIT_REDIS_FISHED_KEY):
             if in_deploy_init():
                 log_deploy_result("InitRedis", settings.DEFAULT_NAMESPACE, "已有初始化标记，沿用原登记；本次未重新回读。")
             return
         redis_configs = _read_storage_declarations("BKAPP_INIT_REDIS_CONFIG", "Redis")
+        if is_v4 and self.pre_check(INIT_REDIS_FISHED_KEY) and self._v4_redis_all_bound(redis_configs):
+            if in_deploy_init():
+                log_deploy_result("InitRedis", settings.DEFAULT_NAMESPACE, "已有初始化标记且声明项均已 BOUND，沿用原登记。")
+            return
         if v4_wait is None:
             for redis_config in redis_configs:
                 self._init_redis(redis_config)
@@ -513,11 +542,40 @@ class SystemInitHandler:
         print("[InitEvent] Stop")
         self.post_init(INIT_EVENT_FINISHED_KEY)
 
-    def init_system(self):
+    def _builtin_asset_models_ready(self, system_id: str) -> bool:
+        """核对本租户内置资产所需的 System 与六类 ResourceType 是否已实际落库。"""
+        if not System.objects.filter(system_id=system_id).exists():
+            return False
+        required = {asset.id for asset in BUILTIN_ASSET_RESOURCE_TYPES}
+        available = set(
+            ResourceType.objects.filter(system_id=system_id, resource_type_id__in=required).values_list(
+                "resource_type_id", flat=True
+            )
+        )
+        return required <= available
+
+    def init_system(self, *, strict: bool = False):
+        system_id = get_builtin_asset_system_id()
         if self.pre_check(INIT_SYSTEM_FINISHED_KEY):
-            return
+            if not strict or self._builtin_asset_models_ready(system_id):
+                return
+            print(f"[InitSystem] 已有完成标记但内置系统 {system_id} 模型不全，重新执行同步恢复")
         print("[InitSystem] Start")
-        sync_iam_systems()
+        if not strict:
+            sync_iam_systems()
+            print("[InitSystem] Finished")
+            self.post_init(INIT_SYSTEM_FINISHED_KEY)
+            return
+        from apps.meta.tasks import run_iam_system_sync
+
+        acquired = run_iam_system_sync(strict=True)
+        if not self._builtin_asset_models_ready(system_id):
+            if not acquired:
+                message = f"IAM 系统同步锁被其他进程占用，且内置系统 {system_id} 元数据尚未就绪，请稍后重试"
+            else:
+                message = f"IAM 系统同步已完成，但未同步到内置系统 {system_id} 及六类内置资产资源类型"
+            set_deploy_failure(message)
+            raise ParamsNotValid(message=message)
         print("[InitSystem] Finished")
         self.post_init(INIT_SYSTEM_FINISHED_KEY)
 

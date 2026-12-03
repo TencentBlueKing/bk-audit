@@ -495,13 +495,42 @@ class DeployStorageImportTests(TestCase):
         self.assertEqual(list(GlobalMetaConfig.objects.values_list("pk", "config_value")), before)
 
     def test_missing_doris_database_names_path_in_saved_flow_profile(self):
-        GlobalMetaConfig.set("bkbase_v4_flow_config", {}, config_level="namespace", instance_key="default")
+        config = json.loads(os.environ["BKAPP_INIT_BKBASE_V4_CONFIG"])
+        config["default"]["flow_config"].pop("doris_databases")
+        os.environ["BKAPP_INIT_BKBASE_V4_CONFIG"] = json.dumps(config)
+        GlobalMetaConfig.set(
+            "bkbase_v4_flow_config", {"operation_config": {}}, config_level="namespace", instance_key="default"
+        )
         with self.assertRaises(BKBaseResourceMappingError) as caught:
             self.apply()
         message = str(caught.exception)
         self.assertIn("bkbase_v4_flow_config: space=default, field=doris_databases.doris", message)
         self.assertNotIn("field=flow_config.", message)
-        self.assertEqual(self.read("bkbase_v4_flow_config"), {})
+        self.assertEqual(self.read("bkbase_v4_flow_config"), {"operation_config": {}})
+
+    def test_apply_ignores_undeclared_existing_namespaces_and_merges_doris_databases(self):
+        Namespace.objects.create(namespace="legacy_unused", name="legacy_unused")
+        GlobalMetaConfig.set(
+            "bkbase_v4_flow_config",
+            {"operation_config": {}, "doris_databases": {"other-doris": "other_db"}},
+            config_level="namespace",
+            instance_key="default",
+        )
+        self.apply()
+        self.assertEqual(
+            self.read("bkbase_v4_flow_config"),
+            {"operation_config": {}, "doris_databases": {"other-doris": "other_db", "doris": "audit_events"}},
+        )
+        # 已有不同非空值仍拒绝静默换绑
+        GlobalMetaConfig.set(
+            "bkbase_v4_flow_config",
+            {"operation_config": {}, "doris_databases": {"doris": "different_db"}},
+            config_level="namespace",
+            instance_key="default",
+        )
+        with self.assertRaises(BKBaseResourceMappingError):
+            self.apply()
+        self.assertEqual(self.read("bkbase_v4_flow_config")["doris_databases"]["doris"], "different_db")
 
     def test_same_storage_refs_reused_and_conflicts_rollback(self):
         self.apply()
@@ -544,7 +573,7 @@ class DeployStorageImportTests(TestCase):
             {"hdfs": {"kind": "Hdfs", "tenant": "tenant_a", "namespace": "clusters", "name": "hdfs"}},
         )
 
-    def test_missing_ref_and_empty_existing_defaults_are_not_adopted(self):
+    def test_missing_ref_fails_and_empty_existing_defaults_can_be_filled_without_rebind(self):
         mapping = json.loads(os.environ["BKAPP_INIT_BKBASE_V4_CONFIG"])
         mapping["default"]["storage_refs"].pop("es")
         os.environ["BKAPP_INIT_BKBASE_V4_CONFIG"] = json.dumps(mapping)
@@ -553,6 +582,12 @@ class DeployStorageImportTests(TestCase):
         self.assertIsNone(self.read("default_queue_storage_cluster"))
         os.environ.update(deployment_env())
         GlobalMetaConfig.set("default_hdfs_storage_cluster", "", config_level="namespace", instance_key="default")
+        self.apply()
+        self.assertEqual(self.read("default_hdfs_storage_cluster"), "hdfs")
+        # 非空旧默认集群仍不静默换绑
+        GlobalMetaConfig.set(
+            "default_hdfs_storage_cluster", "other_hdfs", config_level="namespace", instance_key="default"
+        )
         with self.assertRaises(BKBaseResourceMappingError):
             self.apply()
-        self.assertEqual(self.read("default_hdfs_storage_cluster"), "")
+        self.assertEqual(self.read("default_hdfs_storage_cluster"), "other_hdfs")

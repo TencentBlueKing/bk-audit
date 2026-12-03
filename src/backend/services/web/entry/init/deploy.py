@@ -18,6 +18,7 @@ from services.web.bkbase.common import get_bkbase_version
 from services.web.bkbase.constants import BKBASE_V4_MAX_POLLS, BKBaseVersion, TaskState
 from services.web.bkbase.exceptions import (
     BKBasePluginSourceNotFound,
+    BKBasePluginSourceNotReady,
     BKBaseResourceMappingError,
 )
 from services.web.bkbase.snapshot_clean_provision import (
@@ -115,6 +116,10 @@ def _asset_diagnosis(snapshot):
             evidence = "Clean 回读确认 Failed"
         elif binding.get("clean_ready"):
             evidence = "Clean 曾确认就绪，入库或首次启动未完成"
+            restore_msg = snapshot.status_msg or ""
+            if restore_msg.startswith("Snapshot restore ") and restore_msg.endswith(" failed"):
+                failed_dep = restore_msg[len("Snapshot restore ") : -len(" failed")]
+                evidence = f"首次启动依赖 {log_identifier(failed_dep)} 回读确认 Failed"
             for kind, storage_step in _mapping(operation.get("storage_steps")).items():
                 if (
                     _mapping(storage_step).get("observed") == TaskState.FAILED
@@ -229,7 +234,7 @@ class StrictSystemInit:
         else:
             self.handler.init_snapshot()
         set_deploy_step("finalize / 系统元数据")
-        self.handler.init_system()
+        self.handler.init_system(strict=True)
         set_deploy_step("finalize / 内置资产")
         self.handler.init_asset(strict=True)
         set_deploy_step("finalize / 默认采集与事件插件登记")
@@ -388,6 +393,9 @@ class StrictSystemInit:
                 observed = handler(plugin=plugin).create_or_update(
                     raise_errors=True, deploy_retry_steps=retry_candidates.get(plugin.pk)
                 )
+            except BKBasePluginSourceNotReady:
+                pending[f"plugin {plugin.collector_plugin_id}"] = "等待 BKBase DataSource/DataId 就绪"
+                continue
             except Exception as error:
                 set_deploy_step(f"finalize / 采集插件 plugin_id={plugin.collector_plugin_id}")
                 rejection = (

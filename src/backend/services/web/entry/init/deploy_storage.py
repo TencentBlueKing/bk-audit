@@ -397,7 +397,7 @@ class DeployStorage:
             name_label,
         )
 
-    def _check_new_event_database(self, mapping):
+    def _check_new_event_database(self, mapping, *, merged_profile=None, local_profile=False):
         """已有物理目标或入库登记不补映射；未知创建意图仍按原登记续跑。"""
         space = settings.DEFAULT_NAMESPACE
         physical = GlobalMetaConfig.get(
@@ -417,6 +417,9 @@ class DeployStorage:
             ):
                 log_deploy_result("部署导入", space, "已有事件入库登记或创建意图，沿用原登记，不重新选库。")
                 return
+        if merged_profile is not None:
+            self._check_event_database(mapping, merged_profile, local_profile=local_profile)
+            return
         profile = GlobalMetaConfig.get(
             BKBASE_V4_FLOW_CONFIG, config_level="namespace", instance_key=space, default=None
         )
@@ -426,23 +429,76 @@ class DeployStorage:
             self._check_event_database(mapping, profile, local_profile=True)
 
     @staticmethod
+    def _is_empty_config(value):
+        return value in (None, "", {})
+
+    @staticmethod
     def _put(key, value, space=None, *, env=V4_ENV_KEY):
-        """锁住本地配置，只有缺记录时创建；已有空值也视作冲突。"""
+        """锁住本地配置，缺失或空值时补写；已有不同非空绑定仍视作冲突，不静默换绑。"""
         row, created = GlobalMetaConfig.objects.select_for_update().get_or_create(
             config_key=key,
             config_level=ConfigLevelChoices.NAMESPACE if space is not None else ConfigLevelChoices.GLOBAL,
             instance_key=space if space is not None else GLOBAL_CONFIG_LEVEL_INSTANCE,
             defaults={"config_value": value},
         )
-        if row.config_value != value:
-            raise invalid(env, space or "", key, "与已有本地配置冲突；原登记保留")
-        return created
+        if created:
+            return True
+        if row.config_value == value:
+            return False
+        if DeployStorage._is_empty_config(row.config_value):
+            row.config_value = value
+            row.save(update_fields=["config_value"])
+            return True
+        raise invalid(env, space or "", key, "与已有本地配置冲突；原登记保留")
+
+    @staticmethod
+    def _merge_flow_config(space, declared_profile):
+        """按键增量补齐 flow_config（如新增 doris_databases）；已有不同非空键仍拒绝覆盖。"""
+        row, created = GlobalMetaConfig.objects.select_for_update().get_or_create(
+            config_key=BKBASE_V4_FLOW_CONFIG,
+            config_level=ConfigLevelChoices.NAMESPACE,
+            instance_key=space,
+            defaults={"config_value": deepcopy(declared_profile)},
+        )
+        if created:
+            return row.config_value, True, False
+        existing = deepcopy(row.config_value)
+        if DeployStorage._is_empty_config(existing):
+            row.config_value = deepcopy(declared_profile)
+            row.save(update_fields=["config_value"])
+            return row.config_value, True, False
+        if not isinstance(existing, dict):
+            raise invalid(V4_ENV_KEY, space, BKBASE_V4_FLOW_CONFIG, "已有 Flow 配置不是对象，不能按键补写")
+        changed = False
+        for key, value in declared_profile.items():
+            if key not in existing or DeployStorage._is_empty_config(existing[key]):
+                if not DeployStorage._is_empty_config(value):
+                    existing[key] = deepcopy(value)
+                    changed = True
+                continue
+            if existing[key] == value:
+                continue
+            if isinstance(existing[key], dict) and isinstance(value, dict):
+                for sub_key, sub_val in value.items():
+                    if sub_key not in existing[key] or DeployStorage._is_empty_config(existing[key][sub_key]):
+                        existing[key][sub_key] = deepcopy(sub_val)
+                        changed = True
+                    elif existing[key][sub_key] != sub_val:
+                        raise invalid(
+                            V4_ENV_KEY,
+                            space,
+                            f"{BKBASE_V4_FLOW_CONFIG}.{key}.{log_identifier(sub_key)}",
+                            "与已有本地配置冲突；原登记保留",
+                        )
+                continue
+            raise invalid(V4_ENV_KEY, space, f"{BKBASE_V4_FLOW_CONFIG}.{key}", "与已有本地配置冲突；原登记保留")
+        if changed:
+            row.config_value = existing
+            row.save(update_fields=["config_value"])
+        return existing, changed, True
 
     def apply(self):
-        """先对照所有本地登记，再原子补缺，任一冲突不会留半套配置。"""
-        actual_spaces = set(Namespace.objects.values_list("namespace", flat=True))
-        if missing := actual_spaces - self.spaces:
-            raise invalid(ENV_KEY, sorted(missing)[0], "kafka/hdfs declaration", "已有空间缺少 Kafka/HDFS 写端声明")
+        """先对照本次声明空间的本地登记，再原子补缺，任一冲突不会留半套配置。"""
         results = {}
 
         def record(space, key, changed):
@@ -489,13 +545,18 @@ class DeployStorage:
                         else:
                             saved[cluster_id] = ref
                 self._check_required_refs(space, mapping)
+                merged_profile = None
+                profile_existed = False
+                if profile := self.v4_config.get(space, {}).get("flow_config"):
+                    merged_profile, profile_changed, profile_existed = self._merge_flow_config(space, profile)
+                    record(space, BKBASE_V4_FLOW_CONFIG, profile_changed)
                 if space == settings.DEFAULT_NAMESPACE:
-                    self._check_new_event_database(mapping)
+                    self._check_new_event_database(
+                        mapping, merged_profile=merged_profile, local_profile=profile_existed
+                    )
                 record(space, BKBASE_V4_STORAGE_CLUSTER_MAP, created or row.config_value != mapping)
                 row.config_value = mapping
                 row.save(update_fields=["config_value"])
-                if profile := self.v4_config.get(space, {}).get("flow_config"):
-                    record(space, BKBASE_V4_FLOW_CONFIG, self._put(BKBASE_V4_FLOW_CONFIG, profile, space))
                 record(
                     space,
                     DEFAULT_STORAGE_CONFIG_KEY,

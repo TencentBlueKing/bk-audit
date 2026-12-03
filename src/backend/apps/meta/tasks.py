@@ -143,21 +143,43 @@ def call_sync(cls_name: str, func_name: str, *args, **kwargs):
     func(*args, **kwargs)
 
 
+def run_iam_system_sync(*, strict: bool = False) -> bool:
+    """在统一互斥锁下同步 IAM 系统；返回 False 表示锁被其他进程占用。
+
+    - 非严格模式（周期任务/历史 init）：保持原有全量遍历并记录异常。
+    - 严格模式（deploy_init）：主用 IAM 后端同步失败向外抛出，不静默吞错；
+      非主用后端失败仅记录日志，避免纯 V4 环境无 V3 网关时被误拦。
+    """
+    from core.lock import CacheLock
+
+    sync_lock = CacheLock(lock_name="sync_iam_systems", timeout=settings.DEFAULT_CACHE_LOCK_TIMEOUT)
+    if sync_lock.locked:
+        logger.warning("[CacheLockCheckFailed] MultiProcessRunning sync_iam_systems")
+        return False
+    try:
+        backend = getattr(settings, "IAM_PERMISSION_BACKEND", "v3")
+        required_syncer = IAMV4SystemSyncer if backend == "v4" else IAMV3SystemSyncer
+        syncers: List[Type[IamSystemSyncer]] = [IAMV3SystemSyncer, IAMV4SystemSyncer]
+        for syncer in syncers:
+            try:
+                syncer().sync_systems()
+                syncer().sync_system_infos()
+                syncer().sync_resources_actions()
+            except Exception as e:  # NOCC:broad-except(需要处理所有错误)
+                logger.error(f"[sync_iam_systems] sync {syncer.__name__} error: {e}")
+                if strict and syncer is required_syncer:
+                    raise
+        return True
+    finally:
+        sync_lock.release()
+
+
 @periodic_task(run_every=crontab(minute="*/10"), time_limit=settings.DEFAULT_CACHE_LOCK_TIMEOUT)
-@lock(lock_name="sync_iam_systems")
 def sync_iam_systems():
     """
     同步 IAM 系统
     """
-
-    syncers: List[Type[IamSystemSyncer]] = [IAMV3SystemSyncer, IAMV4SystemSyncer]
-    for syncer in syncers:
-        try:
-            syncer().sync_systems()
-            syncer().sync_system_infos()
-            syncer().sync_resources_actions()
-        except Exception as e:  # NOCC:broad-except(需要处理所有错误)
-            logger.error(f"[sync_iam_systems] sync {syncer.__name__} error: {e}")
+    run_iam_system_sync(strict=False)
 
 
 @periodic_task(run_every=crontab(minute=0, hour=17), time_limit=settings.DEFAULT_CACHE_LOCK_TIMEOUT)

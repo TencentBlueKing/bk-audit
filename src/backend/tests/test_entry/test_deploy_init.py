@@ -735,3 +735,85 @@ class StrictDeployInitTests(TestCase):
             self.handler, "init_global_meta_config"
         ):
             StrictSystemInit(self.handler, validate_deployment()).bootstrap()
+
+    def test_strict_init_system_handles_errors_lock_contention_and_stale_flag(self):
+        from apps.exceptions import ParamsNotValid
+        from apps.meta.models import ResourceType, System
+        from apps.meta.utils.builtin_assets import (
+            BUILTIN_ASSET_RESOURCE_TYPES,
+            get_builtin_asset_system_id,
+        )
+        from services.web.entry.constants import INIT_SYSTEM_FINISHED_KEY
+
+        system_id = get_builtin_asset_system_id()
+        # 1. 纯 V4 模式下，V3 失败不阻断，但主用 V4 失败必抛错且不打完成标记
+        with override_settings(IAM_PERMISSION_BACKEND="v4"), mock.patch(
+            "apps.meta.tasks.IAMV3SystemSyncer.sync_systems", side_effect=RuntimeError("no v3 gateway")
+        ), mock.patch("apps.meta.tasks.IAMV4SystemSyncer.sync_systems", side_effect=RuntimeError("v4 down")):
+            with self.assertRaises(RuntimeError):
+                self.handler.init_system(strict=True)
+        self.assertFalse(GlobalMetaConfig.get(INIT_SYSTEM_FINISHED_KEY, default=False))
+
+        # 2. 互斥锁被占用且本地模型不全时，报错且不打完成标记
+        fake_lock = mock.Mock(locked=True)
+        with mock.patch("core.lock.CacheLock", return_value=fake_lock):
+            with self.assertRaises(ParamsNotValid):
+                self.handler.init_system(strict=True)
+        self.assertFalse(GlobalMetaConfig.get(INIT_SYSTEM_FINISHED_KEY, default=False))
+
+        # 3. 历史误打标但缺少内置模型时，strict 主动同步并在模型补齐后通过（同时容忍纯 V4 无 V3）
+        GlobalMetaConfig.set(INIT_SYSTEM_FINISHED_KEY, True)
+
+        def seed_builtin_models():
+            System.objects.get_or_create(
+                system_id=system_id,
+                defaults={"namespace": settings.DEFAULT_NAMESPACE, "instance_id": system_id, "name": "audit"},
+            )
+            for asset in BUILTIN_ASSET_RESOURCE_TYPES:
+                ResourceType.objects.get_or_create(
+                    system_id=system_id,
+                    resource_type_id=asset.id,
+                    defaults={"unique_id": f"{system_id}:{asset.id}", "name": asset.id},
+                )
+
+        with override_settings(IAM_PERMISSION_BACKEND="v4"), mock.patch(
+            "apps.meta.tasks.IAMV3SystemSyncer.sync_systems", side_effect=RuntimeError("no v3 gateway")
+        ), mock.patch("apps.meta.tasks.IAMV4SystemSyncer.sync_systems", side_effect=seed_builtin_models), mock.patch(
+            "apps.meta.tasks.IAMV4SystemSyncer.sync_system_infos"
+        ), mock.patch(
+            "apps.meta.tasks.IAMV4SystemSyncer.sync_resources_actions"
+        ):
+            self.handler.init_system(strict=True)
+        self.assertTrue(GlobalMetaConfig.get(INIT_SYSTEM_FINISHED_KEY, default=False))
+        self.assertTrue(self.handler._builtin_asset_models_ready(system_id))
+
+    def test_v4_init_redis_checks_real_bound_state_despite_finished_flag(self):
+        from services.web.entry.constants import INIT_REDIS_FISHED_KEY
+
+        GlobalMetaConfig.set(INIT_REDIS_FISHED_KEY, True)
+        with mock.patch.object(self.handler, "_init_redis") as register:
+            self.handler.init_redis()
+        register.assert_called_once()
+
+    def test_asset_diagnosis_reports_failed_restore_dependency(self):
+        from services.web.entry.init.deploy import _asset_diagnosis
+
+        snapshot = mock.Mock(
+            pk=9,
+            system_id="bk-audit",
+            resource_type_id="risk",
+            bkbase_data_id=524293,
+            status="failed",
+            status_msg="Snapshot restore hdfs failed",
+            bkbase_v4_resources={
+                "clean_ready": True,
+                "source_provision": {
+                    "operation_id": "op_restore_1",
+                    "stage": "clean_ready",
+                    "handoff_ready": True,
+                    "clean_step": {"accepted": True, "ref": {"name": "c_524293"}},
+                },
+            },
+        )
+        diagnosis = _asset_diagnosis(snapshot)
+        self.assertIn("首次启动依赖 hdfs 回读确认 Failed", diagnosis)
