@@ -11,7 +11,10 @@ from django.test import TestCase, override_settings
 from api.bk_base_v4.default import DataIdTail, DataSourceList
 from apps.exceptions import ParamsNotValid
 from services.web.bkbase import clean, source
-from services.web.bkbase.exceptions import BKBaseResourceMappingError
+from services.web.bkbase.exceptions import (
+    BKBasePluginSourceNotFound,
+    BKBaseResourceMappingError,
+)
 from services.web.databus.collector import resources as collector_resources
 from services.web.databus.collector.handlers import BkBaseTailLogHandler
 from services.web.databus.collector.views import DataIdsViewSet
@@ -111,6 +114,11 @@ class TrustedSourceBindingTests(TestCase):
                 self.plugin.refresh_from_db()
                 self.assertEqual(self.plugin.bkbase_v4_resources, {})
 
+    def test_plugin_name_discovery_classifies_only_zero_candidates_as_not_found(self):
+        with mock.patch.object(source.api.bk_base_v4, "data_source_list", return_value=[]):
+            with self.assertRaises(BKBasePluginSourceNotFound):
+                source.get_rawdata_list(include_binding=True, raw_data_name__icontains="missing_plugin", bk_biz_id=1)
+
     def test_plugin_ref_conflict_does_not_replace_existing_binding(self):
         old_ref = {**self.data_ref, "name": "older_data"}
         self.plugin.bkbase_v4_resources = {"data_id": old_ref}
@@ -120,6 +128,181 @@ class TrustedSourceBindingTests(TestCase):
                 PluginEtlHandler(plugin=self.plugin).get_bk_data_id()
         self.plugin.refresh_from_db()
         self.assertEqual(self.plugin.bkbase_v4_resources, {"data_id": old_ref})
+
+    def _default_plugin_data_id_resources(self):
+        source_resource = deepcopy(self.native)
+        source_resource["metadata"].update(tenant="tenant_a", namespace="integration_project", name="by_id_source")
+        source_resource["metadata"]["labels"]["raw_data_id"] = "11"
+        source_resource["spec"]["basic_info"]["data_source_name"] = "independently_named_source"
+        source_resource["spec"]["basic_info"]["data_source_alias"] = "independent_alias"
+        source_resource["spec"]["basic_info"]["bk_biz_id"] = 2
+        source_resource["spec"]["data_id"] = deepcopy(self.data_ref)
+        data_resource = {
+            "kind": "DataId",
+            "metadata": {
+                "tenant": "tenant_a",
+                "namespace": "foreign_project",
+                "name": "actual_data",
+                "labels": {"bk_biz_id": "1"},
+            },
+            "spec": {"predefined": {"dataId": 11}},
+            "status": {"phase": "Ok"},
+        }
+        return source_resource, data_resource
+
+    def _bind_default_plugin_by_data_id(self, raw_data_id=11):
+        binder = getattr(source, "bind_default_plugin_by_data_id", None)
+        self.assertTrue(callable(binder), "deploy-init needs a narrow explicit DataID binding entry point")
+        return binder(self.plugin, raw_data_id)
+
+    def test_default_plugin_data_id_binds_unique_source_without_name_match(self):
+        source_resource, data_resource = self._default_plugin_data_id_resources()
+        with override_settings(
+            BKBASE_API_VERSION="v4",
+            BKBASE_V4_TENANT="tenant_a",
+            BKBASE_V4_NAMESPACE="flow_project",
+            BKBASE_V4_DATA_SOURCE_NAMESPACE="integration_project",
+        ):
+            with (
+                mock.patch.object(source.api.bk_base_v4, "data_source_list", return_value=[source_resource]) as listing,
+                mock.patch.object(source.api.bk_base_v4, "data_source_get", return_value=source_resource) as get_source,
+                mock.patch.object(source.api.bk_base_v4, "data_id_get", return_value=data_resource) as get_data_id,
+            ):
+                self._bind_default_plugin_by_data_id()
+
+        self.plugin.refresh_from_db()
+        self.assertEqual(self.plugin.bkbase_v4_resources["source_raw_data_id"], 11)
+        self.assertEqual(self.plugin.bkbase_v4_resources["source_bk_biz_id"], 1)
+        self.assertEqual(
+            self.plugin.bkbase_v4_resources["data_source"],
+            {"kind": "DataSource", "tenant": "tenant_a", "namespace": "integration_project", "name": "by_id_source"},
+        )
+        self.assertEqual(self.plugin.bkbase_v4_resources["data_id"], self.data_ref)
+        listing.assert_called_once_with(
+            tenant="tenant_a", namespace="integration_project", label_selector="raw_data_id=11"
+        )
+        get_source.assert_called_once_with(tenant="tenant_a", namespace="integration_project", name="by_id_source")
+        get_data_id.assert_called_once_with(namespace="foreign_project", name="actual_data")
+
+    def test_default_plugin_data_id_rejects_zero_or_multiple_sources_without_binding(self):
+        source_resource, _ = self._default_plugin_data_id_resources()
+        context = {"tenant": "tenant_a", "namespace": "integration_project", "version": "v4"}
+        for rows in ([], [source_resource, deepcopy(source_resource)]):
+            with self.subTest(candidate_count=len(rows)), override_settings(
+                BKBASE_V4_DATA_SOURCE_NAMESPACE="integration_project"
+            ), mock.patch.object(source, "get_data_source_context", return_value=context), mock.patch.object(
+                source.api.bk_base_v4, "data_source_list", return_value=rows
+            ):
+                with self.assertRaises(BKBaseResourceMappingError):
+                    self._bind_default_plugin_by_data_id()
+                self.plugin.refresh_from_db()
+                self.assertEqual(self.plugin.bkbase_v4_resources, {})
+
+    def test_default_plugin_data_id_rejects_untrusted_identity_and_unready_sources(self):
+        source_resource, data_resource = self._default_plugin_data_id_resources()
+        context = {"tenant": "tenant_a", "namespace": "integration_project", "version": "v4"}
+        invalid_source_rows = []
+        missing_source_tenant = deepcopy(source_resource)
+        del missing_source_tenant["metadata"]["tenant"]
+        invalid_source_rows.append(missing_source_tenant)
+        wrong_source_project = deepcopy(source_resource)
+        wrong_source_project["metadata"]["namespace"] = "flow_project"
+        invalid_source_rows.append(wrong_source_project)
+        missing_data_tenant = deepcopy(source_resource)
+        del missing_data_tenant["spec"]["data_id"]["tenant"]
+        invalid_source_rows.append(missing_data_tenant)
+        missing_data_kind = deepcopy(source_resource)
+        del missing_data_kind["spec"]["data_id"]["kind"]
+        invalid_source_rows.append(missing_data_kind)
+
+        with override_settings(BKBASE_V4_DATA_SOURCE_NAMESPACE="integration_project"):
+            for row in invalid_source_rows:
+                with self.subTest(source=row), mock.patch.object(
+                    source, "get_data_source_context", return_value=context
+                ), mock.patch.object(source.api.bk_base_v4, "data_source_list", return_value=[row]), mock.patch.object(
+                    source.api.bk_base_v4, "data_source_get", return_value=row
+                ), mock.patch.object(
+                    source.api.bk_base_v4, "data_id_get", return_value=data_resource
+                ):
+                    with self.assertRaises(BKBaseResourceMappingError):
+                        self._bind_default_plugin_by_data_id()
+                    self.plugin.refresh_from_db()
+                    self.assertEqual(self.plugin.bkbase_v4_resources, {})
+
+            invalid_reads = []
+            wrong_source_identity = deepcopy(source_resource)
+            wrong_source_identity["metadata"]["name"] = "another_source"
+            invalid_reads.append((wrong_source_identity, data_resource))
+            wrong_data_id = deepcopy(data_resource)
+            wrong_data_id["spec"]["predefined"]["dataId"] = 12
+            invalid_reads.append((source_resource, wrong_data_id))
+            wrong_data_business = deepcopy(data_resource)
+            wrong_data_business["metadata"]["labels"]["bk_biz_id"] = "2"
+            invalid_reads.append((source_resource, wrong_data_business))
+            unready_data_id = deepcopy(data_resource)
+            unready_data_id["status"]["phase"] = "Pending"
+            invalid_reads.append((source_resource, unready_data_id))
+            changed_nested_ref = deepcopy(source_resource)
+            changed_nested_ref["spec"]["data_id"]["name"] = "unexpected_data"
+            invalid_reads.append((changed_nested_ref, data_resource))
+            changed_source_id = deepcopy(source_resource)
+            changed_source_id["metadata"]["labels"]["raw_data_id"] = "12"
+            invalid_reads.append((changed_source_id, data_resource))
+            unready_source = deepcopy(source_resource)
+            unready_source["status"]["phase"] = "Pending"
+            invalid_reads.append((unready_source, data_resource))
+            wrong_data_tenant = deepcopy(data_resource)
+            wrong_data_tenant["metadata"]["tenant"] = "tenant_b"
+            invalid_reads.append((source_resource, wrong_data_tenant))
+            for actual_source, actual_data in invalid_reads:
+                with self.subTest(data_id=actual_data), mock.patch.object(
+                    source, "get_data_source_context", return_value=context
+                ), mock.patch.object(
+                    source.api.bk_base_v4, "data_source_list", return_value=[source_resource]
+                ), mock.patch.object(
+                    source.api.bk_base_v4, "data_source_get", return_value=actual_source
+                ), mock.patch.object(
+                    source.api.bk_base_v4, "data_id_get", return_value=actual_data
+                ):
+                    with self.assertRaises(BKBaseResourceMappingError):
+                        self._bind_default_plugin_by_data_id()
+                    self.plugin.refresh_from_db()
+                    self.assertEqual(self.plugin.bkbase_v4_resources, {})
+
+    def test_default_plugin_data_id_preserves_existing_same_id_binding(self):
+        existing = {
+            "data_source": self.src_ref,
+            "data_id": self.data_ref,
+            "source_raw_data_id": 11,
+        }
+        self.plugin.bkbase_v4_resources = deepcopy(existing)
+        self.plugin.save(update_fields=["bkbase_v4_resources"])
+        with mock.patch.object(
+            source, "get_data_source_context", return_value={"tenant": "tenant_a"}
+        ), mock.patch.object(
+            source.api.bk_base_v4,
+            "data_source_list",
+            side_effect=AssertionError("Existing binding must not be rediscovered"),
+        ), mock.patch.object(
+            source.api.bk_base_v4, "data_source_get", return_value=self.native
+        ), mock.patch.object(
+            source.api.bk_base_v4,
+            "data_id_get",
+            return_value={
+                "kind": "DataId",
+                "metadata": {
+                    "tenant": "tenant_a",
+                    "namespace": "foreign_project",
+                    "name": "actual_data",
+                    "labels": {"bk_biz_id": "1"},
+                },
+                "spec": {"predefined": {"dataId": 11}},
+                "status": {"phase": "Ok"},
+            },
+        ):
+            source.bind_default_plugin_by_data_id(self.plugin, 11)
+        self.plugin.refresh_from_db()
+        self.assertEqual(self.plugin.bkbase_v4_resources, existing)
 
     def test_internal_log_owner_uses_dataid_without_datasource_lookup(self):
         owner = CollectorConfig.objects.create(

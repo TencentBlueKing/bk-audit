@@ -46,7 +46,11 @@ from services.web.bkbase.constants import (
     DataSourceDesiredState,
     TaskState,
 )
-from services.web.bkbase.exceptions import BKBaseException, BKBaseResourceMappingError
+from services.web.bkbase.exceptions import (
+    BKBaseException,
+    BKBasePluginSourceNotFound,
+    BKBaseResourceMappingError,
+)
 from services.web.bkbase.permissions import require_user
 from services.web.databus.constants import (
     CustomTypeEnum,
@@ -2415,10 +2419,12 @@ def update_deploy_plan(request_data=None, *, snapshot=None, **params):
     return True
 
 
-def _synced_source_binding(context, raw_data_id, *, api_push=False):
+def _synced_source_binding(context, raw_data_id, *, api_push=False, strict_identity=False):
     """按数字 ID 精确查找唯一的 DataSource，并提取其 DataId 引用。"""
     if _positive_raw_data_id(str(raw_data_id)) is None:
         raise BKBaseResourceMappingError(message="Invalid raw_data_id")
+    if strict_identity and api_push:
+        raise BKBaseResourceMappingError(message="Explicit plugin DataID binding cannot use API Push discovery")
 
     projects = settings.BKBASE_V4_API_PUSH_SOURCE_PROJECTS if api_push else data_source_projects(context)
     requests = [
@@ -2441,7 +2447,72 @@ def _synced_source_binding(context, raw_data_id, *, api_push=False):
         raise BKBaseResourceMappingError(message="Ambiguous synced DataSource in configured projects")
 
     project, row = matches[0]
+    if strict_identity:
+        source_ref = _binding_resource_ref(context, row, "DataSource")
+        if source_ref["namespace"] != project:
+            raise BKBaseResourceMappingError(message="DataSource list escaped its selected project")
+        data_ref = _explicit_plugin_source_data_ref(context, row)
+        return {"data_source": source_ref, "data_id": data_ref, "source_raw_data_id": int(raw_data_id)}
     return _source_binding({**context, "namespace": project}, row, raw_data_id)
+
+
+def _explicit_plugin_source_data_ref(context, resource):
+    """显式续跑只接受平台回包中的完整嵌套 DataId Ref。"""
+    data_ref = resource.get("spec", {}).get("data_id") if isinstance(resource.get("spec"), dict) else None
+    if (
+        not isinstance(data_ref, dict)
+        or set(data_ref) != {"kind", "tenant", "namespace", "name"}
+        or data_ref.get("kind") != "DataId"
+    ):
+        raise BKBaseResourceMappingError(message="Plugin DataSource requires a complete DataId reference")
+    return _replay_ref(context, data_ref, "DataId")
+
+
+def bind_default_plugin_by_data_id(plugin, raw_data_id: int):
+    """按 BKLog 确认的 DataID 绑定默认 V4 插件，不创建或覆盖来源。"""
+    if get_bkbase_version() != BKBaseVersion.V4:
+        raise BKBaseResourceMappingError(message="Explicit plugin DataID binding requires BKBase V4")
+    if not isinstance(plugin, CollectorPlugin) or type(raw_data_id) is not int or raw_data_id <= 0:
+        raise BKBaseResourceMappingError(message="Invalid default plugin DataID binding")
+    biz_id = _positive_raw_data_id(str(plugin.bkdata_biz_id))
+    if biz_id is None:
+        raise BKBaseResourceMappingError(message="Default plugin business must be a positive numeric ID")
+
+    context = get_data_source_context()
+    saved = plugin.bkbase_v4_resources or {}
+    if not isinstance(saved, dict):
+        raise BKBaseResourceMappingError(message="Invalid existing plugin source binding")
+    existing_keys = ("data_source", "data_id", "source_raw_data_id")
+    saved_raw_id = saved.get("source_raw_data_id")
+    if saved_raw_id is not None:
+        if saved_raw_id != raw_data_id:
+            raise BKBaseResourceMappingError(message="Existing plugin binding conflicts with selected DataID")
+        if "source_bk_biz_id" in saved:
+            if saved["source_bk_biz_id"] != biz_id:
+                raise BKBaseResourceMappingError(message="Existing plugin business conflicts with selected DataID")
+            bound_plugin_raw_id(context, saved, bk_biz_id=biz_id)
+        else:
+            bound_plugin_raw_id(context, saved)
+        return saved
+    if any(key in saved for key in (*existing_keys, "source_bk_biz_id")):
+        raise BKBaseResourceMappingError(message="Existing plugin source binding is incomplete")
+
+    binding = _synced_source_binding(context, raw_data_id, strict_identity=True)
+    source_ref = binding["data_source"]
+    data_ref = binding["data_id"]
+    actual_source = api.bk_base_v4.data_source_get(**resource_params(context, source_ref, kind="DataSource"))
+    if _binding_resource_ref(context, actual_source, "DataSource") != source_ref:
+        raise BKBaseResourceMappingError(message="Plugin DataSource GET identity changed")
+    if _explicit_plugin_source_data_ref(context, actual_source) != data_ref:
+        raise BKBaseResourceMappingError(message="Plugin DataSource DataId reference changed")
+    labels = actual_source["metadata"].get("labels", {})
+    if _positive_raw_data_id(labels.get("raw_data_id")) != raw_data_id:
+        raise BKBaseResourceMappingError(message="Plugin DataSource raw_data_id changed")
+    if not isinstance(actual_source.get("status"), dict) or actual_source["status"].get("phase") != "Ok":
+        raise BKBaseResourceMappingError(message="Plugin DataSource is not ready")
+    _verify_plugin_data_id(context, data_ref, raw_id=raw_data_id, bk_biz_id=biz_id)
+    binding["source_bk_biz_id"] = biz_id
+    return bind_source(plugin, binding)
 
 
 def stop_collector(**params):
@@ -2520,6 +2591,8 @@ def _plugin_rawdata_list(context, *, name, bk_biz_id):
                 raise BKBaseResourceMappingError(message="DataSource list escaped its enumerated project")
             if _plugin_source_matches(row, name=name, bk_biz_id=biz_id):
                 candidates.append(row)
+    if not candidates:
+        raise BKBasePluginSourceNotFound(message="Expected one plugin DataSource; matched 0")
     if len(candidates) != 1:
         raise BKBaseResourceMappingError(message=f"Expected one plugin DataSource; matched {len(candidates)}")
     selected = candidates[0]

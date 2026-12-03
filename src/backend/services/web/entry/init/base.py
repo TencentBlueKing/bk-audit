@@ -196,7 +196,7 @@ class SystemInitHandler:
     def init_deployment(self, deployment):
         """由单次发布执行者顺序执行严格初始化的两个内部阶段。"""
         wait = V4InitWait.from_settings() if get_bkbase_version() == BKBaseVersion.V4 else None
-        runner = StrictSystemInit(self, deployment, wait=wait)
+        runner = StrictSystemInit(self, deployment, wait=wait, allow_default_plugin_data_id_binding=True)
         runner.bootstrap()
         runner.finalize()
 

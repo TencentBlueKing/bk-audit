@@ -1,6 +1,7 @@
 """严格两段初始化的依赖边界和续跑行为。"""
 import os
 from io import StringIO
+from types import SimpleNamespace
 from unittest import mock
 
 from bk_resource import resource
@@ -13,7 +14,15 @@ from apps.meta.models import Field, GlobalMetaConfig
 from apps.meta.utils.builtin_assets import get_builtin_asset_system_id
 from apps.permission.handlers.resource_types import ResourceEnum
 from services.web.bkbase import snapshot_clean_provision
-from services.web.bkbase.exceptions import BKBaseResourceMappingError
+from services.web.bkbase import source as bkbase_source
+from services.web.bkbase.exceptions import (
+    BKBasePluginSourceNotFound,
+    BKBaseResourceMappingError,
+)
+from services.web.databus.collector_plugin.handlers import (
+    EventCollectorEtlHandler,
+    PluginEtlHandler,
+)
 from services.web.databus.constants import (
     COLLECTOR_PLUGIN_ID,
     DORIS_EVENT_PHYSICAL_TABLE_NAME_KEY,
@@ -26,6 +35,7 @@ from services.web.entry.constants import (
     INIT_SYSTEM_RULE_AUDIT_STRATEGY_ID_KEY,
 )
 from services.web.entry.init.base import SystemInitHandler
+from services.web.entry.init.deploy import StrictSystemInit
 from services.web.entry.init.deploy_diagnostics import (
     deploy_command,
     log_deploy_result,
@@ -170,6 +180,220 @@ class StrictDeployInitTests(TestCase):
         regular.delete()
         with self.assertRaises(BKBaseResourceMappingError):
             self.init.ensure_plugins()
+
+    def _bind_configured_default_plugin_data_ids(self, plugins):
+        self.init.allow_default_plugin_data_id_binding = True
+        binder = getattr(self.init, "bind_configured_default_plugin_data_ids", None)
+        self.assertTrue(callable(binder), "deploy-init needs its opt-in default plugin DataID binding step")
+        return binder(plugins)
+
+    def test_finalize_suggests_data_id_then_reuses_registered_plugins_on_rerun(self):
+        collector_variable = "BKAPP_INIT_BKBASE_V4_COLLECTOR_DATA_ID"
+        event_variable = "BKAPP_INIT_BKBASE_V4_EVENT_DATA_ID"
+        self.init.allow_default_plugin_data_id_binding = True
+        self.init.wait = SimpleNamespace(until_ready=lambda _operation, advance: advance())
+
+        registered = []
+
+        def register_collector(namespace, is_default):
+            self.assertEqual(namespace, settings.DEFAULT_NAMESPACE)
+            self.assertTrue(is_default)
+            plugin = self.plugin(801, PluginSceneChoices.COLLECTOR)
+            GlobalMetaConfig.set(
+                COLLECTOR_PLUGIN_ID,
+                plugin.collector_plugin_id,
+                config_level="namespace",
+                instance_key=settings.DEFAULT_NAMESPACE,
+            )
+            registered.append(plugin)
+
+        register_event = mock.Mock(side_effect=lambda: registered.append(self.plugin(802, PluginSceneChoices.EVENT)))
+        event_handler = SimpleNamespace(update_or_create_rt=register_event)
+
+        with mock.patch.dict(os.environ, {collector_variable: "", event_variable: ""}), mock.patch.object(
+            self.init, "apply_deployment"
+        ), mock.patch.object(self.handler, "init_snapshot"), mock.patch.object(
+            self.handler, "init_system"
+        ), mock.patch.object(
+            self.handler, "init_asset"
+        ), mock.patch.object(
+            StrictSystemInit, "assets_pending", return_value={}
+        ), mock.patch.object(
+            StrictSystemInit, "rule_pending", return_value={}
+        ), mock.patch.object(
+            PluginEtlHandler,
+            "create_or_update",
+            side_effect=BKBasePluginSourceNotFound(message="Expected one plugin DataSource; matched 0"),
+        ), mock.patch(
+            "services.web.entry.init.deploy.resource.databus.collector_plugin.create_plugin",
+            side_effect=register_collector,
+        ) as create_plugin, mock.patch(
+            "services.web.entry.init.deploy.EventHandler", return_value=event_handler
+        ) as create_event:
+            output = StringIO()
+            with self.assertRaises(CommandError):
+                with deploy_command(output, "deploy_init", "测试"):
+                    self.init.finalize()
+        self.assertIn(collector_variable, output.getvalue())
+        self.assertEqual([plugin.collector_plugin_id for plugin in registered], [801, 802])
+        regular, event = registered
+        create_plugin.assert_called_once_with(namespace=settings.DEFAULT_NAMESPACE, is_default=True)
+        create_event.assert_called_once_with()
+        register_event.assert_called_once_with()
+        regular.refresh_from_db()
+        event.refresh_from_db()
+        self.assertEqual([regular.collector_plugin_id, event.collector_plugin_id], [801, 802])
+        self.assertEqual(regular.bkbase_v4_resources, {})
+        self.assertEqual(event.bkbase_v4_resources, {})
+
+        def bind(plugin, raw_data_id):
+            binding = {
+                "data_source": {
+                    "kind": "DataSource",
+                    "tenant": "tenant_a",
+                    "namespace": "audit",
+                    "name": f"source_{raw_data_id}",
+                },
+                "data_id": {
+                    "kind": "DataId",
+                    "tenant": "tenant_a",
+                    "namespace": "audit",
+                    "name": f"data_{raw_data_id}",
+                },
+                "source_raw_data_id": raw_data_id,
+                "source_bk_biz_id": 1,
+                "ready": True,
+            }
+            plugin.bkbase_v4_resources = binding
+            plugin.save(update_fields=["bkbase_v4_resources"])
+            return binding
+
+        with mock.patch.dict(os.environ, {collector_variable: "8011", event_variable: "8022"},), mock.patch.object(
+            self.init, "apply_deployment"
+        ), mock.patch.object(self.handler, "init_snapshot"), mock.patch.object(
+            self.handler, "init_system"
+        ), mock.patch.object(
+            self.handler, "init_asset"
+        ), mock.patch.object(
+            StrictSystemInit, "assets_pending", return_value={}
+        ), mock.patch.object(
+            StrictSystemInit, "rule_pending", return_value={}
+        ), mock.patch.object(
+            PluginEtlHandler, "create_or_update", return_value=None
+        ), mock.patch.object(
+            EventCollectorEtlHandler, "create_or_update", return_value=None
+        ), mock.patch.object(
+            bkbase_source,
+            "bind_default_plugin_by_data_id",
+            side_effect=bind,
+        ) as bind_source, mock.patch(
+            "services.web.entry.init.deploy.resource.databus.collector_plugin.create_plugin"
+        ) as create_plugin, mock.patch(
+            "services.web.entry.init.deploy.EventHandler",
+            side_effect=AssertionError("Event plugin was already registered"),
+        ) as create_event:
+            output = StringIO()
+            with deploy_command(output, "deploy_init", "测试"):
+                self.init.finalize()
+
+        self.assertEqual(
+            [(call.args[0].collector_plugin_id, call.args[1]) for call in bind_source.call_args_list],
+            [(801, 8011), (802, 8022)],
+        )
+        regular.refresh_from_db()
+        event.refresh_from_db()
+        self.assertEqual(regular.bkbase_v4_resources["source_raw_data_id"], 8011)
+        self.assertEqual(event.bkbase_v4_resources["source_raw_data_id"], 8022)
+        create_plugin.assert_not_called()
+        create_event.assert_not_called()
+
+    def test_default_plugin_data_id_configuration_validation_and_reuse(self):
+        regular = self.plugin(811, PluginSceneChoices.COLLECTOR)
+        event = self.plugin(812, PluginSceneChoices.EVENT)
+        collector_variable = "BKAPP_INIT_BKBASE_V4_COLLECTOR_DATA_ID"
+        event_variable = "BKAPP_INIT_BKBASE_V4_EVENT_DATA_ID"
+        with mock.patch.object(
+            bkbase_source,
+            "bind_default_plugin_by_data_id",
+        ) as bind_source:
+            for collector_id, event_id in (("0", ""), ("١٥", ""), ("8011", "8011")):
+                with self.subTest(collector_id=collector_id, event_id=event_id), mock.patch.dict(
+                    os.environ,
+                    {collector_variable: collector_id, event_variable: event_id},
+                ):
+                    with self.assertRaises(BKBaseResourceMappingError):
+                        self._bind_configured_default_plugin_data_ids([regular, event])
+            bind_source.assert_not_called()
+
+            regular_binding = {
+                "data_id": {"kind": "DataId", "tenant": "tenant_a", "namespace": "audit", "name": "old_data"},
+                "source_raw_data_id": 8011,
+            }
+            event_binding = {
+                "data_id": {"kind": "DataId", "tenant": "tenant_a", "namespace": "audit", "name": "event_data"},
+                "source_raw_data_id": 8022,
+            }
+            regular.bkbase_v4_resources = regular_binding
+            event.bkbase_v4_resources = event_binding
+            regular.save(update_fields=["bkbase_v4_resources"])
+            event.save(update_fields=["bkbase_v4_resources"])
+            with mock.patch.dict(os.environ, {collector_variable: "8011", event_variable: ""}):
+                self._bind_configured_default_plugin_data_ids([regular, event])
+            bind_source.assert_not_called()
+            regular.refresh_from_db()
+            event.refresh_from_db()
+            self.assertEqual(regular.bkbase_v4_resources, regular_binding)
+            self.assertEqual(event.bkbase_v4_resources, event_binding)
+
+            event_binding["source_raw_data_id"] = 8011
+            event.bkbase_v4_resources = event_binding
+            event.save(update_fields=["bkbase_v4_resources"])
+            with mock.patch.dict(os.environ, {collector_variable: "8011", event_variable: ""}):
+                with self.assertRaises(BKBaseResourceMappingError):
+                    self._bind_configured_default_plugin_data_ids([regular, event])
+            bind_source.assert_not_called()
+
+            with mock.patch.dict(os.environ, {collector_variable: "8022", event_variable: ""}):
+                with self.assertRaises(BKBaseResourceMappingError):
+                    self._bind_configured_default_plugin_data_ids([regular, event])
+            bind_source.assert_not_called()
+
+    def test_v3_and_init_system_strict_do_not_consume_default_plugin_data_ids(self):
+        plugins = [self.plugin(821, PluginSceneChoices.COLLECTOR), self.plugin(822, PluginSceneChoices.EVENT)]
+        with mock.patch.dict(
+            os.environ,
+            {
+                "BKAPP_INIT_BKBASE_V4_COLLECTOR_DATA_ID": "not-a-number",
+                "BKAPP_INIT_BKBASE_V4_EVENT_DATA_ID": "not-a-number",
+            },
+        ), override_settings(BKBASE_API_VERSION="v3"), mock.patch.object(
+            bkbase_source,
+            "bind_default_plugin_by_data_id",
+        ) as bind_source:
+            self._bind_configured_default_plugin_data_ids(plugins)
+            bind_source.assert_not_called()
+
+        deployment = object()
+        runner = mock.Mock()
+        with mock.patch("services.web.entry.init.base.StrictSystemInit", return_value=runner) as make_runner:
+            SystemInitHandler().init_strict("finalize", deployment)
+        make_runner.assert_called_once_with(mock.ANY, deployment)
+        runner.finalize.assert_called_once_with()
+
+    def test_formal_deploy_initializer_enables_data_id_recovery_and_strict_init_does_not(self):
+        deployment = SimpleNamespace(apply=mock.Mock(), redis=[])
+        handler = SystemInitHandler()
+        runner = mock.Mock()
+        with mock.patch("services.web.entry.init.base.StrictSystemInit", return_value=runner) as make_runner:
+            handler.init_deployment(deployment)
+        make_runner.assert_called_once_with(
+            handler,
+            deployment,
+            wait=mock.ANY,
+            allow_default_plugin_data_id_binding=True,
+        )
+        runner.bootstrap.assert_called_once_with()
+        runner.finalize.assert_called_once_with()
 
     def test_plugins_pending_authorizes_retry_only_for_blocked_registered_plugin(self):
         registered = self.plugin(701, PluginSceneChoices.COLLECTOR)

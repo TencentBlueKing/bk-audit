@@ -72,6 +72,21 @@ Doris 首装示例（`BKAPP_INIT_BKBASE_V4_CONFIG` 的片段）。`storage_refs.
 }
 ```
 
+### BKBase V4 默认插件 DataID 临时续跑
+
+此能力只由**包含该实现版本的 `deploy_init`** 在 BKBase V4 finalize 阶段读取。旧镜像、V3 和 `init_system --strict` 不读取这两个变量。它不创建 DataSource/DataId；它按当前租户和已配置的数据源接入项目回查资源、核对正式 Ref 后保存到现有插件登记，再沿用原 ETL 清洗和入库流程。
+
+| 默认插件 | 临时环境变量 |
+| --- | --- |
+| 普通采集 | `BKAPP_INIT_BKBASE_V4_COLLECTOR_DATA_ID` |
+| 事件 | `BKAPP_INIT_BKBASE_V4_EVENT_DATA_ID` |
+
+仅当按原插件英文名发现 **0 个**候选时，部署失败摘要才会建议设置对应变量。多候选、权限错误、网络错误和其他平台错误继续报告原失败，不提示用 DataID 绕过。每个值必须是 ASCII 正十进制整数。由 BKLog 确认插件与 DataID 的配对后再填；不能交换两个插件的 ID，也不能让两项相同。
+
+首次不填时，`deploy_init` 仍先登记普通采集和事件插件。摘要会指出未命中的插件及对应变量。BKLog 确认同步完成后，在该租户的部署环境变量中填入 DataID，再重跑同一 `deploy_init`。入口只复用本地原插件 ID；每个数字 ID 必须在配置的数据源项目中唯一命中 DataSource，并从平台回包核对 Source/DataId 完整 Ref、DataId 数字 ID、来源业务和就绪状态。绑定已存在且 ID 相同则不改写，之后由原 ETL 路径回读；ID 不同、引用不完整或两个插件冲突时会失败，不自动换绑或重新创建插件。
+
+放量前应在隔离租户用已确认的两组配对验证：首轮无配置能完成插件登记并给出准确变量提示；补配后重跑仍使用同一插件登记 ID，只绑定各自 DataID，随后 Clean/入库按原链路完成。首次绑定已保存且 Clean/入库确认后，当前租户也可移除这两个变量；下次重跑会直接读取已保存引用。此仓库回归不等于 BKBase 现场验证或 Chart 已接线。BKLog 自动回传稳定插件标识后，新部署可取消手工配置；届时再评估删除兼容代码。
+
 如需只看配置，设置 `BKAPP_INIT_SYSTEM=true` 后执行 `python manage.py init_system --strict --check-only`，不读库、不访问平台；显式按空库检查时再加 `--first-install`。这两个参数只属于 `init_system --strict`，不是 `deploy_init` 参数。
 
 ## 谁负责、在哪里配置、失败与续跑

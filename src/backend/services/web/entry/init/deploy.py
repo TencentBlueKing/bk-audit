@@ -1,4 +1,6 @@
 """严格初始化按依赖分两段；只有 finalize 的实际资源就绪才算完成。"""
+import os
+
 from bk_resource import resource
 from django.conf import settings
 from django.db import transaction
@@ -10,10 +12,14 @@ from apps.meta.utils.builtin_assets import (
     get_builtin_asset_system_id,
 )
 from apps.permission.handlers.resource_types import ResourceEnum
+from services.web.bkbase import source as bkbase_source
 from services.web.bkbase.clean import plugin_deploy_retry_steps
 from services.web.bkbase.common import get_bkbase_version
 from services.web.bkbase.constants import BKBASE_V4_MAX_POLLS, BKBaseVersion, TaskState
-from services.web.bkbase.exceptions import BKBaseResourceMappingError
+from services.web.bkbase.exceptions import (
+    BKBasePluginSourceNotFound,
+    BKBaseResourceMappingError,
+)
 from services.web.bkbase.snapshot_clean_provision import (
     clean_rejection_diagnosis,
     observed_bkbase_error_evidence,
@@ -49,11 +55,21 @@ from services.web.strategy_v2.constants import (
 from services.web.strategy_v2.models import Strategy
 
 DEFAULT_FINALIZE_WAIT_SECONDS = 300
+DEFAULT_PLUGIN_DATA_ID_ENV = {
+    PluginSceneChoices.COLLECTOR: "BKAPP_INIT_BKBASE_V4_COLLECTOR_DATA_ID",
+    PluginSceneChoices.EVENT: "BKAPP_INIT_BKBASE_V4_EVENT_DATA_ID",
+}
 _FAILED_FLOW_STATUSES = (
     StrategyStatusChoices.START_FAILED,
     StrategyStatusChoices.UPDATE_FAILED,
     StrategyStatusChoices.FAILED,
 )
+
+
+def _fail_default_plugin_data_id(message):
+    """保存部署摘要中的明确配置原因并以原映射错误终止。"""
+    set_deploy_failure(message)
+    raise BKBaseResourceMappingError(message=message)
 
 
 def _mapping(value):
@@ -163,11 +179,12 @@ def _flow_diagnosis(strategy):
 class StrictSystemInit:
     """复用原初始化动作和登记，不引入另一套资源状态机。"""
 
-    def __init__(self, handler, deployment, *, wait=None):
+    def __init__(self, handler, deployment, *, wait=None, allow_default_plugin_data_id_binding=False):
         self.handler = handler
         self.deployment = deployment
         self.namespace = settings.DEFAULT_NAMESPACE
         self.wait = wait
+        self.allow_default_plugin_data_id_binding = allow_default_plugin_data_id_binding
         self._deployment_applied = False
 
     def apply_deployment(self):
@@ -217,10 +234,17 @@ class StrictSystemInit:
         self.handler.init_asset(strict=True)
         set_deploy_step("finalize / 默认采集与事件插件登记")
         plugins = self.ensure_plugins()
+        enable_data_id_recovery = self.allow_default_plugin_data_id_binding and get_bkbase_version() == BKBaseVersion.V4
+        if enable_data_id_recovery:
+            self.bind_configured_default_plugin_data_ids(plugins)
         retry_candidates = self.plugin_retry_candidates(plugins)
 
         def advance():
-            pending = self.plugins_pending(plugins, retry_candidates=retry_candidates)
+            pending = self.plugins_pending(
+                plugins,
+                retry_candidates=retry_candidates,
+                suggest_data_id_configuration=enable_data_id_recovery,
+            )
             pending.update(self.assets_pending())
             # Flow 可启动的依赖只看事件入库和手工快照，不强求无关资产抢先完成。
             pending.update(self.rule_pending())
@@ -229,6 +253,72 @@ class StrictSystemInit:
         set_deploy_step("finalize / 确认资源就绪")
         wait.until_ready("deployment finalize", advance)
         print("[InitSystem] Finalize 完成：默认采集、事件入库、内置资产和默认策略已就绪")
+
+    def bind_configured_default_plugin_data_ids(self, plugins):
+        """仅在 deploy_init 的 V4 finalize 中解析临时 ID，并保留已登记绑定。"""
+        if not self.allow_default_plugin_data_id_binding or get_bkbase_version() != BKBaseVersion.V4:
+            return
+
+        values = []
+        for plugin in plugins:
+            variable = DEFAULT_PLUGIN_DATA_ID_ENV.get(plugin.plugin_scene)
+            value = os.environ.get(variable) if variable else None
+            if value not in (None, ""):
+                values.append((plugin, variable, value))
+        if not values:
+            return
+        set_deploy_step("finalize / 默认插件 DataID 回读")
+        configured = []
+        for plugin, variable, value in values:
+            if not value.isascii() or not value.isdecimal() or int(value) <= 0:
+                _fail_default_plugin_data_id(f"{variable} 必须为 ASCII 正十进制整数；未改写插件绑定。")
+            configured.append((plugin, variable, int(value)))
+        if len({raw_id for _, _, raw_id in configured}) != len(configured):
+            _fail_default_plugin_data_id("默认采集和事件插件不能使用相同的 BKBase V4 DataID；请核对 BKLog 配对。")
+
+        to_bind = []
+        for plugin, variable, raw_data_id in configured:
+            binding = plugin.bkbase_v4_resources or {}
+            if not isinstance(binding, dict):
+                _fail_default_plugin_data_id("默认插件已有的 BKBase V4 来源登记格式无效；未覆盖原登记。")
+            saved_id = binding.get("source_raw_data_id")
+            if saved_id is not None and (type(saved_id) is not int or saved_id <= 0):
+                _fail_default_plugin_data_id("默认插件已有 DataID 登记无效；未覆盖原登记。")
+            if saved_id is None and any(key in binding for key in ("data_source", "data_id", "source_bk_biz_id")):
+                _fail_default_plugin_data_id("默认插件已有未绑定 DataID 的来源 Ref；未重新发现或覆盖。")
+            if saved_id is not None and saved_id != raw_data_id:
+                _fail_default_plugin_data_id(
+                    f"{variable} 与默认插件 ID={log_identifier(plugin.collector_plugin_id)} 的现有 DataID 不同；"
+                    "为保护原绑定不自动换绑，请核对 BKLog 回执和审计本地登记。"
+                )
+            for other in plugins:
+                other_binding = other.bkbase_v4_resources or {}
+                other_id = other_binding.get("source_raw_data_id") if isinstance(other_binding, dict) else None
+                if other.pk != plugin.pk and type(other_id) is int and other_id == raw_data_id:
+                    _fail_default_plugin_data_id(
+                        f"{variable} 与另一默认插件（ID={log_identifier(other.collector_plugin_id)}）的 DataID 重复；"
+                        "请核对 BKLog 逐插件配对。"
+                    )
+            if saved_id is None:
+                to_bind.append((plugin, raw_data_id, variable))
+
+        for plugin, raw_data_id, variable in to_bind:
+            try:
+                bkbase_source.bind_default_plugin_by_data_id(plugin, raw_data_id)
+            except Exception:
+                message = (
+                    f"默认插件 ID={log_identifier(plugin.collector_plugin_id)} 的 BKBase DataID 回读失败（{variable}）；"
+                    "请核对 BKLog 同步结果、租户、接入项目和 DataId Ref，再重跑 deploy_init。"
+                )
+                set_deploy_failure(message)
+                raise
+            log_deploy_result(
+                "InitPlugin",
+                self.namespace,
+                "已按显式 DataID 回读默认插件绑定，plugin_id=%s, raw_data_id=%s。",
+                plugin.collector_plugin_id,
+                raw_data_id,
+            )
 
     def ensure_plugins(self):
         """只认正式登记 ID；未落库的 BKLog 创建允许下次 finalize 重试。"""
@@ -286,7 +376,7 @@ class StrictSystemInit:
         }
 
     @staticmethod
-    def plugins_pending(plugins, *, retry_candidates=None):
+    def plugins_pending(plugins, *, retry_candidates=None, suggest_data_id_configuration=False):
         """使用原清洗入库推进，但明确错误向部署命令传播，不等成超时。"""
         if retry_candidates is None:
             retry_candidates = StrictSystemInit.plugin_retry_candidates(plugins)
@@ -303,6 +393,15 @@ class StrictSystemInit:
                 rejection = (
                     clean_rejection_diagnosis(error.rejection) if isinstance(error, CleanCreateRejected) else None
                 )
+                if (
+                    suggest_data_id_configuration
+                    and plugin.plugin_scene in DEFAULT_PLUGIN_DATA_ID_ENV
+                    and isinstance(error, BKBasePluginSourceNotFound)
+                ):
+                    variable = DEFAULT_PLUGIN_DATA_ID_ENV[plugin.plugin_scene]
+                    rejection = (
+                        "BKBase V4 按插件英文名没有找到 DataSource；请让 BKLog 确认插件已同步及 DataID，" f"再设置 {variable} 并重跑 deploy_init。"
+                    )
                 response = observed_bkbase_error_evidence(error)
                 evidence = f"{response}；未记录可展示的错误原因" if response else "未记录可展示的上游响应"
                 set_deploy_failure(rejection or f"Clean/入库推进出错（{evidence}）；未确认具体子步骤，请按插件 ID 核对本轮日志。")

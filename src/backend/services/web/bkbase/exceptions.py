@@ -30,6 +30,10 @@ class BKBaseResourceMappingError(BKBaseException):
     MESSAGE = gettext_lazy("BKBase资源引用缺失或不唯一")
 
 
+class BKBasePluginSourceNotFound(BKBaseResourceMappingError):
+    """按插件英文名未找到候选来源；与权限、平台或多候选错误区分。"""
+
+
 class RedisRegistrationPending(BKBaseResourceMappingError):
     """BKBase 已受理 Redis 登记，正式资产尚不可见。"""
 
