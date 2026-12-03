@@ -67,7 +67,7 @@ TEST_COMPOSE := docker compose -f docker-compose.test.yml -p bk-audit-test
 
 TEST_ARGS ?=
 
-.PHONY: test-deps-up test-deps-status test-deps-down test-deps-reset test test-special test-all
+.PHONY: test-deps-up test-deps-status test-deps-down test-deps-reset test test-cov test-special test-all
 
 test-deps-up:
 	$(TEST_COMPOSE) up -d --wait
@@ -82,7 +82,12 @@ test-deps-reset:
 	$(TEST_COMPOSE) down -v --remove-orphans
 	$(TEST_COMPOSE) up -d --wait
 
+# 日常测试不收集覆盖率。全量 --cov 会扫描整个后端。
+# 复用已迁移的测试库：make test TEST_ARGS=--reuse-db
 test:
+	$(PYTEST) -m "not special" $(TEST_ARGS)
+
+test-cov:
 	$(PYTEST) -m "not special" --cov=. --cov-report=term-missing --cov-report=xml $(TEST_ARGS)
 
 test-special:
