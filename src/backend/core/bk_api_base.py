@@ -16,6 +16,7 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 import json
+import string
 import traceback
 
 from bk_resource import BkApiResource
@@ -39,6 +40,22 @@ class AuditBkApiResource(BkApiResource):
 
     use_admin_username = False
 
+    def before_request(self, kwargs: dict) -> dict:
+        """从最终 GET query 中剥离「已被 URL 路径占位符实际消费」的参数。
+
+        背景：SDK 的 build_url 只按 url_keys 从请求数据取值填 action 占位符，
+        并不移除这些键；随后 GET 分支又把整份 validated_request_data 塞进
+        kwargs["params"]。若不处理，同一参数会同时出现在路径和 query 里，例如
+        /get_task_node_data/2/3/?bk_biz_id=2&task_id=3&node_id=n1。
+        """
+        params = kwargs.get("params")
+        if isinstance(params, dict) and self.url_keys:
+            consumed = {name for _, name, _, _ in string.Formatter().parse(self.action) if name}
+            drop = set(self.url_keys) & consumed
+            if drop:
+                kwargs["params"] = {key: value for key, value in params.items() if key not in drop}
+        return super().before_request(kwargs)
+
     @staticmethod
     def use_multi_tenant_mode() -> bool:
         """多租户模式开关检测"""
@@ -59,9 +76,10 @@ class AuditBkApiResource(BkApiResource):
 
         1. super().build_header() 走原生的 x-bkapi-authorization 构造逻辑
         2. 多租户模式下追加 X-Bk-Tenant-Id Header
-        3. use_admin_username=True 时：
-           - 移除 access_token：应用态调用不使用用户 token，与 admin 认证方式冲突
-           - 替换 bk_username：平台态调用应以租户内 bk_admin 身份发起
+        3. use_admin_username=True 时，应用态只发送接口契约要求的凭据：
+           - 以白名单重建鉴权信息，不继承登录用户的 bk_token、access_token 等身份字段
+           - bk_username 只使用租户管理员；解析失败时不携带任何用户账号
+           - 移除 SDK 透传的 cookie 头，避免复用当前登录用户的认证 Cookie
         4. 调用 set_headers() 供子类补充业务侧 Header
         """
         headers = super().build_header(validated_request_data)
@@ -73,13 +91,13 @@ class AuditBkApiResource(BkApiResource):
             if self.use_admin_username:
                 raw_auth = headers.get("x-bkapi-authorization", "{}")
                 auth = json.loads(raw_auth) if isinstance(raw_auth, str) else raw_auth
-                # 移除 access_token：应用态接口不使用用户 token
-                auth.pop("access_token", None)
-                # 替换为租户管理员 bk_username
                 admin_username = get_admin_username(tenant_id)
+                # 应用态仅保留接口契约要求的凭据，不复用当前登录用户的 Token 或认证 Cookie
+                auth = {key: auth[key] for key in ("bk_app_code", "bk_app_secret") if key in auth}
                 if admin_username:
                     auth["bk_username"] = admin_username
                 headers["x-bkapi-authorization"] = json.dumps(auth)
+                headers.pop("cookie", None)
 
         # 打印最终生效的鉴权身份，便于部署时确认使用的是哪个虚拟用户
         _auth = headers.get("x-bkapi-authorization", "{}")

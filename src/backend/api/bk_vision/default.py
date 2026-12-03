@@ -30,6 +30,7 @@ from core.bk_api_base import AuditBkApiResource
 class BKVision(AuditBkApiResource, abc.ABC):
     module_name = "bk_vision"
     platform_authorization = True
+    use_admin_username = True
     tags = ["BKVision"]
 
     @property
@@ -98,6 +99,7 @@ class DeleteReportStrategy(BKVision):
 
 class GetShareList(BKVision):
     platform_authorization = False
+    use_admin_username = False
     name = gettext_lazy("获取有权限的图表列表")
     method = "GET"
     action = "/api/v1/share/get_share_list/"

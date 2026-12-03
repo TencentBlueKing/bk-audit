@@ -54,6 +54,7 @@ from core.observability import (
     set_span_attributes,
     start_observation_span,
 )
+from core.tenant import get_platform_operator
 from core.utils.data import data_chunks
 from services.web.bkbase import query as bkbase_query
 from services.web.common.ai import AIAgentTask, AIWorkloadQueue
@@ -615,8 +616,8 @@ def process_one_risk(*, risk_id: str):
     # 处理
     try:
         logger_celery.info("[ProcessRiskTicket] %s Start %s", process_class.__name__, risk.risk_id)
-        # 处理
-        process_class(risk_id=risk.risk_id, operator=bk_resource_settings.PLATFORM_AUTH_ACCESS_USERNAME).run()
+        # 后台流转无登录用户，operator 取平台操作人（多租户为当前租户管理员）
+        process_class(risk_id=risk.risk_id, operator=get_platform_operator()).run()
         # 成功后移除缓存
         cache.delete(key=cache_key)
     except Exception as err:  # NOCC:broad-except(需要处理所有错误)
@@ -635,11 +636,12 @@ def process_one_risk(*, risk_id: str):
         ErrorMsgHandler(title, content).send()
         # 失败达到最大次数转人工
         if retry_times >= settings.PROCESS_RISK_MAX_RETRY:
-            cache.delete(key=cache_key)
             TransOperator(risk_id=risk.risk_id, operator=bk_resource_settings.PLATFORM_AUTH_ACCESS_USERNAME).run(
                 new_operators=TransOperator.load_security_person(),
                 description=gettext("风险自动流转失败，转为安全接口人处理"),
             )
+            # 仅转人工成功后再清理计数，避免下一次任务从头计数
+            cache.delete(key=cache_key)
         else:
             cache.set(
                 key=cache_key,

@@ -4,7 +4,6 @@ import uuid
 from collections.abc import Collection
 
 from bk_resource import api, resource
-from bk_resource.settings import bk_resource_settings
 from blueapps.utils.logger import logger
 from django.conf import settings
 from django.db import transaction
@@ -956,8 +955,7 @@ class ScenePermissionApplicationCallback(SceneResource):
                 if application.is_terminal:
                     return {"result": True, "message": "already processed"}
 
-                operator = bk_resource_settings.PLATFORM_AUTH_ACCESS_USERNAME
-                apply_ticket_result(application, parsed, operator=operator, reject_reason=reject_reason)
+                apply_ticket_result(application, parsed, reject_reason=reject_reason)
                 application.save()
         except Exception as err:
             logger.exception(

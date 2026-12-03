@@ -8,20 +8,34 @@
 - 申请状态更新
 - 申请列表查询逻辑
 """
+import json
+from contextlib import ExitStack
 from unittest import mock
 
+from blueapps.utils.logger import logger_celery
+from django.test import override_settings
 from django.utils import timezone
 
+from api.bk_iam_v4.default import (
+    AddAuthorizationResource,
+    ListAuthorizationSubjectResource,
+)
 from services.web.scene.constants import (
     ApplicationStatus,
     GrantStatus,
     ITSMV4TicketStatus,
+    SceneRole,
 )
 from services.web.scene.models import Scene, ScenePermissionApplication
 from services.web.scene.permission import (
     _extract_reject_reason_from_logs,
     apply_ticket_result,
     parse_itsm_ticket_from_logs,
+)
+from services.web.scene.resources import ScenePermissionApplicationCallback
+from services.web.scene.tasks import (
+    retry_scene_permission_grant,
+    sync_scene_application_status,
 )
 from tests.base import TestCase
 
@@ -355,3 +369,250 @@ class TestListNoPermissionScenes(TestCase):
         result = ScenePermissionApplication.objects.filter(applicant="test_user")
         self.assertEqual(result.count(), 1)
         self.assertEqual(result.first().applicant, "test_user")
+
+
+# ==================== 审批后后台授权（无 Web request）回归 ====================
+
+
+def _iam_v4_response(data):
+    response = mock.MagicMock()
+    response.json.return_value = {"data": data, "request_id": "request-id"}
+    response.raise_for_status.return_value = None
+    response.request.url = "http://bkiam.test"
+    return response
+
+
+class TestApprovedGrantWithoutWebRequest(TestCase):
+    """审批回调与 Celery 轮询没有 Web request，IAM V4 角色管理接口须以应用身份出站。"""
+
+    MOCK_ADMIN = "bk_admin_t"
+    MULTI_TENANT_SETTINGS = dict(
+        BKPAAS_MULTI_TENANT_MODE=True,
+        BK_TENANT_ID="tencent",
+        BK_IAM_SYSTEM_ID="bk-audit",
+        IAM_V4_AUTHORIZATION_EXPIRED_DAYS=365,
+        # 多租户独立部署：按部署形态关闭旧平台鉴权
+        BK_RESOURCE={
+            "PLATFORM_AUTH_ENABLED": False,
+            "PLATFORM_AUTH_ACCESS_USERNAME": "",
+            "PLATFORM_AUTH_ACCESS_TOKEN": "",
+        },
+    )
+
+    def _enter_app_identity(self, stack):
+        """无登录用户 + 固定管理员解析结果，确保全程不触真实网关。"""
+        stack.enter_context(mock.patch("core.tenant.get_admin_username", return_value=self.MOCK_ADMIN))
+        stack.enter_context(mock.patch("core.bk_api_base.get_admin_username", return_value=self.MOCK_ADMIN))
+        stack.enter_context(mock.patch("blueapps.utils.request_provider.get_local_request", return_value=None))
+
+    @override_settings(**MULTI_TENANT_SETTINGS)
+    def test_role_management_resources_use_app_identity_without_web_request(self):
+        """成员查询与角色授权都不再要求登录用户，operator 默认取应用身份。"""
+        with ExitStack() as stack:
+            self._enter_app_identity(stack)
+
+            list_resource = ListAuthorizationSubjectResource()
+            list_transport = mock.Mock(return_value=_iam_v4_response({"count": 0, "results": []}))
+            list_resource.session.request = list_transport
+            list_resource.request(
+                {
+                    "system_id": "bk-audit",
+                    "role_id": "scene_user",
+                    "related_resource_type_id": "scene",
+                    "resource": {"type": "scene", "id": "1"},
+                    "page": 1,
+                    "page_size": 100,
+                }
+            )
+
+            add_resource = AddAuthorizationResource()
+            add_transport = mock.Mock(return_value=_iam_v4_response(None))
+            add_resource.session.request = add_transport
+            add_resource.request(
+                {
+                    "system_id": "bk-audit",
+                    "authorizations": [
+                        {
+                            "role_id": "scene_user",
+                            "subject": {"type": "user", "id": "applicant_user"},
+                            "related_resource_type_id": "scene",
+                            "resources": [{"type": "scene", "id": "1"}],
+                            "expired_at": 4102444800,
+                        }
+                    ],
+                }
+            )
+
+        for sent_headers in (list_transport.call_args.kwargs["headers"], add_transport.call_args.kwargs["headers"]):
+            auth = json.loads(sent_headers["x-bkapi-authorization"])
+            self.assertNotIn("bk_username", auth, "后台应用身份不得携带用户账号")
+            self.assertNotIn("bk_token", auth)
+            self.assertNotIn("access_token", auth)
+            self.assertEqual(sent_headers["X-Bkiam-Operator"], self.MOCK_ADMIN)
+            self.assertEqual(sent_headers["X-Bk-Tenant-Id"], "tencent")
+
+        body = add_transport.call_args.kwargs["json"]
+        self.assertEqual(body[0]["subject"], {"type": "user", "id": "applicant_user"})
+        self.assertNotIn("operator", body[0])
+
+    @override_settings(**MULTI_TENANT_SETTINGS)
+    def test_approval_grant_completes_without_web_request(self):
+        """审批通过后授权成功：申请人仍是被授权人，operator 与出站身份均为应用态。"""
+        application = mock.Mock()
+        application.id = 1
+        application.applicant = "applicant_user"
+        application.role = SceneRole.USER
+        application.scene.scene_id = "1"
+        application.status = ApplicationStatus.PENDING
+        application.grant_status = None
+        application.grant_error = ""
+        application.grant_method = ""
+        application.retry_count = 0
+        application.finished_at = None
+
+        parsed = {
+            "status": ITSMV4TicketStatus.FINISHED,
+            "approve_result": True,
+            "is_terminal": True,
+        }
+
+        with ExitStack() as stack:
+            self._enter_app_identity(stack)
+            stack.enter_context(
+                mock.patch("services.web.scene.permission.IAMGroupManager.is_v4_backend", return_value=True)
+            )
+            stack.enter_context(
+                mock.patch("services.web.scene.permission.IAMGroupManager.get_scene_role_members", return_value=[])
+            )
+            stack.enter_context(mock.patch("services.web.scene.permission.IAMGroupManager.refresh_scene_members"))
+            stack.enter_context(mock.patch("apps.permission.handlers.service.is_iam_v4_backend", return_value=True))
+            # api.* 资源经 __call__ 出站，session 是实例级的；在传输层兜底保证不触真实网关
+            transport = stack.enter_context(
+                mock.patch("requests.sessions.Session.request", return_value=_iam_v4_response(None))
+            )
+
+            apply_ticket_result(application, parsed)
+
+        self.assertEqual(application.status, ApplicationStatus.APPROVED)
+        self.assertEqual(application.grant_status, GrantStatus.SUCCESS, application.grant_error)
+        self.assertEqual(application.grant_error, "")
+        self.assertEqual(application.retry_count, 0)
+        self.assertEqual(transport.call_count, 1)
+
+        sent = transport.call_args.kwargs
+        self.assertEqual(sent["headers"]["X-Bkiam-Operator"], self.MOCK_ADMIN)
+        auth = json.loads(sent["headers"]["x-bkapi-authorization"])
+        self.assertNotIn("bk_username", auth, "后台应用身份不得携带用户账号")
+        self.assertNotIn("bk_token", auth)
+        self.assertNotIn("access_token", auth)
+        self.assertEqual(sent["json"][0]["subject"], {"type": "user", "id": "applicant_user"})
+
+
+class TestDeferredOperatorResolution(TestCase):
+    """管理员查询失败不应阻断回调落库，也不应让后台任务在读单据前退出。"""
+
+    def setUp(self):
+        self.scene = Scene.objects.create(name="延迟解析场景", description="")
+        self.error = RuntimeError("user management unavailable")
+
+    @staticmethod
+    def _parsed_approved():
+        return {
+            "status": ITSMV4TicketStatus.FINISHED,
+            "approve_result": True,
+            "is_terminal": True,
+            "is_terminated": False,
+        }
+
+    def _create_application(self, *, status, grant_status="pending", ticket_id="deferred-ticket"):
+        return ScenePermissionApplication._objects.create(
+            scene=self.scene,
+            applicant="applicant_user",
+            role=SceneRole.USER,
+            status=status,
+            grant_status=grant_status,
+            itsm_sn="deferred-sn",
+            itsm_ticket_id=ticket_id,
+            callback_token="callback-token",
+        )
+
+    def test_callback_saves_approval_result_when_operator_lookup_keeps_failing(self):
+        """回调不预解析 operator，查询异常进入 do_grant 记授权失败，审批结果仍保存。"""
+        application = self._create_application(status=ApplicationStatus.PENDING)
+        payload = {
+            "id": application.itsm_ticket_id,
+            "status": ITSMV4TicketStatus.FINISHED,
+            "approve_result": True,
+        }
+
+        with (
+            mock.patch("services.web.scene.resources.get_platform_operator", side_effect=self.error, create=True),
+            mock.patch("services.web.scene.permission.get_platform_operator", side_effect=self.error) as mocked_lookup,
+        ):
+            instance = ScenePermissionApplicationCallback()
+            result = instance.perform_request({"callback_token": "callback-token", "ticket": payload})
+
+        self.assertTrue(result["result"], result)
+        application.refresh_from_db()
+        self.assertEqual(application.status, ApplicationStatus.APPROVED)
+        self.assertEqual(application.grant_status, GrantStatus.FAILED)
+        self.assertEqual(application.grant_error, str(self.error))
+        self.assertEqual(application.retry_count, 1)
+        mocked_lookup.assert_called_once_with()
+
+    def test_sync_task_does_not_lookup_operator_before_reading_applications(self):
+        """轮询任务在查询管理员持续失败时仍读取单据，并将异常交由 do_grant 处理。"""
+        application = self._create_application(status=ApplicationStatus.PENDING, ticket_id="sync-deferred-ticket")
+
+        def failing_lookup():
+            logger_celery.info("LOOKUP_OPERATOR_CALLED")
+            raise self.error
+
+        def ticket_logs(*, ticket_id):
+            logger_celery.info("TICKET_LOGS_CALLED ticket_id=%s", ticket_id)
+            return {
+                "items": [
+                    {"action": "approve", "activity_type": "APPROVE_TASK"},
+                    {"action": "end", "activity_type": None},
+                ]
+            }
+
+        with (
+            mock.patch("services.web.scene.tasks.get_platform_operator", side_effect=failing_lookup, create=True),
+            mock.patch(
+                "services.web.scene.permission.get_platform_operator", side_effect=failing_lookup
+            ) as mocked_lookup,
+            mock.patch("services.web.scene.tasks.api.bk_itsm_v4.ticket_logs", side_effect=ticket_logs),
+            mock.patch.object(logger_celery, "info", wraps=logger_celery.info) as mocked_info,
+        ):
+            sync_scene_application_status()
+
+        messages = [call.args[0] for call in mocked_info.call_args_list if call.args]
+        self.assertTrue(any("TICKET_LOGS_CALLED" in message for message in messages))
+        mocked_lookup.assert_called_once_with()
+
+        application.refresh_from_db()
+        self.assertEqual(application.status, ApplicationStatus.APPROVED)
+        self.assertEqual(application.grant_status, GrantStatus.FAILED)
+        self.assertEqual(application.grant_error, str(self.error))
+
+    def test_retry_task_does_not_lookup_operator_before_reading_applications(self):
+        """重试任务在查询管理员持续失败时仍读取单据，并将异常交由 do_grant 处理。"""
+        application = self._create_application(
+            status=ApplicationStatus.APPROVED,
+            grant_status=GrantStatus.FAILED,
+            ticket_id="retry-deferred-ticket",
+        )
+
+        with (
+            mock.patch("services.web.scene.tasks.get_platform_operator", side_effect=self.error, create=True),
+            mock.patch("services.web.scene.permission.get_platform_operator", side_effect=self.error) as mocked_lookup,
+        ):
+            retry_scene_permission_grant()
+
+        mocked_lookup.assert_called_once_with()
+        application.refresh_from_db()
+        self.assertEqual(application.status, ApplicationStatus.APPROVED)
+        self.assertEqual(application.grant_status, GrantStatus.FAILED)
+        self.assertEqual(application.grant_error, str(self.error))
+        self.assertEqual(application.retry_count, 1)
