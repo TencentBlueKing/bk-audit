@@ -3,7 +3,7 @@ from unittest import mock
 
 import requests
 from django.db import connection
-from django.test import TransactionTestCase, override_settings
+from django.test import override_settings
 
 from apps.exceptions import SnapshotPreparingException
 from apps.meta.models import ResourceType, System
@@ -13,12 +13,13 @@ from services.web.databus.collector.resources import ToggleJoinDataResource
 from services.web.databus.collector.snapshot.join.http_pull import HttpPullHandler
 from services.web.databus.constants import JoinDataType, SnapshotRunningStatus
 from services.web.databus.models import Snapshot
+from tests.base import FastTransactionTestCase
 
 
 @override_settings(
     BKBASE_API_VERSION="v4", BKBASE_V4_TENANT="default", BKBASE_V4_NAMESPACE="project_a", HIGH_RISK_PORTS=[]
 )
-class SnapshotProvisioningTests(TransactionTestCase):
+class SnapshotProvisioningTests(FastTransactionTestCase):
     def setUp(self):
         self.c24_guard = mock.patch.object(source, "require_new_pull_sensitivity")
         self.c24_guard.start()

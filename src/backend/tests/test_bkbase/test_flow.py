@@ -5,12 +5,13 @@ from types import SimpleNamespace
 from unittest import mock
 
 import requests
-from django.test import SimpleTestCase, TransactionTestCase, override_settings
+from django.test import SimpleTestCase, override_settings
 
 from services.web.analyze import tasks as analyze_tasks
 from services.web.bkbase import flow
 from services.web.bkbase.exceptions import BKBaseResourceMappingError
 from services.web.strategy_v2.constants import StrategyStatusChoices
+from tests.base import FastTransactionTestCase
 from tests.test_bkbase.test_flow_pure_operation import FlowFixture
 
 
@@ -310,7 +311,7 @@ class FlowNotificationTests(SimpleTestCase):
 @override_settings(
     BKBASE_API_VERSION="v4", BKBASE_V4_TENANT="tenant_a", BKBASE_V4_NAMESPACE="audit", BKBASE_V4_MCP_PROJECT_ID=11
 )
-class FlowStopDeclarationTests(FlowFixture, TransactionTestCase):
+class FlowStopDeclarationTests(FlowFixture, FastTransactionTestCase):
     def test_stop_preserves_spec_and_uses_string_annotation(self):
         original = deepcopy(self.remote)
         self.stop()

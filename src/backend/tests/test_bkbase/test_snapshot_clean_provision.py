@@ -6,7 +6,7 @@ from unittest import mock
 import requests
 from bk_resource.exceptions import APIRequestError
 from django.db import connection
-from django.test import TransactionTestCase, override_settings
+from django.test import override_settings
 
 from api.bk_base_v4.default import BkBaseV4Resource
 from apps.exceptions import SnapshotPreparingException
@@ -22,6 +22,7 @@ from services.web.databus.collector.snapshot.join.etl_storage import (
 )
 from services.web.databus.constants import SnapshotRunningStatus
 from services.web.databus.models import Snapshot
+from tests.base import FastTransactionTestCase
 
 
 class SnapshotCleanProvisionFixture:
@@ -194,7 +195,7 @@ class SnapshotCleanProvisionFixture:
 @override_settings(
     BKBASE_API_VERSION="v4", BKBASE_V4_TENANT="default", BKBASE_V4_NAMESPACE="project_a", HIGH_RISK_PORTS=[]
 )
-class SnapshotCleanProvisionTests(SnapshotCleanProvisionFixture, TransactionTestCase):
+class SnapshotCleanProvisionTests(SnapshotCleanProvisionFixture, FastTransactionTestCase):
     @override_settings(BKBASE_V4_NAMESPACE="project_v3_1020", BKBASE_V4_DATA_SOURCE_NAMESPACE="default_47")
     def test_new_intent_writes_source_and_owner_clean_to_data_project(self):
         self.start()

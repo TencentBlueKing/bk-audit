@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import requests
-from django.test import TransactionTestCase, override_settings
+from django.test import override_settings
 
 from api.bk_base_v4.default import BkBaseV4Resource, FlowUpdate
 from services.web.analyze.constants import FlowDataSourceNodeType
@@ -22,6 +22,7 @@ from services.web.databus.constants import (
 )
 from services.web.databus.models import Snapshot
 from services.web.strategy_v2.models import Strategy
+from tests.base import FastTransactionTestCase
 
 
 @override_settings(
@@ -30,7 +31,7 @@ from services.web.strategy_v2.models import Strategy
     BKBASE_V4_NAMESPACE="audit",
     BKBASE_V4_STREAM_CLUSTER="synthetic_stream",
 )
-class FlowInputRefTests(TransactionTestCase):
+class FlowInputRefTests(FastTransactionTestCase):
     def setUp(self):
         self.context = {
             "version": "v4",

@@ -5,13 +5,14 @@ from types import SimpleNamespace
 from unittest import mock
 
 from django.db import connection
-from django.test import TransactionTestCase, override_settings
+from django.test import override_settings
 
 from apps.meta.models import System
 from services.web.bkbase import resource_migration
 from services.web.bkbase.constants import CleanRole
 from services.web.databus.constants import PluginSceneChoices
 from services.web.databus.models import CollectorConfig, CollectorPlugin
+from tests.base import FastTransactionTestCase
 
 
 def ref(kind, name):
@@ -19,7 +20,7 @@ def ref(kind, name):
 
 
 @override_settings(BKBASE_API_VERSION="v4", BKBASE_V4_TENANT="tenant_a", BKBASE_V4_NAMESPACE="audit")
-class NativeResourceMigrationDatabaseTests(TransactionTestCase):
+class NativeResourceMigrationDatabaseTests(FastTransactionTestCase):
     def setUp(self):
         self.context = {"version": "v4", "tenant": "tenant_a", "namespace": "audit"}
         self.plugin = CollectorPlugin.objects.create(

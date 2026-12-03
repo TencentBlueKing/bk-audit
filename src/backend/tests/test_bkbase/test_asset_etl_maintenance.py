@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from django.db import close_old_connections, connection
-from django.test import SimpleTestCase, TestCase, TransactionTestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 
 from apps.exceptions import SnapshotPreparingException
 from apps.meta.models import ResourceType, System
@@ -15,6 +15,7 @@ from services.web.bkbase.exceptions import BKBaseResourceMappingError
 from services.web.databus.collector.resources import ToggleJoinDataResource
 from services.web.databus.constants import SnapshotRunningStatus
 from services.web.databus.models import Snapshot, SnapshotStorage
+from tests.base import FastTransactionTestCase
 
 
 class AssetMaintenanceStorageTests(SimpleTestCase):
@@ -830,7 +831,7 @@ class AssetMaintenanceClaimTests(TestCase):
 
 
 @override_settings(BKBASE_API_VERSION="v4", BKBASE_V4_TENANT="default", BKBASE_V4_NAMESPACE="audit")
-class AssetMaintenanceContentionTests(TransactionTestCase):
+class AssetMaintenanceContentionTests(FastTransactionTestCase):
     def test_persisted_stop_token_blocks_maintenance_after_simulated_lock_expiry(self):
         ref = {"tenant": "default", "namespace": "audit", "kind": "DataSource", "name": "source_a"}
         snapshot = Snapshot.objects.create(

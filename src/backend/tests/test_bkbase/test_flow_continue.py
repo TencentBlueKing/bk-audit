@@ -4,7 +4,7 @@ from copy import deepcopy
 from types import SimpleNamespace
 from unittest import mock
 
-from django.test import SimpleTestCase, TransactionTestCase, override_settings
+from django.test import SimpleTestCase, override_settings
 
 from services.web.analyze.constants import FlowDataSourceNodeType
 from services.web.analyze.controls.base import BkbaseFlowController
@@ -13,11 +13,12 @@ from services.web.bkbase import flow
 from services.web.strategy_v2.constants import StrategyStatusChoices
 from services.web.strategy_v2.models import Strategy
 from services.web.strategy_v2.resources import RetryStrategy
+from tests.base import FastTransactionTestCase
 from tests.test_bkbase.test_flow_pure_operation import FlowFixture
 
 
 @override_settings(BKBASE_API_VERSION="v4", BKBASE_V4_TENANT="tenant_a", BKBASE_V4_NAMESPACE="audit")
-class ContinueStartTests(FlowFixture, TransactionTestCase):
+class ContinueStartTests(FlowFixture, FastTransactionTestCase):
     def prepare(self, position, *, failed=False):
         self.remote["spec"]["operation_config"] = {"retained": {"checkpoint": True}}
         if position is not None:

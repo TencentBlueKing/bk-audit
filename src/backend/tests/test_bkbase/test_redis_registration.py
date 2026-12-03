@@ -9,7 +9,7 @@ from unittest import mock
 import requests
 from blueapps.utils.logger import logger
 from django.db import connection
-from django.test import SimpleTestCase, TransactionTestCase, override_settings
+from django.test import SimpleTestCase, override_settings
 
 from apps.meta.models import ResourceType, System
 from services.web.bkbase import storage
@@ -24,6 +24,7 @@ from services.web.databus.models import RedisConfig, Snapshot, SnapshotStorage
 from services.web.databus.storage.handler.redis import RedisHandler
 from services.web.databus.storage.resources import CreateOrUpdateRedisResource
 from services.web.databus.storage.serializers import RedisConnectionInfoSerializer
+from tests.base import FastTransactionTestCase
 
 
 @override_settings(
@@ -99,7 +100,7 @@ class RedisRegistrationParamsTests(SimpleTestCase):
         "PLATFORM_AUTH_ACCESS_TOKEN": "synthetic_token",
     },
 )
-class RedisRegistrationTests(TransactionTestCase):
+class RedisRegistrationTests(FastTransactionTestCase):
     def setUp(self):
         self.data = {
             "namespace": "audit_namespace",

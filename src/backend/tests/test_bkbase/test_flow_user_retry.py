@@ -7,7 +7,7 @@ from unittest import mock
 import requests
 from bk_resource.exceptions import APIRequestError
 from django.db import connection
-from django.test import TransactionTestCase, override_settings
+from django.test import override_settings
 
 from api.bk_base_v4.default import BkBaseV4Resource
 from services.web.analyze import tasks
@@ -23,13 +23,14 @@ from services.web.bkbase.exceptions import (
 from services.web.strategy_v2.constants import StrategyStatusChoices, StrategyType
 from services.web.strategy_v2.models import Strategy
 from services.web.strategy_v2.resources import RetryStrategy
+from tests.base import FastTransactionTestCase
 
 BEFORE_EDIT_START = "2026-12-01 08:00:00.100000000 UTC"
 EDIT_START = "2026-12-01 08:01:00.100000000 UTC"
 
 
 @override_settings(BKBASE_API_VERSION="v4", BKBASE_V4_TENANT="tenant_a", BKBASE_V4_NAMESPACE="audit")
-class FlowUserRetryTests(TransactionTestCase):
+class FlowUserRetryTests(FastTransactionTestCase):
     def setUp(self):
         self.ref = {"kind": "Flow", "tenant": "tenant_a", "namespace": "audit", "name": "owned"}
         self.spec = {"nodes": [{"name": "sql", "kind": "StreamNode", "config": {"sql": "SELECT 1"}}]}
