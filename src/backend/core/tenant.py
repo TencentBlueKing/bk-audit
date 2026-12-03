@@ -20,6 +20,7 @@ from functools import lru_cache
 from typing import Optional
 
 from bk_resource import api
+from bk_resource.settings import bk_resource_settings
 from django.conf import settings
 from django.utils.translation import gettext
 from django.utils.translation import gettext_lazy as _
@@ -46,9 +47,9 @@ def get_admin_username(bk_tenant_id: str) -> str:
     2. 多租户模式：调用 user_manage.batch_lookup_virtual_user 查询
        → bk_admin 是租户内的虚拟用户，由 user_manage 管理
        → 使用 @lru_cache 缓存，避免每次平台态调用都发 API 请求
-    3. 调用 user_manage 时，该请求自身会经 AuditBkApiResource.build_header
-       携带 X-Bk-Tenant-Id，不会形成循环依赖（bk_username="admin" 硬编码
-       为 user_manage 接口的访问凭据，不是调用替换的目标）
+    3. BatchLookupVirtualUserResource 在多租户下使用独立的应用态协议
+       （仅 bk_app_code / bk_app_secret），不依赖登录用户，也不会反向调用
+       get_admin_username() 形成递归；单租户仍沿用 SDK 原生鉴权
     """
     if not use_multi_tenant_mode():
         username = getattr(settings, "COMMON_USERNAME", None) or getattr(settings, "DEFAULT_USERNAME", None)
@@ -81,6 +82,18 @@ def get_admin_username(bk_tenant_id: str) -> str:
         raise ValueError(gettext("get_admin_username: 获取管理员用户失败"))
 
     return username
+
+
+def get_platform_operator() -> str:
+    """获取平台侧操作的 operator（提交人 / 关单人等）。
+
+    多租户应用态：使用当前租户的 bk_admin 虚拟用户，与出站请求头身份一致，
+    避免把单租户遗留的 PLATFORM_AUTH_ACCESS_USERNAME 作为平台操作人。
+    单租户：保持原有平台账号行为，不影响旧部署与场景权限申请的真实申请人。
+    """
+    if use_multi_tenant_mode():
+        return get_admin_username(get_bk_tenant_id())
+    return bk_resource_settings.PLATFORM_AUTH_ACCESS_USERNAME
 
 
 TENANT_ID_HEADER = "X-Bk-Tenant-Id"

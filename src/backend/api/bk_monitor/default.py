@@ -36,6 +36,7 @@ from core.bk_api_base import AuditBkApiResource
 class BKMonitorBaseResource(AuditBkApiResource, abc.ABC):
     module_name = "bk-monitor"
     platform_authorization = True
+    use_admin_username = True
 
     @property
     def base_url(self):

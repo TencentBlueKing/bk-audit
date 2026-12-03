@@ -1,9 +1,13 @@
 # -*- coding: utf-8 -*-
+import json
+from contextlib import ExitStack
 from unittest import mock
 
-from django.test import SimpleTestCase
+import requests
+from django.test import SimpleTestCase, override_settings
 
-from api.bk_itsm_v4.default import SystemWorkflowList
+from api.bk_itsm_v4.default import SystemWorkflowList, TicketCreate, TicketDetail
+from core.tenant import get_admin_username
 
 
 def _mock_response(data):
@@ -61,3 +65,91 @@ class TestSystemWorkflowListRequest(SimpleTestCase):
 
         kwargs = resource.session.request.call_args.kwargs
         self.assertNotIn("SYSTEM-TOKEN", kwargs["headers"])
+
+
+def _gateway_response(data):
+    """构造网关标准响应，parse_response 返回其中的 data。"""
+    response = requests.Response()
+    response.status_code = 200
+    response._content = json.dumps({"result": True, "code": 0, "data": data}).encode()
+    return response
+
+
+MULTI_TENANT_BACKEND_SETTINGS = dict(
+    BKPAAS_MULTI_TENANT_MODE=True,
+    BK_TENANT_ID="tenant_review",
+    BK_CW_AITSM_APIGW_NAME="itsm-apigw",
+    BK_USER_APIGW_NAME="bkuser-apigw",
+    APP_CODE="review_app",
+    SECRET_KEY="review_secret",
+    # 多租户独立部署：按部署形态关闭旧平台鉴权，保留无登录用户/无管理员缓存的真实条件
+    BK_RESOURCE={
+        "PLATFORM_AUTH_ENABLED": False,
+        "PLATFORM_AUTH_ACCESS_USERNAME": "",
+        "PLATFORM_AUTH_ACCESS_TOKEN": "",
+        "LOCAL_CACHE_ENABLE": False,
+    },
+)
+
+
+@override_settings(**MULTI_TENANT_BACKEND_SETTINGS)
+class TestBackendTicketWithoutAdminCache(SimpleTestCase):
+    """复审回归：后台发单/查单首次解析 bk_admin 时，虚拟用户查询须独立走应用态。
+
+    场景：多租户独立部署（关闭旧平台鉴权）、Celery 无登录用户、get_admin_username 缓存未命中。
+    只 mock 传输层，让鉴权分流与虚拟用户网关链路真实执行；若虚拟用户查询回落到
+    用户态，会在调用 ITSM 之前抛 PermissionDenied（再被包装成 ValueError）。
+    """
+
+    ADMIN = "bk_admin_review"
+    TENANT = "tenant_review"
+
+    def setUp(self):
+        super().setUp()
+        # 关键：清空 lru_cache，确保真的走虚拟用户查询，而不是命中已有管理员结果
+        get_admin_username.cache_clear()
+        self.addCleanup(get_admin_username.cache_clear)
+        self.sent = []
+        sent = self.sent
+        admin = self.ADMIN
+
+        # patch 到 Session 类上后会绑定 session 实例，首参仅占位
+        def fake_request(_session, method, url, **kwargs):
+            sent.append({"url": url, "headers": kwargs.get("headers") or {}})
+            if "virtual-users" in url:
+                return _gateway_response([{"bk_username": admin}])
+            return _gateway_response({"sn": "SN-REVIEW", "current_status": "RUNNING"})
+
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        # 无登录用户 + 后台进程（Celery 没有 Web request）
+        stack.enter_context(mock.patch("blueapps.utils.request_provider.get_local_request", return_value=None))
+        stack.enter_context(mock.patch("bk_resource.contrib.bk_api.is_backend", return_value=True))
+        # 只 mock 传输层，不 mock get_admin_username / BatchLookupVirtualUserResource
+        stack.enter_context(mock.patch.object(requests.Session, "request", new=fake_request))
+
+    def _assert_backend_app_identity(self, label):
+        self.assertEqual(len(self.sent), 2, f"{label}: 应有虚拟用户查询与 ITSM 两次出站")
+        lookup, itsm = self.sent
+
+        self.assertIn("virtual-users", lookup["url"])
+        self.assertEqual(lookup["headers"]["X-Bk-Tenant-Id"], self.TENANT)
+        lookup_auth = json.loads(lookup["headers"]["x-bkapi-authorization"])
+        self.assertEqual(
+            lookup_auth,
+            {"bk_app_code": "review_app", "bk_app_secret": "review_secret"},
+            "虚拟用户查询须仅以应用凭据出站（无 bk_username / access_token），不依赖登录用户、不解析 bk_admin",
+        )
+
+        self.assertEqual(itsm["headers"]["X-Bk-Tenant-Id"], self.TENANT)
+        itsm_auth = json.loads(itsm["headers"]["x-bkapi-authorization"])
+        self.assertEqual(itsm_auth["bk_username"], self.ADMIN, "ITSM 出站身份须为虚拟用户接口返回的 bk_admin")
+        self.assertNotIn("access_token", itsm_auth)
+
+    def test_ticket_create_without_login_user_and_admin_cache(self):
+        TicketCreate().request({"operator": self.ADMIN, "workflow_key": "wf", "form_data": {}, "is_submit": True})
+        self._assert_backend_app_identity("发单")
+
+    def test_ticket_detail_without_login_user_and_admin_cache(self):
+        TicketDetail().request({"sn": "SN-REVIEW"})
+        self._assert_backend_app_identity("查单")

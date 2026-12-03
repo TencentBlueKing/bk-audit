@@ -76,13 +76,16 @@ from core.utils.data import distinct
 
 class BKLogBaseResource(AuditBkApiResource, abc.ABC):
     module_name = "bk-log"
-    use_admin_username = True
 
     @property
     def base_url(self):
         if self.use_multi_tenant_mode():
             return get_endpoint(settings.LOG_APIGW_NAME, APIProvider.APIGW, stage="prod")
         return BK_LOG_API_URL
+
+    @property
+    def use_admin_username(self):
+        return self.platform_authorization
 
 
 class GetOperators(BKLogBaseResource):
@@ -552,7 +555,6 @@ class GetReportToken(CollectorsBaseResource):
     url_keys = ["collector_config_id"]
     method = "GET"
     platform_authorization = True
-    use_admin_username = False
 
 
 class GetReportHost(CollectorsBaseResource):
@@ -560,4 +562,3 @@ class GetReportHost(CollectorsBaseResource):
     action = "/databus_collectors/report_host/"
     method = "GET"
     platform_authorization = True
-    use_admin_username = False

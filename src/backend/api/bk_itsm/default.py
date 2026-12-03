@@ -33,6 +33,10 @@ class BKITSM(AuditBkApiResource, abc.ABC):
     platform_authorization = True
 
     @property
+    def use_admin_username(self):
+        return self.platform_authorization
+
+    @property
     def base_url(self):
         if self.use_multi_tenant_mode():
             return get_endpoint(settings.BK_ITSM_APIGW_NAME, APIProvider.APIGW, stage="prod")

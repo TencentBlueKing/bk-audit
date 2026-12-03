@@ -577,7 +577,9 @@ class ReleaseChecksTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "report.json"
             self.checks.write_private(path, self.run_check())
-            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+            if os.name != "nt":
+                # Windows NTFS 不保留 Unix 权限位，仅在类 Unix 系统校验 0600
+                self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
             with self.assertRaises(FileExistsError):
                 self.checks.write_private(path, {})
             self.assertNotIn("event_id", path.read_text())
@@ -1456,7 +1458,9 @@ class ExportTests(unittest.TestCase):
             export.capture(connection, context, root, {"strategy_v2.strategy": lambda: 1}, dump, version="old-1")
             self.assertEqual(len(dumped), 1)
             self.assertEqual(connection.queries[-1], "ROLLBACK")
-            self.assertEqual(os.stat(root / "business.json").st_mode & 0o777, 0o600)
+            if os.name != "nt":
+                # Windows NTFS 不保留 Unix 权限位，仅在类 Unix 系统校验 0600
+                self.assertEqual(os.stat(root / "business.json").st_mode & 0o777, 0o600)
             self.assertTrue(load("release_checks").read_bundle(root)["manifest"]["complete"])
         self.assertFalse(
             any(q.startswith(("INSERT", "UPDATE", "DELETE", "CREATE", "ALTER")) for q in connection.queries)

@@ -19,7 +19,10 @@ from services.web.bkbase.common import get_bkbase_context
     BK_BASE_APIGW_NAME="tenant-bkbase",
     APP_CODE="fixture_app",
     SECRET_KEY="fixture_secret",
-    BK_RESOURCE={"PLATFORM_AUTH_ENABLED": True, "PLATFORM_AUTH_ACCESS_USERNAME": "", "PLATFORM_AUTH_ACCESS_TOKEN": ""},
+    # 个人接口的 cookie 断言不依赖部署环境的 OAUTH_COOKIES_PARAMS
+    OAUTH_COOKIES_PARAMS={"bk_token": "bk_token"},
+    # 多租户独立部署：按部署形态关闭旧平台鉴权，平台身份由租户管理员提供
+    BK_RESOURCE={"PLATFORM_AUTH_ENABLED": False, "PLATFORM_AUTH_ACCESS_USERNAME": "", "PLATFORM_AUTH_ACCESS_TOKEN": ""},
 )
 class V4MultitenantTests(SimpleTestCase):
     def setUp(self):
@@ -33,7 +36,7 @@ class V4MultitenantTests(SimpleTestCase):
         response._content = json.dumps({"result": True, "code": "00", "data": payload}).encode()
         return response
 
-    def test_platform_list_uses_tenant_admin_without_legacy_credentials(self):
+    def test_platform_list_uses_tenant_admin_in_multitenant_deployment(self):
         endpoint = sdk.NamespacesList()
         endpoint.session.get = mock.Mock(return_value=self.response({"results": []}))
         self.assertEqual(endpoint.request(tenant="tencent"), {"results": []})
@@ -48,6 +51,46 @@ class V4MultitenantTests(SimpleTestCase):
             {"bk_app_code": "fixture_app", "bk_app_secret": "fixture_secret", "bk_username": "fixture_admin"},
         )
         self.admin.assert_called_once_with("tencent")
+
+    def test_web_platform_list_keeps_admin_identity(self):
+        """Web 进程调用平台项目列表：即使携带登录用户，也不改用个人身份。"""
+        endpoint = sdk.NamespacesList()
+        endpoint.session.get = mock.Mock(return_value=self.response({"results": []}))
+        web_request = RequestFactory().get("/fixture/")
+        web_request.user = SimpleNamespace(bk_username="fixture_user", is_authenticated=True, tenant_id="tencent")
+        web_request.COOKIES = {"bk_token": "fixture_user_token"}
+
+        with mock.patch("bk_resource.contrib.bk_api.is_backend", return_value=False):
+            self.assertEqual(endpoint.request(tenant="tencent", _request=web_request), {"results": []})
+
+        sent = endpoint.session.get.call_args.kwargs
+        auth = json.loads(sent["headers"]["x-bkapi-authorization"])
+        # 应用态只发送接口契约要求的凭据，不复用登录用户的 Token 或认证 Cookie
+        self.assertEqual(
+            auth,
+            {"bk_app_code": "fixture_app", "bk_app_secret": "fixture_secret", "bk_username": "fixture_admin"},
+        )
+        self.assertEqual(sent["headers"]["X-Bk-Tenant-Id"], "tencent")
+        self.assertNotIn("cookie", sent["headers"])
+        self.admin.assert_called_once_with("tencent")
+
+    def test_web_personal_list_keeps_user_identity(self):
+        """Web 进程调用个人项目列表：仍用真实登录用户，不借用平台管理员。"""
+        endpoint = sdk.UserNamespacesList()
+        endpoint.session.get = mock.Mock(return_value=self.response({"results": []}))
+        web_request = RequestFactory().get("/fixture/")
+        web_request.user = SimpleNamespace(bk_username="fixture_user", is_authenticated=True, tenant_id="tencent")
+        web_request.COOKIES = {"bk_token": "fixture_user_token"}
+
+        with mock.patch("bk_resource.contrib.bk_api.is_backend", return_value=False):
+            self.assertEqual(endpoint.request(tenant="tencent", _request=web_request), {"results": []})
+
+        sent = endpoint.session.get.call_args.kwargs
+        auth = json.loads(sent["headers"]["x-bkapi-authorization"])
+        self.assertEqual(auth["bk_username"], "fixture_user")
+        self.assertEqual(auth["bk_token"], "fixture_user_token")
+        self.assertEqual(sent["headers"]["X-Bk-Tenant-Id"], "tencent")
+        self.admin.assert_not_called()
 
     def test_personal_dataset_retains_user_credentials_and_strips_tenant_from_query(self):
         endpoint = sdk.UserDatasetList()
@@ -112,10 +155,11 @@ class V4MultitenantTests(SimpleTestCase):
     @override_settings(
         BK_TENANT_ID="system",
         BKBASE_V4_TENANT="system",
+        # 多租户独立部署：按部署形态关闭旧平台鉴权，租户由实例配置决定
         BK_RESOURCE={
-            "PLATFORM_AUTH_ENABLED": True,
-            "PLATFORM_AUTH_ACCESS_USERNAME": "legacy_platform",
-            "PLATFORM_AUTH_ACCESS_TOKEN": "legacy_token",
+            "PLATFORM_AUTH_ENABLED": False,
+            "PLATFORM_AUTH_ACCESS_USERNAME": "",
+            "PLATFORM_AUTH_ACCESS_TOKEN": "",
         },
     )
     def test_unscoped_platform_endpoint_uses_system_instance_tenant(self):
