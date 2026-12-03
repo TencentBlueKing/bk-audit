@@ -60,10 +60,6 @@ CELERY_TEST_QUEUE_PREFIX = os.getenv(
     "BKAPP_CELERY_TEST_QUEUE_PREFIX",
     f"{APP_CODE}_test",
 )
-# 与 Redis 逻辑库一样按 worker 隔开，避免并行用例互抢真实 Celery 队列。
-_PYTEST_XDIST_WORKER = os.getenv("PYTEST_XDIST_WORKER", "")
-if _PYTEST_XDIST_WORKER:
-    CELERY_TEST_QUEUE_PREFIX = f"{CELERY_TEST_QUEUE_PREFIX}_{_PYTEST_XDIST_WORKER}"
 CELERY_TEST_TASK_TIMEOUT = int(os.getenv("BKAPP_CELERY_TEST_TASK_TIMEOUT", "30"))
 
 DEBUG = True
@@ -147,10 +143,13 @@ def _disable_test_trace_export():
 
 
 def _apply_test_runtime_settings():
-    """轻量哈希，并关闭 Jaeger / OTLP 导出。"""
-    global PASSWORD_HASHERS
+    """轻量哈希、关闭 Jaeger / OTLP 导出，并在 local_settings 之后隔离 xdist worker 的 Celery 队列。"""
+    global PASSWORD_HASHERS, CELERY_TEST_QUEUE_PREFIX
     _disable_test_trace_export()
     PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
+    worker = os.getenv("PYTEST_XDIST_WORKER", "")
+    if worker and not CELERY_TEST_QUEUE_PREFIX.endswith(f"_{worker}"):
+        CELERY_TEST_QUEUE_PREFIX = f"{CELERY_TEST_QUEUE_PREFIX}_{worker}"
 
 
 if _running_under_test_runner():

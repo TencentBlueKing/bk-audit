@@ -94,6 +94,17 @@ def _post_migrate_seeds_present(using):
     return True
 
 
+def _seed_queryset(model, using):
+    from apps.notice.constants import ADMIN_NOTICE_GROUP_ID
+    from apps.notice.models import NoticeGroup
+
+    queryset = _plain_manager(model).using(using)
+    if model is NoticeGroup:
+        # post_migrate 只初始化管理员通知组；避免误把前置用例遗留的普通通知组纳入种子快照。
+        return queryset.filter(group_id=ADMIN_NOTICE_GROUP_ID)
+    return queryset
+
+
 def capture_post_migrate_seeds(using="default"):
     """记录迁移完成后的种子行。同一进程、同一库只抓一次。"""
     if using in _SEED_SNAPSHOTS:
@@ -104,7 +115,7 @@ def capture_post_migrate_seeds(using="default"):
         # 复用测试库时，上次若在 flush 之后中断，种子行会丢。这里只补一次。
         emit_post_migrate_signal(0, False, using)
     _SEED_SNAPSHOTS[using] = {
-        model._meta.label: list(_plain_manager(model).using(using).values()) for model in _seed_models()
+        model._meta.label: list(_seed_queryset(model, using).values()) for model in _seed_models()
     }
 
 
@@ -166,7 +177,7 @@ class FastTransactionTestCase(TransactionTestCase):
                 verbosity=0,
                 interactive=False,
                 database=db_name,
-                reset_sequences=False,
+                reset_sequences=self.reset_sequences,
                 allow_cascade=False,
                 inhibit_post_migrate=True,
             )
