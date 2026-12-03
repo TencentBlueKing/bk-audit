@@ -151,7 +151,14 @@
                 :columns="tableField.columns"
                 :data="tableField.tableData"
                 location="left"
-                :max-height="tableMaxHeight" />
+                :max-height="tableMaxHeight">
+                <template #empty>
+                  <bk-exception
+                    :description="t('暂无数据')"
+                    scene="part"
+                    type="empty" />
+                </template>
+              </primary-table>
               <div class="pagination-wrapper api-result-pagination">
                 <bk-pagination
                   v-model="tableField.pagination.current"
@@ -781,8 +788,7 @@
                 {item.display_name || item.raw_name}
               </span>
             ),
-            width: 200,
-            minWidth: 100,
+            minWidth: 200,
             ellipsis: true,
             cell: (_h: any, { row }: any) => {
               if (!row) {
@@ -1239,6 +1245,17 @@
     text-underline-offset: 2px;
     cursor: pointer;
   }
+}
+
+:deep(.api-search-result-table.t-table),
+:deep(.api-search-result-table table) {
+  width: 100%;
+}
+
+:deep(.api-search-result-table .t-table__empty) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 :deep(.card-content) {

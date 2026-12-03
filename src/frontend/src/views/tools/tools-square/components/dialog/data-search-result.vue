@@ -22,8 +22,18 @@
       :data="tableData"
       hover
       :max-height="tableMaxHeight"
-      show-header
-      table-content-width="100%" />
+      show-header>
+      <template #empty>
+        <div
+          v-if="!isLoading"
+          class="tool-result-empty">
+          <bk-exception
+            :description="t('暂无数据')"
+            scene="part"
+            type="empty" />
+        </div>
+      </template>
+    </primary-table>
     <div class="pagination-wrapper data-result-pagination">
       <bk-pagination
         v-model="pagination.current"
@@ -194,6 +204,7 @@
   });
 
   // 创建 columns（TDesign 格式：colKey / title / cell）
+  // 只设最小宽度：列少时表格 100% 会把列拉开，列多时按最小宽度撑开并滚动。
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const columns = computed<any[]>(() => outputFields.value.map(item => ({
     colKey: item.raw_name,
@@ -207,8 +218,7 @@
         {item.display_name || item.raw_name}
       </span>
     ),
-    width: 200,
-    minWidth: 100,
+    minWidth: 200,
     ellipsis: true,
     cell: (_h: any, { row }: any) => {
       if (!row) {
@@ -364,9 +374,23 @@
 .data-search-result-wrapper {
   display: flex;
   flex-direction: column;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
 
   /* 防止父容器产生额外滚动条，只保留表格自身内部滚动 */
   overflow: hidden;
+
+  :deep(.t-table),
+  :deep(.t-table table) {
+    width: 100%;
+  }
+
+  :deep(.t-table__empty) {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
 
   :deep(.t-table) {
     overflow: clip;

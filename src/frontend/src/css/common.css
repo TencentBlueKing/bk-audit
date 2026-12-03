@@ -194,3 +194,70 @@
 .risk-action-cell > * {
   flex: none;
 }
+
+/* 风险列表处理状态：标签不超过单元格，放不下省略并悬停全文；处理中图标旋转 */
+.risk-status-tag-wrap {
+  display: flex;
+  align-items: center;
+  max-width: 100%;
+  min-width: 0;
+  height: 100%;
+}
+
+.risk-status-tag-wrap > .bk-button {
+  flex: none;
+}
+
+.bk-tag.risk-status-tag {
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  max-width: 100%;
+  min-width: 0;
+  vertical-align: middle;
+}
+
+.bk-tag.risk-status-tag .bk-tag-text,
+.bk-tag.risk-status-tag .bk-tag-content,
+.risk-status-tag__body {
+  display: flex;
+  align-items: center;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.risk-status-tag__icon {
+  flex: none;
+  margin-right: var(--bk-theme-space-6, 6px);
+}
+
+.bk-tag.risk-status-tag .audit-icon-loading,
+.risk-status-creating .audit-icon-loading {
+  display: inline-block;
+  flex: none;
+  transform-origin: center;
+  animation: rotate-loading 1s linear infinite;
+}
+
+.risk-status-tag__text {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.risk-status-tag__text.show-tooltips-text {
+  flex: 1 1 auto;
+}
+
+.risk-status-creating {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  min-width: 0;
+  font-size: var(--bk-theme-font-size-base);
+  color: var(--bk-theme-color-brand-2);
+}
+
+.risk-status-creating .audit-icon-loading {
+  margin-right: var(--bk-theme-space-6, 6px);
+}
