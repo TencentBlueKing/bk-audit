@@ -584,15 +584,18 @@ def _observe_flow_edit(context, strategy, receipt):
     if (
         phase in ("Pending", "Reconciling")
         and target
-        and not pending
         and (not expected_history or expected_history == actual["history_id"])
     ):
-        if not _stale_edit_generation(actual, receipt["before"]):
+        same_pending = (
+            not pending.get("start_time") or expected_history or actual["start_time"] == pending["start_time"]
+        )
+        if same_pending and not _stale_edit_generation(actual, receipt["before"]):
             evidence = _new_edit_evidence(actual, receipt["before"])
             if expected_history:
                 evidence.pop("history_id", None)
-            if evidence:
-                _record_edit_readback(strategy, receipt, pending=evidence)
+            missing = {key: value for key, value in evidence.items() if key not in pending}
+            if missing:
+                _record_edit_readback(strategy, receipt, pending={**pending, **missing})
         return _edit_waiting(waiting, resource_phase=phase)
     if expected_history and actual["history_id"]:
         related = expected_history == actual["history_id"]
