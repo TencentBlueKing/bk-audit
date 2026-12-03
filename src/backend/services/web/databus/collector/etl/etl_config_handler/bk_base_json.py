@@ -16,24 +16,12 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
-from apps.meta.utils.fields import EXTEND_DATA, INSTANCE_DATA, INSTANCE_ORIGIN_DATA
-from services.web.bkbase.common import get_bkbase_version
-from services.web.bkbase.constants import BKBaseVersion
 from services.web.databus.collector.etl.etl_config_handler.bk_log_json import JsonConfig
-
-NULLABLE_JSON_FIELDS = {field.field_name for field in (INSTANCE_DATA, INSTANCE_ORIGIN_DATA, EXTEND_DATA)}
 
 
 class BkBaseJsonConfig(JsonConfig):
     def build_config(self, next_config: dict) -> dict:
         next_assign = next_config["next"]["next"]
-        if get_bkbase_version() == BKBaseVersion.V4:
-            # 字符串模式下，可空的审计对象解码失败时保留整条日志。
-            for node in next_assign:
-                if node["type"] == "access" and node["key"] in NULLABLE_JSON_FIELDS:
-                    decoder = node["next"]
-                    if decoder["type"] == "fun" and decoder.get("method") == "from_json":
-                        decoder["error_strategy"] = "null"
         return {
             "extract": {
                 "type": "fun",
