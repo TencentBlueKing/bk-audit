@@ -16,7 +16,7 @@ from bk_resource.exceptions import APIRequestError
 from django.conf import settings
 from django.core.cache import cache
 from django.db import connection, connections, transaction
-from django.test import TransactionTestCase, override_settings
+from django.test import override_settings
 
 from api.bk_base_v4.default import BkBaseV4Resource
 from core.exceptions import LockError
@@ -38,6 +38,7 @@ from services.web.strategy_v2.resources import (
     UpdateStrategy,
 )
 from services.web.strategy_v2.tasks import check_strategy_status_anomalies
+from tests.base import FastTransactionTestCase
 
 
 class FlowFixture:
@@ -148,7 +149,7 @@ class FlowFixture:
 @override_settings(
     BKBASE_API_VERSION="v4", BKBASE_V4_TENANT="tenant_a", BKBASE_V4_NAMESPACE="audit", BKBASE_V4_MCP_PROJECT_ID=11
 )
-class FlowPureOperationTests(FlowFixture, TransactionTestCase):
+class FlowPureOperationTests(FlowFixture, FastTransactionTestCase):
     def test_timeout_after_put_finishes_failed_and_user_may_retry(self):
         self.write_error = requests.Timeout("synthetic timeout")
         self.stop()
@@ -682,7 +683,7 @@ class FlowPureOperationTests(FlowFixture, TransactionTestCase):
 @override_settings(
     BKBASE_API_VERSION="v4", BKBASE_V4_TENANT="tenant_a", BKBASE_V4_NAMESPACE="audit", BKBASE_V4_MCP_PROJECT_ID=11
 )
-class FlowMonitorProducerTests(FlowFixture, TransactionTestCase):
+class FlowMonitorProducerTests(FlowFixture, FastTransactionTestCase):
     """真实策略启停入口仅在受理回执提交后调度通知，网络/队列只替换边界。"""
 
     def setUp(self):
@@ -929,7 +930,7 @@ class FlowMonitorProducerTests(FlowFixture, TransactionTestCase):
 @override_settings(
     BKBASE_API_VERSION="v4", BKBASE_V4_TENANT="tenant_a", BKBASE_V4_NAMESPACE="audit", BKBASE_V4_MCP_PROJECT_ID=11
 )
-class FlowPureConcurrencyTests(FlowFixture, TransactionTestCase):
+class FlowPureConcurrencyTests(FlowFixture, FastTransactionTestCase):
     def setUp(self):
         configuration = deepcopy(settings.CACHES)
         self.redis_location = urlsplit(configuration["default"]["LOCATION"])

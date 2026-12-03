@@ -5,7 +5,7 @@ from unittest import mock
 
 import requests
 from django.db import connection
-from django.test import TransactionTestCase, override_settings
+from django.test import override_settings
 
 from services.web.analyze.controls.rule_audit import RuleAuditController
 from services.web.bkbase import flow_operation
@@ -16,13 +16,14 @@ from services.web.bkbase.exceptions import (
 from services.web.strategy_v2.constants import StrategyStatusChoices
 from services.web.strategy_v2.models import Strategy
 from services.web.strategy_v2.resources import DeleteStrategy, RetryStrategy
+from tests.base import FastTransactionTestCase
 from tests.test_bkbase.test_flow_pure_operation import FlowFixture
 
 
 @override_settings(
     BKBASE_API_VERSION="v4", BKBASE_V4_TENANT="tenant_a", BKBASE_V4_NAMESPACE="audit", BKBASE_V4_MCP_PROJECT_ID=11
 )
-class FlowRestartTests(FlowFixture, TransactionTestCase):
+class FlowRestartTests(FlowFixture, FastTransactionTestCase):
     def setUp(self):
         super().setUp()
         self.remote["status"] = {"phase": "Ok", "history_id": 10, "version": 10}

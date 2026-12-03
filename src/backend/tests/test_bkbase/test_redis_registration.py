@@ -12,7 +12,7 @@ from bk_resource.exceptions import APIRequestError
 from blueapps.utils.logger import logger
 from django.core.management.base import CommandError
 from django.db import connection
-from django.test import SimpleTestCase, TransactionTestCase, override_settings
+from django.test import SimpleTestCase, override_settings
 
 from api.bk_base_v4.default import InitDeadlineBeforeSend, StorageAssetCreate
 from apps.meta.models import ResourceType, System
@@ -34,6 +34,7 @@ from services.web.databus.storage.serializers import RedisConnectionInfoSerializ
 from services.web.entry.init.base import SystemInitHandler
 from services.web.entry.init.deploy_diagnostics import deploy_command
 from services.web.entry.init.v4_wait import V4InitWait
+from tests.base import FastTransactionTestCase
 
 
 @override_settings(
@@ -150,7 +151,7 @@ class RedisRegistrationParamsTests(SimpleTestCase):
         "PLATFORM_AUTH_ACCESS_TOKEN": "synthetic_token",
     },
 )
-class RedisRegistrationTests(TransactionTestCase):
+class RedisRegistrationTests(FastTransactionTestCase):
     def setUp(self):
         self.data = {
             "namespace": "audit_namespace",

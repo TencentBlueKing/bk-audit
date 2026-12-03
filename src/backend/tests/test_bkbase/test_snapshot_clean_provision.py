@@ -28,6 +28,7 @@ from services.web.databus.constants import SnapshotRunningStatus
 from services.web.databus.models import Snapshot
 from services.web.entry.init.deploy import StrictSystemInit, _asset_diagnosis
 from services.web.entry.init.deploy_diagnostics import deploy_command
+from tests.base import FastTransactionTestCase
 
 
 class SnapshotCleanProvisionFixture:
@@ -290,7 +291,7 @@ class SnapshotDiagnosticPresentationTests(SimpleTestCase):
 @override_settings(
     BKBASE_API_VERSION="v4", BKBASE_V4_TENANT="default", BKBASE_V4_NAMESPACE="project_a", HIGH_RISK_PORTS=[]
 )
-class SnapshotCleanProvisionTests(SnapshotCleanProvisionFixture, TransactionTestCase):
+class SnapshotCleanProvisionTests(SnapshotCleanProvisionFixture, FastTransactionTestCase):
     def test_malformed_clean_step_marks_snapshot_failed_without_writing(self):
         self.start()
         snapshot = self.snapshot()

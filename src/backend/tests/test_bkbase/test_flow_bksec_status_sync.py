@@ -5,7 +5,7 @@ from unittest import mock
 
 import requests
 from django.db import connection
-from django.test import TransactionTestCase, override_settings
+from django.test import override_settings
 
 from services.web.analyze import tasks
 from services.web.analyze.controls.rule_audit import RuleAuditController
@@ -13,6 +13,7 @@ from services.web.risk.bksec import rules
 from services.web.risk.models import ProcessApplication, RiskRule
 from services.web.strategy_v2.constants import StrategyStatusChoices
 from services.web.strategy_v2.models import Strategy
+from tests.base import FastTransactionTestCase
 from tests.test_bkbase.test_flow_pure_operation import FlowFixture
 from tests.test_bksec.test_bksec import BKSEC_CONFIG_DATA
 
@@ -20,7 +21,7 @@ from tests.test_bksec.test_bksec import BKSEC_CONFIG_DATA
 @override_settings(
     BKBASE_API_VERSION="v4", BKBASE_V4_TENANT="tenant_a", BKBASE_V4_NAMESPACE="audit", BKSEC_SOPS_TEMPLATE_ID="10001"
 )
-class FlowBksecStatusSyncTests(FlowFixture, TransactionTestCase):
+class FlowBksecStatusSyncTests(FlowFixture, FastTransactionTestCase):
     def setUp(self):
         super().setUp()
         self.missing_receipt = False

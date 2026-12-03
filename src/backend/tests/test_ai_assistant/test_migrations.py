@@ -8,10 +8,11 @@ from importlib import import_module
 
 from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
-from django.test import TransactionTestCase
+
+from tests.base import FastTransactionTestCase
 
 
-class ExecutionTimestampMigrationTest(TransactionTestCase):
+class ExecutionTimestampMigrationTest(FastTransactionTestCase):
     """验证 0003 对历史执行快照的时间字段回填语义。"""
 
     migrate_from = ("ai_assistant", "0002_alter_conversation_title")
@@ -102,7 +103,7 @@ class ExecutionTimestampMigrationTest(TransactionTestCase):
                 self.assertEqual(success.finished_at, success.created_at)
 
 
-class ConversationScopeMigrationTest(TransactionTestCase):
+class ConversationScopeMigrationTest(FastTransactionTestCase):
     """验证 0008 将旧会话资源和消息快照收敛到 scene:1。"""
 
     migrate_from = ("ai_assistant", "0007_remove_natural_language_search_message_type")
@@ -219,7 +220,7 @@ class ConversationScopeMigrationTest(TransactionTestCase):
         executor.migrate(executor.loader.graph.leaf_nodes())
 
 
-class ConversationScopeMigrationGuardTest(TransactionTestCase):
+class ConversationScopeMigrationGuardTest(FastTransactionTestCase):
     """验证有历史会话但缺少 scene:1 时迁移明确失败。"""
 
     migrate_from = ("ai_assistant", "0007_remove_natural_language_search_message_type")
@@ -250,7 +251,7 @@ class ConversationScopeMigrationGuardTest(TransactionTestCase):
         executor.migrate(executor.loader.graph.leaf_nodes())
 
 
-class ConversationScopeEmptyMigrationTest(TransactionTestCase):
+class ConversationScopeEmptyMigrationTest(FastTransactionTestCase):
     """验证全新安装无旧资源时，不依赖预先创建 scene:1。"""
 
     migrate_from = ("ai_assistant", "0007_remove_natural_language_search_message_type")
@@ -281,7 +282,7 @@ class ConversationScopeEmptyMigrationTest(TransactionTestCase):
         executor.migrate(executor.loader.graph.leaf_nodes())
 
 
-class DefaultLogAnalysisPromptMigrationTest(TransactionTestCase):
+class DefaultLogAnalysisPromptMigrationTest(FastTransactionTestCase):
     """验证 0006 使用历史 Meta 模型初始化非空分析标准。"""
 
     migrate_from = ("ai_assistant", "0005_user_column_preference")
@@ -344,7 +345,7 @@ class DefaultLogAnalysisPromptMigrationTest(TransactionTestCase):
         self.assertIs(migration.Migration.operations[0].reverse_code, migration.migrations.RunPython.noop)
 
 
-class UpdateDefaultLogAnalysisPromptMigrationTest(TransactionTestCase):
+class UpdateDefaultLogAnalysisPromptMigrationTest(FastTransactionTestCase):
     """验证全局 DEFAULT 直接覆盖，并保持其他配置及回滚边界。"""
 
     migrate_from = ("ai_assistant", "0009_merge_20260930_1424")

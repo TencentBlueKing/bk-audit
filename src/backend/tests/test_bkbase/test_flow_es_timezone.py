@@ -11,7 +11,7 @@ from unittest import mock
 import requests
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.test import SimpleTestCase, TransactionTestCase, override_settings
+from django.test import SimpleTestCase, override_settings
 
 from api.bk_base_v4.default import BkBaseV4Resource, FlowUpdate
 from services.web.bkbase import flow, flow_es_timezone, flow_operation
@@ -21,6 +21,7 @@ from services.web.databus.management.commands import (
 )
 from services.web.strategy_v2.constants import StrategyStatusChoices, StrategyType
 from services.web.strategy_v2.models import Strategy
+from tests.base import FastTransactionTestCase
 
 
 def ref(kind="Flow", name="actual_flow"):
@@ -187,7 +188,7 @@ class FlowTimezoneReportFailureTests(SimpleTestCase):
 
 
 @override_settings(BKBASE_API_VERSION="v4", BKBASE_V4_TENANT="tenant_a", BKBASE_V4_NAMESPACE="audit")
-class FlowTimezoneCommandTests(TransactionTestCase):
+class FlowTimezoneCommandTests(FastTransactionTestCase):
     def setUp(self):
         self.strategy = Strategy.objects.create(
             namespace="audit",

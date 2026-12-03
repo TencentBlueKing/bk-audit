@@ -9,7 +9,7 @@ from unittest import mock
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.test import SimpleTestCase, TransactionTestCase, override_settings
+from django.test import SimpleTestCase, override_settings
 
 from services.web.analyze.storage_node import DorisStorageNode
 from services.web.bkbase import flow, flow_migration
@@ -23,6 +23,7 @@ from services.web.databus.constants import (
     DORIS_EVENT_PHYSICAL_TABLE_NAME_KEY,
 )
 from services.web.strategy_v2.models import Strategy
+from tests.base import FastTransactionTestCase
 from tests.test_bkbase import test_flow_input_refs as input_fixture
 from tests.test_bkbase import test_flow_migration_command as command_fixture
 
@@ -237,7 +238,7 @@ class WholeFlowGraphTests(SimpleTestCase):
 
 
 @override_settings(BKBASE_API_VERSION="v4", BKBASE_V4_TENANT="tenant_a", BKBASE_V4_NAMESPACE="audit")
-class MigratedFlowConsumerTests(TransactionTestCase):
+class MigratedFlowConsumerTests(FastTransactionTestCase):
     bind_snapshot = input_fixture.FlowInputRefTests.bind_snapshot
     build = input_fixture.FlowInputRefTests.build
 
@@ -412,7 +413,7 @@ class MigratedFlowConsumerTests(TransactionTestCase):
         "PLATFORM_AUTH_ACCESS_TOKEN": "synthetic_token",
     },
 )
-class MinimalFlowMappingCommandTests(TransactionTestCase):
+class MinimalFlowMappingCommandTests(FastTransactionTestCase):
     lock = command_fixture.FlowMigrationCommandTests.lock
     transport = command_fixture.FlowMigrationCommandTests.transport
 

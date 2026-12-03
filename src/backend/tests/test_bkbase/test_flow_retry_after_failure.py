@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import requests
-from django.test import TransactionTestCase, override_settings
+from django.test import override_settings
 
 from services.web.analyze import tasks
 from services.web.analyze.controls.rule_audit import RuleAuditController
@@ -14,13 +14,14 @@ from services.web.bkbase.exceptions import BKBaseException
 from services.web.strategy_v2.constants import StrategyStatusChoices
 from services.web.strategy_v2.models import Strategy
 from services.web.strategy_v2.resources import DeleteStrategy, RetryStrategy
+from tests.base import FastTransactionTestCase
 from tests.test_bkbase.test_flow_pure_operation import FlowFixture
 
 
 @override_settings(
     BKBASE_API_VERSION="v4", BKBASE_V4_TENANT="tenant_a", BKBASE_V4_NAMESPACE="audit", BKBASE_V4_MCP_PROJECT_ID=11
 )
-class FlowRetryAfterFailureTests(FlowFixture, TransactionTestCase):
+class FlowRetryAfterFailureTests(FlowFixture, FastTransactionTestCase):
     def test_old_monitor_get_cannot_write_after_alias_starts_new_generation(self):
         first = self.strategy
         self.stop()

@@ -5,7 +5,7 @@ from unittest import mock
 
 import requests
 from django.db import connection
-from django.test import SimpleTestCase, TransactionTestCase, override_settings
+from django.test import SimpleTestCase, override_settings
 
 from api.bk_base_v4.default import BkBaseV4Resource
 from services.web.analyze.controls.rule_audit import RuleAuditController
@@ -28,6 +28,7 @@ from services.web.databus.constants import (
 from services.web.databus.models import CollectorPlugin
 from services.web.strategy_v2.constants import StrategyStatusChoices, StrategyType
 from services.web.strategy_v2.models import Strategy
+from tests.base import FastTransactionTestCase
 
 
 class EventDorisJsonCompatibilityTests(SimpleTestCase):
@@ -88,7 +89,7 @@ class EventDorisJsonCompatibilityTests(SimpleTestCase):
     BKBASE_V4_STREAM_CLUSTER="synthetic_stream",
     DEFAULT_BK_BIZ_ID=1,
 )
-class EventDorisJsonRequestTests(TransactionTestCase):
+class EventDorisJsonRequestTests(FastTransactionTestCase):
     def setUp(self):
         self.logical = "1_bklog_events"
         self.rt_ref = {"kind": "ResultTable", "tenant": "tenant_a", "namespace": "inputs", "name": "native_events"}
