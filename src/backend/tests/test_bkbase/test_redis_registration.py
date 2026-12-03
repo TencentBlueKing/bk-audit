@@ -295,7 +295,7 @@ class RedisRegistrationTests(FastTransactionTestCase):
         for secret in ("SYNTH-RAW-RESPONSE", "SYNTH-CONNECTION", "synthetic_password", "redis.synthetic.test"):
             self.assertNotIn(secret, diagnostic)
 
-    def test_deployment_redis_reports_no_receipt_and_old_unknown_without_reposting(self):
+    def test_deployment_redis_reports_no_receipt_and_retries_when_native_absent(self):
         with self.assertLogs("app", level="INFO") as captured, deploy_command(StringIO(), "deploy_init", "测试"):
             row = self.unknown_registration()
         diagnostic = "\n".join(log for log in captured.output if "[InitRedis]" in log)
@@ -306,17 +306,16 @@ class RedisRegistrationTests(FastTransactionTestCase):
         row.extra["bkbase_v4"].pop("error_code", None)
         row.save(update_fields=["extra"])
         self.asset = None
+        # 原资产原生不存在（1553002）时允许按原资产名重新提交并完成绑定
         with self.assertLogs("app", level="INFO") as captured, deploy_command(StringIO(), "deploy_init", "测试"):
-            with self.assertRaises(BKBaseResourceMappingError):
-                self.create()
+            self.create()
         diagnostic = "\n".join(log for log in captured.output if "[InitRedis]" in log)
-        self.assertIn("提交结果未知", diagnostic)
-        self.assertIn("不会重发", diagnostic)
-        self.assertIn("错误码 1553002", diagnostic)
+        self.assertIn("已确认原资产不存在", diagnostic)
+        self.assertIn("正式 Ref 已保存", diagnostic)
         self.assertNotIn("HTTP 200", diagnostic)
         self.assertNotIn("网关拒绝", diagnostic)
         self.assertNotIn("同一部署配置", diagnostic)
-        self.assertEqual([call[0] for call in self.calls], ["POST", "GET"])
+        self.assertEqual([call[0] for call in self.calls], ["POST", "GET", "POST", "GET"])
 
     def test_deployment_redis_reports_accepted_while_waiting_for_ref_and_only_reads_on_resume(self):
         self.detail_response = self.response("https://synthetic.test", None, False, "1553002")
@@ -641,40 +640,48 @@ class RedisRegistrationTests(FastTransactionTestCase):
         self.assertEqual(len(self.posts()), 2)
         self.assertEqual([method for method, _, _ in self.calls], ["POST", "GET", "POST", "GET"])
 
-    def test_unknown_timeout_and_legacy_absence_never_retry_post(self):
+    def test_unknown_timeout_and_registering_retry_post_when_native_absent(self):
         row = self.unknown_registration()
         self.asset = None
-        for remove_evidence in (False, True):
-            if remove_evidence:
-                row.extra["bkbase_v4"].pop("error_code", None)
-                row.extra["bkbase_v4"].pop("write_not_forwarded", None)
-                row.save(update_fields=["extra"])
-            with self.subTest(legacy=remove_evidence), self.assertRaises(BKBaseResourceMappingError):
-                self.create()
-        self.assertEqual(len(self.posts()), 1)
-        self.assertEqual(len([call for call in self.calls if call[0] == "GET"]), 2)
+        row.extra["bkbase_v4"].pop("error_code", None)
+        row.extra["bkbase_v4"].pop("write_not_forwarded", None)
+        row.save(update_fields=["extra"])
+        self.create()
         row.refresh_from_db()
-        self.assertEqual(row.extra["bkbase_v4"]["registration_state"], "unknown")
+        self.assertEqual(row.extra["bkbase_v4"]["registration_state"], "bound")
+        self.assertEqual(len(self.posts()), 2)
 
-    def test_route_retry_timeout_does_not_reuse_previous_not_forwarded_evidence(self):
+        # REGISTERING 中断残留同样可通过原生 GET 核对后安全重发
+        self.data["redis_name_en"] = "synthetic_redis_registering"
+        self.ref["name"] = "synthetic_redis_registering"
+        row2 = self.unknown_registration()
+        row2.extra["bkbase_v4"]["registration_state"] = "registering"
+        row2.save(update_fields=["extra"])
+        self.asset = None
+        self.create()
+        row2.refresh_from_db()
+        self.assertEqual(row2.extra["bkbase_v4"]["registration_state"], "bound")
+
+    def test_route_retry_timeout_can_recover_when_native_absent(self):
         row = self.unknown_registration(route_rejected=True)
         self.post_error = requests.Timeout("synthetic retried creation outcome unknown")
         with self.assertRaises(BKBaseResourceMappingError):
             self.create()
         self.post_error = None
         self.asset = None
-        with self.assertRaises(BKBaseResourceMappingError):
-            self.create()
+        self.create()
         row.refresh_from_db()
-        self.assertEqual(row.extra["bkbase_v4"]["registration_state"], "unknown")
-        self.assertEqual(len(self.posts()), 2)
+        self.assertEqual(row.extra["bkbase_v4"]["registration_state"], "bound")
+        self.assertEqual(len(self.posts()), 3)
 
-    def test_unknown_other_write_failures_never_authorize_retry_after_absence(self):
+    def test_unknown_other_write_failures_retry_when_native_absent_and_allow_password_fix(self):
         for index, (status, code) in enumerate(
             ((500, 1640401), (503, "1553002"), (404, "1553002"), (200, 1640401), (404, ""))
         ):
             with self.subTest(status=status, code=code):
-                self.data["redis_name_en"] = f"synthetic_redis_{index}"
+                name = f"synthetic_redis_{index}"
+                self.data["redis_name_en"] = name
+                self.ref["name"] = name
                 self.post_response = self.response("https://gateway.test/register", None, False, code)
                 self.post_response.status_code = status
                 self.post_response.request = requests.Request("POST", self.post_response.url).prepare()
@@ -682,9 +689,18 @@ class RedisRegistrationTests(FastTransactionTestCase):
                 with self.assertRaises(BKBaseResourceMappingError):
                     self.create()
                 self.post_response = None
-                with self.assertRaises(BKBaseResourceMappingError):
-                    self.create()
-                self.assertEqual(len(self.posts()), before + 1)
+                self.asset = None
+                # 允许未 BOUND 状态下修正密码后续跑
+                self.data["connection_info"]["password"] = "fixed_synthetic_password"
+                self.create()
+                self.assertEqual(len(self.posts()), before + 2)
+
+    def test_unknown_registration_cannot_silently_migrate_to_another_project(self):
+        self.unknown_registration()
+        with override_settings(BKBASE_V4_NAMESPACE="another_project"):
+            with self.assertRaises(BKBaseResourceMappingError):
+                self.create()
+        self.assertEqual(len(self.posts()), 1)
 
     def test_unknown_retry_loses_atomic_qualification_without_reposting(self):
         row = self.unknown_registration(route_rejected=True)
@@ -813,7 +829,6 @@ class RedisRegistrationTests(FastTransactionTestCase):
         for ref in (
             {key: value for key, value in self.ref.items() if key != "tenant"},
             {**self.ref, "tenant": "other_tenant"},
-            {**self.ref, "namespace": "other_project"},
             {**self.ref, "name": "other_redis"},
         ):
             with self.subTest(ref=ref):
@@ -824,6 +839,12 @@ class RedisRegistrationTests(FastTransactionTestCase):
                 self.assertEqual(row.extra["bkbase_v4"]["registration_state"], "unknown")
                 self.assertNotIn("resource_ref", row.extra["bkbase_v4"])
         self.assertEqual(len(self.posts()), 1)
+        # 同租户其他项目 Ref 可正常绑定
+        self.detail_ref = {**self.ref, "namespace": "other_project"}
+        self.create()
+        row.refresh_from_db()
+        self.assertEqual(row.extra["bkbase_v4"]["registration_state"], "bound")
+        self.assertEqual(row.extra["bkbase_v4"]["resource_ref"]["namespace"], "other_project")
 
     def test_sentinel_and_masked_password_are_rejected_before_registering(self):
         for params in ({"enable_sentinel": True}, {"password": "*******"}):

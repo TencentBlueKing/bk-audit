@@ -27,6 +27,7 @@ from core.tenant import use_multi_tenant_mode
 from services.web.bkbase.common import (
     get_bkbase_context,
     get_bkbase_version,
+    get_native_resource_or_none,
     get_resource_or_none,
     legacy_call,
     operation_result,
@@ -423,10 +424,21 @@ def ensure_storage(
         if physical is not None:
             desired["tableInfo"]["physical_table_name"] = physical
         if old is None and intent is not None:
-            return {
-                "task_state": None,
-                "message": "DataStorage creation is unconfirmed; observing without resending",
-            }
+            # 仅当平台明确原生不存在（HTTP 200 resource_not_found）时清除遗留意图，按同一 Ref 重发。
+            try:
+                old = get_native_resource_or_none(api.bk_base_v4.data_storage_get, **params)
+            except APIRequestError:
+                old = None
+                native_missing = False
+            else:
+                native_missing = old is None
+            if native_missing:
+                update_owner_binding(owner, {}, remove=[intent_key])
+            elif old is None:
+                return {
+                    "task_state": None,
+                    "message": "DataStorage creation is unconfirmed; observing without resending",
+                }
         if _before_write is not None:
             _before_write(ref, desired, old)
         if old is not None:
@@ -756,7 +768,7 @@ def _redis_asset_ref(context, asset_name, *, recovery_payload=None):
         "name": ns.get("name"),
     }
     resource_params(context, ref, kind="Redis")
-    if ref["namespace"] != context["namespace"] or ref["name"] != asset_name:
+    if ref["name"] != asset_name:
         raise BKBaseResourceMappingError(
             message="Registered Redis resource does not match the trusted project and asset"
         )
@@ -795,7 +807,37 @@ def _get_or_create_redis_registration(namespace, actor, payload, params):
             config = RedisConfig.objects.select_for_update().filter(redis_name_en=payload["asset_name"]).first()
             if config is not None:
                 saved = (config.extra or {}).get(BKBASE_V4_REDIS_BINDING, {})
-                if saved.get("request_digest") != fingerprint or config.is_deleted:
+                if config.is_deleted or not isinstance(saved, dict):
+                    raise BKBaseResourceMappingError(
+                        message="Redis name already exists locally; explicit binding or update is required"
+                    )
+                # 已 BOUND 禁止静默更改已确认连接参数；未完成/失败登记允许运维修正连接参数后续跑。
+                if saved.get("registration_state") == RedisRegistrationState.BOUND:
+                    if saved.get("request_digest") != fingerprint:
+                        raise BKBaseResourceMappingError(
+                            message="Redis name already exists locally; explicit binding or update is required"
+                        )
+                    return config, saved
+                # 未完成/失败登记只允许同 tenant/project_name/asset_name/namespace 修正连接参数续跑，禁止跨项目迁移。
+                same_identity = (
+                    config.namespace == namespace
+                    and saved.get("tenant") == payload["tenant"]
+                    and saved.get("project_name") == payload["project_name"]
+                    and saved.get("asset_name") == payload["asset_name"]
+                )
+                if same_identity:
+                    if saved.get("request_digest") != fingerprint:
+                        extra = deepcopy(config.extra or {})
+                        updated_saved = {**saved, "request_digest": fingerprint}
+                        extra[BKBASE_V4_REDIS_BINDING] = updated_saved
+                        config.redis_name = payload["asset_alias"]
+                        config.admin = [actor]
+                        config.connection_info = deepcopy(params["connection_info"])
+                        config.version = params["version"]
+                        config.extra = extra
+                        config.save(update_fields=["redis_name", "admin", "connection_info", "version", "extra"])
+                        saved = updated_saved
+                else:
                     raise BKBaseResourceMappingError(
                         message="Redis name already exists locally; explicit binding or update is required"
                     )
@@ -878,23 +920,7 @@ def _bind_redis_or_claim_retry(config, context, payload, saved):
             else:
                 message = f"Redis registration {config.pk} is unknown; asset lookup failed, creation retry disabled"
             raise BKBaseResourceMappingError(message=message) from None
-        # 查无资产不代表没写入，例如上次超时后 BKBase 可能还在处理。
-        if (
-            saved.get("init_not_dispatched") is not True
-            and (saved.get("error_http_status"), saved.get("error_code")) != _GATEWAY_ROUTE_NOT_FOUND
-        ):
-            if in_deploy_init():
-                _report_redis_deploy(
-                    config,
-                    f"原资产未查到（{_redis_error_evidence(error)}），且未记录上次未下发的证据；" "提交结果未知，不会重发。请按原登记核对 BKBase 资产。",
-                    failure=True,
-                )
-            raise BKBaseResourceMappingError(
-                message=(
-                    f"Redis registration {config.pk} is unknown and asset absent; previous write may have been "
-                    "forwarded, manual reconciliation required before any creation retry"
-                )
-            ) from None
+        # 明确原生不存在（HTTP 200 + 1553002）时允许按原资产名 CAS 认领重试，不再被特定网关码永久锁死。
         _save_redis_registration(
             config,
             {
@@ -902,12 +928,12 @@ def _bind_redis_or_claim_retry(config, context, payload, saved):
                 "error_code": "",
                 "error_http_status": None,
                 "init_not_dispatched": False,
-                # 另一个进程重试后即使收到相同 404，旧的查询结果也不能再用来认领。
+                # 另一个进程重试后即使收到相同结果，旧的查询结果也不能再用来认领。
                 "retry_attempt": saved.get("retry_attempt", 0) + 1,
             },
             expected=saved,
         )
-        _report_redis_deploy(config, "已确认原资产不存在，且原请求未下发；已取得同一资产的重试认领。")
+        _report_redis_deploy(config, "已确认原资产不存在；已取得同一资产的重试认领。")
         return False
     except BKBaseResourceMappingError:
         _report_redis_deploy(
@@ -991,7 +1017,7 @@ def register_redis_config(data, params):
         resource_params(context, ref, kind="Redis")
         _report_redis_ref(config, ref, "复用已登记的正式 Ref")
         return config
-    elif state == RedisRegistrationState.UNKNOWN:
+    elif state in (RedisRegistrationState.UNKNOWN, RedisRegistrationState.REGISTERING):
         if _bind_redis_or_claim_retry(config, context, payload, saved):
             return config
         _submit_redis_registration(config, params)

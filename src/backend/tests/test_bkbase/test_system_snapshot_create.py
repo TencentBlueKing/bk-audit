@@ -1,5 +1,6 @@
 """验证系统快照的新建声明和分阶段续跑。"""
 import json
+import time
 from contextlib import contextmanager
 from copy import deepcopy
 from unittest import mock
@@ -385,7 +386,12 @@ class SystemSnapshotCreationTests(SimpleTestCase):
         operation["input_digest"] = provision._input_digest("resource_type", params, redis)
         connection, _ = provision._source_spec(params, operation)
         operation["steps"] = {
-            "connection": {"target_digest": source._replay_digest(connection), "attempt": 1, "not_dispatched": False}
+            "connection": {
+                "target_digest": source._replay_digest(connection),
+                "attempt": 1,
+                "not_dispatched": False,
+                "inflight_until": time.time() + 300,
+            }
         }
         original = {
             "config_name": "legacy_resource_type",
@@ -661,23 +667,23 @@ class SystemSnapshotCreationTests(SimpleTestCase):
         self.assertEqual(second["creation"]["operation_id"], first["creation"]["operation_id"])
         self.assertEqual(second["creation"]["refs"], first["creation"]["refs"])
 
-    def test_create_digest_is_only_checked_when_resending_a_write(self):
+    def test_create_resend_reuses_original_ref_without_digest_lock(self):
         self.assertEqual(provision.ensure_system_snapshot("action"), "DataConn")
         self._settle()
         row = self.rows["bkaudit_action_config_data"]
         record = row.config_value["bkbase_v4"]["default"]["audit"]
         attempt = record["creation"]["steps"]["connection"]
-        attempt.update(target_digest="older-create-payload", not_dispatched=True)
+        attempt.update(target_digest="older-create-payload", not_dispatched=True, inflight_until=0)
         conn_ref = record["creation"]["refs"]["connection"]
         key = ("DataConn", conn_ref["name"])
-        existing = self.resources.pop(key)
-        with self.assertRaisesMessage(BKBaseResourceMappingError, "creation inputs changed"):
-            provision.ensure_system_snapshot("action")
-        self.assertEqual([kind for kind, _ in self.posts], ["DataConn"])
-
-        self.resources[key] = existing
+        self.resources.pop(key)
+        self.assertEqual(provision.ensure_system_snapshot("action"), "DataConn")
+        self.assertEqual([kind for kind, _ in self.posts], ["DataConn", "DataConn"])
+        self._settle()
         self._complete("action")
-        self.assertEqual([kind for kind, _ in self.posts], ["DataConn", "DataSource", "Clean", "DataStorage"])
+        self.assertEqual(
+            [kind for kind, _ in self.posts], ["DataConn", "DataConn", "DataSource", "Clean", "DataStorage"]
+        )
 
     def _connection_claim(self, **step):
         """准备持久化声明，允许覆盖尝试字段以复现旧记录和并发快照。"""
@@ -689,23 +695,28 @@ class SystemSnapshotCreationTests(SimpleTestCase):
         provision._save("action", context, None, record)
         return context, record, desired
 
-    def test_old_target_digest_claim_does_not_repost(self):
-        context, record, desired = self._connection_claim()
+    def test_old_target_digest_claim_retries_on_native_missing_and_bounds_attempts(self):
+        context, record, desired = self._connection_claim(attempt=1, not_dispatched=False)
         create = mock.Mock()
         with self.assertLogs("app", level="WARNING") as captured:
             current, observed = provision._ensure_resource(
                 "action", context, record, "connection", desired, self._getter("DataConn"), create
             )
         self.assertIsNone(current)
-        self.assertEqual(observed, record)
-        create.assert_not_called()
+        create.assert_called_once()
         self.assertEqual(len(captured.output), 1)
         self.assertIn("DataConn", captured.output[0])
         self.assertIn(record["creation"]["refs"]["connection"]["name"], captured.output[0])
         self.assertNotIn("Authorization", captured.output[0])
         self.assertNotIn("fixture_token", captured.output[0])
+        observed["creation"]["steps"]["connection"]["attempt"] = 3
+        observed["creation"]["steps"]["connection"]["inflight_until"] = 0
+        with self.assertRaisesMessage(BKBaseResourceMappingError, "unknown after retries"):
+            provision._ensure_resource(
+                "action", context, observed, "connection", desired, self._getter("DataConn"), create
+            )
 
-    def test_unknown_snapshot_write_errors_do_not_allow_retry(self):
+    def test_unknown_snapshot_write_errors_allow_bounded_retry_when_native_absent(self):
         for status, code in ((404, None), (403, "1640401"), (500, "1640401"), (None, None)):
             with self.subTest(status=status, code=code):
                 self.rows.clear()
@@ -723,11 +734,15 @@ class SystemSnapshotCreationTests(SimpleTestCase):
                 key = bindings.SYSTEM_SNAPSHOT_KEYS["action"][0]
                 saved = self.rows[key].config_value["bkbase_v4"]["default"]["audit"]
                 self.assertIs(saved["creation"]["steps"]["connection"]["not_dispatched"], False)
-                current, _ = provision._ensure_resource(
-                    "action", context, saved, "connection", desired, self._getter("DataConn"), create
-                )
-                self.assertIsNone(current)
-                create.assert_called_once()
+                with self.assertRaises(APIRequestError):
+                    provision._ensure_resource(
+                        "action", context, saved, "connection", desired, self._getter("DataConn"), create
+                    )
+                saved = self.rows[key].config_value["bkbase_v4"]["default"]["audit"]
+                with self.assertRaisesMessage(BKBaseResourceMappingError, "unknown after retries"):
+                    provision._ensure_resource(
+                        "action", context, saved, "connection", desired, self._getter("DataConn"), create
+                    )
 
     def test_old_or_superseded_snapshot_claim_does_not_repost(self):
         context, stale, desired = self._connection_claim(attempt=1, not_dispatched=True)
@@ -789,7 +804,7 @@ class SystemSnapshotCreationTests(SimpleTestCase):
         self.assertEqual(saved["creation"]["steps"]["connection"]["attempt"], 3)
         self.assertIs(saved["creation"]["steps"]["connection"]["not_dispatched"], True)
 
-    def test_unknown_exception_after_retry_claim_does_not_repost(self):
+    def test_unknown_exception_after_retry_claim_retries_up_to_limit(self):
         context, record, desired = self._connection_claim(attempt=1, not_dispatched=True)
         failure = RuntimeError("synthetic unknown outcome")
         create = mock.Mock(side_effect=failure)
@@ -802,11 +817,16 @@ class SystemSnapshotCreationTests(SimpleTestCase):
         saved = self.rows[key].config_value["bkbase_v4"]["default"]["audit"]
         self.assertEqual(saved["creation"]["steps"]["connection"]["attempt"], 2)
         self.assertIs(saved["creation"]["steps"]["connection"]["not_dispatched"], False)
-        current, _ = provision._ensure_resource(
-            "action", context, saved, "connection", desired, self._getter("DataConn"), create
-        )
-        self.assertIsNone(current)
-        create.assert_called_once()
+        with self.assertRaises(RuntimeError):
+            provision._ensure_resource(
+                "action", context, saved, "connection", desired, self._getter("DataConn"), create
+            )
+        saved = self.rows[key].config_value["bkbase_v4"]["default"]["audit"]
+        with self.assertRaisesMessage(BKBaseResourceMappingError, "unknown after retries"):
+            provision._ensure_resource(
+                "action", context, saved, "connection", desired, self._getter("DataConn"), create
+            )
+        self.assertEqual(create.call_count, 2)
 
     def test_pre_send_deadline_does_not_strand_claim(self):
         failure = APIRequestError(result="synthetic budget exhaustion")
@@ -906,22 +926,23 @@ class SystemSnapshotCreationTests(SimpleTestCase):
         self._complete("action")
         self.assertEqual(len(self.updates), 1)
 
-    def test_unknown_missing_post_outcome_does_not_retry_create(self):
+    def test_unknown_missing_post_outcome_retries_same_ref_up_to_limit(self):
         self.sdk.data_conn_create.side_effect = APIRequestError(result={"message": "unknown outcome"})
         with mock.patch("secrets.token_hex", return_value="0123456789abcdef") as token_hex:
-            with self.assertRaises(APIRequestError):
-                provision.ensure_system_snapshot("action")
+            for _ in range(3):
+                with self.assertRaises(APIRequestError):
+                    provision.ensure_system_snapshot("action")
             key = bindings.SYSTEM_SNAPSHOT_KEYS["action"][0]
             initial = deepcopy(self.rows[key].config_value["bkbase_v4"]["default"]["audit"]["creation"])
-            for _ in range(3):
-                self.assertEqual(provision.ensure_system_snapshot("action"), "DataConn")
+            with self.assertRaisesMessage(BKBaseResourceMappingError, "unknown after retries"):
+                provision.ensure_system_snapshot("action")
 
             token_hex.assert_called_once_with(8)
 
         saved = self.rows[key].config_value["bkbase_v4"]["default"]["audit"]["creation"]
         self.assertEqual(saved["operation_id"], initial["operation_id"])
         self.assertEqual(saved["refs"], initial["refs"])
-        self.sdk.data_conn_create.assert_called_once()
+        self.assertEqual(self.sdk.data_conn_create.call_count, 3)
 
     def test_concurrent_reentry_during_post_observes_the_persisted_claim(self):
         create = self._creator("DataConn")
@@ -1120,24 +1141,29 @@ class SystemSnapshotCreationTests(SimpleTestCase):
         self.assertEqual(self.sdk.data_source_update.call_count, 1)
         self.assertEqual([kind for kind, _ in self.posts], ["DataConn", "DataSource", "Clean", "DataStorage"])
 
-    def test_legacy_source_activation_only_observes_state_without_replay(self):
+    def test_legacy_source_activation_retries_and_completes_when_running(self):
         record = self._activation_failure(self._activation_rejection())
         current = self.resources[("DataSource", record["creation"]["refs"]["data_source"]["name"])]
         record["creation"]["source_start"] = {"target_digest": "old-format-digest"}
         key = bindings.SYSTEM_SNAPSHOT_KEYS["action"][0]
         self.rows[key].config_value["bkbase_v4"]["default"]["audit"] = deepcopy(record)
+        self.sdk.data_source_update.side_effect = self._update_source
         self.assertEqual(provision.ensure_system_snapshot("action"), "DataSource")
-        self.assertEqual(self.sdk.data_source_update.call_count, 1)
+        self.assertEqual(self.sdk.data_source_update.call_count, 2)
+        self._settle()
         current["spec"]["current_status"] = "Running"
         current["spec"].pop("desired_status")
         self.assertIsNone(provision.ensure_system_snapshot("action"))
-        self.assertEqual(self.sdk.data_source_update.call_count, 1)
+        self.assertEqual(self.sdk.data_source_update.call_count, 2)
 
-    def test_unknown_source_activation_waits_without_rewriting_unchanged_source(self):
+    def test_unknown_source_activation_retries_up_to_limit_then_fails(self):
         record = self._activation_failure(APIRequestError(result={"message": "synthetic unknown outcome"}))
         for _ in range(2):
-            self.assertEqual(provision.ensure_system_snapshot("action"), "DataSource")
-        self.assertEqual(self.sdk.data_source_update.call_count, 1)
+            with self.assertRaises(APIRequestError):
+                provision.ensure_system_snapshot("action")
+        self.assertEqual(self.sdk.data_source_update.call_count, 3)
+        with self.assertRaisesMessage(BKBaseResourceMappingError, "remained stopped after retries"):
+            provision.ensure_system_snapshot("action")
         key = bindings.SYSTEM_SNAPSHOT_KEYS["action"][0]
         saved = self.rows[key].config_value["bkbase_v4"]["default"]["audit"]
         self.assertFalse(saved["ready"])

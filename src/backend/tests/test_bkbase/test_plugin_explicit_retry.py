@@ -437,12 +437,14 @@ class PluginExplicitRetryTests(SimpleTestCase):
         self.assertEqual(self.writes, ["clean"])
         self.assertEqual(observed["task_state"], TaskState.FAILED)
 
-    def test_unknown_unbound_storage_post_is_not_repeated_by_periodic_configure(self):
+    def test_unknown_unbound_storage_post_retries_on_native_missing_and_blocks_on_gateway_404(self):
         self.remote["main"] = None
         self.handler.build_storage_config = lambda: (
             {"storage_type": "es", "storage_cluster": "es_a", "expires": 7},
             None,
         )
+        gateway_404 = APIRequestError(module_name="bk_base_v4", url="/storage", result="gateway 404")
+        gateway_404.http_status = 404
         with mock.patch.object(storage, "CollectorPlugin", SimpleNamespace), mock.patch.object(
             storage.api.bk_base_v4,
             "data_storage_create",
@@ -450,9 +452,13 @@ class PluginExplicitRetryTests(SimpleTestCase):
         ) as create:
             self.plugin.refresh_from_db = mock.Mock()
             self.retry_deployment()
+            # 网关 HTTP 404 不视为原生不存在，保持只观察不重发
+            with mock.patch.object(storage, "get_native_resource_or_none", side_effect=gateway_404):
+                clean.configure_plugin(self.handler)
+            create.assert_called_once()
+            # 平台明确原生不存在（HTTP 200 resource_not_found）时允许按原 Ref 重发
             clean.configure_plugin(self.handler)
-
-        create.assert_called_once()
+            self.assertEqual(create.call_count, 2)
         pending = self.plugin.bkbase_v4_resources
         self.assertNotIn("main", pending.get("storages", {}))
 

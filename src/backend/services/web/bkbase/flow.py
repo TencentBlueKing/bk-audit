@@ -142,12 +142,16 @@ def flow_name(strategy_id):
     return node_name("flow", strategy_id)
 
 
-def validate_graph(nodes):
-    """整图节点名必须唯一且不超过50字符，所有连边都必须存在。"""
+def validate_graph(nodes, *, existing_names=None):
+    """整图节点名必须唯一且连边可达；50 字符限制仅约束新生成的节点名，放行正式图既有旧节点名。"""
+    existing = set(existing_names or ())
     names = [n.get("name") for n in nodes]
     if (
         not names
-        or any(not isinstance(n, str) or not n or len(n) > BKBASE_V4_FLOW_NODE_NAME_MAX_LENGTH for n in names)
+        or any(
+            not isinstance(n, str) or not n or (n not in existing and len(n) > BKBASE_V4_FLOW_NODE_NAME_MAX_LENGTH)
+            for n in names
+        )
         or len(set(names)) != len(names)
     ):
         raise BKBaseResourceMappingError(message="Invalid or duplicate Flow node names")
@@ -350,8 +354,18 @@ def _aligned_graph(current, desired):
             node["inputs"] = [names[name] for name in node["inputs"]]
         if node.get("input"):
             node["input"] = names[node["input"]]
-    validate_graph(result["nodes"])
+    validate_graph(result["nodes"], existing_names=old.keys())
     return result
+
+
+def _es_write_alias_target(alias):
+    """提取 ES 写别名的真实物理目标（TimeBased.format 或静态别名），忽略平台扩展元数据字段。"""
+    if isinstance(alias, dict) and isinstance(alias.get("TimeBased"), dict):
+        template = alias["TimeBased"].get("format")
+        if isinstance(template, str):
+            return ("TimeBased", template.replace("{yyyyMMdd}", "%Y%m%d"))
+        return ("TimeBased", template)
+    return alias
 
 
 def _assert_storage_target(previous, desired):
@@ -364,15 +378,8 @@ def _assert_storage_target(previous, desired):
         ):
             raise BKBaseResourceMappingError(message="V4 Flow Doris destination conflicts with its saved target")
     elif desired.get("kind") == "EsStorageNode":
-        before, after = deepcopy(previous.get("write_alias")), deepcopy(desired.get("write_alias"))
-        for alias in (before, after):
-            if isinstance(alias, dict) and isinstance(alias.get("TimeBased"), dict):
-                template = alias["TimeBased"].get("format")
-                if isinstance(template, str):
-                    alias["TimeBased"]["format"] = template.replace("{yyyyMMdd}", "%Y%m%d")
-                # 普通编辑只核物理目标；切日时区由最新正式图原样保留。
-                alias["TimeBased"].pop("timezone", None)
-        if before is not None and after is not None and before != after:
+        before, after = previous.get("write_alias"), desired.get("write_alias")
+        if before is not None and after is not None and _es_write_alias_target(before) != _es_write_alias_target(after):
             raise BKBaseResourceMappingError(message="V4 Flow ES destination conflicts with its saved target")
 
 
@@ -429,7 +436,7 @@ def _merged_spec(old, desired, *, preserve_storage_targets=False):
     old_kind = _compute_kind(old)
     if old_kind is not None and old_kind == _compute_kind(desired):
         _set_deployment_blocks(operation, _deployment_blocks(old.get("operation_config") or {}))
-    validate_graph(nodes)
+    validate_graph(nodes, existing_names=existing.keys())
     return spec
 
 
@@ -1802,12 +1809,17 @@ def ensure_unresolved_edit_not_applying(strategy):
 
 
 def retry_unresolved_edit(strategy):
-    """显式重试先核对远端：已生效则直接收敛，仍在应用中则等待，未生效则放行重发整图 PUT。"""
+    """显式重试先核对远端：先清理已确认无在途代次的遗留写锁；已生效收敛，仍在应用等待，未生效放行重发。"""
+    if get_bkbase_version() != BKBaseVersion.V4:
+        return False
+    flow_operation.reconcile_stale_write_lock(strategy)
     receipt = _unresolved_edit(flow_operation.binding(strategy))
-    if not receipt or get_bkbase_version() != BKBaseVersion.V4:
+    if not receipt:
         return False
     if "message" not in receipt:
-        raise BKBaseFlowOperationPending(message="上一笔 Flow 编辑仍在发送中，请稍后再试")
+        # 进程在记录 message 前中断导致无 message 回执：若已无活跃 flow_write，允许按远端实际状态核对收敛/清理。
+        if flow_operation.binding(strategy).get("flow_write"):
+            raise BKBaseFlowOperationPending(message="上一笔 Flow 编辑仍在发送中，请稍后再试")
     context = {**get_bkbase_context(), "operation_id": receipt["operation_id"]}
     try:
         with resource_lock(context, receipt["ref"]):

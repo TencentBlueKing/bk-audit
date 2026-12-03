@@ -5,6 +5,7 @@
 """
 import hashlib
 import json
+import time
 from contextlib import contextmanager
 from copy import deepcopy
 from uuid import uuid4
@@ -21,7 +22,7 @@ from services.web.analyze.constants import (
 from services.web.bkbase import flow
 from services.web.bkbase.common import (
     get_bkbase_context,
-    get_resource_or_none,
+    get_native_resource_or_none,
     resource_params,
 )
 from services.web.bkbase.constants import BKBASE_V4_MAX_POLLS, TaskState
@@ -194,7 +195,11 @@ def write_guard(context, strategy):
         expected_create = context.get("missing_create_expected")
         if expected_create is not None:
             check_create_rebuild(current, rows, expected_create)
-        saved["flow_write"] = {"token": token, "operation_id": context.get("operation_id")}
+        saved["flow_write"] = {
+            "token": token,
+            "operation_id": context.get("operation_id"),
+            "started_at": time.time(),
+        }
         _save(current, strategy, saved)
     finished = False
     try:
@@ -218,6 +223,40 @@ def write_guard(context, strategy):
                     # BaseException/进程中断不能作为发送已结束的证明。
                     marker["outcome_unknown"] = True
                 _save(current, strategy, saved)
+
+
+def reconcile_stale_write_lock(strategy, *, stale_seconds: int = 300) -> bool:
+    """进程被杀（含 SIGKILL 仅留 token/operation_id）后，在显式重试前核对正式 Flow 解锁遗留 flow_write。
+
+    只在非 pending_create 且正式 Flow 存在、明确不在 Pending/Reconciling 时清理遗留标记，不自动补发 PUT。
+    """
+    saved = binding(strategy)
+    marker = saved.get("flow_write")
+    ref = saved.get("flow")
+    if not isinstance(marker, dict) or not isinstance(ref, dict) or pending_create(strategy):
+        return False
+    started_at = marker.get("started_at")
+    is_stale = bool(marker.get("outcome_unknown")) or (
+        isinstance(started_at, (int, float)) and time.time() - started_at >= stale_seconds
+    )
+    if not is_stale:
+        return False
+    context = get_bkbase_context()
+    params = resource_params(context, ref, kind="Flow")
+    with flow.resource_lock(context, ref):
+        remote = get_native_resource_or_none(api.bk_base_v4.flow_get, **params)
+        if remote is None:
+            return False
+        phase = (remote.get("status") or {}).get("phase")
+        if phase in ("Pending", "Reconciling", None):
+            raise BKBaseFlowOperationPending(message="Flow 正在应用中或状态未明，暂不能解锁遗留写标记")
+        with locked_rows(strategy) as (current, _):
+            latest = deepcopy(binding(current))
+            if latest.get("flow_write") != marker:
+                return False
+            latest.pop("flow_write", None)
+            _save(current, strategy, latest)
+            return True
 
 
 def _digest(value):
@@ -279,7 +318,7 @@ def read_controller_flow(context, strategy):
     expected = (binding(strategy).get("operation_id"), _configuration(strategy))
     with locked_rows(strategy) as (current, rows):
         check_create_rebuild(current, rows, expected)
-    resource = get_resource_or_none(api.bk_base_v4.flow_get, **params)
+    resource = get_native_resource_or_none(api.bk_base_v4.flow_get, **params)
     with locked_rows(strategy) as (current, rows):
         check_create_rebuild(current, rows, expected)
     if resource is None:
@@ -405,7 +444,11 @@ def retry_failed_flow(strategy):
         )
     context = get_bkbase_context()
     params = resource_params(context, ref, kind="Flow")
-    remote = get_resource_or_none(api.bk_base_v4.flow_get, **params) if creating else api.bk_base_v4.flow_get(**params)
+    remote = (
+        get_native_resource_or_none(api.bk_base_v4.flow_get, **params)
+        if creating
+        else api.bk_base_v4.flow_get(**params)
+    )
     if remote is None:
         with locked_rows(strategy) as (current, rows):
             _check_failed_flow_retry(current, expected)

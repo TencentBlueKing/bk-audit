@@ -463,7 +463,6 @@ class StrategyTest(TestCase):
         for backend in (
             {},
             {"bkbase_v4": {"flow": ref}},
-            {"bkbase_v4": {"flow": ref, "operation": "create", "pending_spec": {"nodes": ["original"]}}},
         ):
             strategy = Strategy.objects.create(
                 namespace=self.namespace,
@@ -489,6 +488,30 @@ class StrategyTest(TestCase):
             strategy.refresh_from_db()
             self.assertEqual(strategy.backend_data, backend)
             self.assertEqual(strategy.status, StrategyStatusChoices.START_FAILED)
+
+    @override_settings(BKBASE_API_VERSION="v4")
+    def test_init_retry_rebuilds_verified_missing_v4_pending_create(self):
+        ref = {"kind": "Flow", "tenant": "tenant_a", "namespace": "audit", "name": "original"}
+        strategy = Strategy.objects.create(
+            namespace=self.namespace,
+            strategy_name="pending init flow rebuild",
+            strategy_type=StrategyType.RULE,
+            status=StrategyStatusChoices.START_FAILED,
+            backend_data={"bkbase_v4": {"flow": ref, "operation": "create", "pending_spec": {"nodes": ["original"]}}},
+        )
+
+        def missing_create(value):
+            value._bkbase_missing_create_expected = ("original", "configuration")
+            return False
+
+        with mock.patch(
+            "services.web.strategy_v2.resources.bkbase_flow.retry_failed_pure", side_effect=missing_create
+        ), mock.patch("services.web.strategy_v2.resources.call_controller") as dispatch, mock.patch(
+            "services.web.strategy_v2.resources.bkbase_flow.prepare_controller_update"
+        ) as prepare:
+            RetryStrategy().retry_existing(strategy, allow_create=False)
+        prepare.assert_called_once()
+        self.assertEqual(dispatch.call_args.args[:2], ("update", strategy.strategy_id))
 
     @override_settings(BKBASE_API_VERSION="v4")
     def test_init_retry_uses_existing_v4_pure_recovery_only(self):

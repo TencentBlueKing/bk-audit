@@ -186,17 +186,21 @@ class EventDorisInitializationTests(TransactionTestCase):
 
         self.assertFalse(any(method == "POST" for method, _, _ in self.writes))
 
-    def test_unknown_first_storage_write_is_not_reissued(self):
+    def test_unknown_first_storage_write_reissues_when_native_missing(self):
         self.fail_next_post = True
 
         self.run_plugin_init()
         self.run_plugin_init()
 
-        self.assertEqual(sum(method == "POST" for method, _, _ in self.writes), 1)
+        # 第二次运行经原生 GET 确认 DataStorage 不存在后，允许按原 Ref 重发
+        self.assertEqual(sum(method == "POST" for method, _, _ in self.writes), 2)
         self.plugin.refresh_from_db()
-        self.assertFalse(self.plugin.bkbase_v4_resources.get("ready"))
+        self.assertEqual(
+            self.plugin.bkbase_v4_resources["physical_targets"]["main"],
+            "audit_db.mapleleaf_1_bklog_events",
+        )
 
-    def test_stale_owner_observes_intent_claimed_before_lock(self):
+    def test_stale_owner_reissues_missing_intent_or_observes_existing(self):
         @contextmanager
         def claim_before_lock(context, ref):
             current = CollectorPlugin.objects.get(pk=self.plugin.pk)
@@ -208,7 +212,14 @@ class EventDorisInitializationTests(TransactionTestCase):
             CollectorPlugin.objects.filter(pk=current.pk).update(bkbase_v4_resources=binding)
             yield
 
-        with mock.patch.object(storage, "resource_lock", side_effect=claim_before_lock):
+        # 若 GET 仅返回网关 404（非原生不存在），保持只观察不重发
+        from bk_resource.exceptions import APIRequestError
+
+        gateway_404 = APIRequestError(module_name="bkbase_v4", url="/datastorages/", result="gateway 404")
+        gateway_404.http_status = 404
+        with mock.patch.object(storage, "resource_lock", side_effect=claim_before_lock), mock.patch.object(
+            storage, "get_native_resource_or_none", side_effect=gateway_404
+        ):
             self.run_plugin_init()
 
         self.assertFalse(any(method == "POST" for method, _, _ in self.writes))

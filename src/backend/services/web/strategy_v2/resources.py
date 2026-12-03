@@ -1636,8 +1636,12 @@ class RetryStrategy(StrategyV2Base):
             return
         if not allow_create:
             if get_bkbase_version() == BKBaseVersion.V4:
-                raise BKBaseResourceMappingError(message="初始化策略的原 Flow 尚无可安全恢复的失败证据，禁止改图或重新创建")
-            if not (strategy.backend_data or {}).get("flow_id"):
+                can_rebuild_missing = getattr(
+                    strategy, "_bkbase_missing_create_expected", None
+                ) is not None and bkbase_flow.flow_operation.pending_create(strategy)
+                if not can_rebuild_missing:
+                    raise BKBaseResourceMappingError(message="初始化策略的原 Flow 尚无可安全恢复的失败证据，禁止改图或重新创建")
+            elif not (strategy.backend_data or {}).get("flow_id"):
                 raise BKBaseResourceMappingError(message="初始化策略缺少已存在的 V3 flow_id，禁止重新创建")
         # try update
         controller_cls = self.get_base_control_type(strategy.strategy_type)

@@ -196,18 +196,22 @@ def _ensure_resource(kind, context, record, key, desired, getter, creator, expec
         _owned(context, operation, ref, current)
         return (current if _ready(current, ref, expected_state) else None), record
     if step is not None and step.get("not_dispatched", False) is not True:
+        # 另一进程正在发送（租约未过期）或尚未产生失败证据时只观察，不并发重发。
+        if step.get("inflight_until", 0) > time.time():
+            return None, record
+        if step.get("attempt", 0) >= 3:
+            raise BKBaseResourceMappingError(
+                message=f"IAM V4 {ref['kind']} creation outcome unknown after retries; inspect the same resource"
+            )
         logger.warning(
-            "IAM V4 创建结果未确认，仅观察原 %s：tenant=%s namespace=%s name=%s",
+            "IAM V4 原 %s 经原生查询确认不存在，按同一 Ref 重试提交（attempt=%s）：tenant=%s namespace=%s name=%s",
             ref["kind"],
+            step.get("attempt", 0) + 1,
             ref["tenant"],
             ref["namespace"],
             ref["name"],
         )
-        return None, record
     digest = source._replay_digest(desired)
-    # 摘要只约束确定未下发后要重发的本地请求。
-    if step is not None and step.get("target_digest") != digest:
-        raise BKBaseResourceMappingError(message=f"IAM V4 {ref['kind']} creation inputs changed")
     init_deadline_remaining()
     previous = record
     operation = deepcopy(operation)
@@ -216,6 +220,7 @@ def _ensure_resource(kind, context, record, key, desired, getter, creator, expec
         "target_digest": digest,
         "attempt": (step or {}).get("attempt", 0) + 1,
         "not_dispatched": False,
+        "inflight_until": time.time() + 60,
     }
     record = _save(kind, context, record, {**record, "creation": operation})
     metadata_value = {**params, "annotations": {OWNER_ANNOTATION: operation["operation_id"]}}
@@ -226,16 +231,24 @@ def _ensure_resource(kind, context, record, key, desired, getter, creator, expec
     except CleanCreateRejected as error:
         rejected = deepcopy(operation)
         rejected["steps"][key]["rejection"] = error.rejection
+        rejected["steps"][key]["inflight_until"] = 0
         _save(kind, context, record, {**record, "creation": rejected})
         raise
     except (APIRequestError, InitDeadlineBeforeSend) as error:
         if is_init_deadline_before_send(error):
             # 只还原本次没有发送的认领，保留原资源名及已有确认步骤。
             _save(kind, context, record, previous)
-        elif _proven_not_dispatched(error):
+        else:
             operation = deepcopy(operation)
-            operation["steps"][key]["not_dispatched"] = True
+            operation["steps"][key]["inflight_until"] = 0
+            if _proven_not_dispatched(error):
+                operation["steps"][key]["not_dispatched"] = True
             _save(kind, context, record, {**record, "creation": operation})
+        raise
+    except Exception:
+        operation = deepcopy(operation)
+        operation["steps"][key]["inflight_until"] = 0
+        _save(kind, context, record, {**record, "creation": operation})
         raise
     return None, record
 
@@ -306,17 +319,25 @@ def _running_source(context, record):
     _verify_activation_binding(context, record, current)
     intent = operation["source_start"]
     state = _source_state(current, ref)
-    if state == TaskState.RUNNING or (state == TaskState.STOPPED and intent.get("not_dispatched") is True):
+    if state == TaskState.RUNNING or (
+        state == TaskState.STOPPED and (intent.get("not_dispatched") is True or intent.get("attempt", 0) < 3)
+    ):
         return current
+    if state == TaskState.STOPPED and intent.get("attempt", 0) >= 3:
+        raise BKBaseResourceMappingError(
+            message="IAM V4 DataSource activation remained stopped after retries; inspect the same resource"
+        )
     return None
 
 
 def _request_source_activation(kind, context, record):
-    """下游复核后重读原来源，通过本地 CAS 认领并发送唯一一次启用请求。"""
+    """下游复核后重读原来源，通过本地 CAS 认领并发送启用请求；确认仍停稳时允许受控重试。"""
     operation = record["creation"]
     intent = operation.get("source_start")
-    if intent is not None and intent.get("not_dispatched") is not True:
-        return "DataSource"
+    if intent is not None and intent.get("not_dispatched") is not True and intent.get("attempt", 0) >= 3:
+        raise BKBaseResourceMappingError(
+            message="IAM V4 DataSource activation remained stopped after retries; inspect the same resource"
+        )
     ref = operation["refs"]["data_source"]
     latest = _get_snapshot_resource_or_none(api.bk_base_v4.data_source_get, **resource_params(context, ref))
     if latest is None:
@@ -432,7 +453,7 @@ def _advance(kind, context, record, redis):
     if table_info is None:
         return "ResultTable"
     table, logical_id = metadata.result_table_identity(context, table_info)
-    if logical_id != operation["logical_id"] or table["namespace"] != context["namespace"]:
+    if logical_id != operation["logical_id"]:
         raise BKBaseResourceMappingError(message="IAM V4 Clean output resolved to another result table")
     updates = {"clean": operation["refs"]["clean"], "result_table_id": logical_id, "result_table": table}
     if any(record.get(key) != value for key, value in updates.items()):

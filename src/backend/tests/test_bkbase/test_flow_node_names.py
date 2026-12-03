@@ -221,6 +221,43 @@ class FlowNodeNameTests(SimpleTestCase):
         with self.assertRaises(BKBaseResourceMappingError):
             flow.validate_graph([{"kind": "StreamSourceNode", "name": "x" * 51}])
 
+    def test_existing_overlong_formal_node_names_and_es_write_alias_extra_fields_are_preserved(self):
+        old_src = {
+            "kind": "StreamSourceNode",
+            "name": "legacy_existing_source_" + "a" * 35,
+            "data": {"kind": "ResultTable", "tenant": "tenant_a", "namespace": "inputs", "name": "input"},
+        }
+        old_sql = {
+            "kind": "StreamNode",
+            "name": "legacy_existing_sql_" + "b" * 35,
+            "inputs": [old_src["name"]],
+            "output": "1_output",
+            "config": {"sql": "old"},
+        }
+        old_es = {
+            "kind": "EsStorageNode",
+            "name": "legacy_es_node",
+            "input": old_sql["name"],
+            "storage": {"kind": "ElasticSearch", "tenant": "tenant_a", "namespace": "clusters", "name": "es"},
+            "write_alias": {"TimeBased": {"format": "write_%Y%m%d_rt", "timezone": "UTC", "platform_extra": True}},
+        }
+        old = {"nodes": [old_src, old_sql, old_es]}
+        desired = deepcopy(old)
+        desired["nodes"][0]["name"] = "src-new-123456789012"
+        desired["nodes"][1].update(name="sql-new-123456789012", inputs=["src-new-123456789012"], config={"sql": "new"})
+        desired["nodes"][2].update(
+            name="store-new-123456789012",
+            input="sql-new-123456789012",
+            write_alias={"TimeBased": {"format": "write_{yyyyMMdd}_rt"}},
+        )
+        result = flow._merged_spec(old, desired, preserve_storage_targets=True)
+        self.assertEqual([n["name"] for n in result["nodes"]], [old_src["name"], old_sql["name"], old_es["name"]])
+        self.assertEqual(result["nodes"][2]["write_alias"], old_es["write_alias"])
+        # 若物理目标 format 真实改变仍拒绝
+        desired["nodes"][2]["write_alias"] = {"TimeBased": {"format": "write_%Y%m%d_other_rt"}}
+        with self.assertRaises(BKBaseResourceMappingError):
+            flow._merged_spec(old, desired, preserve_storage_targets=True)
+
     @override_settings(BKBASE_API_VERSION="v3")
     def test_v3_controller_keeps_legacy_entry_without_using_v4_node_naming(self):
         legacy = mock.Mock(return_value="legacy result")

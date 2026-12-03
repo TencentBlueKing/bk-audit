@@ -369,3 +369,13 @@ class MissingCreateRetryTests(FastTransactionTestCase):
             self.retry()
         self.assertEqual(self.posts, [])
         self.assertEqual(self.remote["spec"], self.old_spec)
+
+    def test_gateway_http_404_is_not_treated_as_native_missing_flow(self):
+        from bk_resource.exceptions import APIRequestError
+
+        error = APIRequestError(module_name="bk_base_v4", url="/flows/", result="gateway 404")
+        error.http_status = 404
+        with mock.patch("services.web.bkbase.flow_operation.api.bk_base_v4.flow_get", side_effect=error):
+            with self.assertRaises(APIRequestError):
+                flow.retry_failed_pure(self.strategy)
+        self.assertIsNone(getattr(self.strategy, "_bkbase_missing_create_expected", None))

@@ -154,6 +154,12 @@ class CollectorCleanHttpRetryTests(TestCase):
         self.assertIn("/cleans/", url)
         self.calls.append((method, url, deepcopy(kwargs.get("json"))))
         if method == "GET":
+            if self.clean_get == "missing":
+                response = requests.Response()
+                response.status_code = 200
+                response.url = url
+                response._content = json.dumps({"result": False, "code": "1558025", "data": None}).encode()
+                return response
             status, payload = self.clean_get, {}
             if status == 200:
                 payload = self.posts[0]
@@ -263,7 +269,7 @@ class CollectorCleanHttpRetryTests(TestCase):
         self.collector.refresh_from_db()
         self.assertEqual(self.collector.bkbase_v4_resources, original)
 
-    def test_unknown_outcome_is_observed_at_the_claim_and_never_reposted(self):
+    def test_unknown_outcome_retries_when_native_missing_and_blocks_on_gateway_404(self):
         self.create_outcome = "timeout"
         self.save(self.payload())
         self.collector.refresh_from_db()
@@ -272,12 +278,17 @@ class CollectorCleanHttpRetryTests(TestCase):
         self.assertNotIn("clean_create_rejection", original)
         self.create_outcome = "accepted"
 
+        # 网关 HTTP 404 不视为原生不存在，仍保持只观察不重发
+        self.clean_get = 404
         response = self.save(self.payload("fixed"))
-
         self.assertIn("Previous Clean creation is still unconfirmed", str(response.data))
-        self.assertEqual([method for method, _, _ in self.calls], ["GET", "POST", "GET"])
+
+        # 平台明确原生不存在（HTTP 200 resource_not_found）时允许按原 Ref 重发
+        self.clean_get = "missing"
+        response = self.save(self.payload("fixed"))
+        self.assertEqual(response.status_code, 200)
         self.collector.refresh_from_db()
-        self.assertEqual(self.collector.bkbase_v4_resources, original)
+        self.assertEqual(self.collector.bkbase_v4_resources["clean"], original["clean"])
 
     def test_existing_or_unreadable_clean_is_not_reposted_or_overwritten(self):
         original = self.reject_first_create()
@@ -294,7 +305,7 @@ class CollectorCleanHttpRetryTests(TestCase):
                 self.collector.refresh_from_db()
                 self.assertEqual(self.collector.bkbase_v4_resources, original)
 
-    def test_retry_timeout_consumes_rejection_and_leaves_only_observation(self):
+    def test_retry_timeout_consumes_rejection_and_retries_only_on_native_missing(self):
         original = self.reject_first_create()
         self.create_outcome = "timeout"
         self.save(self.payload("fixed"))
@@ -305,7 +316,10 @@ class CollectorCleanHttpRetryTests(TestCase):
         self.assertNotIn("clean_create_rejection", binding)
         self.create_outcome = "accepted"
 
+        self.clean_get = 404
         response = self.save(self.payload("fixed"))
-
         self.assertIn("Previous Clean creation is still unconfirmed", str(response.data))
-        self.assertEqual([method for method, _, _ in self.calls], ["GET", "POST", "GET", "POST", "GET"])
+
+        self.clean_get = "missing"
+        response = self.save(self.payload("fixed"))
+        self.assertEqual(response.status_code, 200)

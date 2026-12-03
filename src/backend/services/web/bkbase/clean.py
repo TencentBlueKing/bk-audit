@@ -29,6 +29,7 @@ from services.web.bkbase.common import (
     get_bkbase_context,
     get_bkbase_version,
     get_data_source_context,
+    get_native_resource_or_none,
     get_resource_or_none,
     legacy_call,
     operation_result,
@@ -695,6 +696,34 @@ def rejected_collector_create_retry(collector: CollectorConfig):
     return {}
 
 
+def _reconcile_missing_clean_claim(old, owner, binding, params, *, require_existing, retry_existing):
+    """仅当平台明确返回原生不存在（HTTP 200 resource_not_found）时清除未确认标记，允许按原 Ref 重发。"""
+    if (
+        old is not None
+        or not binding.get("clean_pending_create")
+        or binding.get("clean_create_rejection")
+        or require_existing
+    ):
+        return old, binding, None
+    try:
+        old = get_native_resource_or_none(api.bk_base_v4.clean_get, **params)
+    except APIRequestError:
+        old = None
+        native_missing = False
+    else:
+        native_missing = old is None
+    if native_missing:
+        update_owner_binding(owner, {}, remove=["clean_pending_create"])
+        return None, deepcopy(owner.bkbase_v4_resources or {}), None
+    if old is None and retry_existing is not None:
+        return (
+            None,
+            binding,
+            {"task_state": None, "message": "Clean creation is unconfirmed; observing without resending"},
+        )
+    return old, binding, None
+
+
 def ensure_clean(
     context,
     owner,
@@ -759,14 +788,16 @@ def ensure_clean(
                 _require_existing = bool(binding.get("clean") and not binding.get("clean_pending_create"))
         if binding.get("clean_create_rejection") and _retry_existing is None:
             raise CleanCreateRejected(**binding["clean_create_rejection"])
-        old = get_resource_or_none(api.bk_base_v4.clean_get, **params)
-        if (
-            old is None
-            and _retry_existing is not None
-            and binding.get("clean_pending_create")
-            and not binding.get("clean_create_rejection")
-        ):
-            return {"task_state": None, "message": "Clean creation is unconfirmed; observing without resending"}
+        old, binding, observing = _reconcile_missing_clean_claim(
+            get_resource_or_none(api.bk_base_v4.clean_get, **params),
+            owner,
+            binding,
+            params,
+            require_existing=_require_existing,
+            retry_existing=_retry_existing,
+        )
+        if observing is not None:
+            return observing
         _check_clean_create(binding, old, require_existing=_require_existing, retry_existing=_retry_existing)
         if old is None:
             result = _create_clean(owner, params, spec, pending, publish=publish)
@@ -1168,6 +1199,12 @@ def _retry_plugin_resource(plugin, step, *, deploy_retry_steps=None):
             phase = ((resource or {}).get("status") or {}).get("phase")
             if phase in _DEPLOY_RETRY_PROGRESS_PHASES:
                 update_owner_binding(plugin, {}, remove=[marker_key])
+                return False
+            # 新一轮部署再次显式授权且远端仍为 Failed 时，允许重发一次，避免首次重试未恢复后永久锁死。
+            if deploy_retry_steps is not None and deploy_retry_steps.get(step) == registered and phase == "Failed":
+                update_owner_binding(plugin, {marker_key: {"ref": deepcopy(registered)}})
+                del deploy_retry_steps[step]
+                return True
             return False
 
         if deploy_retry_steps is not None:
