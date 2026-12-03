@@ -509,7 +509,7 @@ def _stale_edit_generation(generation, before):
         return True
 
 
-def _write_flow_edit(context, strategy, current, spec, binding, ref, params):
+def _write_flow_edit(context, strategy, current, spec, binding, ref, params, *, desired=None):
     """同一编辑只认领一次整图 PUT，由后续 GET 确认终态。"""
     receipt = {
         "operation_id": binding.get("operation_id"),
@@ -517,8 +517,11 @@ def _write_flow_edit(context, strategy, current, spec, binding, ref, params):
         "accepted": None,
         "before": _edit_generation(current["status"]),
     }
+    pending_target = deepcopy(desired if desired is not None else spec)
     _save_operation_binding(
-        context, strategy, {"operation": "wait_running", "edit_receipt": receipt}, remove=["pending_spec"]
+        context,
+        strategy,
+        {"operation": "wait_running", "edit_receipt": receipt, "pending_spec": pending_target},
     )
     metadata = deepcopy(current["metadata"])
     metadata.setdefault("annotations", {})["task_stopped"] = "false"
@@ -538,12 +541,12 @@ def _write_flow_edit(context, strategy, current, spec, binding, ref, params):
         rejection = getattr(error.__cause__, "flow_rejection_code", None)
         message = f"BKBase 拒绝 Flow 编辑（{rejection}）" if rejection else "Flow 编辑受理结果未知，需先核实原操作"
         receipt.update(accepted=False if rejection else None, message=message)
-        _save_operation_binding(context, strategy, {"edit_receipt": receipt})
+        _save_operation_binding(context, strategy, {"edit_receipt": receipt, "pending_spec": pending_target})
         if rejection:
             raise BKBaseFlowWriteFailed(message=message) from error
         return _edit_waiting(message)
     receipt.update(accepted=True, **_new_edit_evidence(_edit_generation(result["status"]), receipt["before"]))
-    _save_operation_binding(context, strategy, {"edit_receipt": receipt})
+    _save_operation_binding(context, strategy, {"edit_receipt": receipt}, remove=["pending_spec"])
     return {**operation_result(result, ref, "update"), "task_state": None}
 
 
@@ -736,7 +739,7 @@ def apply_rule_flow(context, strategy, spec):
         _validate_flow_inputs(context, desired)
         merged = _merge_controller_spec(context, strategy, current["spec"], desired)
         _validate_flow_inputs(context, merged)
-        return _write_flow_edit(context, strategy, current, merged, binding, ref, params)
+        return _write_flow_edit(context, strategy, current, merged, binding, ref, params, desired=desired)
 
 
 def advance_rule_flow(context, strategy):
@@ -1434,6 +1437,7 @@ def toggle_controller(controller, status, force=False):
         return flow_operation.request(controller.strategy, status)
     if status == "restart" and binding.get("flow") and not binding.get("pending_spec"):
         return flow_operation.request_restart(controller.strategy)
+    ensure_unresolved_edit_not_applying(controller.strategy)
     flow_operation.check_writable(controller.strategy)
     if not force and (
         not has_flow(controller.strategy)
@@ -1569,11 +1573,13 @@ def persist_operation_status(strategy, operation_id, status, message=None):
         if message is not None:
             current.status_msg = message
             fields.append("status_msg")
-        if status == StrategyStatusChoices.RUNNING and receipt.get("accepted") is True and not receipt.get("confirmed"):
-            current.backend_data = {
-                **current.backend_data,
-                "bkbase_v4": {**saved, "edit_receipt": {**receipt, "confirmed": True}},
-            }
+        if status == StrategyStatusChoices.RUNNING and (
+            (receipt.get("accepted") is True and not receipt.get("confirmed")) or (receipt and "pending_spec" in saved)
+        ):
+            updated_v4 = {key: value for key, value in saved.items() if key != "pending_spec"}
+            if receipt.get("accepted") is True and not receipt.get("confirmed"):
+                updated_v4["edit_receipt"] = {**receipt, "confirmed": True}
+            current.backend_data = {**current.backend_data, "bkbase_v4": updated_v4}
             fields.append("backend_data")
         current.save(update_record=False, update_fields=fields)
         if graph_became_running:
@@ -1586,6 +1592,7 @@ def persist_operation_status(strategy, operation_id, status, message=None):
             )
     strategy.status = current.status
     strategy.status_msg = current.status_msg
+    strategy.backend_data = current.backend_data
     return True
 
 
@@ -1643,7 +1650,10 @@ def strategy_deploy_data(strategy):
                 _save_operation_binding(context, strategy, {}, remove=["restart_waiting", "restart_baseline"])
             except BKBaseOperationSuperseded:
                 return {"status": "superseded", "flow_status": None, "logs": []}
-    if operation != "stop" and (binding.get("pending_spec") or binding.get("operation") == "wait_stopped"):
+    if operation != "stop" and (
+        (binding.get("pending_spec") and not _current_edit_receipt(binding))
+        or binding.get("operation") == "wait_stopped"
+    ):
         if state != TaskState.FAILED:
             state = None
     target = TaskState.STOPPED if operation == "stop" else TaskState.RUNNING
@@ -1747,6 +1757,7 @@ def route_pure_toggle(controller, target):
     if get_bkbase_version() == BKBaseVersion.V3:
         return False
     strategy = controller.strategy
+    ensure_unresolved_edit_not_applying(strategy)
     if flow_operation.route(strategy, target):
         return True
     if target == "start":
@@ -1780,14 +1791,14 @@ def _clear_unresolved_edit(strategy, receipt):
 
 
 def ensure_unresolved_edit_not_applying(strategy):
-    """停用或删除在换代前核对远端：未决编辑仍在发送或远端仍在 Pending/Reconciling 时拒绝换代。"""
+    """停用或删除在换代前核对远端：未决编辑仍在发送、处理中或远端仍在 Pending/Reconciling 时拒绝换代。"""
     if get_bkbase_version() != BKBaseVersion.V4:
         return
     holder, receipt = flow_operation.unresolved_edit_holder(strategy)
     if not receipt:
         return
-    if "message" not in receipt:
-        raise BKBaseFlowOperationPending(message="上一笔 Flow 编辑仍在发送中，请稍后再试")
+    if _blocking_unresolved_edit(holder):
+        raise BKBaseFlowOperationPending(message="上一笔 Flow 编辑受理结果未知，请先核实原操作")
     context = {**get_bkbase_context(), "operation_id": receipt["operation_id"]}
     try:
         observed = _observe_flow_edit(context, holder, receipt)
