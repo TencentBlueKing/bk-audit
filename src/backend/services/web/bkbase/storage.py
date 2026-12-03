@@ -51,6 +51,12 @@ from services.web.bkbase.exceptions import (
 )
 from services.web.databus.constants import PluginSceneChoices
 from services.web.databus.models import CollectorPlugin, RedisConfig
+from services.web.entry.init.deploy_diagnostics import (
+    in_deploy_init,
+    log_deploy_result,
+    log_identifier,
+    set_deploy_failure,
+)
 
 # 网关找不到接口时不会转发 POST；普通 404、超时或 BKBase 业务报错都不能证明这一点。
 _GATEWAY_ROUTE_NOT_FOUND = (404, "1640401")
@@ -818,6 +824,42 @@ def _get_or_create_redis_registration(namespace, actor, payload, params):
         ) from None
 
 
+def _report_redis_deploy(config, message, *, failure=False):
+    """只汇报部署链已确认的判断，不记录连接参数或平台响应正文。"""
+    if not in_deploy_init():
+        return
+    detail = f"Redis 配置 ID={config.pk}，资产={log_identifier(config.redis_name_en)}｜{message}"
+    log_deploy_result("InitRedis", config.namespace, "%s", detail)
+    if failure:
+        set_deploy_failure(detail)
+
+
+def _report_redis_ref(config, ref, action):
+    if in_deploy_init():
+        identity = "/".join(log_identifier(ref.get(key)) for key in ("kind", "tenant", "namespace", "name"))
+        _report_redis_deploy(config, f"{action}：{identity}；未验证 Redis 连通性。")
+
+
+def _redis_error_evidence(error):
+    """仅从接口保留的 HTTP 状态和数字错误码取证，不解读错误正文。"""
+    if not isinstance(error, APIRequestError):
+        return "未记录可展示的上游错误"
+    status = getattr(error, "http_status", None)
+    code = getattr(error, "gateway_error_code", "")
+    if not code and isinstance(data := getattr(error, "data", None), dict):
+        code = data.get("code")
+    evidence = []
+    if type(status) is int and 100 <= status <= 599:
+        evidence.append(f"HTTP {status}")
+    if type(code) is int:
+        code = str(code)
+    if isinstance(code, str) and len(code) <= 12 and code.isascii() and code.isdecimal():
+        evidence.append(f"错误码 {log_identifier(code)}")
+    if not evidence:
+        return "未记录上游响应或可展示的错误码"
+    return "，".join(evidence)
+
+
 def _bind_redis_or_claim_retry(config, context, payload, saved):
     """查到匹配资产则绑定并返回 True；否则仅在安全认领重试后返回 False。"""
     try:
@@ -826,14 +868,27 @@ def _bind_redis_or_claim_retry(config, context, payload, saved):
         if is_init_deadline_before_send(error):
             raise
         if not getattr(error, "asset_not_found", False):
-            raise BKBaseResourceMappingError(
-                message=f"Redis registration {config.pk} is unknown; asset lookup failed, creation retry disabled"
-            ) from None
+            if in_deploy_init():
+                _report_redis_deploy(
+                    config,
+                    f"原资产未能核实（{_redis_error_evidence(error)}）；登记未完成，本次不会重发。请按原资产标识核对。",
+                    failure=True,
+                )
+                message = f"Redis 配置 ID={config.pk} 登记未完成；请查看部署诊断。"
+            else:
+                message = f"Redis registration {config.pk} is unknown; asset lookup failed, creation retry disabled"
+            raise BKBaseResourceMappingError(message=message) from None
         # 查无资产不代表没写入，例如上次超时后 BKBase 可能还在处理。
         if (
             saved.get("init_not_dispatched") is not True
             and (saved.get("error_http_status"), saved.get("error_code")) != _GATEWAY_ROUTE_NOT_FOUND
         ):
+            if in_deploy_init():
+                _report_redis_deploy(
+                    config,
+                    f"原资产未查到（{_redis_error_evidence(error)}），且未记录上次未下发的证据；" "提交结果未知，不会重发。请按原登记核对 BKBase 资产。",
+                    failure=True,
+                )
             raise BKBaseResourceMappingError(
                 message=(
                     f"Redis registration {config.pk} is unknown and asset absent; previous write may have been "
@@ -852,11 +907,20 @@ def _bind_redis_or_claim_retry(config, context, payload, saved):
             },
             expected=saved,
         )
+        _report_redis_deploy(config, "已确认原资产不存在，且原请求未下发；已取得同一资产的重试认领。")
         return False
+    except BKBaseResourceMappingError:
+        _report_redis_deploy(
+            config,
+            "原资产的正式引用、归属或配置未通过核对；不绑定、不重发。请核对已有资产及原登记。",
+            failure=True,
+        )
+        raise
 
     _save_redis_registration(
         config, {"registration_state": RedisRegistrationState.BOUND, "resource_ref": ref}, expected=saved
     )
+    _report_redis_ref(config, ref, "已回读原资产，正式 Ref 已保存")
     return True
 
 
@@ -873,6 +937,7 @@ def _submit_redis_registration(config, params):
                 {"registration_state": RedisRegistrationState.UNKNOWN, "init_not_dispatched": True},
                 expected=config.extra[BKBASE_V4_REDIS_BINDING],
             )
+            _report_redis_deploy(config, "等待预算在提交发送前耗尽；同一部署配置续跑会先回读原资产。", failure=True)
             raise
         detail = getattr(error, "data", {})
         code = getattr(error, "gateway_error_code", "")
@@ -884,13 +949,29 @@ def _submit_redis_registration(config, params):
         _save_redis_registration(
             config, {"registration_state": state, "error_code": code, "error_http_status": http_status}
         )
-        retry_hint = (
-            "repeat the same create request to verify asset absence before retrying"
-            if (http_status, code) == _GATEWAY_ROUTE_NOT_FOUND
-            else "automatic creation retry is disabled"
-        )
-        raise BKBaseResourceMappingError(message=f"Redis registration {config.pk} is {state}; {retry_hint}") from None
+        if in_deploy_init():
+            evidence = _redis_error_evidence(error)
+            if (http_status, code) == _GATEWAY_ROUTE_NOT_FOUND:
+                outcome = "网关拒绝登记请求：路由不存在，未转发至 BKBase；本地登记仍为 unknown。"
+                action = "请确认 BKBase 网关已开通该路由，再用同一部署配置续跑；原流程先回读。"
+            elif state == RedisRegistrationState.REJECTED:
+                outcome = "平台返回同名资产冲突；本地登记标记为 rejected。"
+                action = "请核对原资产归属和登记，暂不自动重试。"
+            else:
+                outcome = "提交结果未知，未确认受理。"
+                action = "请按原资产标识核对登记；没有明确未下发证据时不会重发。"
+            _report_redis_deploy(config, f"{outcome} {evidence}。{action}", failure=True)
+            message = f"Redis 配置 ID={config.pk} 登记未完成；请查看部署诊断。"
+        else:
+            retry_hint = (
+                "repeat the same create request to verify asset absence before retrying"
+                if (http_status, code) == _GATEWAY_ROUTE_NOT_FOUND
+                else "automatic creation retry is disabled"
+            )
+            message = f"Redis registration {config.pk} is {state}; {retry_hint}"
+        raise BKBaseResourceMappingError(message=message) from None
     _save_redis_registration(config, {"registration_state": RedisRegistrationState.ACCEPTED})
+    _report_redis_deploy(config, "平台已受理登记，准备回读正式 Ref。")
 
 
 def register_redis_config(data, params):
@@ -903,15 +984,21 @@ def register_redis_config(data, params):
     config, saved = _get_or_create_redis_registration(data["namespace"], actor, payload, params)
     state = saved.get("registration_state") if saved is not None else None
     if saved is None:
+        _report_redis_deploy(config, "本地登记已保存，准备提交存储资产登记。")
         _submit_redis_registration(config, params)
     elif state == RedisRegistrationState.BOUND:
-        resource_params(context, saved.get("resource_ref") or {}, kind="Redis")
+        ref = saved.get("resource_ref") or {}
+        resource_params(context, ref, kind="Redis")
+        _report_redis_ref(config, ref, "复用已登记的正式 Ref")
         return config
     elif state == RedisRegistrationState.UNKNOWN:
         if _bind_redis_or_claim_retry(config, context, payload, saved):
             return config
         _submit_redis_registration(config, params)
     elif state != RedisRegistrationState.ACCEPTED:
+        if in_deploy_init():
+            phase = state if state in RedisRegistrationState.values else "未识别"
+            _report_redis_deploy(config, f"原登记状态={phase}，不会重发。请核对原登记。", failure=True)
         raise BKBaseResourceMappingError(
             message=f"Redis registration {config.pk} is {state}; automatic creation retry is disabled"
         )
@@ -922,14 +1009,29 @@ def register_redis_config(data, params):
     except (APIRequestError, BKBaseResourceMappingError) as error:
         if is_init_deadline_before_send(error):
             raise
-        message = (
-            f"Redis registration {config.pk} accepted but Ref unverified; "
-            "repeat the same create request to read detail only"
-        )
+        if in_deploy_init():
+            message = f"Redis 配置 ID={config.pk} 已受理，正式 Ref 未核对。"
+        else:
+            message = (
+                f"Redis registration {config.pk} accepted but Ref unverified; "
+                "repeat the same create request to read detail only"
+            )
         if getattr(error, "asset_not_found", False):
+            if in_deploy_init():
+                _report_redis_deploy(
+                    config,
+                    f"已受理，详情暂不可见（{_redis_error_evidence(error)}），等待正式 Ref；" "按同一部署配置续跑只回读。",
+                )
             raise RedisRegistrationPending(payload["asset_name"], message=message) from None
+        if in_deploy_init():
+            _report_redis_deploy(
+                config,
+                f"已受理，但未核对到正式 Ref（{_redis_error_evidence(error)}）；请先核对详情权限和原资产，续跑只回读。",
+                failure=True,
+            )
         raise BKBaseResourceMappingError(message=message) from None
     _save_redis_registration(config, {"registration_state": RedisRegistrationState.BOUND, "resource_ref": ref})
+    _report_redis_ref(config, ref, "正式 Ref 已保存")
     return config
 
 

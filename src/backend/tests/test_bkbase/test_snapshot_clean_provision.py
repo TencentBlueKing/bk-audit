@@ -1,17 +1,21 @@
 """通过 Toggle 和定时任务验证新 Source 与 Clean 的接力，正式 SDK 只模拟 HTTP。"""
 import json
 from copy import deepcopy
+from io import StringIO
 from unittest import mock
 
 import requests
 from bk_resource.exceptions import APIRequestError
+from django.core.management.base import CommandError
 from django.db import connection
-from django.test import TransactionTestCase, override_settings
+from django.test import SimpleTestCase, TransactionTestCase, override_settings
 
 from api.bk_base_v4.default import BkBaseV4Resource
 from apps.exceptions import SnapshotPreparingException
 from apps.meta.models import ResourceType, System
-from services.web.bkbase import clean, source
+from apps.meta.utils.builtin_assets import get_builtin_asset_system_id
+from apps.permission.handlers.resource_types import ResourceEnum
+from services.web.bkbase import clean, snapshot_clean_provision, source
 from services.web.databus import tasks
 from services.web.databus.collector.resources import (
     SnapshotStatusResource,
@@ -22,21 +26,27 @@ from services.web.databus.collector.snapshot.join.etl_storage import (
 )
 from services.web.databus.constants import SnapshotRunningStatus
 from services.web.databus.models import Snapshot
+from services.web.entry.init.deploy import StrictSystemInit, _asset_diagnosis
+from services.web.entry.init.deploy_diagnostics import deploy_command
 
 
 class SnapshotCleanProvisionFixture:
+    system_id = "provision_clean"
+    resource_type_id = "resource_a"
+    raw_data_id = 71
+
     def setUp(self):
         self.system = System.objects.create(
-            system_id="provision_clean",
-            instance_id="provision_clean",
+            system_id=self.system_id,
+            instance_id=self.system_id,
             namespace="audit",
             callback_url="https://source.test",
             auth_token="synthetic",
         )
         self.resource_type = ResourceType.objects.create(
             system_id=self.system.system_id,
-            resource_type_id="resource_a",
-            unique_id="provision_clean:resource_a",
+            resource_type_id=self.resource_type_id,
+            unique_id=f"{self.system_id}:{self.resource_type_id}",
             name="resource",
             path="/resources",
         )
@@ -94,7 +104,7 @@ class SnapshotCleanProvisionFixture:
             name = payload["metadata"]["name"]
             value = self.remote(payload["metadata"], kind, payload["spec"])
             if kind == "DataSource":
-                value["metadata"]["labels"] = {"raw_data_id": "71"}
+                value["metadata"]["labels"] = {"raw_data_id": str(self.raw_data_id)}
                 value["spec"]["current_status"] = "Stopped"
                 value["spec"]["data_id"] = {
                     "kind": "DataId",
@@ -169,7 +179,7 @@ class SnapshotCleanProvisionFixture:
         self.prepare(join_data_type=join_data_type)
         tasks.start_snapshot.run()
         snapshot = self.snapshot()
-        self.assertEqual(snapshot.bkbase_data_id, 71)
+        self.assertEqual(snapshot.bkbase_data_id, self.raw_data_id)
         self.assertEqual(snapshot.status, SnapshotRunningStatus.PREPARING, snapshot.status_msg)
         self.assertEqual(snapshot.bkbase_v4_resources["source_provision"]["stage"], "ready")
         self.assertFalse(self.clean_posts())
@@ -180,6 +190,92 @@ class SnapshotCleanProvisionFixture:
     def assert_no_storage_or_source_update(self):
         self.assertFalse(any("/datastorages/" in url for _, url, _ in self.requests))
         self.assertFalse(any(method == "PUT" and "/datasources/" in url for method, url, _ in self.requests))
+
+
+@override_settings(BUILTIN_ASSET_SYSTEM_ID="audit_builtin")
+class SnapshotDiagnosticPresentationTests(SimpleTestCase):
+    def test_job_does_not_infer_last_step_from_prior_clean_readiness(self):
+        snapshot = Snapshot(
+            id=1,
+            system_id="audit_builtin",
+            resource_type_id=ResourceEnum.RISK.id,
+            join_data_type="asset",
+            status="failed",
+            status_msg="Snapshot storage provisioning observation timed out",
+            bkbase_v4_resources={
+                "clean_ready": True,
+                "source_provision": {
+                    "operation_id": "provision-id",
+                    "stage": "clean_ready",
+                    "clean_poll_count": 60,
+                    "clean_step": {"accepted": True},
+                },
+            },
+        )
+        detail = _asset_diagnosis(snapshot)
+        self.assertNotIn("入库观察超时", detail)
+        self.assertNotIn("Clean 回读观察超时", detail)
+        self.assertIn("观察超时", detail)
+        self.assertIn("60 次", detail)
+        self.assertIn("此前已确认 Clean 就绪", detail)
+        self.assertIn("实际等待步骤", detail)
+
+    def test_job_does_not_reuse_an_old_rejection_after_retry_was_authorized(self):
+        snapshot = Snapshot(
+            id=1,
+            status="failed",
+            bkbase_v4_resources={
+                "source_provision": {
+                    "operation_id": "provision-id",
+                    "stage": "clean_failed",
+                    "clean_step": {
+                        "accepted": False,
+                        "retry_allowed": True,
+                        "rejection": {"code": "1500102"},
+                    },
+                },
+            },
+        )
+        for status, count in (
+            ("Snapshot Clean provisioning observation timed out", 60),
+            ("Source provision DataId failed", 0),
+        ):
+            with self.subTest(status=status):
+                snapshot.status_msg = status
+                snapshot.bkbase_v4_resources["source_provision"]["clean_poll_count"] = count
+                detail = _asset_diagnosis(snapshot)
+                self.assertNotIn("BKBase 明确拒绝 Clean 创建", detail)
+                self.assertIn("观察超时" if count else "快照本地状态 Failed", detail)
+
+    def test_job_only_reports_storage_failure_when_it_caused_the_current_terminal_state(self):
+        snapshot = Snapshot(
+            id=1,
+            status="failed",
+            status_msg="Source provision DataId failed",
+            bkbase_v4_resources={
+                "clean_ready": True,
+                "source_provision": {
+                    "stage": "clean_ready",
+                    "storage_steps": {"doris": {"ref": {"name": "storage_doris"}, "observed": "failed"}},
+                },
+            },
+        )
+        self.assertNotIn("DataStorage Ref=storage_doris 回读确认 Failed", _asset_diagnosis(snapshot))
+        snapshot.status_msg = "Snapshot doris storage failed"
+        self.assertIn("DataStorage Ref=storage_doris 回读确认 Failed", _asset_diagnosis(snapshot))
+
+    def test_worker_does_not_emit_deployment_logs_for_non_builtin_snapshots(self):
+        for system_id, resource_type_id, join_data_type in (
+            ("user_system", ResourceEnum.RISK.id, "asset"),
+            ("audit_builtin", "custom_asset", "asset"),
+            ("audit_builtin", ResourceEnum.RISK.id, "basic"),
+        ):
+            with self.subTest(system_id=system_id, resource_type_id=resource_type_id, join_data_type=join_data_type):
+                snapshot = Snapshot(
+                    id=1, system_id=system_id, resource_type_id=resource_type_id, join_data_type=join_data_type
+                )
+                with self.assertNoLogs("app", level="INFO"):
+                    snapshot_clean_provision._log_snapshot(snapshot, {"operation_id": "provision-id"}, "测试诊断")
 
 
 @override_settings(
@@ -335,6 +431,25 @@ class SnapshotCleanProvisionTests(SnapshotCleanProvisionFixture, TransactionTest
         self.assertIsNone(self.snapshot().bkbase_v4_resources["source_provision"]["clean_step"]["accepted"])
         self.assert_no_storage_or_source_update()
 
+    def test_pre_activation_clean_without_status_keeps_observing_without_posting(self):
+        self.start()
+        tasks.start_snapshot.run()
+        (post,) = self.clean_posts()
+        remote = self.resources[post["metadata"]["name"]]
+        remote["status"]["phase"] = "Ok"
+        remote["spec"]["current_status"] = "Running"
+        tasks.start_snapshot.run()
+        self.assertTrue(self.snapshot().bkbase_v4_resources["clean_ready"])
+        remote.pop("status")
+
+        tasks.start_snapshot.run()
+
+        snapshot = self.snapshot()
+        self.assertEqual(snapshot.status, SnapshotRunningStatus.PREPARING, snapshot.status_msg)
+        self.assertEqual(snapshot.bkbase_v4_resources["source_provision"]["clean_poll_count"], 1)
+        self.assertEqual(len(self.clean_posts()), 1)
+        self.assert_no_storage_or_source_update()
+
     def test_explicit_clean_rejection_is_visible_in_snapshot_status_without_reposting(self):
         self.start()
         reason = "err=新建结果表的 Clean 资源名必须是 c_47_scene"
@@ -345,7 +460,8 @@ class SnapshotCleanProvisionTests(SnapshotCleanProvisionFixture, TransactionTest
             "data": {"unrelated": "must not be exposed"},
             "messages": {"details": [{"key": "error_detail", "value": reason + "; token=synthetic_secret"}]},
         }
-        tasks.start_snapshot.run()
+        with self.assertLogs("app", level="INFO") as emitted:
+            tasks.start_snapshot.run()
         snapshot = self.snapshot()
         self.assertEqual(snapshot.status, SnapshotRunningStatus.FAILED)
         self.assertIn("[1500102]", snapshot.status_msg)
@@ -354,6 +470,7 @@ class SnapshotCleanProvisionTests(SnapshotCleanProvisionFixture, TransactionTest
         self.assertNotIn("must not be exposed", snapshot.status_msg)
         step = snapshot.bkbase_v4_resources["source_provision"]["clean_step"]
         self.assertIs(step["accepted"], False)
+        self.assertNotIn("[SnapshotProvision]", "\n".join(emitted.output))
         result = SnapshotStatusResource().request(
             {"system_id": self.system.system_id, "resource_type_ids": self.resource_type.resource_type_id}
         )
@@ -626,4 +743,97 @@ class SnapshotCleanProvisionTests(SnapshotCleanProvisionFixture, TransactionTest
         self.assertIn("PULL report configuration drifted", snapshot.status_msg)
         self.assertNotIn("clean_ready", snapshot.bkbase_v4_resources)
         self.assertEqual(len(self.clean_posts()), 1)
+        self.assert_no_storage_or_source_update()
+
+
+@override_settings(
+    BKBASE_API_VERSION="v4", BKBASE_V4_TENANT="default", BKBASE_V4_NAMESPACE="project_a", HIGH_RISK_PORTS=[]
+)
+class SnapshotDeployDiagnosisTests(SnapshotCleanProvisionFixture, TransactionTestCase):
+    reset_sequences = True
+    resource_type_id = ResourceEnum.RISK.id
+    raw_data_id = 524293
+
+    def setUp(self):
+        self.system_id = get_builtin_asset_system_id()
+        super().setUp()
+
+    def test_worker_reports_curated_rejection_for_builtin_asset(self):
+        self.start()
+        self.clean_error = {
+            "result": False,
+            "code": "1500102",
+            "data": {"unrelated": "must not be exposed"},
+            "messages": {"details": [{"key": "error_detail", "value": "token=synthetic_secret"}]},
+        }
+        with self.assertLogs("app", level="INFO") as emitted:
+            tasks.start_snapshot.run()
+        snapshot = self.snapshot()
+        diagnosis = "\n".join(line for line in emitted.output if "[SnapshotProvision]" in line)
+        self.assertIn(f"snapshot_id={snapshot.pk}", diagnosis)
+        self.assertIn("BKBase 明确拒绝 Clean 创建", diagnosis)
+        self.assertIn("HTTP 200", diagnosis)
+        self.assertIn("1500102", diagnosis)
+        self.assertIn("参数错误", diagnosis)
+        self.assertNotIn("synthetic_secret", diagnosis)
+        self.assertNotIn("must not be exposed", diagnosis)
+
+    def test_failed_precheck_names_last_step_and_unrecorded_clean_submit_in_job_and_worker(self):
+        self.start()
+        snapshot = self.snapshot()
+        self.assertEqual(snapshot.pk, 1)
+        data_ref = snapshot.bkbase_v4_resources["data_id"]
+        self.resources[data_ref["name"]]["status"]["phase"] = "Pending"
+        snapshot.bkbase_v4_resources["source_provision"]["clean_poll_count"] = 58
+        snapshot.save(update_fields=["bkbase_v4_resources"])
+
+        with self.assertLogs("app", level="INFO") as emitted:
+            tasks.start_snapshot.run()
+            tasks.start_snapshot.run()
+        snapshot.refresh_from_db()
+        operation = snapshot.bkbase_v4_resources["source_provision"]
+        self.assertEqual(operation["stage"], "clean_failed")
+        self.assertEqual(operation["clean_poll_count"], 60)
+        self.assertNotIn("clean_step", operation)
+        self.assertEqual(snapshot.status, SnapshotRunningStatus.FAILED)
+        self.assertEqual(snapshot.status_msg, "Snapshot Clean provisioning observation timed out")
+        self.assertFalse(self.clean_posts())
+        self.assert_no_storage_or_source_update()
+
+        stdout = StringIO()
+        request_count = len(self.requests)
+        with self.assertRaises(CommandError), deploy_command(stdout, "deploy_init", "测试"):
+            StrictSystemInit.assets_pending()
+        self.assertEqual(len(self.requests), request_count)
+        self.assertIn("[InitAsset] Failed", stdout.getvalue())
+        worker = [line for line in emitted.output if "[SnapshotProvision]" in line]
+        self.assertEqual(len(worker), 1)
+        for output in (stdout.getvalue(), worker[0]):
+            self.assertIn("snapshot_id=1", output)
+            self.assertIn(f"operation_id={operation['operation_id']}", output)
+            self.assertIn("raw_data_id=524293", output)
+            self.assertIn("前置观察超时", output)
+            self.assertIn("60 次", output)
+            self.assertIn("未记录 Clean 提交", output)
+            self.assertNotIn("BKBase 明确拒绝", output)
+
+    def test_job_and_worker_distinguish_clean_receipt_from_running(self):
+        self.start()
+        with self.assertLogs("app", level="INFO") as emitted:
+            tasks.start_snapshot.run()
+            for _ in range(3):
+                tasks.start_snapshot.run()
+        snapshot = self.snapshot()
+        pending = StrictSystemInit.assets_pending()["asset risk"]
+        self.assertIn(f"snapshot_id={snapshot.pk}", pending)
+        self.assertIn("Clean 已受理", pending)
+        self.assertIn("等待回读", pending)
+        (post,) = self.clean_posts()
+        self.assertIn(post["metadata"]["name"], pending)
+        worker = [line for line in emitted.output if "[SnapshotProvision]" in line]
+        self.assertEqual(sum("Clean 已受理" in line for line in worker), 1)
+        self.assertEqual(sum("第 1 次观察" in line for line in worker), 1)
+        self.assertFalse(any("Clean 已确认就绪" in line for line in worker))
+        self.assertFalse(snapshot.bkbase_v4_resources.get("clean_ready"))
+        self.assertEqual(snapshot.status, SnapshotRunningStatus.PREPARING)
         self.assert_no_storage_or_source_update()

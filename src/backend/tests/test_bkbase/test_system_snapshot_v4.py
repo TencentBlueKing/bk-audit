@@ -1,6 +1,7 @@
 """覆盖 IAM 系统快照的发布入口、迁移校验与真实 ETL 消费。"""
 import json
 from copy import deepcopy
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
@@ -16,6 +17,8 @@ from services.web.databus.collector.etl.etl_config_handler.base import BkBaseCon
 from services.web.databus.collector.snapshot.system import v4
 from services.web.databus.constants import ACTION_DATA_CONFIG_KEY
 from services.web.entry.init.base import SystemInitHandler
+from services.web.entry.init.deploy_diagnostics import deploy_command
+from services.web.entry.init.v4_wait import V4InitWait
 
 SYSTEM_PATH = "services.web.databus.collector.snapshot.system.v4"
 ENTRY_PATH = "services.web.entry.init.base"
@@ -443,6 +446,23 @@ class SystemSnapshotTests(SimpleTestCase):
 
 
 class SystemSnapshotEntrypointTests(SimpleTestCase):
+    @override_settings(BKBASE_API_VERSION="v4", SNAPSHOT_USERINFO_RESOURCE_URL="")
+    def test_strict_snapshot_reports_each_kind_ready_only_after_its_return(self):
+        handler = SystemInitHandler()
+        with (
+            self.assertLogs("app", level="INFO") as emitted,
+            deploy_command(StringIO(), "deploy_init", "测试"),
+            mock.patch(f"{ENTRY_PATH}.create_iam_data_link", side_effect=["DataSource", None, None]) as create,
+            mock.patch("services.web.entry.init.v4_wait.sleep"),
+        ):
+            self.assertTrue(handler.init_snapshot(v4_wait=V4InitWait(20)))
+        output = [line for line in emitted.output if "[InitSnapshot]" in line]
+        self.assertEqual([call.args[0] for call in create.call_args_list], ["action", "resource_type", "action"])
+        self.assertEqual(len(output), 2)
+        self.assertIn("resource_type", output[0])
+        self.assertIn("action", output[1])
+        self.assertTrue(all("已确认就绪" in line for line in output))
+
     @override_settings(BKBASE_API_VERSION="v3")
     def test_v3_release_still_honors_legacy_complete_marker(self):
         with (

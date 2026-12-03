@@ -3,6 +3,7 @@ from bk_resource import resource
 from django.conf import settings
 from django.db import transaction
 
+from api.bk_base_v4.default import CleanCreateRejected
 from apps.meta.models import GlobalMetaConfig
 from apps.meta.utils.builtin_assets import (
     BUILTIN_ASSET_RESOURCE_TYPES,
@@ -11,8 +12,13 @@ from apps.meta.utils.builtin_assets import (
 from apps.permission.handlers.resource_types import ResourceEnum
 from services.web.bkbase.clean import plugin_deploy_retry_steps
 from services.web.bkbase.common import get_bkbase_version
-from services.web.bkbase.constants import BKBaseVersion, TaskState
+from services.web.bkbase.constants import BKBASE_V4_MAX_POLLS, BKBaseVersion, TaskState
 from services.web.bkbase.exceptions import BKBaseResourceMappingError
+from services.web.bkbase.snapshot_clean_provision import (
+    clean_rejection_diagnosis,
+    observed_bkbase_error_evidence,
+    snapshot_provision_identity,
+)
 from services.web.databus.collector_plugin.handlers import (
     EventCollectorEtlHandler,
     PluginEtlHandler,
@@ -26,6 +32,13 @@ from services.web.databus.constants import (
 )
 from services.web.databus.models import CollectorPlugin, Snapshot
 from services.web.entry.constants import INIT_SYSTEM_RULE_AUDIT_STRATEGY_ID_KEY
+from services.web.entry.init.deploy_diagnostics import (
+    in_deploy_init,
+    log_deploy_result,
+    log_identifier,
+    set_deploy_failure,
+    set_deploy_step,
+)
 from services.web.entry.init.v4_wait import V4InitWait
 from services.web.risk.handlers import EventHandler
 from services.web.strategy_v2.constants import (
@@ -36,6 +49,115 @@ from services.web.strategy_v2.constants import (
 from services.web.strategy_v2.models import Strategy
 
 DEFAULT_FINALIZE_WAIT_SECONDS = 300
+_FAILED_FLOW_STATUSES = (
+    StrategyStatusChoices.START_FAILED,
+    StrategyStatusChoices.UPDATE_FAILED,
+    StrategyStatusChoices.FAILED,
+)
+
+
+def _mapping(value):
+    return value if isinstance(value, dict) else {}
+
+
+def _asset_diagnosis(snapshot):
+    """只读原快照和写意图，不把旧失败正文当新回包。"""
+    binding = _mapping(snapshot.bkbase_v4_resources)
+    operation = _mapping(binding.get("source_provision"))
+    step = _mapping(operation.get("clean_step"))
+    identity = snapshot_provision_identity(snapshot, operation)
+    if not operation and snapshot.status != SnapshotRunningStatus.RUNNING:
+        return f"{identity}；快照本地状态={log_identifier(snapshot.status)}；未记录来源推进步骤"
+    if ref := _mapping(step.get("ref")).get("name"):
+        identity += f"，Clean Ref={log_identifier(ref)}"
+    if step.get("accepted") is True:
+        evidence = "Clean 已受理，等待回读确认运行"
+    elif step.get("retry_allowed") is True:
+        evidence = "已授权原 Clean 重试，本轮受理未确认"
+    elif step:
+        evidence = "已登记 Clean 请求，受理结果未确认"
+    else:
+        evidence = "未记录 Clean 提交"
+    if snapshot.status == SnapshotRunningStatus.FAILED:
+        count = operation.get("clean_poll_count")
+        if step.get("accepted") is True:
+            evidence = "Clean 已受理，未确认后续运行结果"
+        timeout_messages = {
+            "Snapshot Clean provisioning observation timed out",
+            "Snapshot storage provisioning observation timed out",
+        }
+        timeout = (snapshot.status_msg or "").removesuffix("; creation outcome unknown, automatic retry disabled")
+        if type(count) is int and count >= BKBASE_V4_MAX_POLLS and timeout in timeout_messages:
+            target = "" if step or binding.get("clean_ready") else "前置"
+            if binding.get("clean_ready"):
+                evidence = "此前已确认 Clean 就绪"
+            return f"{identity}；{target}观察超时（已观察 {count} 次）；{evidence}；快照未记录实际等待步骤或可展示的上游错误"
+        if step.get("accepted") is False and step.get("retry_allowed") is not True:
+            if rejection := clean_rejection_diagnosis(step.get("rejection")):
+                return f"{identity}；{rejection}"
+        if snapshot.status_msg in ("Snapshot Clean failed", "Snapshot Clean failed before Source activation"):
+            evidence = "Clean 回读确认 Failed"
+        elif binding.get("clean_ready"):
+            evidence = "Clean 曾确认就绪，入库或首次启动未完成"
+            for kind, storage_step in _mapping(operation.get("storage_steps")).items():
+                if (
+                    _mapping(storage_step).get("observed") == TaskState.FAILED
+                    and snapshot.status_msg == f"Snapshot {kind} storage failed"
+                ):
+                    storage_ref = _mapping(storage_step.get("ref")).get("name")
+                    evidence = f"{log_identifier(kind)} DataStorage Ref={log_identifier(storage_ref)} 回读确认 Failed"
+                    break
+        return f"{identity}；快照本地状态 Failed；{evidence}；未记录可展示的上游错误"
+    if operation.get("handoff_ready"):
+        evidence = "入库已确认就绪；等待首次启动"
+    elif binding.get("clean_ready"):
+        evidence = "Clean 已确认就绪；等待入库"
+    elif not step:
+        evidence = "等待来源或 Clean 前置检查；未记录 Clean 提交"
+    if snapshot.status == SnapshotRunningStatus.RUNNING:
+        evidence = "快照本地状态 Running；未确认结果表 ID"
+    return f"{identity}；{evidence}"
+
+
+def _plugin_diagnosis(plugin, observed):
+    """优先显示本次观察到的子步骤，不打印上游自由文本。"""
+    observed = _mapping(observed)
+    ref = _mapping(observed.get("ref"))
+    if ref.get("kind") == "Clean":
+        step = "Clean"
+    elif ref.get("kind") == "DataStorage":
+        storages = _mapping(_mapping(plugin.bkbase_v4_resources).get("storages"))
+        step = "副入库" if ref == storages.get("replica") else "主入库" if ref == storages.get("main") else "入库"
+    else:
+        step = "Clean/入库（未确认具体子步骤）"
+    if ref.get("name"):
+        step += f"，Ref={log_identifier(ref['name'])}"
+    phase = observed.get("resource_phase")
+    if phase in ("Pending", "Reconciling", "Ok", "Failed", "Terminating"):
+        step += f"，观察 phase={phase}"
+    return step
+
+
+def _flow_diagnosis(strategy):
+    """策略 ID、Flow 本地认领和平台回包是不同证据。"""
+    identity = f"strategy_id={log_identifier(strategy.strategy_id)}"
+    data = _mapping(strategy.backend_data)
+    binding = _mapping(data.get("bkbase_v4"))
+    flow = _mapping(binding.get("flow")).get("name")
+    if flow:
+        identity += f"，Flow Ref={log_identifier(flow)}"
+    if op_id := binding.get("operation_id"):
+        identity += f"，operation_id={log_identifier(op_id)}"
+    if strategy.status in _FAILED_FLOW_STATUSES:
+        return f"{identity}；策略状态={strategy.status}，请按策略 ID 核对原部署任务"
+    in_progress = strategy.status in (StrategyStatusChoices.STARTING, StrategyStatusChoices.UPDATING)
+    if in_progress and flow and binding.get("operation") == "wait_running" and not binding.get("pending_spec"):
+        return f"{identity}；Flow 已发起，等待确认运行"
+    if flow and binding.get("operation") == "wait_stopped":
+        return f"{identity}；等待原 Flow 停止或配置收敛"
+    if flow_id := data.get("flow_id"):
+        return f"{identity}，flow_id={log_identifier(flow_id)}；等待确认原 Flow 运行"
+    return f"{identity}；策略已登记，Flow 受理未确认；请按策略 ID 核对部署任务"
 
 
 class StrictSystemInit:
@@ -56,30 +178,44 @@ class StrictSystemInit:
 
     def bootstrap(self):
         """迁移后只做不依赖本次 API/Puller 的工作。"""
+        set_deploy_step("bootstrap / 导入部署声明")
         self.apply_deployment()
+        set_deploy_step("bootstrap / 标准字段")
         self.handler.init_standard_fields()
         if get_bkbase_version() == BKBaseVersion.V3:
+            set_deploy_step("bootstrap / ES 绑定")
             self.handler.init_es()
+            set_deploy_step("bootstrap / Doris 绑定")
             self.handler.init_doris()
+            set_deploy_step("bootstrap / Redis 登记")
             self.handler.init_redis()
         else:
             # 预定义 ES/Doris 已在 apply 写入本地绑定，不再次注册或修改集群。
             if self.deployment.redis:
+                set_deploy_step("bootstrap / Redis 登记")
                 wait = self.wait or V4InitWait.from_settings()
                 self.handler.init_redis(v4_wait=wait)
+            else:
+                log_deploy_result("InitRedis", self.namespace, "跳过：本次没有 Redis 部署声明。")
+        set_deploy_step("bootstrap / 本地基础元数据")
         self.handler.init_global_meta_config()
 
     def finalize(self):
         """本次工作负载可达后推进原登记；所有 Pending 共用一次等待预算。"""
+        set_deploy_step("finalize / 导入部署声明" if not self._deployment_applied else "finalize / 沿用本轮部署声明")
         self.apply_deployment()
+        set_deploy_step("finalize / 系统快照")
         is_v4 = get_bkbase_version() == BKBaseVersion.V4
         wait = self.wait or (V4InitWait.from_settings() if is_v4 else V4InitWait(DEFAULT_FINALIZE_WAIT_SECONDS))
         if is_v4:
             self.handler.init_snapshot(v4_wait=wait)
         else:
             self.handler.init_snapshot()
+        set_deploy_step("finalize / 系统元数据")
         self.handler.init_system()
+        set_deploy_step("finalize / 内置资产")
         self.handler.init_asset(strict=True)
+        set_deploy_step("finalize / 默认采集与事件插件登记")
         plugins = self.ensure_plugins()
         retry_candidates = self.plugin_retry_candidates(plugins)
 
@@ -90,14 +226,17 @@ class StrictSystemInit:
             pending.update(self.rule_pending())
             return pending
 
+        set_deploy_step("finalize / 确认资源就绪")
         wait.until_ready("deployment finalize", advance)
         print("[InitSystem] Finalize 完成：默认采集、事件入库、内置资产和默认策略已就绪")
 
     def ensure_plugins(self):
         """只认正式登记 ID；未落库的 BKLog 创建允许下次 finalize 重试。"""
+        set_deploy_step("finalize / 默认采集插件登记")
         plugin_id = GlobalMetaConfig.get(
             COLLECTOR_PLUGIN_ID, config_level="namespace", instance_key=self.namespace, default=None
         )
+        new_regular = plugin_id is None
         if plugin_id is None:
             # 索引集失败时一并回滚本地插件和默认 ID，下次允许重建未绑定插件。
             with transaction.atomic():
@@ -113,8 +252,14 @@ class StrictSystemInit:
             )
         )
         if len(regular) != 1:
+            set_deploy_failure(f"默认采集插件 ID={log_identifier(plugin_id)} 缺失或归属不符；请核对审计本地登记。")
             raise BKBaseResourceMappingError(message="Default collector plugin binding is missing or mismatched")
+        if in_deploy_init():
+            action = "已读到本轮登记" if new_regular else "沿用本地登记"
+            log_deploy_result("InitPlugin", self.namespace, "默认采集插件 %s，plugin_id=%s。", action, plugin_id)
+        set_deploy_step("finalize / 事件插件登记")
         events = list(CollectorPlugin.objects.filter(namespace=self.namespace, plugin_scene=PluginSceneChoices.EVENT))
+        new_event = not events
         if not events:
             # 旧完成标记不是插件 ID，严格模式不能据此跳过实际创建。
             EventHandler().update_or_create_rt()
@@ -122,7 +267,13 @@ class StrictSystemInit:
                 CollectorPlugin.objects.filter(namespace=self.namespace, plugin_scene=PluginSceneChoices.EVENT)
             )
         if len(events) != 1:
+            set_deploy_failure("审计本地事件插件记录缺失或不唯一；请核对原登记。")
             raise BKBaseResourceMappingError(message="Event collector plugin binding is missing or ambiguous")
+        if in_deploy_init():
+            action = "已读到本轮登记" if new_event else "沿用本地登记"
+            log_deploy_result(
+                "InitPlugin", self.namespace, "事件插件 %s，plugin_id=%s；入库就绪另行确认。", action, events[0].collector_plugin_id
+            )
         return [regular[0], events[0]]
 
     @staticmethod
@@ -143,11 +294,23 @@ class StrictSystemInit:
         for original in plugins:
             plugin = CollectorPlugin.objects.get(pk=original.pk)
             handler = EventCollectorEtlHandler if plugin.plugin_scene == PluginSceneChoices.EVENT else PluginEtlHandler
-            observed = handler(plugin=plugin).create_or_update(
-                raise_errors=True, deploy_retry_steps=retry_candidates.get(plugin.pk)
-            )
+            try:
+                observed = handler(plugin=plugin).create_or_update(
+                    raise_errors=True, deploy_retry_steps=retry_candidates.get(plugin.pk)
+                )
+            except Exception as error:
+                set_deploy_step(f"finalize / 采集插件 plugin_id={plugin.collector_plugin_id}")
+                rejection = (
+                    clean_rejection_diagnosis(error.rejection) if isinstance(error, CleanCreateRejected) else None
+                )
+                response = observed_bkbase_error_evidence(error)
+                evidence = f"{response}；未记录可展示的错误原因" if response else "未记录可展示的上游响应"
+                set_deploy_failure(rejection or f"Clean/入库推进出错（{evidence}）；未确认具体子步骤，请按插件 ID 核对本轮日志。")
+                raise
             plugin.refresh_from_db()
             if observed and observed.get("task_state") == TaskState.FAILED:
+                set_deploy_step(f"finalize / 采集插件 plugin_id={plugin.collector_plugin_id}")
+                set_deploy_failure(f"{_plugin_diagnosis(plugin, observed)}；已确认失败，未记录可展示的上游原因。")
                 raise BKBaseResourceMappingError(message=f"Collector plugin {plugin.collector_plugin_id} failed")
             ready = (
                 (plugin.bkbase_v4_resources or {}).get("ready")
@@ -155,7 +318,7 @@ class StrictSystemInit:
                 else plugin.has_storage
             )
             if not ready:
-                pending[f"plugin {plugin.collector_plugin_id}"] = "clean/storage pending"
+                pending[f"plugin {plugin.collector_plugin_id}"] = f"尚未就绪：{_plugin_diagnosis(plugin, observed)}"
         return pending
 
     @staticmethod
@@ -167,11 +330,13 @@ class StrictSystemInit:
                 system_id=get_builtin_asset_system_id(), resource_type_id=asset.id, join_data_type=JoinDataType.ASSET
             ).first()
             if snapshot and snapshot.status == SnapshotRunningStatus.FAILED:
+                set_deploy_step(f"finalize / 内置资产 {asset.id}")
+                set_deploy_failure(f"[InitAsset] Failed｜{_asset_diagnosis(snapshot)}；请用快照 ID 查 Worker 日志。")
                 raise BKBaseResourceMappingError(
                     message=f"Built-in asset {asset.id} failed; fix the cause and rerun finalize"
                 )
             if not snapshot or snapshot.status != SnapshotRunningStatus.RUNNING or not snapshot.bkbase_table_id:
-                pending[f"asset {asset.id}"] = "snapshot/RT pending"
+                pending[f"asset {asset.id}"] = _asset_diagnosis(snapshot) if snapshot else "审计本地未读到快照登记"
         return pending
 
     def rule_pending(self):
@@ -184,7 +349,8 @@ class StrictSystemInit:
         if get_bkbase_version() == BKBaseVersion.V4:
             ready = ready and (event.bkbase_v4_resources or {}).get("ready")
         if not ready or not isinstance(physical, str) or not physical.strip():
-            return {"event physical table": "Doris storage pending"}
+            plugin = f"plugin_id={event.collector_plugin_id}，" if event else ""
+            return {"event physical table": f"{plugin}等待事件 Doris 入库和物理表；本次检查未发起 Flow"}
         snapshot = Snapshot.objects.filter(
             system_id=get_builtin_asset_system_id(),
             resource_type_id=ResourceEnum.MANUAL_EVENT.id,
@@ -192,11 +358,11 @@ class StrictSystemInit:
             status=SnapshotRunningStatus.RUNNING,
         ).first()
         if not snapshot or not isinstance(snapshot.bkbase_table_id, str) or not snapshot.bkbase_table_id.strip():
-            return {"manual event snapshot": "snapshot/RT pending"}
+            return {"manual event snapshot": "等待手工事件快照及结果表就绪；本次检查未发起 Flow"}
         self.handler.init_system_rule_audit()
         strategy_id = GlobalMetaConfig.get(INIT_SYSTEM_RULE_AUDIT_STRATEGY_ID_KEY, default=None)
         if strategy_id is None:
-            return {"default Flow": "manual event snapshot/RT pending"}
+            return {"default Flow": "未确认默认策略的本地登记；请查看 [InitSystemRuleAudit] 日志"}
         strategy = Strategy.objects.filter(
             strategy_id=strategy_id,
             namespace=self.namespace,
@@ -204,15 +370,17 @@ class StrictSystemInit:
             strategy_type=StrategyType.RULE,
         ).first()
         if strategy is None:
+            set_deploy_step("finalize / 默认 Flow")
+            set_deploy_failure(f"strategy_id={log_identifier(strategy_id)} 的本地登记缺失或归属不符；请核对原策略。")
             raise BKBaseResourceMappingError(message="Default Flow strategy binding is missing or mismatched")
         if ((strategy.configs or {}).get("data_source") or {}).get("rt_id") != snapshot.bkbase_table_id:
+            set_deploy_step("finalize / 默认 Flow")
+            set_deploy_failure(f"strategy_id={strategy_id} 的输入与手工事件快照结果表不符；请核对原绑定。")
             raise BKBaseResourceMappingError(message="Default Flow input does not match the registered manual snapshot")
-        if strategy.status in (
-            StrategyStatusChoices.START_FAILED,
-            StrategyStatusChoices.UPDATE_FAILED,
-            StrategyStatusChoices.FAILED,
-        ):
+        if strategy.status in _FAILED_FLOW_STATUSES:
+            set_deploy_step("finalize / 默认 Flow")
+            set_deploy_failure(_flow_diagnosis(strategy))
             raise BKBaseResourceMappingError(
                 message=f"Default Flow {strategy_id} failed; fix the cause and rerun finalize"
             )
-        return {} if strategy.status == StrategyStatusChoices.RUNNING else {"default Flow": "waiting for running"}
+        return {} if strategy.status == StrategyStatusChoices.RUNNING else {"default Flow": _flow_diagnosis(strategy)}

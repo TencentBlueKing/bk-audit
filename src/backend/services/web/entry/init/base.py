@@ -23,6 +23,7 @@ from typing import Dict, Type
 
 from bk_resource import resource
 from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
 from django.db import transaction
 from django.utils.translation import gettext_lazy
 
@@ -95,6 +96,13 @@ from services.web.entry.constants import (
     get_manual_event_strategy_config,
 )
 from services.web.entry.init.deploy import StrictSystemInit
+from services.web.entry.init.deploy_diagnostics import (
+    in_deploy_init,
+    log_deploy_result,
+    log_identifier,
+    set_deploy_failure,
+    set_deploy_step,
+)
 from services.web.entry.init.strategy_storage import init_strategy_storage
 from services.web.entry.init.v4_wait import V4InitWait
 from services.web.entry.serializers import AgentAuthConfigSerializer
@@ -169,6 +177,19 @@ def adapt_auth_password(config: dict) -> None:
         auth_info["password"] = asymmetric_cipher.encrypt(password)
     elif encoding != INIT_PASSWORD_ENCODING_CIPHERTEXT:
         print("[InitPassword] Unknown password encoding declaration, password kept as is")
+
+
+def _read_storage_declarations(env: str, kind: str):
+    """沿用原配置读取和报错，只报告变量名及缺配置的原因。"""
+    try:
+        configs = get_secret_json(env)
+    except ImproperlyConfigured as error:
+        reason = "JSON 声明无法解析" if error.__cause__ else "未找到配置"
+        set_deploy_failure(f"{env}：{reason}；请核对部署声明。")
+        raise
+    if in_deploy_init() and isinstance(configs, list) and not configs:
+        log_deploy_result("部署初始化", settings.DEFAULT_NAMESPACE, "%s 没有可选 %s 声明；未执行绑定。", env, kind)
+    return configs
 
 
 class SystemInitHandler:
@@ -262,23 +283,52 @@ class SystemInitHandler:
         # 创建默认ES集群的时候，已经创建了默认namespace的collector plugin。
         cluster_id = resource.databus.storage.create_storage(es_config)
         print(f"[InitEs] Resp => {cluster_id}")
+        if in_deploy_init():
+            space = es_config.get("namespace", settings.DEFAULT_NAMESPACE)
+            if es_config.get("pre_defined") is True:
+                extra = es_config.get("pre_defined_extra_config") or {}
+                log_deploy_result(
+                    "InitEs",
+                    space,
+                    "选用预建 ES：BKLog ID=%s，声明 BKBase ID=%s。",
+                    log_identifier(cluster_id),
+                    log_identifier(extra.get("bkbase_cluster_id")),
+                )
+            else:
+                log_deploy_result("InitEs", space, "存储登记返回 BKLog ID=%s。", log_identifier(cluster_id))
         GlobalMetaConfig.set(EVENT_ES_CLUSTER_ID_KEY, cluster_id)
         print("InitEs GlobalMetaConfig Set Success")
         resource.databus.storage.storage_activate(namespace=settings.DEFAULT_NAMESPACE, cluster_id=cluster_id)
         print(f"[InitEs] Default => {cluster_id}")
+        if in_deploy_init():
+            transaction.on_commit(
+                lambda: log_deploy_result(
+                    "InitEs",
+                    settings.DEFAULT_NAMESPACE,
+                    "本地默认绑定已保存：BKLog ID=%s。",
+                    log_identifier(cluster_id),
+                ),
+                robust=True,
+            )
 
     def init_es(self):
+        set_deploy_step("ES 存储绑定")
         if self.pre_check(INIT_ES_FISHED_KEY):
+            if in_deploy_init():
+                log_deploy_result("InitEs", settings.DEFAULT_NAMESPACE, "已有初始化标记，沿用原绑定；本次未重新核验集群。")
             return
-        es_configs = get_secret_json("BKAPP_INIT_ES_CONFIG")
+        es_configs = _read_storage_declarations("BKAPP_INIT_ES_CONFIG", "ES")
         for es_config in es_configs:
             self._init_es(es_config)
         self.post_init(INIT_ES_FISHED_KEY)
 
     def init_doris(self):
+        set_deploy_step("Doris 存储绑定")
         if self.pre_check(INIT_DORIS_FISHED_KEY):
+            if in_deploy_init():
+                log_deploy_result("InitDoris", settings.DEFAULT_NAMESPACE, "已有初始化标记，沿用原绑定；本次未重新核验集群。")
             return
-        doris_configs = get_secret_json("BKAPP_INIT_DORIS_CONFIG")
+        doris_configs = _read_storage_declarations("BKAPP_INIT_DORIS_CONFIG", "Doris")
         for doris_config in doris_configs:
             self._init_doris(doris_config)
         self.post_init(INIT_DORIS_FISHED_KEY)
@@ -287,10 +337,20 @@ class SystemInitHandler:
         # 不打印 doris_config：其内容来自 get_secret()，含集群账号密码
         print("[InitDoris] Start")
         if not doris_config.get('pre_defined', False):
+            set_deploy_failure("BKAPP_INIT_DORIS_CONFIG.pre_defined：Doris 必须使用预建集群。")
             raise ParamsNotValid(message=gettext_lazy("Doris必须是预定义的"))
         adapt_auth_password(doris_config)
         cluster_id = resource.databus.storage.create_storage(doris_config)
         print(f"[InitDoris] Resp => {cluster_id}")
+        if in_deploy_init():
+            extra = doris_config.get("pre_defined_extra_config") or {}
+            log_deploy_result(
+                "InitDoris",
+                doris_config.get("namespace", settings.DEFAULT_NAMESPACE),
+                "选用预建 Doris：声明 BKBase ID=%s，本地集群绑定值=%s。",
+                log_identifier(extra.get("bkbase_cluster_id")),
+                log_identifier(cluster_id),
+            )
         GlobalMetaConfig.set(EVENT_DORIS_CLUSTER_ID_KEY, cluster_id)
         print("InitDoris GlobalMetaConfig Set Success")
         resource.databus.storage.storage_activate(
@@ -300,6 +360,16 @@ class SystemInitHandler:
             config=doris_config['pre_defined_extra_config'],
         )
         print(f"[InitDoris] Default => {cluster_id}")
+        if in_deploy_init():
+            transaction.on_commit(
+                lambda: log_deploy_result(
+                    "InitDoris",
+                    settings.DEFAULT_NAMESPACE,
+                    "本地默认绑定已保存：集群绑定值=%s。",
+                    log_identifier(cluster_id),
+                ),
+                robust=True,
+            )
 
     def _init_redis(self, redis_config: dict):
         # 不打印 redis_config / resp：前者来自 get_secret() 含密码，后者可能回显连接信息
@@ -308,9 +378,12 @@ class SystemInitHandler:
         print("[InitRedis] Finished")
 
     def init_redis(self, *, v4_wait: V4InitWait | None = None) -> None:
+        set_deploy_step("Redis 登记")
         if self.pre_check(INIT_REDIS_FISHED_KEY):
+            if in_deploy_init():
+                log_deploy_result("InitRedis", settings.DEFAULT_NAMESPACE, "已有初始化标记，沿用原登记；本次未重新回读。")
             return
-        redis_configs = get_secret_json("BKAPP_INIT_REDIS_CONFIG")
+        redis_configs = _read_storage_declarations("BKAPP_INIT_REDIS_CONFIG", "Redis")
         if v4_wait is None:
             for redis_config in redis_configs:
                 self._init_redis(redis_config)
@@ -324,7 +397,7 @@ class SystemInitHandler:
                     try:
                         self._init_redis(deepcopy(config))
                     except RedisRegistrationPending as error:
-                        pending[error.asset_name] = "waiting for Redis asset reference"
+                        pending[error.asset_name] = "已受理，等待正式 Redis Ref"
                     else:
                         unfinished.remove(config)
                 return pending
@@ -344,9 +417,12 @@ class SystemInitHandler:
                     for kind in kinds[:]:
                         waiting_for = create_iam_data_link(kind, init_redis_fallback=self._resolve_snapshot_redis)
                         if waiting_for == "migration binding":
+                            set_deploy_failure(f"IAM 系统快照 {kind} 缺少迁移绑定；请核对原快照声明。")
                             raise BKBaseResourceMappingError(message=f"IAM V4 {kind} requires a migration binding")
                         if waiting_for is None:
                             kinds.remove(kind)
+                            if in_deploy_init():
+                                log_deploy_result("InitSnapshot", settings.DEFAULT_NAMESPACE, "%s 已确认就绪。", kind)
                         else:
                             pending[kind] = waiting_for
                     return pending
@@ -404,12 +480,24 @@ class SystemInitHandler:
 
     def init_standard_fields(self):
         if self.pre_check(INIT_FIELDS_FINISHED_KEY):
+            if in_deploy_init():
+                log_deploy_result("InitStandardFields", settings.DEFAULT_NAMESPACE, "已有标记，沿用审计本地标准字段。")
             return
         print("[InitStandardFields] Start")
         with transaction.atomic():
             Field.objects.filter(is_built_in=True).delete()
             fields = Field.objects.bulk_create(STANDARD_FIELDS)
             self.post_init(INIT_FIELDS_FINISHED_KEY)
+            if in_deploy_init():
+                transaction.on_commit(
+                    lambda: log_deploy_result(
+                        "InitStandardFields",
+                        settings.DEFAULT_NAMESPACE,
+                        "已写入审计本地标准字段：%s 项。",
+                        len(fields),
+                    ),
+                    robust=True,
+                )
         print(
             "[InitStandardFields] Count => {}; FieldNames => {};".format(
                 len(fields), ", ".join([field.field_name for field in fields])
@@ -442,6 +530,15 @@ class SystemInitHandler:
         self.init_doc_config()
         self.init_sdk_config()
         self.init_agent_config()
+        if in_deploy_init():
+            transaction.on_commit(
+                lambda: log_deploy_result(
+                    "InitGlobalMeta",
+                    settings.DEFAULT_NAMESPACE,
+                    "审计本地基础元数据步骤完成；沿用已有登记，空 Agent 配置不写入，本步骤不探测平台。",
+                ),
+                robust=True,
+            )
 
     def init_sdk_config(self):
         """
@@ -576,6 +673,13 @@ class SystemInitHandler:
                     join_data_type=JoinDataType.ASSET,
                     status__in=[SnapshotRunningStatus.PREPARING, SnapshotRunningStatus.RUNNING],
                 ).exists():
+                    if in_deploy_init():
+                        log_deploy_result(
+                            "InitAsset",
+                            settings.DEFAULT_NAMESPACE,
+                            "asset=%s 沿用本地快照，未重复提交；运行状态另行确认。",
+                            resource_type_id,
+                        )
                     continue
             elif status_map.get(map_key):
                 continue
@@ -592,10 +696,20 @@ class SystemInitHandler:
                 }
                 if config:
                     toggle_params["custom_config"] = config
-                resource.databus.collector.toggle_join_data(toggle_params)
+                result = resource.databus.collector.toggle_join_data(toggle_params)
                 status_map[map_key] = True
+                if strict and in_deploy_init():
+                    status = result.get("status") if isinstance(result, dict) else None
+                    log_deploy_result(
+                        "InitAsset",
+                        settings.DEFAULT_NAMESPACE,
+                        "asset=%s 启用请求已返回，本地状态=%s；最终就绪另行确认。",
+                        resource_type_id,
+                        status if status in SnapshotRunningStatus.values else "未确认",
+                    )
             except Exception as err:  # pylint: disable=broad-except
                 if strict:
+                    set_deploy_failure(f"[InitAsset] Failed｜asset={resource_type_id} 的启用请求未确认；请核对本轮该资产日志。")
                     raise
                 print(f"[InitAsset] Failed => {system_id}-{resource_type_id}: {err}")
                 status_map[map_key] = False
@@ -718,7 +832,12 @@ class SystemInitHandler:
             if Strategy.objects.filter(strategy_name=strategy_name).exists():
                 print(f"[InitSystemRuleAudit] 同名策略未登记初始化归属，拒绝认领 => {strategy_name}")
                 return
-            strategy_id = CreateStrategy().request_for_init(params)["strategy_id"]
+            try:
+                strategy_id = CreateStrategy().request_for_init(params)["strategy_id"]
+            except Exception:
+                set_deploy_step("finalize / 默认 Flow")
+                set_deploy_failure("默认策略登记或部署调度未确认完成；请核对本轮 [InitSystemRuleAudit] 日志。")
+                raise
             created = True
         strategy = None
         if type(strategy_id) is int and strategy_id > 0:
@@ -735,6 +854,13 @@ class SystemInitHandler:
         if data_source.get("rt_id") != snapshot.bkbase_table_id:
             print(f"[InitSystemRuleAudit] Strategy {strategy.strategy_id} 输入 RT 已变化，保留现状，禁止自动部署")
             return
+        if created and in_deploy_init():
+            log_deploy_result(
+                "InitSystemRuleAudit",
+                namespace,
+                "已确认默认策略本地登记，strategy_id=%s；Flow 状态另行确认。",
+                strategy.strategy_id,
+            )
         if not created and strategy.status in (
             StrategyStatusChoices.START_FAILED,
             StrategyStatusChoices.UPDATE_FAILED,

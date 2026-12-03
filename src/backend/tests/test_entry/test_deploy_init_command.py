@@ -1,11 +1,12 @@
 """正式部署入口始终严格，且只在一次发布调用中顺序执行两阶段。"""
 import os
+from io import StringIO
 from types import SimpleNamespace
 from unittest import mock
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.test import TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 
 from apps.meta.models import Field, GlobalMetaConfig
 from apps.meta.utils.fields import STANDARD_FIELDS
@@ -17,6 +18,81 @@ from services.web.entry.init.deploy_storage import validate_deployment
 from services.web.entry.init.v4_wait import BKBaseV4InitTimeout
 from services.web.risk.models import ProcessApplication
 from tests.test_entry.test_deploy_storage import deployment_env
+
+
+@override_settings(
+    BKBASE_API_VERSION="v4",
+    BKPAAS_MULTI_TENANT_MODE=True,
+    AUDIT_INSTANCE_TENANT_ID="tenant_a",
+    BK_TENANT_ID="tenant_a",
+)
+class DeployInitSummaryTests(SimpleTestCase):
+    def test_formal_success_reports_entry_and_actual_completion(self):
+        output = StringIO()
+        with mock.patch("services.web.entry.management.commands.deploy_init.validate_deployment") as validate:
+            with mock.patch.object(SystemInitHandler, "init_deployment") as initialize:
+                call_command("deploy_init", stdout=output)
+        initialize.assert_called_once_with(validate.return_value)
+        lines = output.getvalue().splitlines()
+        self.assertIn("deploy_init", lines[0])
+        self.assertIn("tenant_a", lines[0])
+        self.assertIn("BKBase=v4", lines[0])
+        self.assertTrue(any(line.startswith("[部署初始化] 通过") for line in lines))
+        self.assertIn("本次正式初始化已完成", lines[-1])
+
+    def test_legacy_disabled_is_skipped_without_success_marker(self):
+        output = StringIO()
+        with mock.patch.dict(os.environ, {"BKAPP_INIT_SYSTEM": "false"}):
+            call_command("init_system", stdout=output)
+        summary = output.getvalue()
+        self.assertIn("[部署初始化] 跳过", summary)
+        self.assertIn("BKAPP_INIT_SYSTEM", summary)
+        self.assertNotIn("[部署初始化] 通过", summary)
+
+    def test_bootstrap_summary_does_not_claim_finalize_resource_readiness(self):
+        output = StringIO()
+        with mock.patch(
+            "services.web.entry.management.commands.init_system.validate_deployment", return_value=object()
+        ), mock.patch.object(StrictSystemInit, "bootstrap") as bootstrap, mock.patch.object(
+            StrictSystemInit, "finalize"
+        ) as finalize:
+            call_command("init_system", "--strict", "--phase", "bootstrap", stdout=output)
+        bootstrap.assert_called_once_with()
+        finalize.assert_not_called()
+        self.assertIn("尚未执行 finalize 资源就绪检查", output.getvalue())
+        self.assertNotIn("已就绪", output.getvalue())
+
+    def test_failed_bootstrap_reports_failing_step_without_copying_exception(self):
+        output = StringIO()
+        error = RuntimeError("synthetic opaque upstream response with secret password")
+        deployment = SimpleNamespace(apply=mock.Mock())
+        with mock.patch(
+            "services.web.entry.management.commands.deploy_init.validate_deployment", return_value=deployment
+        ), mock.patch.object(SystemInitHandler, "init_standard_fields", side_effect=error), mock.patch.object(
+            StrictSystemInit, "finalize"
+        ) as finalize:
+            with self.assertRaises(RuntimeError) as caught:
+                call_command("deploy_init", stdout=output)
+        self.assertIs(caught.exception, error)
+        finalize.assert_not_called()
+        summary = output.getvalue()
+        self.assertIn("[部署初始化] 失败", summary)
+        self.assertIn("标准字段", summary)
+        self.assertNotIn(str(error), summary)
+        self.assertNotIn("[部署初始化] 通过", summary)
+
+    def test_timeout_is_nonzero_and_summary_does_not_repeat_unknown_exception_text(self):
+        output = StringIO()
+        error = BKBaseV4InitTimeout("synthetic callback timeout with opaque exception data")
+        with mock.patch("services.web.entry.management.commands.deploy_init.validate_deployment"), mock.patch.object(
+            SystemInitHandler, "init_deployment", side_effect=error
+        ):
+            with self.assertRaisesRegex(CommandError, "synthetic callback timeout"):
+                call_command("deploy_init", stdout=output)
+        summary = output.getvalue()
+        self.assertIn("[部署初始化] 等待超时", summary)
+        self.assertNotIn(str(error), summary)
+        self.assertNotIn("[部署初始化] 通过", summary)
 
 
 @override_settings(

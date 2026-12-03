@@ -1,12 +1,15 @@
 """严格两段初始化的依赖边界和续跑行为。"""
 import os
+from io import StringIO
 from unittest import mock
 
 from bk_resource import resource
 from django.conf import settings
-from django.test import TestCase, override_settings
+from django.core.management.base import CommandError
+from django.db.backends.dummy.base import DatabaseWrapper
+from django.test import SimpleTestCase, TestCase, override_settings
 
-from apps.meta.models import GlobalMetaConfig
+from apps.meta.models import Field, GlobalMetaConfig
 from apps.meta.utils.builtin_assets import get_builtin_asset_system_id
 from apps.permission.handlers.resource_types import ResourceEnum
 from services.web.bkbase.exceptions import BKBaseResourceMappingError
@@ -16,8 +19,12 @@ from services.web.databus.constants import (
     PluginSceneChoices,
 )
 from services.web.databus.models import CollectorPlugin, Snapshot
-from services.web.entry.constants import INIT_SYSTEM_RULE_AUDIT_STRATEGY_ID_KEY
+from services.web.entry.constants import (
+    AUDIT_DOC_CONFIG_KEY,
+    INIT_SYSTEM_RULE_AUDIT_STRATEGY_ID_KEY,
+)
 from services.web.entry.init.base import SystemInitHandler
+from services.web.entry.init.deploy_diagnostics import deploy_command
 from services.web.strategy_v2.constants import (
     StrategySource,
     StrategyStatusChoices,
@@ -25,6 +32,31 @@ from services.web.strategy_v2.constants import (
 )
 from services.web.strategy_v2.models import Strategy
 from tests.test_entry.test_deploy_storage import deployment_env
+
+
+class DeployDiagnosticCallbackTests(SimpleTestCase):
+    def test_metadata_log_failure_does_not_break_remaining_commit_callbacks(self):
+        connection = DatabaseWrapper({})
+        connection.in_atomic_block = True
+        handler = SystemInitHandler()
+        completed = []
+        with (
+            deploy_command(StringIO(), "deploy_init", "测试"),
+            mock.patch("django.db.transaction.get_connection", return_value=connection),
+            mock.patch.multiple(
+                handler, init_doc_config=mock.DEFAULT, init_sdk_config=mock.DEFAULT, init_agent_config=mock.DEFAULT
+            ),
+            mock.patch(
+                "services.web.entry.init.base.log_deploy_result", side_effect=RuntimeError("synthetic logger failure")
+            ),
+        ):
+            handler.init_global_meta_config()
+            connection.on_commit(lambda: completed.append(True))
+            connection.in_atomic_block = False
+            with self.assertLogs("django.db.backends.base", level="ERROR") as emitted:
+                connection.run_and_clear_commit_hooks()
+        self.assertIn("synthetic logger failure", emitted.output[0])
+        self.assertEqual(completed, [True])
 
 
 @override_settings(
@@ -72,6 +104,25 @@ class StrictDeployInitTests(TestCase):
             self.init.bootstrap()
         self.assertEqual(GlobalMetaConfig.get("event_es_cluster_id"), 11)
         self.assertFalse(any(call.called for call in calls))
+
+    @override_settings(BKAPP_AUDIT_ACCESS_GUIDE="https://synthetic.example/private", BKAPP_AGENT_AUTH_CONFIG="{}")
+    def test_local_field_and_metadata_diagnostics_do_not_expose_configuration(self):
+        with (
+            self.assertLogs("app", level="INFO") as emitted,
+            deploy_command(StringIO(), "deploy_init", "测试"),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            self.handler.init_standard_fields()
+            self.handler.init_global_meta_config()
+        output = "\n".join(emitted.output)
+        self.assertIn("审计本地标准字段", output)
+        self.assertIn("审计本地基础元数据", output)
+        self.assertNotIn("synthetic.example", output)
+        self.assertNotIn("已确认就绪", output)
+        self.assertTrue(Field.objects.filter(is_built_in=True).exists())
+        self.assertEqual(
+            GlobalMetaConfig.get(AUDIT_DOC_CONFIG_KEY)["audit_access_guide"], "https://synthetic.example/private"
+        )
 
     def test_finalize_initializes_both_bklog_plugins_and_reuses_saved_ids(self):
         regular = self.plugin(101, PluginSceneChoices.COLLECTOR)
@@ -165,7 +216,9 @@ class StrictDeployInitTests(TestCase):
             join_data_type="asset",
         )
         with mock.patch.object(self.handler, "init_system_rule_audit", side_effect=AssertionError("too early")):
-            self.assertIn("event physical table", self.init.rule_pending())
+            pending = self.init.rule_pending()["event physical table"]
+        self.assertIn("Doris", pending)
+        self.assertIn("本次检查未发起 Flow", pending)
 
     def test_finalize_required_failure_is_not_success(self):
         Snapshot.objects.create(
@@ -177,6 +230,52 @@ class StrictDeployInitTests(TestCase):
         )
         with self.assertRaises(BKBaseResourceMappingError):
             self.init.assets_pending()
+
+    def test_asset_rejection_summary_does_not_echo_persisted_free_text(self):
+        snapshot = Snapshot.objects.create(
+            system_id=get_builtin_asset_system_id(),
+            resource_type_id=ResourceEnum.RISK.id,
+            status="failed",
+            join_data_type="asset",
+            status_msg="synthetic legacy secret",
+            bkbase_v4_resources={
+                "source_provision": {
+                    "operation_id": "safe-op-id",
+                    "stage": "clean_failed",
+                    "clean_step": {
+                        "accepted": False,
+                        "ref": {"name": "clean_risk", "namespace": "audit"},
+                        "rejection": {"code": "1500102", "detail": "synthetic legacy secret"},
+                    },
+                }
+            },
+        )
+        stdout = StringIO()
+        with self.assertRaises(CommandError), deploy_command(stdout, "deploy_init", "测试"):
+            self.init.assets_pending()
+        detail = stdout.getvalue()
+        self.assertIn(f"snapshot_id={snapshot.pk}", detail)
+        self.assertIn("operation_id=safe-op-id", detail)
+        self.assertIn("clean_risk", detail)
+        self.assertIn("BKBase 明确拒绝 Clean 创建", detail)
+        self.assertIn("1500102", detail)
+        self.assertIn("参数错误", detail)
+        self.assertNotIn("synthetic legacy secret", detail)
+
+    def test_plugin_pending_names_observed_substep_without_using_platform_message(self):
+        plugin = self.plugin(313, PluginSceneChoices.COLLECTOR)
+        ref = {"kind": "DataStorage", "tenant": "tenant_a", "namespace": "audit", "name": "replica_313"}
+        plugin.bkbase_v4_resources = {"clean_ready": True, "storages": {"replica": ref}}
+        plugin.save(update_fields=["bkbase_v4_resources"])
+        with mock.patch(
+            "services.web.entry.init.deploy.PluginEtlHandler.create_or_update",
+            return_value={"task_state": None, "resource_phase": "Pending", "ref": ref, "message": "raw-secret"},
+        ):
+            pending = self.init.plugins_pending([plugin])["plugin 313"]
+        self.assertIn("副入库", pending)
+        self.assertIn("Pending", pending)
+        self.assertIn("replica_313", pending)
+        self.assertNotIn("raw-secret", pending)
 
     def test_manual_snapshot_not_running_blocks_even_when_old_flow_marker_exists(self):
         plugin = self.plugin(401, PluginSceneChoices.EVENT)
@@ -192,7 +291,55 @@ class StrictDeployInitTests(TestCase):
         with mock.patch.object(
             self.handler, "init_system_rule_audit", side_effect=AssertionError("manual snapshot missing")
         ):
-            self.assertIn("manual event snapshot", self.init.rule_pending())
+            pending = self.init.rule_pending()["manual event snapshot"]
+        self.assertIn("手工事件快照", pending)
+        self.assertIn("本次检查未发起 Flow", pending)
+
+    def test_default_flow_wait_distinguishes_local_claim_from_platform_receipt(self):
+        plugin = self.plugin(314, PluginSceneChoices.EVENT)
+        plugin.has_storage = True
+        plugin.bkbase_v4_resources = {"ready": True}
+        plugin.save()
+        GlobalMetaConfig.set(
+            DORIS_EVENT_PHYSICAL_TABLE_NAME_KEY,
+            "audit.events",
+            config_level="namespace",
+            instance_key=settings.DEFAULT_NAMESPACE,
+        )
+        Snapshot.objects.create(
+            system_id=get_builtin_asset_system_id(),
+            resource_type_id=ResourceEnum.MANUAL_EVENT.id,
+            status="running",
+            bkbase_table_id="manual_rt",
+            join_data_type="asset",
+        )
+        strategy = Strategy.objects.create(
+            strategy_name="registered default flow",
+            namespace=settings.DEFAULT_NAMESPACE,
+            strategy_type=StrategyType.RULE,
+            source=StrategySource.SYSTEM,
+            status=StrategyStatusChoices.STARTING,
+            configs={"data_source": {"rt_id": "manual_rt"}},
+            backend_data={
+                "bkbase_v4": {
+                    "flow": {"kind": "Flow", "namespace": "audit", "name": "flow_314", "tenant": "tenant_a"},
+                    "operation_id": "flow-op-314",
+                    "operation": "create",
+                },
+            },
+        )
+        GlobalMetaConfig.set(INIT_SYSTEM_RULE_AUDIT_STRATEGY_ID_KEY, strategy.strategy_id)
+        with mock.patch.object(self.handler, "init_system_rule_audit"):
+            only_local = self.init.rule_pending()["default Flow"]
+            strategy.backend_data["bkbase_v4"]["operation"] = "wait_running"
+            strategy.save(update_record=False, update_fields=["backend_data"])
+            accepted = self.init.rule_pending()["default Flow"]
+        self.assertIn(f"strategy_id={strategy.strategy_id}", only_local)
+        self.assertIn("Flow 受理未确认", only_local)
+        self.assertNotIn("Flow 已发起", only_local)
+        self.assertIn("Flow 已发起", accepted)
+        self.assertIn("等待", accepted)
+        self.assertIn("flow_314", accepted)
 
     def test_plugin_hard_error_is_raised_only_for_strict_caller(self):
         from services.web.databus.collector_plugin.handlers import PluginEtlHandler
@@ -283,10 +430,17 @@ class StrictDeployInitTests(TestCase):
             if params["resource_type_id"] == ResourceEnum.RISK.id:
                 raise AssertionError("原资产仍在初始化，不得再次 toggle")
 
-        with mock.patch.object(self.handler, "_precheck_builtin_assets"), mock.patch(
-            "services.web.entry.init.base.resource.databus.collector.toggle_join_data", side_effect=toggle
+        with (
+            self.assertLogs("app", level="INFO") as emitted,
+            deploy_command(StringIO(), "deploy_init", "测试"),
+            mock.patch.object(self.handler, "_precheck_builtin_assets"),
+            mock.patch("services.web.entry.init.base.resource.databus.collector.toggle_join_data", side_effect=toggle),
         ):
             self.handler.init_asset(strict=True)
+        output = "\n".join(emitted.output)
+        self.assertIn("asset=risk", output)
+        self.assertIn("沿用本地快照", output)
+        self.assertNotIn("已确认就绪", output)
         self.assertEqual(Snapshot.objects.filter(resource_type_id=ResourceEnum.RISK.id).count(), 1)
 
     def test_first_collector_index_failure_rolls_back_local_plugin_binding(self):

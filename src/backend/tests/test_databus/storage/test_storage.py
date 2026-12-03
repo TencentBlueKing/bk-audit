@@ -18,10 +18,13 @@ to the current version of the project delivered to anyone in the future.
 
 import json
 import os
+from contextlib import redirect_stdout
 from copy import deepcopy
+from io import StringIO
 from types import SimpleNamespace
 from unittest import mock
 
+from django.conf import settings
 from django.test import override_settings
 
 from apps.exceptions import ParamsNotValid
@@ -32,9 +35,18 @@ from services.web.analyze.storage_node import ESStorageNode
 from services.web.bkbase import flow
 from services.web.bkbase.constants import BKBASE_V4_STORAGE_CLUSTER_MAP
 from services.web.databus.collector_plugin.handlers import PluginEtlHandler
-from services.web.databus.constants import DEFAULT_STORAGE_CONFIG_KEY
+from services.web.databus.constants import (
+    DEFAULT_REPLICA_WRITE_STORAGE_CONFIG_KEY,
+    DEFAULT_STORAGE_CONFIG_KEY,
+)
 from services.web.databus.models import CollectorPlugin, StorageOperateLog
 from services.web.databus.storage.serializers import StorageCustomOptionSerializer
+from services.web.entry.init.base import SystemInitHandler
+from services.web.entry.init.deploy_diagnostics import deploy_command
+from services.web.risk.constants import (
+    EVENT_DORIS_CLUSTER_ID_KEY,
+    EVENT_ES_CLUSTER_ID_KEY,
+)
 from tests.base import TestCase
 from tests.test_databus.collector_plugin.constants import (
     CREATE_PLUGIN_DATA as CREATE_PLUGIN_API_RESP,
@@ -105,6 +117,45 @@ class PredefinedESStorageTest(TestCase):
         self.assertEqual(result[0]["auth_info"], {"username": "", "password": ""})
         self.assertNotIn("bkbase_cluster_id", raw["cluster_config"]["custom_option"])
         self.assertEqual(self._list(raw, keyword="not_a_match"), [])
+
+    def test_deployment_reuses_predefined_es_without_remote_label_or_mapping(self):
+        raw = self._cluster()
+        raw["cluster_config"]["domain_name"] = "https://example.test/SYNTH-ES-CONNECTION"
+        with self.assertLogs("app", level="INFO") as captured:
+            self._list(raw)
+            with deploy_command(StringIO(), "deploy_init", "测试"):
+                self.assertEqual(len(self._list(raw)), 1)
+        diagnostics = [log for log in captured.output if "BKLog ID=11" in log and "[InitEs]" in log]
+        self.assertEqual(len(diagnostics), 1, "Only the deployment listing should log the reuse decision")
+        self.assertIn("空间标签未返回", diagnostics[0])
+        self.assertIn("未返回 BKBase ID", diagnostics[0])
+        self.assertIn("复用部署声明", diagnostics[0])
+        self.assertIn("BKBase ID=existing-es", diagnostics[0])
+        self.assertNotIn("absent-from-list", diagnostics[0])
+        self.assertNotIn("SYNTH-ES-CONNECTION", diagnostics[0])
+
+    def test_deployment_distinguishes_wrong_es_namespace_from_missing_label(self):
+        with self.assertLogs("app", level="INFO") as captured, deploy_command(StringIO(), "deploy_init", "测试"):
+            self.assertEqual(self._list(self._cluster(namespace="another")), [])
+        log = "\n".join(captured.output)
+        self.assertIn("BKLog ID=11", log)
+        self.assertIn("空间标签不符", log)
+        self.assertIn("another", log)
+        self.assertNotIn("复用部署声明", log)
+
+    def test_deployment_distinguishes_es_missing_mapping_from_a_missing_cluster(self):
+        declarations = json.loads(os.environ["BKAPP_INIT_ES_CONFIG"])
+        del declarations[0]["pre_defined_extra_config"]["bkbase_cluster_id"]
+        with (
+            mock.patch.dict(os.environ, {"BKAPP_INIT_ES_CONFIG": json.dumps(declarations)}),
+            self.assertLogs("app", level="INFO") as captured,
+            deploy_command(StringIO(), "deploy_init", "测试"),
+        ):
+            self.assertEqual(len(self._list(self._cluster())), 1)
+        log = "\n".join(captured.output)
+        self.assertIn("BKLog ID=11", log)
+        self.assertIn("缺少 BKBase ID", log)
+        self.assertIn("BKAPP_INIT_ES_CONFIG", log)
 
     def test_predefined_es_accepts_numeric_string_id_and_matching_remote_binding(self):
         raw = self._cluster(cluster_id="11", biz_id="7", namespace="default", bkbase_id="existing-es")
@@ -363,6 +414,75 @@ class StorageTest(TestCase):
         self.assertEqual(serializer.validated_data.get('admin'), ["admin", ""])
 
         return serializer.is_valid()
+
+
+@override_settings(ENABLE_BKCRYPTO=False, BKBASE_API_VERSION="v3")
+class DeploymentStorageBindingLogTest(TestCase):
+    def test_es_binding_preserves_legacy_anchor_and_reports_only_local_result(self):
+        stdout = StringIO()
+        es = {
+            "namespace": "default",
+            "pre_defined": True,
+            "pre_defined_extra_config": {"cluster_id": 11, "bkbase_cluster_id": "existing-es"},
+            "auth_info": {"password": "SYNTH-PASSWORD"},
+        }
+        with (
+            self.assertLogs("app", level="INFO") as captured,
+            redirect_stdout(stdout),
+            deploy_command(stdout, "deploy_init", "测试"),
+            self.captureOnCommitCallbacks(execute=True),
+            mock.patch("entry.init.base.resource.databus.storage.create_storage", return_value=11),
+            mock.patch("databus.storage.resources.cache.get", return_value=None),
+        ):
+            SystemInitHandler()._init_es(es)
+        self.assertEqual(GlobalMetaConfig.get(EVENT_ES_CLUSTER_ID_KEY), 11)
+        self.assertEqual(GlobalMetaConfig.get(DEFAULT_STORAGE_CONFIG_KEY, "namespace", settings.DEFAULT_NAMESPACE), 11)
+        for anchor in ("[InitEs] Start", "[InitEs] Resp => 11", "[InitEs] Default => 11"):
+            self.assertIn(anchor, stdout.getvalue())
+        log = "\n".join(captured.output)
+        self.assertIn("预建 ES", log)
+        self.assertIn("BKLog ID=11", log)
+        self.assertIn("BKBase ID=existing-es", log)
+        self.assertIn("本地默认绑定", log)
+        self.assertNotIn("SYNTH-PASSWORD", log)
+
+    def test_doris_binding_logs_the_bkbase_mapping_key_after_local_activation(self):
+        config = {
+            "namespace": "default",
+            "pre_defined": True,
+            "pre_defined_extra_config": {"cluster_id": 12, "bkbase_cluster_id": "existing-doris"},
+            "auth_info": {"password": "SYNTH-PASSWORD"},
+        }
+        with (
+            self.assertLogs("app", level="INFO") as captured,
+            deploy_command(StringIO(), "deploy_init", "测试"),
+            self.captureOnCommitCallbacks(execute=True),
+            mock.patch("entry.init.base.resource.databus.storage.create_storage", return_value=12),
+            mock.patch("databus.storage.resources.cache.get", return_value=None),
+        ):
+            SystemInitHandler()._init_doris(config)
+        self.assertEqual(GlobalMetaConfig.get(EVENT_DORIS_CLUSTER_ID_KEY), 12)
+        self.assertEqual(
+            GlobalMetaConfig.get(DEFAULT_REPLICA_WRITE_STORAGE_CONFIG_KEY, "namespace", settings.DEFAULT_NAMESPACE),
+            {"cluster_id": 12, "bkbase_cluster_id": "existing-doris"},
+        )
+        log = "\n".join(captured.output)
+        self.assertIn("预建 Doris", log)
+        self.assertIn("BKBase ID=existing-doris", log)
+        self.assertIn("本地默认绑定", log)
+        self.assertNotIn("SYNTH-PASSWORD", log)
+
+    def test_empty_es_declaration_does_not_claim_binding_was_saved(self):
+        with (
+            self.assertLogs("app", level="INFO") as captured,
+            deploy_command(StringIO(), "deploy_init", "测试"),
+            mock.patch.dict(os.environ, {"BKAPP_INIT_ES_CONFIG": "[]"}),
+        ):
+            SystemInitHandler().init_es()
+        log = "\n".join(captured.output)
+        self.assertIn("BKAPP_INIT_ES_CONFIG", log)
+        self.assertIn("没有可选 ES 声明", log)
+        self.assertNotIn("本地默认绑定已保存", log)
 
 
 class FakeSM2Cipher:

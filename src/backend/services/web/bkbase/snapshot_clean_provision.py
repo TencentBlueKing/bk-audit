@@ -2,17 +2,23 @@
 
 复用 Source provision 代次保存写意图；Source 继续停止，实际 ResultTable Ref 由下游验证。
 """
+import re
 import time
 from copy import deepcopy
 
 from bk_resource import api
 from bk_resource.exceptions import APIRequestError, ValidateException
+from blueapps.utils.logger import logger
 from django.core.exceptions import ImproperlyConfigured, ObjectDoesNotExist
 from django.db import transaction
 
 from api.bk_base_v4.default import CleanCreateRejected
 from apps.exceptions import CoreException
 from apps.meta.models import ResourceType, System
+from apps.meta.utils.builtin_assets import (
+    BUILTIN_ASSET_RESOURCE_TYPES,
+    get_builtin_asset_system_id,
+)
 from core.exceptions import LockError
 from services.web.bkbase import clean, snapshot_restore, source, storage
 from services.web.bkbase.common import (
@@ -36,6 +42,58 @@ from services.web.databus.collector.snapshot.join.etl_storage import (
 )
 from services.web.databus.constants import JoinDataType, SnapshotRunningStatus
 from services.web.databus.models import Snapshot
+from services.web.entry.init.deploy_diagnostics import log_identifier
+
+
+def snapshot_provision_identity(snapshot, operation):
+    """用既有 ID 串起 Job 和 Worker，不展示来源声明或认证信息。"""
+    identity = f"snapshot_id={snapshot.pk}，resource_type={log_identifier(snapshot.resource_type_id)}"
+    if operation.get("operation_id"):
+        identity += f"，operation_id={log_identifier(operation['operation_id'])}"
+    if type(snapshot.bkbase_data_id) is int:
+        identity += f"，raw_data_id={snapshot.bkbase_data_id}"
+    return identity
+
+
+def clean_rejection_diagnosis(rejection):
+    """只使用 SDK 确认拒绝的业务码及固定短原因，不渲染历史自由文本。"""
+    code = rejection.get("code") if isinstance(rejection, dict) else None
+    if isinstance(code, str) and code in CleanCreateRejected.REASONS:
+        return f"BKBase 明确拒绝 Clean 创建：HTTP 200，错误码={code}，{CleanCreateRejected.REASONS[code]}"
+    return None
+
+
+def _log_snapshot(snapshot, operation, message, *, ref=None):
+    if (
+        snapshot.join_data_type != JoinDataType.ASSET
+        or snapshot.system_id != get_builtin_asset_system_id()
+        or not any(snapshot.resource_type_id == asset.id for asset in BUILTIN_ASSET_RESOURCE_TYPES)
+    ):
+        return
+    identity = snapshot_provision_identity(snapshot, operation)
+    if isinstance(ref, dict):
+        identity += f"，BKBase Ref={log_identifier(ref.get('namespace'))}/{log_identifier(ref.get('name'))}"
+    logger.info("[SnapshotProvision] %s｜%s", identity, message)
+
+
+def _observed_phase(phase):
+    return phase if phase in ("Pending", "Reconciling", "Ok", "Failed", "Terminating") else "未确认"
+
+
+def observed_bkbase_error_evidence(error):
+    """只从本次已收到的 HTTP 响应中提取固定形状的标识。"""
+    status = getattr(error, "http_status", None)
+    if not isinstance(error, APIRequestError) or type(status) is not int or not 100 <= status < 600:
+        return ""
+    response = [f"HTTP {status}"]
+    data = getattr(error, "data", None)
+    data = data if isinstance(data, dict) else {}
+    code, trace_id = data.get("code"), data.get("trace_id")
+    if type(code) in (int, str) and re.fullmatch(r"[0-9]{1,10}", str(code)):
+        response.append(f"错误码={log_identifier(code)}")
+    if isinstance(trace_id, str) and re.fullmatch(r"(?:[0-9a-fA-F]{16,64}|[0-9a-fA-F-]{36})", trace_id):
+        response.append(f"trace_id={log_identifier(trace_id)}")
+    return "，".join(response)
 
 
 def _input_digest(snapshot, params, context, *, locked=False):
@@ -108,7 +166,7 @@ def _transition(
 
 
 def _verify_source(snapshot, params, context, operation):
-    """核对本代次停止的Source/DataId及已存清洗入口；就绪时返回真实Source，否则None。"""
+    """核对停止的 Source、DataId 和清洗入口；一并返回 DataId 的真实观察状态。"""
     binding = snapshot.bkbase_v4_resources
     ref = source._replay_ref(context, binding.get("data_source"), "DataSource")
     data_ref = source._replay_ref(context, binding.get("data_id"), "DataId")
@@ -139,8 +197,9 @@ def _verify_source(snapshot, params, context, operation):
     status = data.get("status")
     phase = status.get("phase") if isinstance(status, dict) else None
     if phase in ("Failed", "Terminating"):
+        _log_snapshot(snapshot, operation, f"DataId 回读 phase={phase}；未继续推进 Clean 或入库。", ref=data_ref)
         raise BKBaseResourceMappingError(message="Source provision DataId failed")
-    return current if phase == "Ok" else None
+    return (current if phase == "Ok" else None), phase
 
 
 def _build_spec(snapshot, report_config):
@@ -163,7 +222,7 @@ def _build_spec(snapshot, report_config):
     return spec
 
 
-def _wait(snapshot, operation, verify=None):
+def _wait(snapshot, operation, verify=None, *, waiting_for, ref=None, phase=None, response=""):
     count = operation.get("clean_poll_count", 0) + 1
     patch = {"clean_poll_count": count}
     message = None
@@ -180,7 +239,12 @@ def _wait(snapshot, operation, verify=None):
             message += "; creation outcome unknown, automatic retry disabled"
             if not downstream:
                 patch["stage"] = "clean_unknown"
-    _transition(snapshot, operation, patch, verify=verify, terminal=message)
+    current = _transition(snapshot, operation, patch, verify=verify, terminal=message)
+    if current and (count == 1 or message):
+        evidence = f"回读返回 {response}；未记录可展示的错误原因" if response else f"最后回读 phase={_observed_phase(phase)}；未记录可展示的上游错误"
+        submit = "" if operation.get("clean_step") else "；未记录 Clean 提交"
+        observation = f"观察超时（已观察 {count} 次）" if message else f"尚未就绪（第 {count} 次观察）"
+        _log_snapshot(snapshot, current, f"{waiting_for}{observation}；{evidence}{submit}。", ref=ref)
 
 
 def _submit(snapshot, context, operation, ref, verify, spec):
@@ -200,28 +264,43 @@ def _submit(snapshot, context, operation, ref, verify, spec):
     claimed = _transition(snapshot, operation, {"clean_step": step, "clean_poll_count": 0}, verify=verify)
     if not claimed:
         return
+    _log_snapshot(
+        snapshot,
+        claimed,
+        "已回读原 DataSource 停止、DataId=Ok，沿用已登记来源。",
+        ref=snapshot.bkbase_v4_resources.get("data_source"),
+    )
+    _log_snapshot(snapshot, claimed, "已登记本代 Clean 创建请求，开始提交。", ref=ref)
     try:
         result = api.bk_base_v4.clean_create(
             tenant=params["tenant"], namespace=params["namespace"], metadata=params, spec=spec, status=None
         )
     except CleanCreateRejected as error:
         rejected = {**step, "accepted": False, "rejection": error.rejection}
-        _transition(
+        current = _transition(
             snapshot,
             claimed,
             {"stage": "clean_failed", "clean_step": rejected},
             verify=verify,
             terminal=str(error),
         )
+        if current:
+            _log_snapshot(snapshot, current, clean_rejection_diagnosis(error.rejection) or "Clean 创建失败。", ref=ref)
         return
-    except (APIRequestError, ValidateException):
+    except (APIRequestError, ValidateException) as error:
         # 此处已持久化认领；重入只读取该 Ref。
+        response = observed_bkbase_error_evidence(error) or "未记录可展示的上游响应"
+        _log_snapshot(snapshot, claimed, f"Clean 受理结果未确认（{response}）；只观察原 Ref，不自动补发。", ref=ref)
         return
     if not clean.clean_create_receipt_matches(ref, result):
+        _log_snapshot(snapshot, claimed, "Clean 回执无法确认归属；只观察原 Ref，不自动补发。", ref=ref)
         return
     status = result.get("status")
     receipt = {**step, "accepted": True, "history_id": (status or {}).get("history_id")}
-    _transition(snapshot, claimed, {"clean_step": receipt}, verify=verify)
+    current = _transition(snapshot, claimed, {"clean_step": receipt}, verify=verify)
+    if current:
+        phase = _observed_phase((status or {}).get("phase"))
+        _log_snapshot(snapshot, current, f"Clean 已受理，回执 phase={phase}；等待回读确认运行。", ref=ref)
 
 
 def _matches_clean_target(step, actual):
@@ -243,7 +322,7 @@ def _observe(snapshot, context, operation, ref, verify):
     step = operation["clean_step"]
     current = get_resource_or_none(api.bk_base_v4.clean_get, **resource_params(context, ref, kind="Clean"))
     if current is None or not isinstance(current.get("status"), dict):
-        _wait(snapshot, operation, verify)
+        _wait(snapshot, operation, verify, waiting_for="Clean 回读", ref=ref)
         return
     binding = snapshot.bkbase_v4_resources
     logical_id = clean._existing_clean_table_id(
@@ -251,13 +330,15 @@ def _observe(snapshot, context, operation, ref, verify):
     )
     if not _matches_clean_target(step, current["spec"]):
         raise BKBaseResourceMappingError(message="Snapshot Clean differs from its declared configuration")
-    state = operation_result(current, ref, "observe")["task_state"]
+    observed = operation_result(current, ref, "observe")
+    state = observed["task_state"]
     # history_id是最新历史记录，运行收敛会改变它；就绪按本代声明和实际状态确认。
     if state == TaskState.FAILED:
-        _transition(snapshot, operation, {"stage": "clean_failed"}, verify=verify, terminal="Snapshot Clean failed")
+        if _transition(snapshot, operation, {"stage": "clean_failed"}, verify=verify, terminal="Snapshot Clean failed"):
+            _log_snapshot(snapshot, operation, "Clean 回读确认 Failed；未记录可展示的上游原因。", ref=ref)
     elif state == TaskState.RUNNING:
         rt_ref = clean._verified_result_table_ref(context, binding, logical_id)
-        _transition(
+        confirmed = _transition(
             snapshot,
             operation,
             {"stage": "clean_ready"},
@@ -271,8 +352,10 @@ def _observe(snapshot, context, operation, ref, verify):
                 "result_table": rt_ref,
             },
         )
+        if confirmed:
+            _log_snapshot(snapshot, confirmed, "Clean 已确认就绪，ResultTable 已回读验证；等待入库。", ref=ref)
     else:
-        _wait(snapshot, operation, verify)
+        _wait(snapshot, operation, verify, waiting_for="Clean 回读", ref=ref, phase=observed["resource_phase"])
 
 
 def _storage_handler(snapshot, kind):
@@ -325,16 +408,25 @@ def _create_storage(snapshot, context, operation, kind, handler, ref, target, ve
         claimed = _transition(snapshot, operation, {"storage_steps": steps, "clean_poll_count": 0}, verify=verify)
         if not claimed:
             raise BKBaseResourceMappingError(message="Snapshot storage operation was superseded")
+        action = "原 Ref 重试" if retry_failed else "首次创建"
+        _log_snapshot(snapshot, claimed, f"已登记 {kind} DataStorage {action}请求，开始提交。", ref=ref)
 
     try:
         result = handler.create_storage(_before_write=claim, _bind_owner=False, _retry_failed=retry_failed)
-    except (APIRequestError, ValidateException):
+    except (APIRequestError, ValidateException) as error:
+        if claimed:
+            response = observed_bkbase_error_evidence(error) or "未记录可展示的上游响应"
+            _log_snapshot(snapshot, claimed, f"{kind} DataStorage 受理未确认（{response}）；继续观察原 Ref。", ref=ref)
         return
     if claimed:
         receipt = {**step, "accepted": True}
         if retry_failed and result.get("resource_phase") != "Pending":
             return
-        _transition(snapshot, claimed, {"storage_steps": {**claimed["storage_steps"], kind: receipt}}, verify=verify)
+        current = _transition(
+            snapshot, claimed, {"storage_steps": {**claimed["storage_steps"], kind: receipt}}, verify=verify
+        )
+        if current:
+            _log_snapshot(snapshot, current, f"{kind} DataStorage 已受理；等待回读确认入库。", ref=ref)
 
 
 def _advance_storages(snapshot, params, context, operation, verify):
@@ -353,12 +445,16 @@ def _advance_storages(snapshot, params, context, operation, verify):
         or clean._verified_result_table_ref(context, binding, logical_id) != binding["result_table"]
     ):
         raise BKBaseResourceMappingError(message="Snapshot Clean or ResultTable changed before activation")
-    state = operation_result(current, ref, "observe")["task_state"]
+    observed = operation_result(current, ref, "observe")
+    state = observed["task_state"]
     if state == TaskState.FAILED:
-        _transition(snapshot, operation, {}, verify=verify, terminal="Snapshot Clean failed before Source activation")
+        if _transition(
+            snapshot, operation, {}, verify=verify, terminal="Snapshot Clean failed before Source activation"
+        ):
+            _log_snapshot(snapshot, operation, "启用 Source 前回读 Clean 为 Failed，未继续启用。", ref=ref)
         return
     if state != TaskState.RUNNING:
-        _wait(snapshot, operation, verify)
+        _wait(snapshot, operation, verify, waiting_for="启用前 Clean 回读", ref=ref, phase=observed["resource_phase"])
         return
     selected = dict(snapshot.storages.values_list("storage_type", "status"))
     steps = operation.get("storage_steps", {})
@@ -371,6 +467,7 @@ def _advance_storages(snapshot, params, context, operation, verify):
     ):
         raise BKBaseResourceMappingError(message="Snapshot storage selection is empty or changed")
     all_ready = True
+    waiting = None
     for kind in sorted(selected):
         handler = _storage_handler(snapshot, kind)
         ref, target = _storage_target(snapshot, context, handler)
@@ -386,7 +483,7 @@ def _advance_storages(snapshot, params, context, operation, verify):
         if current is None:
             all_ready = False
             # 未知受理先定位该 Ref；不对其他存储发新写。
-            _wait(snapshot, operation, verify)
+            _wait(snapshot, operation, verify, waiting_for=f"{kind} DataStorage 回读", ref=ref)
             return
         if (
             source._binding_resource_ref(context, current, "DataStorage") != ref
@@ -422,7 +519,7 @@ def _advance_storages(snapshot, params, context, operation, verify):
         if state == TaskState.RUNNING:
             next_step["accepted"] = True
         if next_step != steps[kind] or selected[kind] != local or binding.get("storages", {}).get(kind) != ref:
-            _transition(
+            confirmed = _transition(
                 snapshot,
                 operation,
                 {"storage_steps": {**steps, kind: next_step}, "clean_poll_count": 0},
@@ -431,14 +528,24 @@ def _advance_storages(snapshot, params, context, operation, verify):
                 storage_statuses={kind: local},
                 terminal=f"Snapshot {kind} storage failed" if state == TaskState.FAILED else None,
             )
+            if confirmed:
+                observed = {
+                    TaskState.RUNNING: "回读确认就绪",
+                    TaskState.FAILED: "回读确认 Failed；未记录可展示的上游原因",
+                }.get(state, "本轮回读未确认就绪")
+                _log_snapshot(snapshot, confirmed, f"{kind} DataStorage {observed}。", ref=ref)
             return
         all_ready = all_ready and state == TaskState.RUNNING
+        if state != TaskState.RUNNING and waiting is None:
+            waiting = (kind, ref, current["status"].get("phase"))
     if not all_ready:
-        _wait(snapshot, operation, verify)
+        kind, ref, phase = waiting
+        _wait(snapshot, operation, verify, waiting_for=f"{kind} DataStorage 回读", ref=ref, phase=phase)
         return
     if _transition(snapshot, operation, {"stage": "ready", "handoff_ready": True}, verify=verify):
         snapshot.refresh_from_db()
         snapshot_restore.prepare_initial(snapshot, params)
+        _log_snapshot(snapshot, operation, "Clean 和所选入库均已确认就绪，已转交首次启动；尚未确认 Source 已启用。")
 
 
 def _rejected_clean_spec(step):
@@ -521,6 +628,7 @@ def advance(snapshot, params):
             ):
                 return
             verify = None
+            waiting_for = "DataSource/DataId 前置"
             try:
                 context = get_bkbase_context()
                 expected = _input_digest(snapshot, params, context)
@@ -532,24 +640,29 @@ def advance(snapshot, params):
                     ref = source._replay_ref(context, step.get("ref"), "Clean")
                     if ref["namespace"] != context["namespace"] or binding.get("clean") not in (None, ref):
                         raise BKBaseResourceMappingError(message="Snapshot Clean claim does not match its binding")
-                current_source = _verify_source(snapshot, params, context, operation)
+                current_source, phase = _verify_source(snapshot, params, context, operation)
                 if current_source is None:
-                    _wait(snapshot, operation, verify)
+                    _wait(snapshot, operation, verify, waiting_for=waiting_for, ref=binding.get("data_id"), phase=phase)
                 elif binding.get("clean_ready"):
+                    waiting_for = "入库或首次启动"
                     _advance_storages(snapshot, params, context, operation, verify)
                 elif step is not None:
+                    waiting_for = "Clean 回读"
                     with resource_lock(context, ref):
                         if step.get("retry_allowed") is True:
                             _submit(snapshot, context, operation, ref, verify, _rejected_clean_spec(step))
                         else:
                             _observe(snapshot, context, operation, ref, verify)
                 else:
+                    waiting_for = "Clean 创建前检查"
                     spec = _build_spec(snapshot, current_source["spec"]["report_config"])
                     ref = clean.new_owner_clean_ref(context, spec["result_table_id"])
                     with resource_lock(context, ref):
                         _submit(snapshot, context, operation, ref, verify, spec)
-            except (APIRequestError, ValidateException):
-                _wait(snapshot, operation, verify)
+            except (APIRequestError, ValidateException) as error:
+                _wait(
+                    snapshot, operation, verify, waiting_for=waiting_for, response=observed_bkbase_error_evidence(error)
+                )
             except (CoreException, ImproperlyConfigured, ObjectDoesNotExist, KeyError, TypeError, ValueError) as error:
                 message = (
                     error.message
@@ -558,6 +671,7 @@ def advance(snapshot, params):
                 )
                 stage = "clean_ready" if binding.get("clean_ready") else "clean_failed"
                 # 输入冲突仍保留原认领，显式重试不能绕过该摘要。
-                _transition(snapshot, operation, {"stage": stage}, terminal=str(message))
+                if _transition(snapshot, operation, {"stage": stage}, terminal=str(message)):
+                    _log_snapshot(snapshot, operation, f"{waiting_for}无法继续；请核对本步骤的配置或资源回读。")
     except (LockError, Snapshot.DoesNotExist):
         return

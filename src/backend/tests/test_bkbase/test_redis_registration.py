@@ -4,11 +4,13 @@
 """
 import json
 from copy import deepcopy
+from io import StringIO
 from unittest import mock
 
 import requests
 from bk_resource.exceptions import APIRequestError
 from blueapps.utils.logger import logger
+from django.core.management.base import CommandError
 from django.db import connection
 from django.test import SimpleTestCase, TransactionTestCase, override_settings
 
@@ -16,7 +18,10 @@ from api.bk_base_v4.default import InitDeadlineBeforeSend, StorageAssetCreate
 from apps.meta.models import ResourceType, System
 from services.web.bkbase import storage
 from services.web.bkbase.common import get_bkbase_context
-from services.web.bkbase.exceptions import BKBaseResourceMappingError
+from services.web.bkbase.exceptions import (
+    BKBaseResourceMappingError,
+    RedisRegistrationPending,
+)
 from services.web.databus.collector.snapshot.join.base import BaseJoinDataHandler
 from services.web.databus.collector.snapshot.join.etl_storage import (
     AssetEtlStorageHandler,
@@ -27,6 +32,7 @@ from services.web.databus.storage.handler.redis import RedisHandler
 from services.web.databus.storage.resources import CreateOrUpdateRedisResource
 from services.web.databus.storage.serializers import RedisConnectionInfoSerializer
 from services.web.entry.init.base import SystemInitHandler
+from services.web.entry.init.deploy_diagnostics import deploy_command
 from services.web.entry.init.v4_wait import V4InitWait
 
 
@@ -175,12 +181,12 @@ class RedisRegistrationTests(TransactionTestCase):
             )
         )
 
-    def response(self, url, value, success=True, code="00"):
+    def response(self, url, value, success=True, code="00", *, error_message="synthetic error"):
         response = requests.Response()
         response.status_code = 200
         response.url = url
         response._content = json.dumps(
-            {"result": success, "code": code, "data": value, "message": None if success else "synthetic error"}
+            {"result": success, "code": code, "data": value, "message": None if success else error_message}
         ).encode()
         return response
 
@@ -254,6 +260,129 @@ class RedisRegistrationTests(TransactionTestCase):
 
     def posts(self):
         return [c for c in self.calls if c[0] == "POST" and "/res_manage/assets/storage/" in c[1]]
+
+    def test_deployment_redis_reports_route_rejection_and_keeps_original_recovery(self):
+        asset_name = "route_rejected_redis"
+        self.data["redis_name_en"] = asset_name
+        self.ref["name"] = asset_name
+        self.post_response = self.response(
+            "https://gateway.test/register",
+            "SYNTH-RAW-RESPONSE",
+            False,
+            1640401,
+            error_message="redis://user:SYNTH-CONNECTION@redis.example.test",
+        )
+        self.post_response.status_code = 404
+        self.post_response.request = requests.Request("POST", self.post_response.url).prepare()
+        stdout = StringIO()
+        with self.assertLogs("app", level="INFO") as captured:
+            with self.assertRaises(CommandError) as rejected, deploy_command(stdout, "deploy_init", "测试"):
+                self.create()
+            row = RedisConfig.objects.get(redis_name_en=self.data["redis_name_en"])
+            self.assertEqual(row.extra["bkbase_v4"]["registration_state"], "unknown")
+            self.assertEqual([call[0] for call in self.calls], ["POST"])
+            self.post_response = None
+            with deploy_command(stdout, "deploy_init", "测试"):
+                self.assertEqual(self.create().pk, row.pk)
+        self.assertEqual([call[0] for call in self.calls], ["POST", "GET", "POST", "GET"])
+        diagnostic = "\n".join(log for log in captured.output if "[InitRedis]" in log) + stdout.getvalue()
+        for evidence in (f"Redis 配置 ID={row.pk}", f"资产={asset_name}", "网关拒绝", "HTTP 404", "错误码 1640401"):
+            self.assertIn(evidence, diagnostic)
+        self.assertIn("同一部署配置", diagnostic)
+        self.assertIn("确认原资产不存在", diagnostic)
+        self.assertNotIn("repeat the same create request", str(rejected.exception))
+        for secret in ("SYNTH-RAW-RESPONSE", "SYNTH-CONNECTION", "synthetic_password", "redis.synthetic.test"):
+            self.assertNotIn(secret, diagnostic)
+
+    def test_deployment_redis_reports_no_receipt_and_old_unknown_without_reposting(self):
+        with self.assertLogs("app", level="INFO") as captured, deploy_command(StringIO(), "deploy_init", "测试"):
+            row = self.unknown_registration()
+        diagnostic = "\n".join(log for log in captured.output if "[InitRedis]" in log)
+        self.assertIn("提交结果未知", diagnostic)
+        self.assertIn("未记录上游响应", diagnostic)
+        self.assertNotIn("网关拒绝", diagnostic)
+        row.extra["bkbase_v4"].pop("error_http_status", None)
+        row.extra["bkbase_v4"].pop("error_code", None)
+        row.save(update_fields=["extra"])
+        self.asset = None
+        with self.assertLogs("app", level="INFO") as captured, deploy_command(StringIO(), "deploy_init", "测试"):
+            with self.assertRaises(BKBaseResourceMappingError):
+                self.create()
+        diagnostic = "\n".join(log for log in captured.output if "[InitRedis]" in log)
+        self.assertIn("提交结果未知", diagnostic)
+        self.assertIn("不会重发", diagnostic)
+        self.assertIn("错误码 1553002", diagnostic)
+        self.assertNotIn("HTTP 200", diagnostic)
+        self.assertNotIn("网关拒绝", diagnostic)
+        self.assertNotIn("同一部署配置", diagnostic)
+        self.assertEqual([call[0] for call in self.calls], ["POST", "GET"])
+
+    def test_deployment_redis_reports_accepted_while_waiting_for_ref_and_only_reads_on_resume(self):
+        self.detail_response = self.response("https://synthetic.test", None, False, "1553002")
+        with self.assertLogs("app", level="INFO") as captured, deploy_command(StringIO(), "deploy_init", "测试"):
+            with self.assertRaises(RedisRegistrationPending) as pending:
+                self.create()
+            row = RedisConfig.objects.get(redis_name_en=self.data["redis_name_en"])
+            self.assertEqual(row.extra["bkbase_v4"]["registration_state"], "accepted")
+            self.assertNotIn("resource_ref", row.extra["bkbase_v4"])
+            self.assertEqual([call[0] for call in self.calls], ["POST", "GET"])
+            self.detail_response = None
+            self.assertEqual(self.create().extra["bkbase_v4"]["resource_ref"], self.ref)
+        self.assertEqual([call[0] for call in self.calls], ["POST", "GET", "GET"])
+        diagnostic = "\n".join(log for log in captured.output if "[InitRedis]" in log)
+        self.assertIn("已受理", diagnostic)
+        self.assertIn("等待正式 Ref", diagnostic)
+        self.assertIn("只回读", diagnostic)
+        self.assertIn("错误码 1553002", diagnostic)
+        self.assertNotIn("HTTP 200", diagnostic)
+        self.assertIn("正式 Ref 已保存", diagnostic)
+        self.assertNotIn("repeat the same create request", str(pending.exception))
+
+    def test_deployment_redis_lookup_failure_does_not_overstate_previous_send_uncertainty(self):
+        row = self.unknown_registration(route_rejected=True)
+        self.detail_response = self.response("https://synthetic.test/detail", None, False, "1553002")
+        self.detail_response.status_code = 403
+        self.detail_response.request = requests.Request("GET", self.detail_response.url).prepare()
+        stdout = StringIO()
+        with (
+            self.assertLogs("app", level="INFO") as captured,
+            self.assertRaises(CommandError) as failed,
+            deploy_command(stdout, "deploy_init", "测试"),
+        ):
+            self.create()
+        row.refresh_from_db()
+        self.assertEqual(row.extra["bkbase_v4"]["error_http_status"], 404)
+        self.assertEqual(row.extra["bkbase_v4"]["error_code"], "1640401")
+        self.assertEqual([call[0] for call in self.calls], ["POST", "GET"])
+        diagnostic = "\n".join(log for log in captured.output if "[InitRedis]" in log) + stdout.getvalue()
+        self.assertIn("原资产未能核实", diagnostic)
+        self.assertIn("HTTP 403", diagnostic)
+        self.assertIn("本次不会重发", diagnostic)
+        self.assertNotIn("提交结果未知", diagnostic)
+        self.assertNotIn("is unknown", str(failed.exception))
+
+    def test_deployment_redis_omits_untrusted_upstream_error_code_and_body(self):
+        self.post_response = self.response(
+            "https://gateway.test/register",
+            "SYNTH-RAW-RESPONSE",
+            False,
+            "SYNTH-UNTRUSTED-CODE",
+            error_message="redis://user:SYNTH-CONNECTION@redis.example.test",
+        )
+        self.post_response.status_code = 503
+        self.post_response.request = requests.Request("POST", self.post_response.url).prepare()
+        stdout = StringIO()
+        with (
+            self.assertLogs("app", level="INFO") as captured,
+            self.assertRaises(CommandError),
+            deploy_command(stdout, "deploy_init", "测试"),
+        ):
+            self.create()
+        diagnostic = "\n".join(log for log in captured.output if "[InitRedis]" in log) + stdout.getvalue()
+        self.assertIn("HTTP 503", diagnostic)
+        self.assertIn("提交结果未知", diagnostic)
+        for secret in ("SYNTH-RAW-RESPONSE", "SYNTH-CONNECTION", "SYNTH-UNTRUSTED-CODE"):
+            self.assertNotIn(secret, diagnostic)
 
     def test_v4_init_redis_accepted_lookup_waits_without_second_post(self):
         self.detail_response = self.response("https://synthetic.test", None, False, "1553002")

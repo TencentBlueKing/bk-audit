@@ -1,3 +1,5 @@
+from contextlib import redirect_stdout
+from io import StringIO
 from unittest import mock
 
 from django.core.exceptions import ImproperlyConfigured
@@ -36,6 +38,41 @@ class V4InitWaitTests(SimpleTestCase):
         with self.assertRaises(v4_wait.BKBaseV4InitTimeout):
             v4_wait.V4InitWait(7).until_ready("snapshot", lambda: {"action": "DataConn"})
         self.assertEqual(self.sleeps, [5, 2])
+
+    def test_timeout_keeps_last_observation_and_counts_unchanged_polls(self):
+        observations = iter([{"action": "DataConn"}, {"action": "DataConn"}, {"action": "DataSource"}])
+        output = StringIO()
+        with redirect_stdout(output), self.assertRaises(v4_wait.BKBaseV4InitTimeout) as caught:
+            v4_wait.V4InitWait(12).until_ready("snapshot", lambda: next(observations))
+        self.assertEqual(self.sleeps, [5, 5, 2])
+        progress = output.getvalue()
+        self.assertEqual(progress.count("action=DataConn"), 1)
+        self.assertIn("action=DataSource", progress)
+        summary = str(caught.exception)
+        self.assertIn("等待超时", summary)
+        self.assertIn("12 秒", summary)
+        self.assertIn("观察 3 次", summary)
+        self.assertIn("最后观察：action=DataSource", summary)
+        self.assertNotIn("rerun with the same configuration", summary)
+
+    def test_no_wait_budget_does_not_claim_to_have_observed_a_resource(self):
+        wait = v4_wait.V4InitWait(5)
+        self.now = 6
+        with self.assertRaises(v4_wait.BKBaseV4InitTimeout) as caught:
+            wait.until_ready("snapshot", lambda: self.fail("checks may not run after deadline"))
+        self.assertIn("本阶段未取得观察结果", str(caught.exception))
+        self.assertNotIn("观察 0 次", str(caught.exception))
+
+    def test_ready_wait_logs_completed_observation_count_and_duration(self):
+        observations = iter([{"action": "DataSource"}, {}])
+        output = StringIO()
+        with redirect_stdout(output):
+            v4_wait.V4InitWait(12).until_ready("snapshot", lambda: next(observations))
+        self.assertEqual(self.sleeps, [5])
+        completed = output.getvalue().splitlines()[-1]
+        self.assertIn("已确认就绪", completed)
+        self.assertIn("观察 2 次", completed)
+        self.assertIn("5 秒", completed)
 
     def test_ready_at_or_after_deadline_is_rejected(self):
         for finished_at in (2, 3):

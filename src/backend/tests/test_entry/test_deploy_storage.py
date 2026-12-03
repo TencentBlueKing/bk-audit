@@ -2,8 +2,10 @@
 import json
 import os
 from copy import deepcopy
+from io import StringIO
 from unittest import mock
 
+from django.core.exceptions import ImproperlyConfigured
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import SimpleTestCase, TestCase, override_settings
@@ -88,7 +90,76 @@ class StrictDeployPreflightTests(SimpleTestCase):
         )
 
     def test_check_only_does_not_read_db_or_call_platform(self):
-        call_command("init_system", strict=True, check_only=True)
+        output = StringIO()
+        with self.assertLogs("app", level="INFO") as captured:
+            call_command("init_system", strict=True, check_only=True, stdout=output)
+        summary = output.getvalue()
+        self.assertIn("[部署预检] 通过", summary)
+        self.assertIn("仅校验声明，未验证平台资源", summary)
+        self.assertNotIn("已就绪", summary)
+        log = "\n".join(captured.output)
+        for label in ("Kafka/HDFS 写端", "Kafka 消费端", "BKAPP_BKBASE_V4_STREAM_CLUSTER", "BKAPP_BKBASE_V4_BATCH_CLUSTER"):
+            self.assertIn(label, log)
+        self.assertNotIn("kafka.example:9092", log)
+
+    def test_first_install_missing_es_mapping_reports_bkbase_key_and_not_raw_declaration(self):
+        config = json.loads(self.env["BKAPP_INIT_BKBASE_V4_CONFIG"])
+        config["default"]["storage_refs"]["es"] = {}
+        config["default"]["flow_config"]["operation_config"]["password"] = "synthetic-raw-declaration-password"
+        os.environ["BKAPP_INIT_BKBASE_V4_CONFIG"] = json.dumps(config)
+        output = StringIO()
+        with self.assertRaises(CommandError):
+            call_command("init_system", "--strict", "--check-only", "--first-install", stdout=output)
+        summary = output.getvalue()
+        for label in (
+            "[部署预检] 失败",
+            "BKAPP_INIT_BKBASE_V4_CONFIG",
+            "space=default",
+            "field=storage_refs.es.es",
+            "缺少 ES Ref 映射",
+            "未访问平台",
+        ):
+            self.assertIn(label, summary)
+        self.assertNotIn("synthetic-raw-declaration-password", summary)
+        self.assertNotIn(os.environ["BKAPP_INIT_BKBASE_V4_CONFIG"], summary)
+
+    def test_es_ref_mismatch_distinguishes_kind_from_tenant_without_echoing_ref(self):
+        for field, value, reason in (
+            ("kind", "synthetic-wrong-es-kind", "Ref 类型不符"),
+            ("tenant", "synthetic-wrong-es-tenant", "Ref 租户不符"),
+        ):
+            with self.subTest(field=field):
+                config = json.loads(self.env["BKAPP_INIT_BKBASE_V4_CONFIG"])
+                config["default"]["storage_refs"]["es"]["es"][field] = value
+                os.environ["BKAPP_INIT_BKBASE_V4_CONFIG"] = json.dumps(config)
+                output = StringIO()
+                with self.assertRaises(CommandError):
+                    call_command("init_system", "--strict", "--check-only", stdout=output)
+                summary = output.getvalue()
+                for label in ("BKAPP_INIT_BKBASE_V4_CONFIG", "space=default", "field=storage_refs.es.es", reason):
+                    self.assertIn(label, summary)
+                self.assertNotIn(value, summary)
+
+    def test_invalid_json_summary_names_variable_without_changing_original_exception_type(self):
+        raw = '{"password":"synthetic-malformed-json-password"'
+        os.environ["BKAPP_INIT_ES_CONFIG"] = raw
+        output = StringIO()
+        with self.assertRaises(ImproperlyConfigured):
+            call_command("init_system", "--strict", "--check-only", stdout=output)
+        summary = output.getvalue()
+        for label in ("BKAPP_INIT_ES_CONFIG", "JSON 格式错误", "未访问平台"):
+            self.assertIn(label, summary)
+        self.assertNotIn("synthetic-malformed-json-password", summary)
+
+    def test_first_install_success_explains_doris_ref_name_and_redis_requirement(self):
+        output = StringIO()
+        with self.assertLogs("app", level="INFO") as captured:
+            call_command("init_system", "--strict", "--check-only", "--first-install", stdout=output)
+        self.assertIn("首装检查", output.getvalue())
+        log = "\n".join(captured.output)
+        for label in ("BKLog ID=11", "BKBase ID=es", "Ref.name=doris", "Redis 兜底", "需要"):
+            self.assertIn(label, log)
+        self.assertNotIn("redis.example", log)
 
     def test_first_install_requires_database_for_actual_event_doris_ref_name(self):
         for databases in (None, {}, {"doris": ""}, {"doris": "  "}, {"doris": 1}, {"cluster_alias": "audit"}):
@@ -298,6 +369,31 @@ class StrictDeployPreflightTests(SimpleTestCase):
             with self.assertRaisesRegex(CommandError, "BKAPP_BKBASE_V4_SYSTEM_SNAPSHOT_CREATE"):
                 call_command("init_system", strict=True, check_only=True)
 
+    def test_malformed_snapshot_create_json_reports_config_root_without_echoing_raw(self):
+        raw = '{"action":{"password":"synthetic-snapshot-json-secret"}'
+        output = StringIO()
+        with override_settings(BKBASE_V4_SYSTEM_SNAPSHOT_CREATE=raw), self.assertRaises(CommandError) as caught:
+            call_command("init_system", strict=True, check_only=True, stdout=output)
+        summary = output.getvalue()
+        self.assertIn("BKAPP_BKBASE_V4_SYSTEM_SNAPSHOT_CREATE", summary)
+        self.assertIn("field=root", summary)
+        self.assertIn("JSON 格式错误", summary)
+        self.assertNotIn("action.redis", summary)
+        self.assertNotIn("synthetic-snapshot-json-secret", summary + str(caught.exception))
+
+    def test_snapshot_create_shape_error_reports_whole_declaration(self):
+        for value in ([], {"action": []}):
+            with self.subTest(value=value), override_settings(BKBASE_V4_SYSTEM_SNAPSHOT_CREATE=value):
+                output = StringIO()
+                with self.assertRaises(CommandError):
+                    call_command("init_system", strict=True, check_only=True, stdout=output)
+                summary = output.getvalue()
+                self.assertIn("BKAPP_BKBASE_V4_SYSTEM_SNAPSHOT_CREATE", summary)
+                self.assertIn("field=declaration", summary)
+                self.assertIn("系统快照创建声明无效", summary)
+                self.assertNotIn("action.redis", summary)
+                self.assertNotIn("JSON 格式错误", summary)
+
     def test_first_install_requires_redis_fallback_candidate(self):
         os.environ["BKAPP_INIT_REDIS_CONFIG"] = "[]"
         with self.assertRaisesRegex(CommandError, "unique Redis fallback candidate"):
@@ -367,14 +463,45 @@ class DeployStorageImportTests(TestCase):
         self.assertEqual(self.read("bkbase_v4_storage_clusters")["es"]["es"]["name"], "es")
         self.assertTrue(Namespace.objects.filter(namespace="default").exists())
 
+    def test_storage_import_reports_writes_only_after_commit_and_reuse_on_redeploy(self):
+        with self.captureOnCommitCallbacks() as callbacks:
+            with self.assertLogs("app", level="INFO") as precommit:
+                self.apply()
+        self.assertNotIn("本地配置已写入", "\n".join(precommit.output))
+        self.assertTrue(callbacks)
+        with self.assertLogs("app", level="INFO") as commit:
+            for callback in callbacks:
+                callback()
+        log = "\n".join(commit.output)
+        self.assertIn("本地配置已写入", log)
+        self.assertIn("default_queue_storage_cluster", log)
+        self.assertIn("space=default", log)
+        self.assertNotIn("audit_events", log)
+
+        with self.assertLogs("app", level="INFO") as redeploy, self.captureOnCommitCallbacks(execute=True):
+            self.apply()
+        self.assertIn("本地配置沿用已有值", "\n".join(redeploy.output))
+        self.assertNotIn("本地配置已写入", "\n".join(redeploy.output))
+
     def test_missing_fresh_event_database_rolls_back_local_declaration_import(self):
         config = json.loads(os.environ["BKAPP_INIT_BKBASE_V4_CONFIG"])
         config["default"]["flow_config"].pop("doris_databases")
         os.environ["BKAPP_INIT_BKBASE_V4_CONFIG"] = json.dumps(config)
         before = list(GlobalMetaConfig.objects.values_list("pk", "config_value"))
-        with self.assertRaisesRegex(BKBaseResourceMappingError, r"flow_config\.doris_databases\.doris"):
-            self.apply()
+        with self.assertLogs("app", level="INFO") as captured, self.captureOnCommitCallbacks(execute=True):
+            with self.assertRaisesRegex(BKBaseResourceMappingError, r"flow_config\.doris_databases\.doris"):
+                self.apply()
+        self.assertNotIn("本地配置已写入", "\n".join(captured.output))
         self.assertEqual(list(GlobalMetaConfig.objects.values_list("pk", "config_value")), before)
+
+    def test_missing_doris_database_names_path_in_saved_flow_profile(self):
+        GlobalMetaConfig.set("bkbase_v4_flow_config", {}, config_level="namespace", instance_key="default")
+        with self.assertRaises(BKBaseResourceMappingError) as caught:
+            self.apply()
+        message = str(caught.exception)
+        self.assertIn("bkbase_v4_flow_config: space=default, field=doris_databases.doris", message)
+        self.assertNotIn("field=flow_config.", message)
+        self.assertEqual(self.read("bkbase_v4_flow_config"), {})
 
     def test_same_storage_refs_reused_and_conflicts_rollback(self):
         self.apply()
