@@ -16,12 +16,23 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
+from types import SimpleNamespace
+from unittest import mock
+
+from rest_framework.exceptions import PermissionDenied
+from rest_framework.test import APIRequestFactory
+
+from apps.meta.models import System
 from apps.permission.handlers.drf import AnyOfPermissions, InstanceActionPermission
+from apps.permission.handlers.service import PermissionService
+from core.exceptions import ValidationError
 from services.web.databus.collector.views import (
     CollectorsViewSet,
     DataIdEtlViewSet,
     DataIdsViewSet,
 )
+from services.web.databus.constants import SourcePlatformChoices
+from services.web.databus.models import CollectorConfig
 from tests.base import TestCase
 
 
@@ -72,3 +83,48 @@ class DatabusCollectorViewPermissionTest(TestCase):
 
             self.assert_flat_permissions(permissions)
             self.assert_system_edit_permissions(permissions)
+
+    def test_data_id_list_permission_ignores_foreign_bk_data_id_and_denies_cross_system(self):
+        System.objects.create(system_id="system_a", instance_id="system_a", namespace=self.namespace)
+        System.objects.create(system_id="system_b", instance_id="system_b", namespace=self.namespace)
+        CollectorConfig.objects.create(
+            system_id="system_a",
+            bk_biz_id=1,
+            bk_data_id=100,
+            collector_plugin_id=1,
+            collector_config_id=-100,
+            collector_config_name="source_a",
+            source_platform=SourcePlatformChoices.BKBASE,
+        )
+        request = APIRequestFactory().get("/dataids/", {"system_id": " system_b ", "bk_data_id": "100"})
+        request.user = SimpleNamespace(username="tester", is_superuser=False)
+        view = DataIdsViewSet()
+        view.action_map = {"get": "list"}
+        view.action = "list"
+        view.kwargs = {}
+        view.request = view.initialize_request(request)
+        self.assertEqual(view.get_list_system_id(), "system_b")
+
+        checked_ids = []
+
+        def fake_is_allowed(self_perm, action, resources=None, raise_exception=False):
+            ids = [resource.id for resource in (resources or [])]
+            checked_ids.append((action.id, ids))
+            if "system_a" in ids:
+                return True
+            if raise_exception:
+                raise PermissionDenied("denied")
+            return False
+
+        with mock.patch.object(PermissionService, "is_allowed", autospec=True, side_effect=fake_is_allowed):
+            for permission in view.get_permissions():
+                with self.assertRaises(PermissionDenied):
+                    permission.has_permission(view.request, view)
+
+        self.assertTrue(checked_ids)
+        self.assertTrue(all(ids == ["system_b"] for _, ids in checked_ids), checked_ids)
+
+        missing_req = APIRequestFactory().get("/dataids/", {"bk_data_id": "100"})
+        view.request = view.initialize_request(missing_req)
+        with self.assertRaises(ValidationError):
+            view.get_list_system_id()
