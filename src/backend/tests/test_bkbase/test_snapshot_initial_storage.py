@@ -637,3 +637,36 @@ class SnapshotInitialStorageTests(SnapshotCleanProvisionFixture, FastTransaction
             self.enable_again()
         self.assertFalse(self.storage_posts())
         self.assertFalse(self.source_puts())
+
+    def test_can_resume_before_clean_handles_none_or_non_dict_binding(self):
+        from services.web.bkbase import snapshot_clean_provision
+
+        snapshot = mock.Mock(bkbase_v4_resources=None)
+        self.assertFalse(snapshot_clean_provision.can_resume_before_clean(snapshot))
+        snapshot.bkbase_v4_resources = {"source_provision": ["bad"]}
+        self.assertFalse(snapshot_clean_provision.can_resume_before_clean(snapshot))
+
+    @override_settings(
+        BKPAAS_MULTI_TENANT_MODE=True,
+        BK_TENANT_ID="demo",
+        BKBASE_V4_TENANT="demo",
+        BUILTIN_ASSET_SYSTEM_ID="provision_clean",
+    )
+    def test_failed_handoff_marks_failed_in_single_tick_without_extra_retry_round(self):
+        self.set_up_demo_asset()
+        self.ready_clean()
+        self.tick(5)
+        self.reconcile_storages()
+        # 所有存储 GET 就绪后的单次 handoff 失败应在同一轮直接落为 FAILED，无需再跑一轮 advance
+        self.tick(2)
+        with mock.patch(
+            "services.web.bkbase.snapshot_restore.prepare_initial",
+            side_effect=BKBaseResourceMappingError(message="single-tick handoff failure"),
+        ) as handoff:
+            self.tick(1)
+        handoff.assert_called_once()
+        failed = self.snapshot()
+        self.assertEqual(failed.status, SnapshotRunningStatus.FAILED)
+        self.assertEqual(failed.status_msg, "single-tick handoff failure")
+        self.assertEqual(failed.bkbase_v4_resources["source_provision"]["stage"], "clean_ready")
+        self.assertTrue(failed.bkbase_v4_resources["source_provision"]["handoff_ready"])

@@ -430,11 +430,20 @@ class BasicSnapshotMaintenanceTests(TestCase):
         self.assertNotIn("source_replay", self.snapshot.bkbase_v4_resources)
         self.assertEqual(self.writes(), [])
 
-    def test_prefilled_basic_cannot_escape_configured_source_project(self):
+    def test_prefilled_basic_cross_project_same_tenant_is_accepted_and_cross_tenant_rejected(self):
         self.snapshot.bkbase_v4_resources = deepcopy(self.expected)
-        self.snapshot.bkbase_v4_resources["data_source"]["namespace"] = "unverified_project"
+        self.snapshot.bkbase_v4_resources["data_source"]["namespace"] = "other_same_tenant_project"
         self.snapshot.save(update_fields=["bkbase_v4_resources"])
-        self.resources["source_a"]["metadata"]["namespace"] = "unverified_project"
+        self.resources["source_a"]["metadata"]["namespace"] = "other_same_tenant_project"
+        self.configure()
+        self.assertIn("source_replay", self.snapshot.bkbase_v4_resources)
+
+        # 跨租户 Ref 依然必须拒绝
+        self.snapshot.bkbase_v4_resources = deepcopy(self.expected)
+        self.snapshot.bkbase_v4_resources["data_source"]["tenant"] = "other_tenant"
+        self.snapshot.status = SnapshotRunningStatus.RUNNING
+        self.snapshot.save(update_fields=["bkbase_v4_resources", "status"])
+        self.requests.clear()
         self.configure()
         self.assertNotIn("source_replay", self.snapshot.bkbase_v4_resources)
         self.assertEqual(self.requests, [])

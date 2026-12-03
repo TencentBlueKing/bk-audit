@@ -34,6 +34,10 @@ class BKBasePluginSourceNotFound(BKBaseResourceMappingError):
     """按插件英文名未找到候选来源；与权限、平台或多候选错误区分。"""
 
 
+class BKBasePluginSourceNotReady(BKBaseResourceMappingError):
+    """插件来源 DataSource/DataId 尚在 Pending/Reconciling，等待轮询确认就绪。"""
+
+
 class RedisRegistrationPending(BKBaseResourceMappingError):
     """BKBase 已受理 Redis 登记，正式资产尚不可见。"""
 

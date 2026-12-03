@@ -153,3 +153,35 @@ class ApiPushSourceDiscoveryTests(TestCase):
 
         self.get_data.assert_not_called()
         self.assert_unbound()
+
+    def test_missing_bklog_project_404_is_skipped_without_blocking_audit_project(self):
+        self.remote["metadata"]["namespace"] = "audit_ingest"
+        self.rows = {"audit_ingest": [self.remote]}
+
+        def list_with_missing_bklog(resource, params):
+            if params["namespace"] == "bklog":
+                error = APIRequestError(module_name="bkbase_v4", url="/datasources/", result="project not found")
+                error.http_status = 404
+                raise error
+            return self.list_project_sources(resource, params)
+
+        self.list_sources.side_effect = list_with_missing_bklog
+        binding = source.resolve_synced_source(self.context, self.collector)
+        self.assertEqual(binding["data_source"]["namespace"], "audit_ingest")
+        self.assertEqual(binding["data_id"], self.data_ref)
+
+    def test_required_project_404_still_fails_closed(self):
+        self.remote["metadata"]["namespace"] = "bklog"
+        self.rows = {"bklog": [self.remote]}
+
+        def list_with_required_404(resource, params):
+            if params["namespace"] == "audit_ingest":
+                error = APIRequestError(module_name="bkbase_v4", url="/datasources/", result="gateway 404")
+                error.http_status = 404
+                raise error
+            return self.list_project_sources(resource, params)
+
+        self.list_sources.side_effect = list_with_required_404
+        with self.assertRaises(APIRequestError):
+            source.resolve_synced_source(self.context, self.collector)
+        self.assert_unbound()

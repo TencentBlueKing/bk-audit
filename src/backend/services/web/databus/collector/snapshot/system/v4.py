@@ -115,7 +115,7 @@ def save_v3_config(config_key, value):
         config.save()
 
 
-def _explicit_ref(context, value, kind, *, in_project=True):
+def _explicit_ref(context, value, kind, *, in_project=False):
     if not isinstance(value, dict) or any(
         not isinstance(value.get(key), str) or not value[key].strip() for key in ("tenant", "namespace", "name")
     ):

@@ -149,3 +149,22 @@ class PermissionTests(SimpleTestCase):
                     [{"user_id": owner, "object_id": "7_alpha", "result": False}],
                 )
                 personal.assert_not_called()
+
+    def test_parse_namespace_rows_skips_malformed_metadata_and_non_bkbase_scope(self):
+        from services.web.bkbase.common import parse_namespace_rows
+
+        rows = [
+            {"kind": "Namespace", "metadata": ["not", "a", "dict"], "spec": {}},
+            {
+                "kind": "Namespace",
+                "metadata": {"tenant": "tenant_a", "namespace": "other", "name": "wrong_scope"},
+                "spec": {},
+            },
+            {
+                "kind": "Namespace",
+                "metadata": {"tenant": "tenant_a", "namespace": "bkbase", "name": "valid_proj"},
+                "spec": {},
+                "status": None,
+            },
+        ]
+        self.assertEqual(parse_namespace_rows(rows, "tenant_a"), {"valid_proj": "valid_proj"})

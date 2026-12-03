@@ -178,11 +178,30 @@ class TrustedSourceBindingTests(TestCase):
             {"kind": "DataSource", "tenant": "tenant_a", "namespace": "integration_project", "name": "by_id_source"},
         )
         self.assertEqual(self.plugin.bkbase_v4_resources["data_id"], self.data_ref)
-        listing.assert_called_once_with(
-            tenant="tenant_a", namespace="integration_project", label_selector="raw_data_id=11"
-        )
+        searched = {call.kwargs["namespace"] for call in listing.call_args_list}
+        self.assertTrue({"flow_project", "integration_project"} <= searched)
         get_source.assert_called_once_with(tenant="tenant_a", namespace="integration_project", name="by_id_source")
         get_data_id.assert_called_once_with(namespace="foreign_project", name="actual_data")
+
+    def test_default_plugin_data_id_accepts_omitted_nested_tenant_and_extra_fields(self):
+        source_resource, data_resource = self._default_plugin_data_id_resources()
+        del source_resource["spec"]["data_id"]["tenant"]
+        source_resource["spec"]["data_id"]["uid"] = "platform-readonly-uid"
+        with override_settings(
+            BKBASE_API_VERSION="v4",
+            BKBASE_V4_TENANT="tenant_a",
+            BKBASE_V4_NAMESPACE="flow_project",
+            BKBASE_V4_DATA_SOURCE_NAMESPACE="integration_project",
+        ):
+            with (
+                mock.patch.object(source.api.bk_base_v4, "data_source_list", return_value=[source_resource]),
+                mock.patch.object(source.api.bk_base_v4, "data_source_get", return_value=source_resource),
+                mock.patch.object(source.api.bk_base_v4, "data_id_get", return_value=data_resource),
+            ):
+                self._bind_default_plugin_by_data_id()
+
+        self.plugin.refresh_from_db()
+        self.assertEqual(self.plugin.bkbase_v4_resources["data_id"], self.data_ref)
 
     def test_default_plugin_data_id_rejects_zero_or_multiple_sources_without_binding(self):
         source_resource, _ = self._default_plugin_data_id_resources()
@@ -206,11 +225,11 @@ class TrustedSourceBindingTests(TestCase):
         del missing_source_tenant["metadata"]["tenant"]
         invalid_source_rows.append(missing_source_tenant)
         wrong_source_project = deepcopy(source_resource)
-        wrong_source_project["metadata"]["namespace"] = "flow_project"
+        wrong_source_project["metadata"]["namespace"] = "unconfigured_rogue_project"
         invalid_source_rows.append(wrong_source_project)
-        missing_data_tenant = deepcopy(source_resource)
-        del missing_data_tenant["spec"]["data_id"]["tenant"]
-        invalid_source_rows.append(missing_data_tenant)
+        cross_tenant_data = deepcopy(source_resource)
+        cross_tenant_data["spec"]["data_id"]["tenant"] = "other_tenant"
+        invalid_source_rows.append(cross_tenant_data)
         missing_data_kind = deepcopy(source_resource)
         del missing_data_kind["spec"]["data_id"]["kind"]
         invalid_source_rows.append(missing_data_kind)

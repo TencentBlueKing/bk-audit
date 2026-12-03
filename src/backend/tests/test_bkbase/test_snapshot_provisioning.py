@@ -541,3 +541,39 @@ class SnapshotProvisioningTests(FastTransactionTestCase):
                 self.assertEqual(snapshot.status, SnapshotRunningStatus.PREPARING)
                 self.assertEqual(conn_post.call_count, 1)
                 self.assertEqual(source_post.call_count, 1)
+
+    def test_expired_conn_inflight_rejects_unowned_same_name_connection(self):
+        system = System.objects.create(
+            system_id="unowned_inflight_test",
+            namespace="audit",
+            callback_url="https://source.test",
+            auth_token="synthetic",
+        )
+        resource_type = ResourceType.objects.create(
+            system_id=system.system_id,
+            resource_type_id="asset",
+            unique_id="unowned_inflight_test:asset",
+            path="/resources",
+        )
+        snapshot = Snapshot.objects.create(
+            system_id=system.system_id,
+            resource_type_id="asset",
+            join_data_type=JoinDataType.ASSET,
+            status=SnapshotRunningStatus.PREPARING,
+        )
+        handler = HttpPullHandler(system, resource_type, snapshot, JoinDataType.ASSET)
+        handler.update_or_create()
+        snapshot.refresh_from_db()
+        operation = snapshot.bkbase_v4_resources["source_provision"]
+        operation["stage"] = "conn_inflight"
+        operation["claim_expires"] = 0
+        snapshot.save(update_fields=["bkbase_v4_resources"])
+        unowned_conn = {
+            "kind": "DataConn",
+            "metadata": {"tenant": "default", "namespace": "audit", "name": operation["conn_name"], "annotations": {}},
+            "status": {"phase": "Ok"},
+        }
+        with mock.patch("services.web.bkbase.source.api.bk_base_v4.data_conn_get", return_value=unowned_conn):
+            handler.advance_provision()
+        snapshot.refresh_from_db()
+        self.assertEqual(snapshot.status, SnapshotRunningStatus.FAILED)

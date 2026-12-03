@@ -21,6 +21,7 @@ from apps.meta.utils.builtin_assets import (
 from core.exceptions import LockError
 from services.web.bkbase import clean, snapshot_restore, source, storage
 from services.web.bkbase.common import (
+    get_native_resource_or_none,
     get_resource_or_none,
     operation_result,
     resource_lock,
@@ -342,8 +343,6 @@ def _observe(snapshot, context, operation, ref, verify):
             _log_snapshot(snapshot, operation, "Clean 回读确认 Failed；未记录可展示的上游原因。", ref=ref)
     elif state == TaskState.RUNNING:
         rt_ref = clean._verified_result_table_ref(context, binding, logical_id)
-        if not binding.get("result_table") and rt_ref["namespace"] != ref["namespace"]:
-            raise BKBaseResourceMappingError(message="New Snapshot ResultTable is outside its Clean project")
         confirmed = _transition(
             snapshot,
             operation,
@@ -548,10 +547,19 @@ def _advance_storages(snapshot, params, context, operation, verify):
         kind, ref, phase = waiting
         _wait(snapshot, operation, verify, waiting_for=f"{kind} DataStorage 回读", ref=ref, phase=phase)
         return
-    if _transition(snapshot, operation, {"stage": "ready", "handoff_ready": True}, verify=verify):
+    handed_off = _transition(snapshot, operation, {"stage": "ready", "handoff_ready": True}, verify=verify)
+    if handed_off:
         snapshot.refresh_from_db()
-        snapshot_restore.prepare_initial(snapshot, params)
-        _log_snapshot(snapshot, operation, "Clean 和所选入库均已确认就绪，已转交首次启动；尚未确认 Source 已启用。")
+        try:
+            snapshot_restore.prepare_initial(snapshot, params)
+        except (CoreException, ImproperlyConfigured, ObjectDoesNotExist, KeyError, TypeError, ValueError) as error:
+            message = (
+                error.message if isinstance(error, BKBaseResourceMappingError) else "Snapshot Clean inputs are invalid"
+            )
+            if _transition(snapshot, handed_off, {"stage": "clean_ready"}, terminal=str(message)):
+                _log_snapshot(snapshot, handed_off, "入库或首次启动无法继续；请核对本步骤的配置或资源回读。")
+            return
+        _log_snapshot(snapshot, handed_off, "Clean 和所选入库均已确认就绪，已转交首次启动；尚未确认 Source 已启用。")
 
 
 def _rejected_clean_spec(step):
@@ -575,7 +583,11 @@ def _rejected_clean_spec(step):
 def can_resume_before_clean(snapshot):
     """只接续原来源已落库、但从未认领过 Clean 的内置资产。"""
     binding = snapshot.bkbase_v4_resources
+    if not isinstance(binding, dict):
+        return False
     operation = binding.get("source_provision") or {}
+    if not isinstance(operation, dict):
+        return False
     return (
         _is_builtin_asset(snapshot)
         and snapshot.status == SnapshotRunningStatus.FAILED
@@ -622,7 +634,11 @@ def retry(snapshot, request_data, pull_handler, pre_check):
         raise BKBaseResourceMappingError(message="Initial Snapshot retry inputs changed")
     pre_check()
     steps = {
-        kind: {**step, "retry_allowed": True} if step.get("observed") == TaskState.FAILED else step
+        kind: (
+            {**step, "retry_allowed": True}
+            if step.get("observed") == TaskState.FAILED or step.get("accepted") is None
+            else step
+        )
         for kind, step in operation.get("storage_steps", {}).items()
     }
     patch = {
@@ -634,6 +650,9 @@ def retry(snapshot, request_data, pull_handler, pre_check):
         if operation.get("stage") != "clean_failed" or not operation.get("operation_id") or binding.get("clean"):
             raise BKBaseResourceMappingError(message="Initial Snapshot retry requires a failed unbound Clean")
         _rejected_clean_spec(step)
+        patch["clean_step"] = {**step, "retry_allowed": True}
+    elif operation.get("stage") == "clean_unknown" and step and not binding.get("clean"):
+        # 原生查无 Clean 时允许在显式重试时继续观察或按原 Ref 重发，避免永久卡在 clean_unknown。
         patch["clean_step"] = {**step, "retry_allowed": True}
     if not _transition(snapshot, operation, patch, verify=(params, context, expected), retry=True):
         raise BKBaseResourceMappingError(message="Initial Snapshot retry was superseded")
@@ -684,7 +703,17 @@ def advance(snapshot, params):
                     waiting_for = "Clean 回读"
                     with resource_lock(context, ref):
                         if step.get("retry_allowed") is True:
-                            _submit(snapshot, context, operation, ref, verify, _rejected_clean_spec(step))
+                            if step.get("rejection") is not None or step.get("accepted") is False:
+                                _submit(snapshot, context, operation, ref, verify, _rejected_clean_spec(step))
+                            else:
+                                existing_clean = get_native_resource_or_none(
+                                    api.bk_base_v4.clean_get, **resource_params(context, ref, kind="Clean")
+                                )
+                                if existing_clean is not None:
+                                    _observe(snapshot, context, operation, ref, verify)
+                                else:
+                                    spec = _build_spec(snapshot, current_source["spec"]["report_config"])
+                                    _submit(snapshot, context, operation, ref, verify, spec)
                         else:
                             _observe(snapshot, context, operation, ref, verify)
                 else:

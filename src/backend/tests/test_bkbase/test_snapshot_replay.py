@@ -741,15 +741,22 @@ class SnapshotReplayTests(TestCase):
         self.assertEqual(self.snapshot.status, SnapshotRunningStatus.FAILED)
         self.assertTrue(self.snapshot.status_msg)
 
-    def test_system_refresh_other_tenant_does_not_schedule_legacy_work(self):
-        original = deepcopy(self.snapshot.bkbase_v4_resources)
+    def test_system_refresh_other_tenant_schedules_v4_replay_and_rejects_cross_tenant_ref(self):
+        tasks.refresh_system_snapshots.run(self.system.system_id)
+        self.snapshot.refresh_from_db()
+        self.assertEqual(self.snapshot.status, SnapshotRunningStatus.PREPARING)
+        self.assertIn("source_replay", self.snapshot.bkbase_v4_resources)
+
+        # 跨租户 Ref 依然拒绝
+        self.snapshot.bkbase_v4_resources.pop("source_replay", None)
+        self.snapshot.bkbase_v4_resources["data_source"]["tenant"] = "wrong_tenant"
+        self.snapshot.status = SnapshotRunningStatus.RUNNING
+        self.snapshot.save(update_fields=["bkbase_v4_resources", "status"])
+        self.requests.clear()
         tasks.refresh_system_snapshots.run(self.system.system_id)
         self.snapshot.refresh_from_db()
         self.assertEqual(self.snapshot.status, SnapshotRunningStatus.RUNNING)
-        tasks.start_snapshot.run()
-        self.snapshot.refresh_from_db()
-        self.assertEqual(self.snapshot.status, SnapshotRunningStatus.RUNNING)
-        self.assertEqual(self.snapshot.bkbase_v4_resources, original)
+        self.assertNotIn("source_replay", self.snapshot.bkbase_v4_resources)
         self.assertEqual(self.requests, [])
 
     def test_running_toggle_without_configuration_change_is_idempotent(self):

@@ -21,6 +21,7 @@ from services.web.bkbase.common import (
     get_bkbase_context,
     get_bkbase_version,
     legacy_call,
+    parse_namespace_rows,
     pending_call,
 )
 from services.web.bkbase.constants import BKBaseVersion
@@ -48,33 +49,12 @@ def _projects(context, request, *, include_alias=False):
     tenant = context.get("tenant")
     if not isinstance(tenant, str) or not tenant:
         raise BKBaseResourceMappingError(message="Missing project tenant")
-    projects = {}
     rows = (
         api.bk_base_v4.user_namespaces_list(tenant=tenant, _request=request)
         if request is not None
         else api.bk_base_v4.namespaces_list(tenant=tenant)
     )
-    for row in _rows(rows):
-        meta, spec = row.get("metadata"), row.get("spec")
-        if (
-            row.get("kind") != "Namespace"
-            or not isinstance(meta, dict)
-            or meta.get("tenant") != tenant
-            or meta.get("namespace") != "bkbase"
-            or not isinstance(meta.get("name"), str)
-            or not meta["name"]
-            or not isinstance(spec, dict)
-            or spec.get("name") not in (None, meta["name"])
-        ):
-            raise BKBaseResourceMappingError(message="Invalid Namespace identity")
-        status = row.get("status")
-        if status is not None and not isinstance(status, dict):
-            raise BKBaseResourceMappingError(message="Invalid Namespace status")
-        if (status or {}).get("phase") != "Terminating":
-            name = meta["name"]
-            alias = spec.get("alias")
-            alias = alias.strip() if isinstance(alias, str) else ""
-            projects[name] = f"{alias}（{name}）" if alias and alias != name else name
+    projects = parse_namespace_rows(rows, tenant)
     if include_alias:
         return [{"namespace": name, "label": projects[name]} for name in sorted(projects)]
     return sorted(projects)

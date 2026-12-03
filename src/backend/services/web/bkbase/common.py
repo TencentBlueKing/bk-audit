@@ -12,6 +12,7 @@ from http import HTTPStatus
 
 from bk_resource import api
 from bk_resource.exceptions import APIRequestError
+from blueapps.utils.logger import logger
 from blueapps.utils.request_provider import get_local_request
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured, PermissionDenied
@@ -80,8 +81,11 @@ def _data_source_namespace(context):
 
 
 def data_source_projects(context):
-    """有序列出当前配置的旧 Flow 项目与新接入项目，合并同项目部署。"""
-    return tuple(dict.fromkeys(name for name in (context["namespace"], _data_source_namespace(context)) if name))
+    """有序列出当前配置的 Flow 项目、独立接入项目及上下文项目，避免上下文覆盖吃掉 Flow 项目。"""
+    flow_project = (getattr(settings, "BKBASE_V4_NAMESPACE", "") or "").strip()
+    return tuple(
+        dict.fromkeys(name for name in (flow_project, context["namespace"], _data_source_namespace(context)) if name)
+    )
 
 
 def resource_params(context, ref=None, *, kind=None):
@@ -204,6 +208,74 @@ def get_resource_or_none(resource, **params):
         return resource(**params)
     except APIRequestError as error:
         if getattr(error, "http_status", None) == HTTPStatus.NOT_FOUND or getattr(error, "resource_not_found", False):
+            return None
+        raise
+
+
+def parse_namespace_rows(payload, tenant: str) -> dict:
+    """统一解析 BKBase Namespace 列表，兼容裸数组与单页 results，跳过单条畸形行。"""
+    if not isinstance(tenant, str) or not tenant:
+        raise BKBaseResourceMappingError(message="Missing project tenant")
+    if isinstance(payload, dict) and isinstance(payload.get("results"), list):
+        next_page = payload.get("next")
+        count = payload.get("count")
+        rows = payload["results"]
+        if next_page or (isinstance(count, int) and count > len(rows)):
+            raise BKBaseResourceMappingError(message="Incomplete paginated BKBase Namespace list")
+    elif isinstance(payload, list):
+        rows = payload
+    else:
+        raise BKBaseResourceMappingError(message="Expected platform Namespace resource array")
+
+    projects = {}
+    valid_count = 0
+    for row in rows:
+        if not isinstance(row, dict):
+            logger.warning("[BKBaseV4] 跳过非对象 Namespace 记录")
+            continue
+        meta, spec = row.get("metadata"), row.get("spec")
+        if isinstance(meta, dict) and meta.get("tenant") not in (None, tenant):
+            raise BKBaseResourceMappingError(message="Invalid platform Namespace tenant scope")
+        if (
+            row.get("kind") != "Namespace"
+            or not isinstance(meta, dict)
+            or meta.get("tenant") != tenant
+            or meta.get("namespace") != "bkbase"
+            or not isinstance(meta.get("name"), str)
+            or not meta["name"].strip()
+            or not isinstance(spec, dict)
+            or spec.get("name") not in (None, meta["name"])
+        ):
+            name_hint = meta.get("name") if isinstance(meta, dict) else None
+            logger.warning("[BKBaseV4] 跳过身份不完整的 Namespace 记录: name=%s", name_hint)
+            continue
+        status = row.get("status")
+        if status is not None and not isinstance(status, dict):
+            logger.warning("[BKBaseV4] 跳过状态字段异常的 Namespace 记录: name=%s", meta["name"])
+            continue
+        valid_count += 1
+        if (status or {}).get("phase") == "Terminating":
+            continue
+        name = meta["name"]
+        alias = spec.get("alias")
+        alias = alias.strip() if isinstance(alias, str) else ""
+        projects[name] = f"{alias}（{name}）" if alias and alias != name else name
+    if rows and valid_count == 0:
+        raise BKBaseResourceMappingError(message="Invalid platform Namespace identity")
+    return projects
+
+
+def get_native_resource_or_none(resource, **params):
+    """仅将平台返回的原生业务不存在（HTTP 200 + resource_not_found）视为缺失；
+    网关 HTTP 404、鉴权、超时或重定向均向外抛出，避免把路由缺失误判为资源不存在。
+    """
+    try:
+        return resource(**params)
+    except APIRequestError as error:
+        if (
+            getattr(error, "resource_not_found", False)
+            and getattr(error, "http_status", HTTPStatus.OK) == HTTPStatus.OK
+        ):
             return None
         raise
 

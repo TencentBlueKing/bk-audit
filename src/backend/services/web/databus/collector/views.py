@@ -244,7 +244,7 @@ class DataIdEtlViewSet(DataIdBase, ResourceViewSet):
         return []
 
     resource_routes = [
-        ResourceRoute("POST", resource.databus.collector.data_id_etl_storage),
+        ResourceRoute("POST", resource.databus.collector.data_id_etl_storage, decorators=[_mark_collector_etl_save]),
         ResourceRoute("POST", resource.databus.collector.data_id_etl_preview, endpoint="preview"),
         ResourceRoute(
             "GET", resource.databus.collector.data_id_etl_field_history, pk_field="bk_data_id", endpoint="field_history"
