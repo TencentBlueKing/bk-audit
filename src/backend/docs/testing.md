@@ -8,7 +8,15 @@ make test
 make test-deps-down
 ```
 
-`make test` 运行不带 `special` 标记的常规测试，仍包括真实 RabbitMQ/Celery 集成用例。`make test-special` 只运行专项测试，完整验证使用 `make test-all`，顺序运行常规与专项。缺少所需中间件时测试会失败，不会静默跳过。
+`make test` 运行不带 `special` 标记的常规测试，不收集覆盖率，仍包括真实 RabbitMQ/Celery 集成用例。`make test-cov` 同样运行常规测试，并写出终端缺失行和 `coverage.xml`。CI 的 regular 套件使用 `make test-cov`，并加上 `-n 2 --dist loadfile`：同一个文件留在同一个 worker，Celery 集成测试不会被拆开。不同 worker 使用不同的 Redis 逻辑库、key 前缀和 `CELERY_TEST_QUEUE_PREFIX`。`make test-special` 只运行专项测试，完整验证使用 `make test-all`，顺序运行常规与专项。缺少所需中间件时测试会失败，不会静默跳过。
+
+本地已经建过测试库时，加上 `--reuse-db` 可跳过建库和迁移：
+
+```bash
+make test TEST_ARGS=--reuse-db
+```
+
+迁移或表结构变化后去掉该参数，让 pytest 重建测试库。
 
 测试中间件使用 `restart: unless-stopped`。首次执行 `make test-deps-up` 后，Docker daemon 重启时会自动恢复容器；Docker Desktop 本身仍需配置为登录后启动。执行 `make test-deps-down` 会删除容器，之后需要重新执行 `make test-deps-up`。
 
