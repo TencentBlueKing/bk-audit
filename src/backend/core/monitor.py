@@ -214,13 +214,16 @@ class Metric:
             "data": self.records,
         }
 
-    def report(self):
-        """同步上报监控指标。"""
+    def report(self, request_timeout: Optional[float] = None):
+        """同步上报监控指标；``request_timeout`` 须放进 payload，只有首个位置参数才过序列化器。"""
 
         if not self.is_configured:
             return None
         try:
-            return api.bk_monitor.report_metric(self.to_json())
+            payload = self.to_json()
+            if request_timeout is not None:
+                payload["request_timeout"] = request_timeout
+            return api.bk_monitor.report_metric(payload)
         except Exception:  # NOCC:broad-except(监控上报失败不能影响业务流程)
             logger.exception("[MonitorMetric] report failed metrics=%s", self.metric_names)
             return None
