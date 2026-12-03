@@ -907,6 +907,7 @@ def _advance(snapshot, params, context, operation):
         reconnect=bool(plan["connection"].get("public_target")),
     )
     initial_start = operation.get("initial_start")
+    tenant_initial = initial_start and context["tenant"] != "default"
     state_only = {key for key, value in resources.items() if _state_only(value, plan[key], initial_start)}
     states = {
         key: _observed(
@@ -919,6 +920,11 @@ def _advance(snapshot, params, context, operation):
         )
         for key, value in resources.items()
     }
+    if tenant_initial:
+        # 首启只能写 Source；下游已失败或停止时，不能按等待重试的状态继续轮询。
+        for key, value in resources.items():
+            if key != "data_source" and _state(value) in (TaskState.FAILED, TaskState.STOPPED):
+                states[key] = TaskState.FAILED
     collectors = {}
     if all(state == TaskState.RUNNING for state in states.values()):
         claimed = {
@@ -1010,8 +1016,7 @@ def _advance(snapshot, params, context, operation):
         return
     current = resources[key]
     step = plan[key]
-    # 多租户内置资产首启只写原 DataSource；其他依赖退回未就绪时，沿用原观察逻辑。
-    can_write = key == "data_source" or not (operation.get("initial_start") and context["tenant"] != "default")
+    can_write = key == "data_source" or not tenant_initial
     if (
         can_write
         and key not in writes

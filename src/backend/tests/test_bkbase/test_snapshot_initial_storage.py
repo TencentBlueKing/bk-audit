@@ -233,6 +233,26 @@ class SnapshotInitialStorageTests(SnapshotCleanProvisionFixture, FastTransaction
         BKBASE_V4_TENANT="demo",
         BUILTIN_ASSET_SYSTEM_ID="provision_clean",
     )
+    def test_demo_builtin_asset_report_failed_storage_without_waiting_or_writing(self):
+        snapshot = self.fail_demo_asset_handoff()
+        storage = snapshot.bkbase_v4_resources["storages"]["hdfs"]
+        self.resources[storage["name"]]["status"]["phase"] = "Failed"
+        self.requests.clear()
+
+        self.assertEqual(self.enable_again()["status"], SnapshotRunningStatus.PREPARING)
+        self.tick()
+
+        failed = self.snapshot()
+        self.assertEqual(failed.status, SnapshotRunningStatus.FAILED)
+        self.assertIn("hdfs failed", failed.status_msg)
+        self.assertTrue(all(method == "GET" for method, _, _ in self.requests))
+
+    @override_settings(
+        BKPAAS_MULTI_TENANT_MODE=True,
+        BK_TENANT_ID="demo",
+        BKBASE_V4_TENANT="demo",
+        BUILTIN_ASSET_SYSTEM_ID="provision_clean",
+    )
     def test_demo_builtin_asset_failed_handoff_rejects_cross_tenant_storage(self):
         snapshot = self.fail_demo_asset_handoff()
         snapshot.bkbase_v4_resources["storages"]["hdfs"]["tenant"] = "other"
