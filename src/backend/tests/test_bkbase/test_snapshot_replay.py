@@ -930,6 +930,37 @@ class SnapshotReplayTests(TestCase):
         self.assertEqual(self.snapshot.status, SnapshotRunningStatus.RUNNING)
         self.assertEqual(len(self.puts()), 1)
 
+    def test_replay_enriches_pending_evidence_with_same_start_and_missing_or_baseline_history(self):
+        self.assert_replay_enriches_pending_history(None)
+
+    def test_replay_enriches_pending_evidence_with_history_reused_from_baseline(self):
+        self.assert_replay_enriches_pending_history(20)
+
+    def assert_replay_enriches_pending_history(self, initial_history):
+        current = self.resources["source_a"]
+        current["status"].update(history_id=20, start_time="old")
+        self.put_receipt_history_id = 20
+        self.schedule()
+        tasks.start_snapshot.run()
+
+        for phase, history, start in (
+            ("Pending", initial_history, "new"),
+            ("Pending", 99, "unrelated"),
+            ("Ok", 99, None),
+            ("Pending", 21, "new"),
+            ("Pending", 88, "new"),
+            ("Ok", 88, None),
+        ):
+            current["status"].update(phase=phase, history_id=history, start_time=start)
+            tasks.start_snapshot.run()
+            self.snapshot.refresh_from_db()
+            self.assertEqual(self.snapshot.status, SnapshotRunningStatus.PREPARING, (phase, history, start))
+        current["status"].update(phase="Ok", history_id=21, start_time=None)
+        tasks.start_snapshot.run()
+        self.snapshot.refresh_from_db()
+        self.assertEqual(self.snapshot.status, SnapshotRunningStatus.RUNNING)
+        self.assertEqual(len(self.puts()), 1)
+
     @override_settings(BKBASE_API_VERSION="v3")
     def test_v3_periodic_refresh_keeps_original_storage_loop(self):
         self.schedule()

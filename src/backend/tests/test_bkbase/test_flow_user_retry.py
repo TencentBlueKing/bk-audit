@@ -274,6 +274,39 @@ class FlowUserRetryTests(TransactionTestCase):
         self.assertNotEqual(self.strategy.backend_data["bkbase_v4"]["operation_id"], "original")
         self.assertEqual(self.calls.count("PUT"), 2)
 
+    def test_rejected_edit_retains_pending_spec_so_disable_then_enable_publishes_new_graph(self):
+        self.edit_rejection = {"result": False, "code": "1500105"}
+        self.failure = None
+        with self.assertRaises(BKBaseFlowWriteFailed):
+            self.edit_graph()
+        self.strategy.refresh_from_db()
+        self.assertEqual(
+            self.strategy.backend_data["bkbase_v4"]["pending_spec"]["nodes"][0]["config"]["sql"],
+            "SELECT 2",
+        )
+        self.poll_edit(StrategyStatusChoices.UPDATE_FAILED)
+        self.assertEqual(self.calls.count("PUT"), 1)
+        self.edit_rejection = None
+        self.remote["metadata"]["annotations"]["task_stopped"] = "false"
+        self.remote["status"].update(phase="Ok", history_id=20, start_time=BEFORE_EDIT_START)
+        controller = SimpleNamespace(strategy=self.strategy, check_flow_status=mock.Mock())
+        # 停用时保留未发布的 pending_spec，再启用时必须发布新图而非纯启动旧 SQL。
+        flow.toggle_controller(controller, "stop")
+        self.strategy.refresh_from_db()
+        self.assertEqual(self.remote["metadata"]["annotations"]["task_stopped"], "true")
+        self.assertEqual(
+            self.strategy.backend_data["bkbase_v4"]["pending_spec"]["nodes"][0]["config"]["sql"],
+            "SELECT 2",
+        )
+        self.strategy.status = StrategyStatusChoices.DISABLED
+        self.strategy.save(update_fields=["status"])
+        self.remote["status"].update(phase="Ok", history_id=21, start_time=BEFORE_EDIT_START)
+        self.edit_receipt_status = {"phase": "Pending", "history_id": 22}
+        flow.toggle_controller(controller, "start")
+        self.strategy.refresh_from_db()
+        self.assertEqual(self.remote["spec"]["nodes"][0]["config"]["sql"], "SELECT 2")
+        self.assertNotIn("pending_spec", self.strategy.backend_data["bkbase_v4"])
+
     def test_non_allowlisted_business_rejection_fails_fast_and_allows_retry(self):
         self.edit_rejection = {"result": False, "code": "1500999"}
         self.failure = None
