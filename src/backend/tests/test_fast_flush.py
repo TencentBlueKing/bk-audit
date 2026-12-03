@@ -25,30 +25,32 @@ class PasswordHasherTests(TestCase):
 
 
 class FastFlushSeedTests(FastTransactionTestCase):
-    def test_01_business_rows_commit_and_seed_rows_can_change(self):
+    def test_fast_flush_removes_business_rows_and_restores_original_seed_keys(self):
         permission = Permission.objects.order_by("pk").first()
         version = VersionLog.objects.order_by("pk").first()
         notice = NoticeGroup._objects.get(group_id=ADMIN_NOTICE_GROUP_ID)
         self.assertIsNotNone(permission)
         self.assertIsNotNone(version)
-        self.__class__.permission_id = permission.pk
-        self.__class__.permission_codename = permission.codename
-        self.__class__.version_id = version.pk
-        self.__class__.version_content = version.content
-        self.__class__.notice_name = notice.group_name
+        permission_id, permission_codename = permission.pk, permission.codename
+        version_id, version_content = version.pk, version.content
+        notice_name = notice.group_name
+
         permission.codename = "fast_flush_sentinel"
         permission.save(update_fields=["codename"])
         version.content = "fast-flush-sentinel"
         version.save(update_fields=["content"])
         NoticeGroup._objects.filter(group_id=ADMIN_NOTICE_GROUP_ID).update(group_name="fast-flush-sentinel")
+        NoticeGroup.objects.create(group_name="fast-flush-extra-notice", group_member=["admin"], notice_config=[])
         Group.objects.create(name="fast-flush-not-a-seed")
 
-    def test_02_flush_removes_business_rows_and_restores_original_seed_keys(self):
-        permission = Permission.objects.get(pk=self.permission_id)
-        version = VersionLog.objects.get(pk=self.version_id)
-        notice = NoticeGroup._objects.get(group_id=ADMIN_NOTICE_GROUP_ID)
-        self.assertEqual(permission.codename, self.permission_codename)
-        self.assertEqual(version.content, self.version_content)
-        self.assertEqual(notice.group_name, self.notice_name)
+        self._fixture_teardown()
+
+        restored_permission = Permission.objects.get(pk=permission_id)
+        restored_version = VersionLog.objects.get(pk=version_id)
+        restored_notice = NoticeGroup._objects.get(group_id=ADMIN_NOTICE_GROUP_ID)
+        self.assertEqual(restored_permission.codename, permission_codename)
+        self.assertEqual(restored_version.content, version_content)
+        self.assertEqual(restored_notice.group_name, notice_name)
         self.assertFalse(Permission.objects.filter(codename="fast_flush_sentinel").exists())
+        self.assertFalse(NoticeGroup._objects.filter(group_name="fast-flush-extra-notice").exists())
         self.assertFalse(Group.objects.filter(name="fast-flush-not-a-seed").exists())
