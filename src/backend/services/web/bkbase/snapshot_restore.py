@@ -13,7 +13,12 @@ from django.db.models import Q
 
 from apps.exceptions import SnapshotPreparingException
 from apps.meta.models import System
+from apps.meta.utils.builtin_assets import (
+    BUILTIN_ASSET_RESOURCE_TYPES,
+    get_builtin_asset_system_id,
+)
 from core.exceptions import LockError
+from core.tenant import use_multi_tenant_mode
 from services.web.bkbase import basic_snapshot_link, metadata, source
 from services.web.bkbase.asset_etl_maintenance import _canonical_spec
 from services.web.bkbase.common import (
@@ -41,7 +46,7 @@ from services.web.databus.models import CollectorConfig, CollectorPlugin, Snapsh
 RESTORE_MODE = "restore"
 
 
-def check_available(snapshot):
+def check_available(snapshot, *, tenant_initial=False):
     """核对恢复能否独占已有快照的操作槽。"""
     binding = snapshot.bkbase_v4_resources
     if not isinstance(binding, dict):
@@ -51,12 +56,19 @@ def check_available(snapshot):
     provision = binding.get("source_provision") or {}
     if not all(isinstance(item, dict) for item in (replay, maintenance, provision)):
         raise BKBaseResourceMappingError(message="Invalid Snapshot resource operation")
+    # 首启预检失败会回到 clean_ready，已确认的入库和原操作仍可继续使用。
+    failed_handoff = tenant_initial and (
+        snapshot.status == SnapshotRunningStatus.FAILED
+        and provision.get("stage") == "clean_ready"
+        and provision.get("handoff_ready")
+    )
     if (
         binding.get("pending_action")
         or replay.get("active")
         or maintenance.get("active")
         or provision
         and provision.get("stage") != "ready"
+        and not failed_handoff
     ):
         raise SnapshotPreparingException()
     if replay.get("outcome_unknown") and replay.get("mode") != RESTORE_MODE:
@@ -64,8 +76,8 @@ def check_available(snapshot):
     return replay
 
 
-def _input_digest(snapshot, params, context):
-    return source._replay_inputs(snapshot, params, context, restore=True)
+def _input_digest(snapshot, params, context, *, initial_start=False):
+    return source._replay_inputs(snapshot, params, context, restore=True, initial_start=initial_start)
 
 
 def _check_ownership(snapshot):
@@ -307,7 +319,9 @@ def prepare_initial(snapshot, params):
 
 def _prepare(snapshot, request_data, params, pre_check, *, initial_start=False):
     """建立同代计划；首次启动与恢复共享认领、观测及 Basic 关联提交。"""
-    previous = check_available(snapshot)
+    context = get_bkbase_context()
+    tenant_initial = initial_start and context["tenant"] != "default"
+    previous = check_available(snapshot, tenant_initial=tenant_initial)
     storages = set(snapshot.storages.values_list("storage_type", flat=True))
     if (
         request_data["join_data_type"] != snapshot.join_data_type
@@ -328,8 +342,16 @@ def _prepare(snapshot, request_data, params, pre_check, *, initial_start=False):
         and previous.get("initial_provision_id") != provision_id
     ):
         raise BKBaseResourceMappingError(message="Initial Snapshot start requires its verified provision generation")
-    context = get_bkbase_context()
-    fingerprint = _input_digest(snapshot, params, context)
+    # 入口只放行原操作登记的内置资产；后续按保存的 Ref 回读并核对实际关联。
+    if tenant_initial and (
+        not use_multi_tenant_mode()
+        or snapshot.join_data_type != JoinDataType.ASSET
+        or snapshot.system_id != get_builtin_asset_system_id()
+        or snapshot.resource_type_id not in {asset.id for asset in BUILTIN_ASSET_RESOURCE_TYPES}
+        or provision.get("accepted_source") != snapshot.bkbase_v4_resources.get("data_source")
+    ):
+        raise BKBaseResourceMappingError(message="Tenant initial start requires its registered built-in Asset Source")
+    fingerprint = _input_digest(snapshot, params, context, initial_start=initial_start)
     if initial_start and previous.get("initial_start") and previous.get("input_digest") != fingerprint:
         raise BKBaseResourceMappingError(message="Initial Snapshot retry inputs changed")
     _check_ownership(snapshot)
@@ -356,12 +378,14 @@ def _prepare(snapshot, request_data, params, pre_check, *, initial_start=False):
         and old_conn_write.get("connection_digest")
         and old_conn_write.get("observed") == TaskState.FAILED
     )
+    reconnect = bool(old_conn.get("public_target")) if unresolved or retry_conn else None
     resources, conn_target, src_target = _read(
         context,
         snapshot,
         params,
         configure_source=target_pull_type is not None,
-        reconnect=bool(old_conn.get("public_target")) if unresolved or retry_conn else None,
+        # 多租户首次启动仅启用原来源，不借此重配已绑定的回调连接。
+        reconnect=False if tenant_initial else reconnect,
     )
     if retry_conn:
         if _observed(resources["connection"], old_conn, old_conn_write) != TaskState.FAILED:
@@ -407,8 +431,8 @@ def _prepare(snapshot, request_data, params, pre_check, *, initial_start=False):
         latest = Snapshot.objects.select_for_update().get(pk=snapshot.pk)
         if (
             latest.status != snapshot.status
-            or check_available(latest) != previous
-            or _input_digest(latest, params, context) != fingerprint
+            or check_available(latest, tenant_initial=tenant_initial) != previous
+            or _input_digest(latest, params, context, initial_start=initial_start) != fingerprint
             or initial_start
             and (latest.bkbase_v4_resources.get("source_provision") or {}).get("operation_id") != provision_id
         ):
@@ -480,7 +504,10 @@ def _save(
             elif operation.get("awaiting_collectors"):
                 patch = {**patch, "awaiting_collectors": False}
             basic_snapshot_link.check_completed(latest, operation["plan"], operation["writes"])
-        if _input_digest(latest, params, context) != operation["input_digest"]:
+        if (
+            _input_digest(latest, params, context, initial_start=operation.get("initial_start", False))
+            != operation["input_digest"]
+        ):
             raise BKBaseResourceMappingError(message="Snapshot restore inputs changed")
         if "plan" in patch:
             added = {key: step for key, step in patch["plan"].items() if step != operation["plan"].get(key)}
@@ -691,7 +718,10 @@ def _confirm_link(snapshot, params, context, operation, key, collector, progress
 def _advance(snapshot, params, context, operation):
     if not _matches_initial_generation(snapshot, operation):
         return
-    if _input_digest(snapshot, params, context) != operation["input_digest"]:
+    if (
+        _input_digest(snapshot, params, context, initial_start=operation.get("initial_start", False))
+        != operation["input_digest"]
+    ):
         raise BKBaseResourceMappingError(message="Snapshot restore inputs changed")
     _check_ownership(snapshot)
     plan, writes = operation["plan"], operation["writes"]
@@ -781,8 +811,11 @@ def _advance(snapshot, params, context, operation):
         return
     current = resources[key]
     step = plan[key]
+    # 多租户内置资产首启只写原 DataSource；其他依赖退回未就绪时，沿用原观察逻辑。
+    can_write = key == "data_source" or not (operation.get("initial_start") and context["tenant"] != "default")
     if (
-        key not in writes
+        can_write
+        and key not in writes
         and (key == "data_source" or step.get("retry_failed") or step["baseline"] != step["target"])
         and _can_submit(current, step)
     ):

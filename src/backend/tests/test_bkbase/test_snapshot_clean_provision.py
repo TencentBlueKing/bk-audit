@@ -5,6 +5,7 @@ from unittest import mock
 
 import requests
 from bk_resource.exceptions import APIRequestError
+from django.conf import settings
 from django.db import connection
 from django.test import TransactionTestCase, override_settings
 
@@ -98,7 +99,7 @@ class SnapshotCleanProvisionFixture:
                 value["spec"]["current_status"] = "Stopped"
                 value["spec"]["data_id"] = {
                     "kind": "DataId",
-                    "tenant": "default",
+                    "tenant": settings.BKBASE_V4_TENANT,
                     "namespace": "project_a",
                     "name": "data_a",
                 }
@@ -122,7 +123,11 @@ class SnapshotCleanProvisionFixture:
             value = deepcopy(self.resources.get(endpoint))
             if "/v4/result_tables/" in url:
                 value = {
-                    "metadata": {"tenant": "default", "namespace": "project_a", "name": "actual_snapshot_rt"},
+                    "metadata": {
+                        "tenant": settings.BKBASE_V4_TENANT,
+                        "namespace": getattr(self, "result_table_namespace", "project_a"),
+                        "name": "actual_snapshot_rt",
+                    },
                     "spec": {"predefiendResultTableId": endpoint},
                     "status": {"related": []},
                 }
