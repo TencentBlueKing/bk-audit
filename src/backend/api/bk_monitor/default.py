@@ -23,6 +23,7 @@ from bk_resource import APIResource, BkApiResource
 from bk_resource.exceptions import APIRequestError
 from bk_resource.utils.cache import CacheTypeItem
 from django.utils.translation import gettext_lazy
+from urllib3.util import Timeout
 
 from api.bk_monitor.constants import BKMONITOR_METRIC_MAX_BATCH_SIZE
 from api.bk_monitor.serializers import ReportEventSerializer, ReportMetricSerializer
@@ -111,6 +112,14 @@ class ReportMetric(APIResource):
     base_url = BK_MONITOR_METRIC_PROXY_URL
     action = "/v2/push/"
     RequestSerializer = ReportMetricSerializer
+
+    def before_request(self, kwargs):
+        """按剩余时间设置上报超时，内部参数不外发。"""
+        payload = kwargs.get("json") or {}
+        request_timeout = payload.pop("request_timeout", None)
+        if request_timeout is not None:
+            kwargs["timeout"] = Timeout(total=request_timeout)
+        return super().before_request(kwargs)
 
     def validate_request_data(self, request_data: dict) -> dict:
         # 判断是否需要上报
