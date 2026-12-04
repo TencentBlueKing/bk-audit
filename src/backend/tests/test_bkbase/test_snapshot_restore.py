@@ -251,6 +251,57 @@ class SnapshotRestoreTests(TestCase):
         for key in self.binding["storages"]:
             self.resources[key]["metadata"]["annotations"]["task_stopped"] = "false"
 
+    def prepare_running_split_prefix_source(self, connection_url="https://source.test"):
+        self.system.callback_url = "https://source.test/prod"
+        self.system.save(update_fields=["callback_url"])
+        resource = ResourceType.objects.get(system_id=self.system.system_id, resource_type_id="asset")
+        resource.path = "/v1/assets/"
+        resource.save(update_fields=["path"])
+        self.resources["conn"]["spec"]["conn_info"]["url"] = connection_url
+        self.resources["source"]["spec"]["report_config"]["path"] = "/prod/v1/assets/"
+        self.ready("source")
+        self.downstream_running()
+
+    def test_restore_running_source_accepts_equivalent_full_url_with_split_prefix(self):
+        self.prepare_running_split_prefix_source()
+
+        self.assertEqual(self.page_toggle()["status"], SnapshotRunningStatus.PREPARING)
+        self.assertEqual(self.puts(), [])
+        self.advance()
+        self.assertEqual([name for name, _ in self.puts()], ["source"])
+        self.assertEqual(self.puts()[0][1]["spec"]["report_config"]["path"], "/prod/v1/assets/")
+        self.ready("source")
+        self.advance(SnapshotRunningStatus.RUNNING)
+        self.assertEqual(self.resources["source"]["spec"]["report_config"]["path"], "/prod/v1/assets/")
+
+    def test_restore_rejects_double_slash_or_actual_url_change_when_source_running(self):
+        self.prepare_running_split_prefix_source()
+
+        for scenario in ("double_slash", "callback_changed"):
+            with self.subTest(scenario=scenario):
+                if scenario == "double_slash":
+                    self.resources["conn"]["spec"]["conn_info"]["url"] = "https://source.test/"
+                else:
+                    self.resources["conn"]["spec"]["conn_info"]["url"] = "https://source.test"
+                    self.system.callback_url = "https://source.test/v2"
+                    self.system.save(update_fields=["callback_url"])
+
+                with self.assertRaisesRegex(
+                    BKBaseResourceMappingError, "Callback update requires the matching stopped DataSource"
+                ):
+                    self.page_toggle()
+                self.assertEqual(self.puts(), [])
+
+    def test_restore_equivalent_full_url_still_rejects_unmarked_mismatched_authorization(self):
+        self.prepare_running_split_prefix_source()
+        self.resources["conn"]["spec"]["conn_info"]["headers"]["Authorization"] = "different-auth"
+
+        with self.assertRaisesRegex(
+            BKBaseResourceMappingError, "Replay cannot change the existing PULL endpoint or configuration"
+        ):
+            self.page_toggle()
+        self.assertEqual(self.puts(), [])
+
     def advance(self, expected=SnapshotRunningStatus.PREPARING):
         tasks.start_snapshot.run()
         self.snapshot.refresh_from_db()
