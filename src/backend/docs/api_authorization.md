@@ -29,7 +29,8 @@
 ## 优先与负责人对齐的点
 
 - **BKLog／采集**：业务列表已按用户调用，后续拓扑、主机和集群选择仍走租户管理员，确认由 BKLog 透传用户鉴权，还是审计先按目标业务鉴权。上报
-  Token／Host 是平台态，不能用 `use_admin_username=False` 判断为个人态。[接口明细](../api/docs/data-platform.md#bk_log)
+  Token／Host 分两种身份：多租户以当前登录用户态（`bk_username` + `bk_token`）请求，按个人态确认上游能识别该用户；单租户沿用
+  SDK 平台账号，按平台态确认由哪一侧校验资源权限。不能只看 `use_admin_username=False` 判断身份。[接口明细](../api/docs/data-platform.md#bk_log)
 - **BKBase／策略**：个人列表和平台查询需要不同的边界；结果表样本预览走共用
   QuerySync，应明确策略权限是否足够，还是要另查目标表查询权限。[预览代码](../services/web/strategy_v2/resources.py#L2151) · [QuerySync 入口](../services/web/bkbase/query.py)
 - **BKBase V3／平台接口**：多租户网关头用租户管理员，但部分请求的业务参数仍填平台账号。先确认上游按哪个字段判权，避免一个请求里出现两个身份。[请求构造](../api/bk_base/default.py#L67)

@@ -117,8 +117,8 @@ V3 平台 Resource 仍可能在业务参数中附带平台用户名，即使多�
 **BKLog 日志平台** · [接口定义](../bk_log/default.py)
 
 多租户用 `BKAPP_LOG_APIGW_NAME`（默认 `log-search`）的 `prod`，单租户可能走 APIGW、自定义地址或 ESB。除显式例外，Resource
-多租户默认替换为租户管理员。`GetReportToken`／`GetReportHost` 是 SDK 平台态，不应算作个人态；OTLP、自定义直报、ES
-检索与存储管理按部署能力选择。
+多租户默认替换为租户管理员。`GetReportToken`／`GetReportHost` 是显式例外：多租户以当前登录用户态（`bk_username` + `bk_token`）
+请求，单租户沿用 SDK 平台账号；授权清单需按这两种身份分别核对。OTLP、自定义直报、ES 检索与存储管理按部署能力选择。
 
 | Resource                      | 方法     | 相对路径或配置项                                                                                   | 审计侧身份                   | 已见引用                                                         |
 |-------------------------------|----------|----------------------------------------------------------------------------------------------------|------------------------------|------------------------------------------------------------------|
@@ -162,5 +162,5 @@ V3 平台 Resource 仍可能在业务参数中附带平台用户名，即使多�
 | `GetApplyData`                | `POST`   | `/iam/meta/get_apply_data/`                                                                        | 个人                         | [代码](../../apps/permission/resources.py)                       |
 | `GetSpacesMine`               | `GET`    | `/meta/spaces/mine/`                                                                               | 个人                         | [代码](../../apps/meta/resources.py)                             |
 | `CreateApiPush` | `POST` | `/databus_custom_create/` | 多：租户管理员；单：平台 | [创建 API Push](../../services/web/databus/collector/resources.py#L844)；继承 `CreateCustomCollector`，同一路径只申请一次 |
-| `GetReportToken`              | `GET`    | `/databus_collectors/{collector_config_id}/report_token/`                                          | 平台                         | [代码](../../services/web/databus/collector/resources.py)        |
-| `GetReportHost`               | `GET`    | `/databus_collectors/report_host/`                                                                 | 平台                         | [代码](../../apps/feature/plugins.py)                            |
+| `GetReportToken`              | `GET`    | `/databus_collectors/{collector_config_id}/report_token/`                                          | 多：个人；单：平台           | [代码](../../services/web/databus/collector/resources.py)        |
+| `GetReportHost`               | `GET`    | `/databus_collectors/report_host/`                                                                 | 多：个人；单：平台           | [代码](../../apps/feature/plugins.py)                            |
