@@ -16,16 +16,26 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 import json
+from datetime import timedelta
 
 from bk_resource import api
 from bk_resource.utils.logger import logger
 from blueapps.contrib.celery_tools.periodic import periodic_task
+from blueapps.core.celery import celery_app
 from celery.schedules import crontab
 from django.conf import settings
+from django.utils import timezone
+from django.utils.translation import gettext
 
 from core.lock import lock
-from services.web.tool.constants import ToolTypeEnum
-from services.web.tool.models import Tool
+from services.web.tool.async_execution import poll_execution
+from services.web.tool.constants import (
+    ToolExecutionMode,
+    ToolExecutionStatus,
+    ToolExecutionTaskType,
+    ToolTypeEnum,
+)
+from services.web.tool.models import Tool, ToolExecution
 
 
 @periodic_task(run_every=crontab(minute=settings.BKVISION_UPDATE_CRON_MINUTE))
@@ -171,3 +181,39 @@ def _should_update_bkvision_tool(tool: Tool, bkvision_meta: dict) -> bool:
             return mark_should_update("non_builtin_without_default", {"field_uid": uid})
 
     return False
+
+
+@periodic_task(run_every=timedelta(seconds=settings.API_TOOL_POLL_SCAN_INTERVAL), ignore_result=True)
+@lock("celery:scan_api_tool_executions", timeout=settings.DEFAULT_CACHE_LOCK_TIMEOUT)
+def scan_api_tool_executions():
+    """Converge abandoned submits and dispatch individual processing records without consuming their due time."""
+    now = timezone.now()
+    due = ToolExecution.objects.filter(
+        task_type=ToolExecutionTaskType.API_TOOL, execution_mode=ToolExecutionMode.ASYNC, next_poll_at__lte=now
+    )
+    due.filter(status=ToolExecutionStatus.SUBMITTING).update(
+        status=ToolExecutionStatus.SUBMIT_UNKNOWN,
+        message=gettext("没有取得可用于轮询的受理回执"),
+        next_poll_at=None,
+        finished_at=now,
+        updated_at=now,
+    )
+    execution_ids = (
+        due.filter(status=ToolExecutionStatus.PROCESSING)
+        .order_by("next_poll_at", "pk")
+        .values_list("pk", flat=True)[: settings.API_TOOL_POLL_SCAN_BATCH]
+    )
+    for execution_id in execution_ids:
+        try:
+            poll_api_tool_execution.apply_async(args=(execution_id,))
+        except Exception as error:
+            logger.warning("API tool poll dispatch failed: execution=%s error=%s", execution_id, type(error).__name__)
+
+
+@celery_app.task(time_limit=settings.API_TOOL_POLL_TASK_TIME_LIMIT, ignore_result=True)
+@lock(
+    load_lock_name=lambda execution_id: f"celery:poll_api_tool_execution:{execution_id}",
+    timeout=settings.API_TOOL_POLL_TASK_TIME_LIMIT + 10,
+)
+def poll_api_tool_execution(execution_id):
+    poll_execution(execution_id)

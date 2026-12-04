@@ -1,0 +1,255 @@
+"""Parse API-tool HTTP payloads without buffering attachment bodies in memory."""
+import json
+import re
+import time
+from contextlib import nullcontext
+from dataclasses import dataclass, field
+from itertools import chain
+from pathlib import PurePosixPath
+from tempfile import SpooledTemporaryFile
+from threading import BoundedSemaphore
+
+import requests
+from django.conf import settings
+from django.utils.translation import gettext
+from werkzeug.exceptions import RequestEntityTooLarge
+from werkzeug.http import parse_options_header
+from werkzeug.sansio.multipart import (
+    Data,
+    Epilogue,
+    Field,
+    File,
+    MultipartDecoder,
+    NeedData,
+)
+
+from services.web.tool.constants import ApiResultKind
+
+_READ_SIZE = 64 * 1024
+_SPOOL_SIZE = 1024 * 1024
+_FILE_TYPES = {
+    "application/octet-stream",
+    "application/pdf",
+    "application/x-zip-compressed",
+    "application/zip",
+    "image/gif",
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "text/csv",
+    "text/markdown",
+    "text/plain",
+}
+_MIME_BOUNDARY = re.compile(r"[0-9A-Za-z'()+_,./:=? -]{1,70}")
+_MEDIA_TYPE = re.compile(r"[a-zA-Z0-9!#$%&'*+.^_`|~-]+/[a-zA-Z0-9!#$%&'*+.^_`|~-]+")
+_FILE_SLOTS = BoundedSemaphore(settings.API_TOOL_ATTACHMENT_CONCURRENCY)
+_DEFAULT_FILENAMES = {
+    "application/json": "result.json",
+    "application/pdf": "report.pdf",
+    "application/zip": "report.zip",
+    "text/csv": "report.csv",
+    "text/html": "report.html",
+    "text/markdown": "report.md",
+    "text/plain": "report.txt",
+}
+
+
+class ApiHttpPayloadError(Exception):
+    """A safe, user-facing payload failure with a transient retry hint."""
+
+    def __init__(self, message, *, retryable=False):
+        super().__init__(message)
+        self.retryable = retryable
+
+
+@dataclass
+class ApiHttpPayload:
+    kind: ApiResultKind | None
+    result: object = None
+    attachments: list[dict] = field(default_factory=list)
+    non_json_excerpt: str = ""
+
+
+def _file_limits(scope):
+    return settings.API_TOOL_ATTACHMENT_MAX_FILE_BYTES if scope == "file" else settings.API_TOOL_HTTP_MAX_JSON_BYTES
+
+
+def _chunks(response, deadline):
+    total = 0
+    try:
+        for chunk in response.iter_content(chunk_size=_READ_SIZE):
+            if deadline is not None and time.monotonic() >= deadline:
+                raise ApiHttpPayloadError(gettext("读取上游结果超时"), retryable=True)
+            if not chunk:
+                continue
+            total += len(chunk)
+            if total > settings.API_TOOL_ATTACHMENT_MAX_RESPONSE_BYTES:
+                raise ApiHttpPayloadError(gettext("上游结果总大小超出限制"))
+            yield chunk
+    except requests.RequestException:
+        raise ApiHttpPayloadError(gettext("读取上游结果中断"), retryable=True) from None
+
+
+def _read_spool(spool, scope, chunk, length):
+    length += len(chunk)
+    if length > _file_limits(scope):
+        raise ApiHttpPayloadError(gettext("上游文件或 JSON 结果大小超出限制"))
+    spool.write(chunk)
+    return length
+
+
+def _filename(original, media_type):
+    if original:
+        filename = PurePosixPath(original.replace("\\", "/")).name
+        filename = "".join(char for char in filename if char.isprintable()).strip()[:255]
+        if filename not in {"", ".", ".."}:
+            return filename
+    return _DEFAULT_FILENAMES.get(media_type, "report.bin")
+
+
+def _content_type(value):
+    media_type, _ = parse_options_header(value)
+    if not _MEDIA_TYPE.fullmatch(media_type) or len(value) > 255 or any(ord(char) < 32 for char in value):
+        return "application/octet-stream", "application/octet-stream"
+    return media_type.lower(), value
+
+
+def _file_metadata(headers, size):
+    media_type, content_type = _content_type(headers.get("Content-Type", "application/octet-stream"))
+    _, options = parse_options_header(headers.get("Content-Disposition", ""))
+    return {
+        "filename": _filename(options.get("filename"), media_type),
+        "content_type": content_type,
+        "size_bytes": size,
+    }
+
+
+def _read_attachment(spool, headers, size, on_file):
+    metadata = _file_metadata(headers, size)
+    if on_file is not None:
+        spool.seek(0)
+        on_file(spool, metadata)
+    return metadata
+
+
+def _read_json(raw):
+    try:
+        return json.loads(raw, parse_constant=_reject_non_finite)
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        raise ApiHttpPayloadError(gettext("上游返回无效的 JSON")) from None
+
+
+def _reject_non_finite(_value):
+    raise ValueError("Non-finite JSON number")
+
+
+def _decode_events(chunks, boundary):
+    decoder = MultipartDecoder(
+        boundary, max_form_memory_size=_READ_SIZE * 2, max_parts=settings.API_TOOL_ATTACHMENT_MAX_FILES + 1
+    )
+    for chunk in chain(chunks, (None,)):
+        try:
+            decoder.receive_data(chunk)
+            while True:
+                event = decoder.next_event()
+                if isinstance(event, NeedData):
+                    break
+                yield event
+                if isinstance(event, Epilogue):
+                    return
+        except RequestEntityTooLarge:
+            raise ApiHttpPayloadError(gettext("Multipart 结果头部或文件数量超出限制")) from None
+        except (ValueError, UnicodeError):
+            raise ApiHttpPayloadError(gettext("上游 Multipart 响应不完整或格式无效"), retryable=chunk is None) from None
+    raise ApiHttpPayloadError(gettext("上游 Multipart 缺少结束边界"))
+
+
+def _parse_multipart(chunks, boundary, on_file):
+    if not boundary or not _MIME_BOUNDARY.fullmatch(boundary) or boundary.endswith(" "):
+        raise ApiHttpPayloadError(gettext("上游 Multipart 缺少有效边界"))
+    attachments = []
+    result = None
+    has_json = False
+    active = None
+    try:
+        for event in _decode_events(chunks, boundary.encode("ascii")):
+            if isinstance(event, (File, Field)):
+                headers = event.headers
+                media_type, _ = _content_type(headers.get("Content-Type", ""))
+                disposition, _ = parse_options_header(headers.get("Content-Disposition", ""))
+                disposition = disposition.lower()
+                encoding = headers.get("Content-Transfer-Encoding", "binary").lower()
+                if encoding not in {"binary", "8bit", "7bit"}:
+                    raise ApiHttpPayloadError(gettext("不支持 Multipart 文件的传输编码"))
+                scope = "file" if disposition == "attachment" else "json"
+                if scope == "file":
+                    if len(attachments) >= settings.API_TOOL_ATTACHMENT_MAX_FILES:
+                        raise ApiHttpPayloadError(gettext("上游文件数量超出限制"))
+                elif disposition != "inline" or media_type != "application/json" or has_json:
+                    raise ApiHttpPayloadError(gettext("Multipart 只能包含一个显式 inline JSON 结果及独立附件"))
+                active = SpooledTemporaryFile(max_size=_SPOOL_SIZE, mode="w+b")
+                size = 0
+            elif isinstance(event, Data):
+                if active is None:
+                    raise ApiHttpPayloadError(gettext("上游 Multipart 响应格式无效"))
+                size = _read_spool(active, scope, event.data, size)
+                if not event.more_data:
+                    if scope == "file":
+                        attachments.append(_read_attachment(active, headers, size, on_file))
+                    else:
+                        active.seek(0)
+                        result = _read_json(active.read())
+                        has_json = True
+                    active.close()
+                    active = None
+        if active is not None or (not attachments and not has_json):
+            raise ApiHttpPayloadError(gettext("上游 Multipart 响应没有完整结果"))
+    finally:
+        if active is not None:
+            active.close()
+    kind = (
+        ApiResultKind.MIXED if has_json and attachments else ApiResultKind.FILES if attachments else ApiResultKind.JSON
+    )
+    return ApiHttpPayload(kind, result, attachments)
+
+
+def parse_http_payload(response, *, on_file=None, deadline=None):
+    """Parse a response by status and headers, calling on_file with one seekable spool at a time."""
+    content_type = response.headers.get("Content-Type", "")
+    media_type, options = parse_options_header(content_type)
+    media_type = media_type.lower()
+    disposition, _ = parse_options_header(response.headers.get("Content-Disposition", ""))
+    success = 200 <= response.status_code < 300
+    multipart = success and media_type == "multipart/mixed" and disposition.lower() != "attachment"
+    file_response = success and (disposition.lower() == "attachment" or media_type in _FILE_TYPES)
+    chunks = _chunks(response, deadline)
+    slot = _FILE_SLOTS if multipart or file_response else nullcontext()
+    if slot is _FILE_SLOTS and not slot.acquire(blocking=False):
+        raise ApiHttpPayloadError(gettext("附件处理繁忙，请稍后重试"), retryable=True)
+    try:
+        if multipart:
+            return _parse_multipart(chunks, options.get("boundary"), on_file)
+        if file_response:
+            with SpooledTemporaryFile(max_size=_SPOOL_SIZE, mode="w+b") as spool:
+                size = 0
+                for chunk in chunks:
+                    size = _read_spool(spool, "file", chunk, size)
+                return ApiHttpPayload(
+                    ApiResultKind.FILES, attachments=[_read_attachment(spool, response.headers, size, on_file)]
+                )
+
+        raw = bytearray()
+        for chunk in chunks:
+            if len(raw) + len(chunk) > settings.API_TOOL_HTTP_MAX_JSON_BYTES:
+                raise ApiHttpPayloadError(gettext("上游 JSON 结果大小超出限制"))
+            raw.extend(chunk)
+        try:
+            return ApiHttpPayload(ApiResultKind.JSON, _read_json(raw))
+        except ApiHttpPayloadError:
+            if success and (media_type == "application/json" or media_type.endswith("+json")):
+                raise
+            excerpt = raw.decode(response.encoding or "utf-8", errors="replace")
+            return ApiHttpPayload(None, non_json_excerpt=excerpt[: settings.API_TOOL_EXECUTE_DEFAULT_MAX_RETURN_CHAR])
+    finally:
+        if slot is _FILE_SLOTS:
+            slot.release()

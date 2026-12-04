@@ -2,7 +2,7 @@
 
 接口根路径为 `/api/v1/namespaces/{namespace}/tool`。从 `/swagger/` 查看操作和字段，从 `/api/schema/` 获取 OpenAPI。下文使用虚构命名空间 `sample`、工具 UID `sample-tool` 和场景 ID `17`。
 
-当前为框架阶段。存量同步 JSON 执行和调试可以实调。异步、单步试调、历史、附件和候选服务已注册，合法请求返回 HTTP 501。前端可用下文示例开发成功和失败分支。
+工具广场与管理端可以使用异步任务、共享候选、执行历史和附件。存量同步 JSON 保留原响应形状。三方接口、BKBase 数据源及私有 BKRepo 需要由联调环境提供实际配置。
 
 | 方法和相对路径 | 用途 |
 | --- | --- |
@@ -24,7 +24,7 @@
 
 ## 同步 JSON 与分页
 
-`POST /sample-tool/execute/` 使用已有的 `params.tool_variables`。广场主动查询传 `record_history: true`。分页保留上次提交的实际条件，只覆盖工具声明的分页变量并传 `record_history: false`。框架阶段实调旧同步时可省略 `record_history`。
+`POST /sample-tool/execute/` 使用已有的 `params.tool_variables`。广场主动查询传 `record_history: true`。分页保留上次提交的实际条件，只覆盖工具声明的分页变量并传 `record_history: false`。存量同步客户端可省略 `record_history`。
 
 ### 首次查询
 
@@ -344,11 +344,15 @@
 }
 ```
 
-异步完整调试按上述 ID 查看详情，记录的 `source` 为 `debug`。同步完整调试使用同步扩展形状，返回执行 ID 和当次结果。完整调试成功后，编辑器设置 `output_config.result_schema.kind` 为 `json`、`files` 或 `mixed`。JSON 字段树继续保存到 `result_schema.tree_data`。保存工具时用 `output_config.last_debug_execution_id` 引用采纳的完整调试。旧同步调试调用在框架阶段保留同步 JSON。
+异步完整调试按上述 ID 查看详情，记录的 `source` 为 `debug`。同步完整调试使用同步扩展形状，返回执行 ID 和当次结果。完整调试成功后，编辑器设置 `output_config.result_schema.kind` 为 `json`、`files` 或 `mixed`。JSON 字段树继续保存到 `result_schema.tree_data`。保存工具时用 `output_config.last_debug_execution_id` 引用采纳的完整调试。存量客户端在未指定调试阶段、范围和工具 UID，且使用普通同步配置时，仍收到旧同步 JSON。管理端完整调试显式传 `debug_stage=full`，首次调试可以由实际 HTTP 响应识别文件，无需预填 `result_schema.kind`。
 
 ## 共享数据源
 
 `GET /data_sources/?scope_type=scene&scope_id=17` 供管理表单读取授权数据源及依赖。API 工具配置的动态单选使用 `field_category: "dynamic_select"`。在 `data_source.uid` 保存数据源 UID，`data_source.param_bindings` 的键为依赖名，值为当前工具字段 `raw_name`。
+
+共享数据源使用场景授权。正式候选仅支持 `scene` 和 `cross_scene`。在系统或跨系统范围查询场景数据源会返回 404。没有动态字段的存量工具仍可沿用已授权的系统范围。平台管理员可以在管理草稿省略范围，候选仍须关联有效场景。
+
+平台 SQL 模板用 `column = {{ bind('rtx') }}` 绑定字符串，候选服务会生成带引号的 SQL 字面量。多值可用 `column IN ({{ bind_in('values') }})`。日期区间按 `split_config` 拆成毫秒起止值，拆分后的名字不得与其他 SQL 绑定重复。查询只接受一条只读 SQL。
 
 ```json
 {
@@ -409,7 +413,7 @@ Content-Disposition: inline; filename="report.md"
 # 示例报告
 ```
 
-未登录时返回 HTTP 403，带平台 JSON 错误信封。权限变化、父记录软删除及未知文件均按归属校验。使用文件响应前先判断 HTTP 状态。
+未登录时返回 HTTP 403，带平台 JSON 错误信封。权限变化、父记录软删除及未知文件均按归属校验。使用文件响应前先判断 HTTP 状态。附件存放于已确认私有的 BKRepo，审计鉴权后按块返回文件。HTML 预览受浏览器沙箱限制，ZIP 只提供下载。
 
 ```json
 {
@@ -419,7 +423,7 @@ Content-Disposition: inline; filename="report.md"
 }
 ```
 
-框架阶段调用已声明的新服务时，通过入口校验的请求返回 HTTP 501。
+风险下钻、MCP 和 APIGW 保持原同步入口契约。通过这些入口调用仅支持扩展执行的配置时，返回 HTTP 501。
 
 ```json
 {

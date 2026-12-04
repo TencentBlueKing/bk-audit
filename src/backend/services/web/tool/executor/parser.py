@@ -140,6 +140,12 @@ class ApiVariableParser(BaseVariableParser):
     def __init__(self, variable: ApiInputVariableUnion):
         super().__init__(variable.field_category)
 
+    def _format_dynamic_select(self, value: Any) -> str:
+        """A dynamic selection carries the scalar value returned by its candidate source."""
+        if not isinstance(value, str) or not value:
+            raise InvalidVariableFormatError(var_type=self.field_type, value=value)
+        return value
+
     def _format_person_select(self, value: Any) -> str:
         """
         格式化人员选择器 (API 工具中转为逗号拼接的字符串)

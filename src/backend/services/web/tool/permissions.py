@@ -33,7 +33,7 @@ from services.web.common.scope_permission import (
     ScopeInstancePermission,
     ScopePermission,
 )
-from services.web.scene.constants import BindingType, SceneStatus
+from services.web.scene.constants import BindingType, SceneStatus, VisibilityScope
 from services.web.scene.models import ResourceBinding, Scene
 from services.web.tool.exceptions import BkVisionSearchPermissionProhibited
 from services.web.tool.models import Tool
@@ -74,6 +74,27 @@ class UseToolPermission(ScopeInstancePermission):
         except PermissionException as exc:
             reason = str(exc.args[0] if exc.args else exc.message or "").strip().rstrip("。；;，, ")
             raise ValidationError(message=gettext("%(reason)s，联系场景管理员") % {"reason": reason}) from exc
+
+
+def get_resource_visible_scenes(resource_type, resource_id, scene_ids):
+    """Narrow a preauthorized set of scene IDs to those allowing this resource."""
+    if not scene_ids:
+        return set()
+    binding = ResourceBinding.objects.filter(resource_type=resource_type, resource_id=str(resource_id)).first()
+    if binding is None:
+        return set()
+    if binding.binding_type == BindingType.PLATFORM_BINDING:
+        if binding.visibility_type == VisibilityScope.ALL_SCENES:
+            return scene_ids
+        if binding.visibility_type == VisibilityScope.ALL_VISIBLE and resource_type == BindingResourceType.TOOL:
+            return scene_ids
+        if binding.visibility_type == VisibilityScope.SPECIFIC_SCENES or (
+            binding.visibility_type == VisibilityScope.SCENES_AND_SYSTEMS and resource_type == BindingResourceType.TOOL
+        ):
+            return set(binding.binding_scenes.filter(scene_id__in=scene_ids).values_list("scene_id", flat=True))
+    if binding.binding_type == BindingType.SCENE_BINDING and resource_type == BindingResourceType.TOOL:
+        return set(binding.binding_scenes.filter(scene_id__in=scene_ids).values_list("scene_id", flat=True))
+    return set()
 
 
 def require_tool_management_scope(username, scope_type=None, scope_id=None):
