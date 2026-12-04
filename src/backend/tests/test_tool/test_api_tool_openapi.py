@@ -1,12 +1,16 @@
 # -*- coding: utf-8 -*-
 
-from unittest.mock import Mock
+from io import BytesIO
+from unittest.mock import Mock, patch
 
 import pytest
 import yaml
 from django.urls import resolve
 from drf_spectacular.validation import validate_schema
+from rest_framework.exceptions import NotFound
 from rest_framework.test import APIRequestFactory, force_authenticate
+
+from core.exceptions import ApiResultError
 
 TOOL_PATH = "/api/v1/namespaces/{namespace}/tool"
 EXECUTION_ID = "a021f4e2-470b-4569-b9cb-6449490f2ffa"
@@ -107,7 +111,8 @@ def test_candidate_and_attachment_have_distinct_content_contracts(schema):
     response = attachment["responses"]["200"]
     assert response["content"] == {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}
     assert "Content-Disposition" in response["headers"]
-    assert {"400", "403", "404", "501"} <= set(attachment["responses"])
+    assert {"400", "403", "404", "500", "501"} <= set(attachment["responses"])
+    assert "application/json" in attachment["responses"]["500"]["content"]
     errors = attachment["responses"]["501"]["content"]["application/json"]["schema"]
     assert {"result", "code", "data", "message", "request_id", "trace_id"} <= set(errors["required"])
     disposition = next(param for param in attachment["parameters"] if param["name"] == "disposition")
@@ -173,3 +178,52 @@ def test_missing_attachment_and_auth_errors_return_platform_json():
     code, body = request_attachment(authenticated=False)
     assert code == 403
     assert body["result"] is False
+
+
+@pytest.mark.parametrize("accept", ["application/octet-stream", "image/png"])
+def test_attachment_accept_keeps_file_and_error_media_types(accept):
+    path = f"/api/v1/namespaces/sample/tool/execution_attachments/{EXECUTION_ID}/?disposition=inline"
+    view = resolve(path.split("?")[0])
+    user = Mock(username="attachment-visitor", is_authenticated=True, is_active=True)
+    image = b"sample image bytes"
+    attachment = Mock(storage_key="example", size_bytes=len(image), filename="report.png", content_type="image/png")
+
+    def request_attachment(authenticated=True):
+        request = APIRequestFactory().get(path, HTTP_ACCEPT=accept)
+        if authenticated:
+            force_authenticate(request, user=user)
+        return view.func(request, **view.kwargs)
+
+    with (
+        patch.object(view.func.cls.resource_routes[0].resource_class, "execution_access") as access,
+        patch("services.web.tool.executions.open_attachment", return_value=BytesIO(image)) as storage,
+    ):
+        access.return_value.get_attachment.return_value = attachment
+        response = request_attachment()
+        try:
+            assert response.status_code == 200
+            assert response["Content-Type"] == "image/png"
+            assert response["Content-Disposition"] == 'inline; filename="report.png"'
+            assert b"".join(response.streaming_content) == image
+        finally:
+            with patch("django.http.response.signals.request_finished.send"):
+                response.close()
+
+        storage.side_effect = ApiResultError(message="读取工具附件失败")
+        response = request_attachment()
+        response.render()
+        assert response.status_code == 500
+        assert response["Content-Type"].startswith("application/json")
+        assert yaml.safe_load(response.content)["result"] is False
+
+        access.return_value.get_attachment.side_effect = NotFound()
+        response = request_attachment()
+        response.render()
+        assert response.status_code == 404
+        assert response["Content-Type"].startswith("application/json")
+        assert yaml.safe_load(response.content)["result"] is False
+
+    response = request_attachment(authenticated=False)
+    response.render()
+    assert response.status_code == 403
+    assert response["Content-Type"].startswith("application/json")

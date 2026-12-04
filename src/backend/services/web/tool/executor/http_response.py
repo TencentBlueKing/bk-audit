@@ -90,9 +90,9 @@ def _chunks(response, deadline):
         raise ApiHttpPayloadError(gettext("读取上游结果中断"), retryable=True) from None
 
 
-def _read_spool(spool, scope, chunk, length):
+def _read_spool(spool, limit, chunk, length):
     length += len(chunk)
-    if length > _file_limits(scope):
+    if length > limit:
         raise ApiHttpPayloadError(gettext("上游文件或 JSON 结果大小超出限制"))
     spool.write(chunk)
     return length
@@ -192,7 +192,7 @@ def _parse_multipart(chunks, boundary, on_file):
             elif isinstance(event, Data):
                 if active is None:
                     raise ApiHttpPayloadError(gettext("上游 Multipart 响应格式无效"))
-                size = _read_spool(active, scope, event.data, size)
+                size = _read_spool(active, _file_limits(scope), event.data, size)
                 if not event.more_data:
                     if scope == "file":
                         attachments.append(_read_attachment(active, headers, size, on_file))
@@ -213,7 +213,7 @@ def _parse_multipart(chunks, boundary, on_file):
     return ApiHttpPayload(kind, result, attachments)
 
 
-def parse_http_payload(response, *, on_file=None, deadline=None):
+def parse_http_payload(response, *, on_file=None, deadline=None, prefer_plain_text_json=False):
     """Parse a response by status and headers, calling on_file with one seekable spool at a time."""
     content_type = response.headers.get("Content-Type", "")
     media_type, options = parse_options_header(content_type)
@@ -222,6 +222,7 @@ def parse_http_payload(response, *, on_file=None, deadline=None):
     success = 200 <= response.status_code < 300
     multipart = success and media_type == "multipart/mixed" and disposition.lower() != "attachment"
     file_response = success and (disposition.lower() == "attachment" or media_type in _FILE_TYPES)
+    try_plain_json = prefer_plain_text_json and media_type == "text/plain" and disposition.lower() != "attachment"
     chunks = _chunks(response, deadline)
     slot = _FILE_SLOTS if multipart or file_response else nullcontext()
     if slot is _FILE_SLOTS and not slot.acquire(blocking=False):
@@ -232,8 +233,19 @@ def parse_http_payload(response, *, on_file=None, deadline=None):
         if file_response:
             with SpooledTemporaryFile(max_size=_SPOOL_SIZE, mode="w+b") as spool:
                 size = 0
+                file_limit = _file_limits("file")
+                json_limit = _file_limits("json")
+                limit = max(file_limit, json_limit) if try_plain_json else file_limit
                 for chunk in chunks:
-                    size = _read_spool(spool, "file", chunk, size)
+                    size = _read_spool(spool, limit, chunk, size)
+                if try_plain_json and size <= json_limit:
+                    spool.seek(0)
+                    try:
+                        return ApiHttpPayload(ApiResultKind.JSON, _read_json(spool.read()))
+                    except ApiHttpPayloadError:
+                        pass
+                if size > file_limit:
+                    raise ApiHttpPayloadError(gettext("上游文件或 JSON 结果大小超出限制"))
                 return ApiHttpPayload(
                     ApiResultKind.FILES, attachments=[_read_attachment(spool, response.headers, size, on_file)]
                 )

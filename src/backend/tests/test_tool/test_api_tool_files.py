@@ -162,9 +162,10 @@ def test_multipart_interruption_cleans_unpublished_objects(file_tool):
 
 
 @pytest.mark.django_db
-def test_plain_sync_json_keeps_result_shape_and_history_opt_out(file_tool):
+@pytest.mark.parametrize("content_type", ["application/json", "text/plain; charset=UTF-8"])
+def test_plain_sync_json_keeps_result_shape_and_history_opt_out(file_tool, content_type):
     tool, scene = file_tool
-    response = UpstreamResponse("application/json", b'{"value": "existing"}')
+    response = UpstreamResponse(content_type, b'{"value": "existing"}')
     with patch("services.web.tool.executor.tool.requests.request", return_value=response):
         result = _run(tool, scene, False)
     assert result == {
@@ -274,6 +275,49 @@ def test_streaming_http_parser_supports_file_and_mixed_shapes(content_type, body
     payload = parse_http_payload(response)
     assert payload.kind == expected
     assert payload.attachments
+
+
+@pytest.mark.parametrize(
+    "body,disposition,prefer_json,expected",
+    [
+        (b'{"count":1}', None, True, "json"),
+        (b'{"count":1}', None, False, "files"),
+        (b'{"count":1}', 'attachment; filename="report.txt"', True, "files"),
+        (b'report', None, True, "files"),
+        (b'', None, True, "files"),
+        (b'{"content":"over size cap"}', None, True, "files"),
+    ],
+)
+def test_streaming_http_parser_can_prefer_bounded_plain_text_json(settings, body, disposition, prefer_json, expected):
+    from services.web.tool.executor.http_response import parse_http_payload
+
+    settings.API_TOOL_HTTP_MAX_JSON_BYTES = 12
+    response = UpstreamResponse("text/plain; charset=UTF-8", body, disposition=disposition)
+    uploaded = []
+    payload = parse_http_payload(
+        response, prefer_plain_text_json=prefer_json, on_file=lambda file, metadata: uploaded.append(file.read())
+    )
+
+    assert payload.kind == expected
+    if expected == "json":
+        assert payload.result == {"count": 1}
+        assert uploaded == []
+    else:
+        assert payload.attachments[0]["size_bytes"] == len(body)
+        assert uploaded == [body]
+
+
+def test_plain_text_json_preference_keeps_file_fallback_bounded(settings):
+    from services.web.tool.executor.http_response import (
+        ApiHttpPayloadError,
+        parse_http_payload,
+    )
+
+    settings.API_TOOL_ATTACHMENT_MAX_FILE_BYTES = 4
+    payload = parse_http_payload(UpstreamResponse("text/plain", b'{"count":1}'), prefer_plain_text_json=True)
+    assert payload.result == {"count": 1}
+    with pytest.raises(ApiHttpPayloadError, match="大小超出限制"):
+        parse_http_payload(UpstreamResponse("text/plain", b"long report"), prefer_plain_text_json=True)
 
 
 def test_streaming_http_parser_rejects_missing_closing_boundary_and_file_size(settings):

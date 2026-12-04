@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 
 from copy import deepcopy
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -11,7 +13,11 @@ from rest_framework.test import APIRequestFactory, force_authenticate
 
 from services.web.tool import resources, serializers
 from services.web.tool.constants import ApiToolConfig
-from services.web.tool.models import Tool
+from services.web.tool.models import Tool, ToolExecution
+from tests.test_tool.test_api_tool_files import NAMESPACE, USER
+from tests.test_tool.test_api_tool_files import file_tool as _file_tool
+
+file_tool = _file_tool
 
 API_PREFIX = "/api/v1/namespaces/sample/tool"
 EXECUTION_ID = "a021f4e2-470b-4569-b9cb-6449490f2ffa"
@@ -397,3 +403,55 @@ def test_extended_debug_rejects_generic_async_task_header(api_config):
 
     assert response.status_code == 400
     dispatch.assert_not_called()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("redirect_code", [302, 307])
+def test_scoped_legacy_sync_follows_same_origin_redirect_and_keeps_one_history(file_tool, redirect_code):
+    tool, scene = file_tool
+    paths = []
+
+    class UpstreamHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            paths.append(self.path)
+            if self.path == "/start":
+                self.send_response(redirect_code)
+                self.send_header("Location", "/result")
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"status": "legacy"}')
+
+        def log_message(self, format, *args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), UpstreamHandler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            tool.config["api_config"].update({"url": f"http://127.0.0.1:{server.server_port}/start", "method": "GET"})
+            tool.config["input_variable"] = []
+            tool.save(update_fields=["config"])
+            data = resources.WebExecuteTool().request(
+                {
+                    "namespace": NAMESPACE,
+                    "uid": tool.uid,
+                    "scope_type": "scene",
+                    "scope_id": str(scene.scene_id),
+                    "record_history": True,
+                    "params": {"tool_variables": []},
+                }
+            )
+        finally:
+            server.shutdown()
+            thread.join()
+
+    assert paths == ["/start", "/result"]
+    assert data == {
+        "tool_type": "api",
+        "data": {"status_code": 200, "result": {"status": "legacy"}, "err_type": "none", "message": ""},
+    }
+    record = ToolExecution.objects.get(namespace=NAMESPACE, tool_uid=tool.uid, created_by=USER)
+    assert record.status == "succeeded"

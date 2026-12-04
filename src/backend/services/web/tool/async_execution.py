@@ -261,39 +261,64 @@ def _retry_poll(execution, snapshot, stage):
 
 
 def _public_poll_result(payload, rules, snapshot, request):
-    if rules.result_path:
-        return redact_secrets(_path_value(payload, rules.result_path))
-    output = deepcopy(payload)
-    if not isinstance(output, dict):
-        return redact_secrets(output)
-    status_parent, _, status_name = rules.status_path.rpartition(".")
-    id_parent, _, id_name = snapshot["task_id_path"].rpartition(".")
-    containers = [output]
-    for parent in {status_parent, id_parent} - {""}:
-        target = _path_value(output, parent)
-        if isinstance(target, dict):
-            containers.append(target)
-    status_container = _path_value(output, status_parent) if status_parent else output
-    if isinstance(status_container, dict):
-        status_container.pop(status_name, None)
-    id_container = _path_value(output, id_parent) if id_parent else output
-    if isinstance(id_container, dict) and str(id_container.get(id_name)) == str(snapshot["upstream_id"]):
-        id_container.pop(id_name, None)
-    auth_fields = {key.lower(): value for key, value in request.get("headers", {}).items()}
-    for values in (request.get("params", {}), request.get("json", {})):
-        auth_fields.update(
-            {
-                key.lower(): value
-                for key, value in values.items()
-                if any(part in key.lower() for part in ("auth", "secret", "token", "signature"))
-            }
+    def resolved_path(path):
+        value = payload
+        parts = []
+        for part in path.split("."):
+            # 数组索引用整数比较，保留数字字典键的原始拼写。
+            parts.append(int(part) if isinstance(value, list) and part.isdecimal() else part)
+            value = _path_value(value, part)
+        return tuple(parts)
+
+    selected_path = resolved_path(rules.result_path) if rules.result_path else ()
+    id_path = resolved_path(snapshot["task_id_path"])
+    status_path = () if selected_path else resolved_path(rules.status_path)
+    upstream_id = str(snapshot["upstream_id"])
+    task_keys = {"task_id", "upstream_id"}
+    id_key = id_path[-1]
+    # 通用主键、数字键和数组索引只在配置的绝对路径匹配。
+    if isinstance(id_key, str) and id_key.lower() not in {"id", "uid"} and not id_key.isdecimal():
+        task_keys.add(id_key.lower())
+
+    auth_fields = {}
+    for location in ("headers", "params", "json"):
+        for key, value in request.get(location, {}).items():
+            name = key.lower()
+            if location == "headers" or any(marker in name for marker in ("auth", "secret", "token", "signature")):
+                auth_fields.setdefault(name, []).append(value)
+
+    def is_transport(path, value):
+        key = path[-1].lower() if isinstance(path[-1], str) else None
+        return (
+            path == status_path
+            or ((path == id_path or key in task_keys) and type(value) in (str, int) and str(value) == upstream_id)
+            or any(type(value) is type(secret) and value == secret for secret in auth_fields.get(key, []))
         )
-    for container in containers:
-        for key, value in list(container.items()):
-            if (key in {"task_id", "upstream_id"} and str(value) == str(snapshot["upstream_id"])) or (
-                key.lower() in auth_fields and value == auth_fields[key.lower()]
-            ):
-                del container[key]
+
+    selected = _path_value(payload, rules.result_path) if selected_path else payload
+    if selected_path and is_transport(selected_path, selected):
+        return None
+    output = deepcopy(selected)
+    pending = [(output, selected_path)]
+    while pending:
+        value, path = pending.pop()
+        if isinstance(value, dict):
+            for key, item in list(value.items()):
+                field_path = (*path, key)
+                if is_transport(field_path, item):
+                    del value[key]
+                else:
+                    pending.append((item, field_path))
+        elif isinstance(value, list):
+            for index, item in enumerate(value):
+                field_path = (*path, index)
+                if is_transport(field_path, item):
+                    value[index] = None
+                else:
+                    pending.append((item, field_path))
+    if selected_path:
+        selected_key = selected_path[-1]
+        return redact_secrets({selected_key: output})[selected_key]
     return redact_secrets(output)
 
 

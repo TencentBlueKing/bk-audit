@@ -344,13 +344,13 @@
 }
 ```
 
-异步完整调试按上述 ID 查看详情，记录的 `source` 为 `debug`。同步完整调试使用同步扩展形状，返回执行 ID 和当次结果。完整调试成功后，编辑器设置 `output_config.result_schema.kind` 为 `json`、`files` 或 `mixed`。JSON 字段树继续保存到 `result_schema.tree_data`。保存工具时用 `output_config.last_debug_execution_id` 引用采纳的完整调试。存量客户端在未指定调试阶段、范围和工具 UID，且使用普通同步配置时，仍收到旧同步 JSON。管理端完整调试显式传 `debug_stage=full`，首次调试可以由实际 HTTP 响应识别文件，无需预填 `result_schema.kind`。
+完整调试返回执行 ID 后，用详情中的 `status` 和 `message` 判断是否成功。异步调试按原 ID 查询到终态。同步调试还返回当次结果，其中的 `status_code` 是上游 HTTP 状态。记录的 `source` 为 `debug`。完整调试成功后，编辑器设置 `output_config.result_schema.kind` 为 `json`、`files` 或 `mixed`。JSON 字段树继续保存到 `result_schema.tree_data`。保存工具时用 `output_config.last_debug_execution_id` 引用采纳的完整调试。存量客户端在未指定调试阶段、范围和工具 UID，且使用普通同步配置时，仍收到旧同步 JSON。管理端完整调试显式传 `debug_stage=full`，首次调试可以由实际 HTTP 响应识别文件，无需预填 `result_schema.kind`。
 
 ## 共享数据源
 
 `GET /data_sources/?scope_type=scene&scope_id=17` 供管理表单读取授权数据源及依赖。API 工具配置的动态单选使用 `field_category: "dynamic_select"`。在 `data_source.uid` 保存数据源 UID，`data_source.param_bindings` 的键为依赖名，值为当前工具字段 `raw_name`。
 
-共享数据源使用场景授权。正式候选仅支持 `scene` 和 `cross_scene`。在系统或跨系统范围查询场景数据源会返回 404。没有动态字段的存量工具仍可沿用已授权的系统范围。平台管理员可以在管理草稿省略范围，候选仍须关联有效场景。
+共享数据源使用场景授权。正式候选仅支持 `scene` 和 `cross_scene`。在系统或跨系统范围查询场景数据源会返回 404。没有动态字段的存量工具仍可沿用已授权的系统范围。平台管理员可以在管理草稿省略范围，候选仍须关联有效场景。配置 SQL 时，根据声明的依赖值和允许访问的数据范围约束返回行。正式执行按完整依赖关系核验每个动态字段的选中值。
 
 平台 SQL 模板用 `column = {{ bind('rtx') }}` 绑定字符串，候选服务会生成带引号的 SQL 字面量。多值可用 `column IN ({{ bind_in('values') }})`。日期区间按 `split_config` 拆成毫秒起止值，拆分后的名字不得与其他 SQL 绑定重复。查询只接受一条只读 SQL。
 
@@ -413,7 +413,7 @@ Content-Disposition: inline; filename="report.md"
 # 示例报告
 ```
 
-未登录时返回 HTTP 403，带平台 JSON 错误信封。权限变化、父记录软删除及未知文件均按归属校验。使用文件响应前先判断 HTTP 状态。附件存放于已确认私有的 BKRepo，审计鉴权后按块返回文件。HTML 预览受浏览器沙箱限制，ZIP 只提供下载。
+未登录的请求会被拦截。权限变化、父记录软删除及未知文件均按归属校验。请求的 `Accept` 可以使用 `application/octet-stream` 或文件媒体类型。读取成功时 `Content-Type` 为实际文件类型。文件读取异常返回 HTTP 500 和平台 JSON 错误信封。使用文件响应前先判断 HTTP 状态。附件存放于已确认私有的 BKRepo，审计鉴权并校验长度后按块返回文件。HTML 预览受浏览器沙箱限制，ZIP 只提供下载。
 
 ```json
 {

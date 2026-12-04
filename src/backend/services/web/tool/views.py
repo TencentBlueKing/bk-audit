@@ -213,6 +213,10 @@ class ToolExecutionAttachmentViewSet(ToolExecutionContractViewSet):
         ResourceRoute("GET", resource.tool.download_tool_execution_attachment, pk_field="attachment_id"),
     ]
 
+    def perform_content_negotiation(self, request, force=False):
+        """文件由 FileResponse 定义媒体类型，普通错误使用默认 JSON renderer。"""
+        return super().perform_content_negotiation(request, force=True)
+
 
 class ToolDataSourceViewSet(ToolExecutionContractViewSet):
     resource_routes = [

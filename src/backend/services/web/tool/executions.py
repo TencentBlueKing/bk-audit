@@ -377,9 +377,9 @@ def execute_sync(executor, params, *, namespace, tool_uid, username, scope, sour
     status_code = 500
     published = False
     try:
-        with executor.request_stream(request) as response:
+        with executor.request_stream(request, allow_redirects=True) as response:
             status_code = response.status_code
-            payload = parse_http_payload(response, on_file=pending.add, deadline=deadline)
+            payload = parse_http_payload(response, on_file=pending.add, deadline=deadline, prefer_plain_text_json=True)
         succeeded = 200 <= status_code < 300 and payload.kind is not None
         message = "" if succeeded else gettext("上游返回异常")
         if execution is not None:

@@ -7,11 +7,89 @@ import pytest
 import requests
 from django.utils import timezone
 
+from services.web.tool.async_execution import _public_poll_result
+from services.web.tool.constants import ApiPollResponse
 from services.web.tool.models import ToolExecution
 from tests.test_tool.test_api_tool_files import UpstreamResponse, _run
 from tests.test_tool.test_api_tool_files import file_tool as _file_tool
 
 file_tool = _file_tool
+
+
+@pytest.mark.parametrize("result_path", [None, "data.report"])
+def test_poll_result_removes_matched_transport_fields_at_every_depth(result_path):
+    rules = ApiPollResponse(status_path="data.status", success_values=["SUCCESS"], result_path=result_path)
+    snapshot = {"task_id_path": "data.id", "upstream_id": 42}
+    request = {
+        "headers": {
+            "X-Example-Auth": "private-auth",
+            "X-Client-Certificate": "opaque-value",
+            "X-Report-Type": "request-format",
+        },
+        "params": {"access_token": "secret-value"},
+    }
+    report = {
+        "task_id": 42,
+        "X-Example-Auth": "private-auth",
+        "X-Report-Type": "report",
+        "count": 42,
+        "children": [
+            {
+                "upstream_id": "42",
+                "count": 42,
+                "access_token": "secret-value",
+                "id": 42,
+                "X-Client-Certificate": "opaque-value",
+            },
+            {"task_id": 43, "X-Client-Certificate": "report-value", "password": "other-private"},
+        ],
+    }
+    payload = {"data": {"status": "SUCCESS", "id": 42, "report": report}}
+    expected_report = {
+        "X-Report-Type": "report",
+        "count": 42,
+        "children": [
+            {"count": 42, "id": 42},
+            {"task_id": 43, "X-Client-Certificate": "report-value", "password": "***"},
+        ],
+    }
+    expected = expected_report if result_path else {"data": {"report": expected_report}}
+
+    assert _public_poll_result(payload, rules, snapshot, request) == expected
+    assert report["task_id"] == 42
+
+
+def test_result_path_can_select_transport_identifier_without_exposing_its_value():
+    rules = ApiPollResponse(status_path="data.status", success_values=["SUCCESS"], result_path="data.id")
+    payload = {"data": {"status": "SUCCESS", "id": 42}}
+
+    assert _public_poll_result(payload, rules, {"task_id_path": "data.id", "upstream_id": 42}, {}) is None
+
+
+@pytest.mark.parametrize(
+    ("identifier_index", "selected_path"), [("0", "data"), ("00", "data.items"), ("0", "data.items.00")]
+)
+def test_poll_result_hides_array_identifier_by_index_without_shifting_business_items(identifier_index, selected_path):
+    rules = ApiPollResponse(status_path="data.status", success_values=["SUCCESS"], result_path=selected_path)
+    snapshot = {"task_id_path": f"data.items.{identifier_index}", "upstream_id": 42}
+    payload = {"data": {"items": [42, 42, {"0": 42, "00": 42}]}}
+    expected_items = [None, 42, {"0": 42, "00": 42}]
+    expected = {"data": {"items": expected_items}}
+    for key in selected_path.split("."):
+        expected = expected[int(key)] if isinstance(expected, list) else expected[key]
+
+    assert _public_poll_result(payload, rules, snapshot, {}) == expected
+    assert payload["data"]["items"][0] == 42
+
+
+def test_result_path_hides_custom_identifier_echoes_and_sensitive_roots():
+    rules = ApiPollResponse(status_path="data.status", success_values=["SUCCESS"], result_path="data.report")
+    snapshot = {"task_id_path": "data.job_id", "upstream_id": 42}
+    payload = {"data": {"report": [{"job_id": "42", "count": 42}, {"job_id": 43}], "password": "password-value"}}
+
+    assert _public_poll_result(payload, rules, snapshot, {}) == [{"count": 42}, {"job_id": 43}]
+    rules.result_path = "data.password"
+    assert _public_poll_result(payload, rules, snapshot, {}) == "***"
 
 
 @pytest.fixture

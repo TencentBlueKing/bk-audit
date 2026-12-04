@@ -835,6 +835,7 @@ class CreateTool(ToolBase):
     """
 
     name = gettext_lazy("新增工具")
+    support_data_collect = False
     RequestSerializer = ToolCreateRequestSerializer
     ResponseSerializer = ToolResponseSerializer
 
@@ -882,6 +883,7 @@ class UpdateTool(ToolBase):
     """
 
     name = gettext_lazy("编辑工具")
+    support_data_collect = False
     RequestSerializer = ToolUpdateRequestSerializer
     ResponseSerializer = ToolResponseSerializer
 
@@ -1402,6 +1404,7 @@ class WebExecuteTool(ExecuteTool):
     """保留同步调用，同时声明 Web 执行扩展协议。"""
 
     RequestSerializer = WebExecuteToolRequestSerializer
+    support_data_collect = False
     ResponseSerializer = WebExecuteToolResponseSerializer
 
     def _check_execution_available(self, tool, request_data):
@@ -1563,6 +1566,7 @@ class ToolExecuteDebug(ToolBase):
     """
 
     name = gettext_lazy("工具执行调试")
+    support_data_collect = False
     RequestSerializer = ToolExecuteDebugSerializer
     ResponseSerializer = ToolExecuteDebugResponseSerializer
 
@@ -1837,6 +1841,7 @@ class ExportToolData(ToolBase):
 
 class GetToolDetail(ToolBase):
     name = gettext_lazy("获取工具详情")
+    support_data_collect = False
     RequestSerializer = ToolRetrieveRequestSerializer
     ResponseSerializer = ToolRetrieveResponseSerializer
 

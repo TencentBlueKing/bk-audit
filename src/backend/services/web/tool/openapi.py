@@ -85,6 +85,10 @@ class ToolExecutionAutoSchema(BKResourceAutoSchema):
         )
         route = self._get_matched_route()
         if route and route.pk_field == "attachment_id":
+            operation["responses"]["500"] = {
+                "description": "读取或校验已授权的附件失败",
+                "content": {"application/json": {"schema": self._error_envelope_schema()}},
+            }
             response = operation["responses"]["200"]
             response["description"] = "鉴权后的文件字节流，Content-Type 根据实际文件设置"
             response["headers"] = {
