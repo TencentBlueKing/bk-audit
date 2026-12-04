@@ -410,6 +410,10 @@
         // 创建弹框form
         createDialogContent(data);
       } else {
+        // 下钻弹窗从其他工具切到 BKVision：清空沿用的表单值，报表只用当前工具的默认值与下钻映射
+        if (isDrillDownOpen.value) {
+          searchList.value = [];
+        }
         // bkVision工具直接执行
         nextTick(() => {
           if (bkVisionResultRef.value) {
@@ -625,6 +629,8 @@
         const searchItem = createSearchItem(item);
         const configItem = configMap.get(searchItem.raw_name);
         if (!configItem) return searchItem;
+        // 字段引用未选择目标字段（空串 / null）：按未映射变量处理，保留默认值
+        if (configItem.target_value_type !== 'fixed_value' && !configItem.target_value) return searchItem;
 
         // 动态值处理逻辑
         let dynamicValue = '';
