@@ -11,9 +11,8 @@ from blueapps.utils.logger import logger
 from django.conf import settings
 from django.db import transaction
 from django.db.models import Q
-from django.http import StreamingHttpResponse
+from django.http import FileResponse
 from django.utils import timezone
-from django.utils.http import content_disposition_header
 from django.utils.translation import gettext
 from rest_framework.exceptions import NotFound, PermissionDenied
 
@@ -190,17 +189,17 @@ def attachment_metadata(attachment):
 
 
 def attachment_response(attachment, disposition):
-    """Open an already authorized record and let Django close the upstream reader."""
-    stream = open_attachment(attachment.storage_key)
+    """Serve the verified file for an already authorized record."""
+    file = open_attachment(attachment.storage_key, expected_size=attachment.size_bytes)
     content_type = _content_type(attachment)
     as_attachment = disposition != "inline" or content_type not in PREVIEW_CONTENT_TYPES
     try:
-        response = StreamingHttpResponse(
-            stream,
+        response = FileResponse(
+            file,
+            as_attachment=as_attachment,
+            filename=attachment.filename,
             content_type=attachment.content_type,
             headers={
-                "Content-Length": str(attachment.size_bytes),
-                "Content-Disposition": content_disposition_header(as_attachment, attachment.filename),
                 "Cache-Control": "private, no-store",
                 "X-Content-Type-Options": "nosniff",
             },
@@ -209,7 +208,7 @@ def attachment_response(attachment, disposition):
             response.headers["Content-Security-Policy"] = "sandbox"
         return response
     except Exception:
-        stream.close()
+        file.close()
         raise
 
 

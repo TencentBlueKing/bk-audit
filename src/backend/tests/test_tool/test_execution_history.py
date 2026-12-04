@@ -1,9 +1,16 @@
 # -*- coding: utf-8 -*-
+import logging
 from datetime import timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
+from tempfile import SpooledTemporaryFile
+from threading import Thread
 from types import SimpleNamespace
 from unittest.mock import patch
+from uuid import uuid4
 
 import pytest
+from bkstorages.backends.bkrepo import BKRepoStorage
 from django.urls import resolve
 from django.utils import timezone
 from rest_framework.test import APIRequestFactory, force_authenticate
@@ -16,10 +23,12 @@ from services.web.scene.constants import (
     VisibilityScope,
 )
 from services.web.scene.models import ResourceBinding, ResourceBindingScene, Scene
+from services.web.tool import attachments
 from services.web.tool.models import Tool, ToolExecution, ToolExecutionAttachment
 
 NAMESPACE = "execution-history-test"
 OPERATOR = "history-test-alice"
+TEST_SPOOL_MEMORY = 1024 * 1024
 
 
 def _execution(tool, scene, **fields):
@@ -183,16 +192,7 @@ def test_attachment_access_rejects_soft_deleted_execution(history_scope):
 def test_attachment_stream_closes_on_response_close_even_before_first_chunk():
     from services.web.tool.executions import attachment_response
 
-    class Stream:
-        closed = False
-
-        def __iter__(self):
-            yield b"report"
-
-        def close(self):
-            self.closed = True
-
-    body = Stream()
+    body = BytesIO(b"report")
     attachment = SimpleNamespace(
         filename="report.html", content_type="text/html", size_bytes=6, storage_key="internal-blob-key"
     )
@@ -206,3 +206,132 @@ def test_attachment_stream_closes_on_response_close_even_before_first_chunk():
     with patch("django.http.response.signals.request_finished.send"):
         response.close()
     assert body.closed
+
+
+@pytest.fixture
+def attachment_repository():
+    requests = []
+    objects = {}
+
+    class Repository(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *args):
+            pass
+
+        def _response(self, payload, declared_size):
+            self.send_response(200)
+            if declared_size is None:
+                self.send_header("Transfer-Encoding", "chunked")
+            else:
+                self.send_header("Content-Length", str(declared_size))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            if declared_size is None:
+                # A complete first chunk without the final zero-length chunk is a transport error.
+                payload = f"{len(payload):x}\r\n".encode() + payload + b"\r\n"
+            self.wfile.write(payload)
+            self.close_connection = True
+
+        def do_PUT(self):
+            requests.append(("PUT", self.path))
+            payload = self.rfile.read(int(self.headers["Content-Length"]))
+            objects[self.path] = (payload, len(payload))
+            receipt = b'{"code":0}'
+            self._response(receipt, len(receipt))
+
+        def do_GET(self):
+            requests.append(("GET", self.path))
+            if self.path == "/repository/api/repo/info/diagnostic/private/GENERIC":
+                receipt = b'{"code":0,"data":{"public":false}}'
+                self._response(receipt, len(receipt))
+                return
+            self._response(*objects.get(self.path, (b"", 0)))
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Repository) as server:
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        thread.start()
+        storage = BKRepoStorage(
+            root_path="diagnostic-root",
+            username="synthetic-user",
+            password="synthetic-only",
+            project_id="diagnostic",
+            bucket="private",
+            endpoint_url=f"http://127.0.0.1:{server.server_port}/bk-repository",
+        )
+        session = storage.client.get_client()
+        session.trust_env = False
+        try:
+            with patch.object(attachments, "LogExportStorage", return_value=storage):
+                assert attachments.private_attachment_storage() is storage
+                requests.clear()
+                yield storage, objects, requests
+        finally:
+            session.close()
+            server.shutdown()
+            thread.join(timeout=2)
+
+
+@pytest.mark.parametrize("size", [628, 0, TEST_SPOOL_MEMORY + 17])
+def test_attachment_download_uses_sdk_root_path(attachment_repository, caplog, size):
+    storage, objects, requests = attachment_repository
+    payload = b"x" * size
+    uid = uuid4()
+    key = attachments.attachment_key("execution", uid, storage=storage)
+    path = f"/generic/diagnostic/private/{key}"
+    with SpooledTemporaryFile(max_size=TEST_SPOOL_MEMORY, mode="w+b") as spool:
+        spool.write(payload)
+        with caplog.at_level(logging.INFO, logger="bkstorages.backends.bkrepo"):
+            attachments.write_attachment(key, spool, storage=storage)
+    assert requests == [("PUT", path)]
+    assert objects[path][1] == size
+    assert objects[path][0] == payload
+    assert not any("Authorization:" in entry.message for entry in caplog.records)
+    fixture = SimpleNamespace(storage_key=key, size_bytes=size, filename="report.png", content_type="image/png")
+
+    with patch("services.web.tool.executions.ToolExecutionAccess.get_attachment", return_value=fixture):
+        response = _get(f"execution_attachments/{uid}/", {"disposition": "inline"})
+    try:
+        assert response.status_code == 200
+        assert response["Content-Type"] == "image/png"
+        assert response["Content-Disposition"] == 'inline; filename="report.png"'
+        assert response["Content-Length"] == str(size)
+        if size > TEST_SPOOL_MEMORY:
+            assert response.file_to_stream._rolled
+        assert b"".join(response.streaming_content) == payload
+        assert requests == [("PUT", path), ("GET", path)]
+    finally:
+        with patch("django.http.response.signals.request_finished.send"):
+            response.close()
+
+
+@pytest.mark.parametrize(
+    ("payload", "declared_size", "message"),
+    [
+        pytest.param(b"", 0, "工具附件传输不完整", id="empty-object"),
+        pytest.param(b"", 628, "工具附件传输不完整", id="empty-body"),
+        pytest.param(b"short body", 628, "工具附件传输不完整", id="short-body"),
+        pytest.param(b"x" * 629, 629, "工具附件大小与执行记录不一致", id="oversized-object"),
+        pytest.param(b"partial chunk", None, "读取工具附件失败", id="interrupted-transfer"),
+    ],
+)
+def test_attachment_download_rejects_incomplete_or_oversized_body(
+    attachment_repository, payload, declared_size, message
+):
+    storage, objects, requests = attachment_repository
+    uid = uuid4()
+    key = attachments.attachment_key("execution", uid, storage=storage)
+    path = f"/generic/diagnostic/private/{key}"
+    objects[path] = (payload, declared_size)
+    fixture = SimpleNamespace(storage_key=key, size_bytes=628, filename="report.png", content_type="image/png")
+
+    with patch("services.web.tool.executions.ToolExecutionAccess.get_attachment", return_value=fixture):
+        response = _get(f"execution_attachments/{uid}/")
+    try:
+        assert response.status_code >= 500
+        assert not response.streaming
+        assert response.data["message"] == message
+        assert requests == [("GET", path)]
+    finally:
+        with patch("django.http.response.signals.request_finished.send"):
+            response.close()
