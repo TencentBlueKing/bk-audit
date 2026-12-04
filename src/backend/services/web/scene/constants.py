@@ -57,6 +57,7 @@ class ResourceVisibilityType(TextChoices):
     RISK_RULE = "risk_rule", gettext_lazy("处理规则")
     NOTICE_GROUP = "notice_group", gettext_lazy("通知组")
     RISK = "risk", gettext_lazy("风险")
+    TOOL_DATA_SOURCE = "tool_data_source", gettext_lazy("工具候选数据源")
 
 
 class PanelCategory(TextChoices):
