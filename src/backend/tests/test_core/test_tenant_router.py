@@ -198,3 +198,97 @@ class TestTenantCookieMiddleware(SimpleTestCase):
         response_mock = MagicMock()
         mw.process_response(request, response_mock)
         self.assertFalse(response_mock.set_cookie.called)
+
+    # ---- 8. 退出接口（含子路径部署）与显式免登录探针放行，防止缺租户会话死锁 ----
+    @override_settings(**MT_SETTINGS)
+    def test_logout_and_login_exempt_views_bypass_tenant_check(self):
+        mw = TenantCookieMiddleware(lambda req: None)
+        factory = RequestFactory()
+
+        for path, path_info in (("/logout/", "/logout/"), ("/o/bk_audit/logout/", "/logout/")):
+            with self.subTest(path=path):
+                logout_req = factory.get(path)
+                logout_req.path_info = path_info
+                logout_req.user = _FakeUser("")
+                self.assertIsNone(mw.process_view(logout_req, _ViewSpy(), (), {}))
+
+        exempt_view = _ViewSpy()
+        exempt_view.login_exempt = True
+        exempt_req = factory.get("/healthz/")
+        exempt_req.user = _FakeUser("")
+        self.assertIsNone(mw.process_view(exempt_req, exempt_view, (), {}))
+
+
+class TestAuditTokenBackend(SimpleTestCase):
+    """覆盖老管理员 tenant_id 持久化与真实 Django 认证分派（含 APIGW 用户态/应用态）。"""
+
+    databases = {"default"}
+
+    def test_persists_tenant_id_for_existing_staff_user(self):
+        from unittest import mock
+
+        from django.contrib.auth import get_user_model
+
+        from core.backends import AuditTokenBackend
+
+        user_model = get_user_model()
+        user, _ = user_model.objects.get_or_create(
+            username="legacy_staff_admin",
+            defaults={"is_staff": True, "is_superuser": True, "tenant_id": ""},
+        )
+        user_model.objects.filter(pk=user.pk).update(is_staff=True, is_superuser=True, tenant_id="")
+
+        backend = AuditTokenBackend()
+        with (
+            mock.patch.object(backend, "verify_bk_token", return_value=(True, "legacy_staff_admin")),
+            mock.patch.object(
+                backend,
+                "get_user_info",
+                return_value=(True, {"tenant_id": "demo", "display_name": "老管理员", "role": "1"}),
+            ),
+        ):
+            authed = backend.authenticate(request=None, bk_token="valid-token")
+
+        self.assertIsNotNone(authed)
+        user.refresh_from_db()
+        self.assertEqual(user.tenant_id, "demo")
+        user.delete()
+
+    def test_django_authenticate_dispatches_apigw_jwt_without_type_error(self):
+        """验证 AuditTokenBackend 不会拦截 APIGW 凭据，且单/多租户用户态与应用态均由网关后端处理。"""
+        from types import SimpleNamespace
+
+        from apigw_manager.apigw.authentication import ApiGatewayJWTUserMiddleware
+
+        backends = (
+            "core.backends.AuditTokenBackend",
+            "blueapps.account.backends.UserBackend",
+            "apigw_manager.apigw.authentication.UserModelBackend",
+        )
+        for multi_tenant in (False, True):
+            with override_settings(
+                BKPAAS_MULTI_TENANT_MODE=multi_tenant,
+                BK_TENANT_ID="demo",
+                AUTHENTICATION_BACKENDS=backends,
+            ):
+                middleware = ApiGatewayJWTUserMiddleware(lambda req: req)
+
+                # 1. APIGW 用户态（verified=True）
+                user_req = RequestFactory().get("/api/v1/test/")
+                user_req.jwt = SimpleNamespace(
+                    gateway_name="bk-audit",
+                    payload={"user": {"username": "apigw_user", "verified": True, "tenant_id": "demo"}},
+                )
+                middleware(user_req)
+                self.assertTrue(user_req.user.is_authenticated)
+                self.assertEqual(user_req.user.username, "apigw_user")
+                self.assertEqual(user_req.user.tenant_id, "demo")
+
+                # 2. APIGW 纯应用态（无已认证用户，verified=False）
+                app_req = RequestFactory().get("/api/v1/test/")
+                app_req.jwt = SimpleNamespace(
+                    gateway_name="bk-audit",
+                    payload={"user": {"username": "", "verified": False}},
+                )
+                middleware(app_req)
+                self.assertFalse(app_req.user.is_authenticated)

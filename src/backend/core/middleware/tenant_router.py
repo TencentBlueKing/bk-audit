@@ -44,6 +44,7 @@ class TenantCookieMiddleware(MiddlewareMixin):
     """
 
     TENANT_COOKIE_NAME = "audit_tenant_id"
+    EXEMPT_PATHS = ("/logout/",)
 
     def _set_tenant_cookie(self, response, tenant_id):
         response.set_cookie(
@@ -78,6 +79,10 @@ class TenantCookieMiddleware(MiddlewareMixin):
 
     # 用于判断租户用户是否转发到错误的租户实例上
     def process_view(self, request, view, args, kwargs):
+        # 放行显式免登录探针与退出接口（按 path_info 兼容子路径部署前缀），避免缺租户会话无法退出
+        if getattr(view, "login_exempt", False) or request.path_info in self.EXEMPT_PATHS:
+            return None
+
         authenticated, tenant_id, cookie_matched = self._resolve_tenant_context(request)
         if not authenticated:
             return None

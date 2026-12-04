@@ -627,7 +627,21 @@ class TestScenePermissionCallbackUrlValidation(TestCase):
     """测试场景权限申请回调 URL 前缀校验。"""
 
     def test_callback_url_requires_absolute_http_prefix(self):
-        for invalid in ("", "   ", "/relative/path", "ftp://example.com/api", "example.com/api"):
+        for invalid in (
+            "",
+            "   ",
+            "/relative/path",
+            "ftp://example.com/api",
+            "example.com/api",
+            "https://[::1/api",
+            "https://:8080/api",
+            "https://audit.example.com:99999/api",
+            "https://audit.example.com:abc/api",
+            "https://audit.example.com/api?",
+            "https://audit.example.com/api#",
+            "https://audit.example.com/api?foo=1",
+            "https://audit.example.com/api#frag",
+        ):
             with self.subTest(prefix=invalid), override_settings(BKAUDIT_CALLBACK_URL_PREFIX=invalid):
                 self.assertEqual(get_scene_permission_callback_url(), "")
 

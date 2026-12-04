@@ -188,12 +188,15 @@ SCENE_PERMISSION_CALLBACK_PATH = "/scene_permission_callback/callback/"
 
 def get_scene_permission_callback_url() -> str:
     """按当前配置拼接并校验绝对 http(s) ITSM 回调地址；未配置或非法时返回空字符串。"""
-    prefix = (getattr(settings, "BKAUDIT_CALLBACK_URL_PREFIX", "") or "").strip().rstrip("/")
-    parsed = urlparse(prefix)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+    prefix = (getattr(settings, "BKAUDIT_CALLBACK_URL_PREFIX", "") or "").strip()
+    if not prefix or "?" in prefix or "#" in prefix:
+        return ""
+    prefix = prefix.rstrip("/")
+    try:
+        parsed = urlparse(prefix)
+        _ = parsed.port
+    except ValueError:
+        return ""
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
         return ""
     return f"{prefix}{SCENE_PERMISSION_CALLBACK_PATH}"
-
-
-# 兼容旧引用：导入期按配置解析，运行期请调用 get_scene_permission_callback_url()
-SCENE_PERMISSION_CALLBACK_URL = get_scene_permission_callback_url()

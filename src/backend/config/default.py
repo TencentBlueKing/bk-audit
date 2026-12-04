@@ -710,6 +710,15 @@ BK_TENANT_ID = (
 )
 BKBASE_V4_TENANT = os.getenv("BKAPP_BKBASE_V4_TENANT", BK_TENANT_ID if BKPAAS_MULTI_TENANT_MODE else "default")
 
+# 多租户模式下前置 AuditTokenBackend 补齐存量管理员 tenant_id 落库，同时保留原后端以兼容旧 Session。
+if BKPAAS_MULTI_TENANT_MODE and "blueapps.account.backends.UserBackend" in AUTHENTICATION_BACKENDS:
+    _user_backend_idx = AUTHENTICATION_BACKENDS.index("blueapps.account.backends.UserBackend")
+    AUTHENTICATION_BACKENDS = (
+        AUTHENTICATION_BACKENDS[:_user_backend_idx]
+        + ("core.backends.AuditTokenBackend",)
+        + AUTHENTICATION_BACKENDS[_user_backend_idx:]
+    )
+
 # 非多租户模式下的应用态默认用户名（get_admin_username 回退）
 COMMON_USERNAME = os.getenv("BKAPP_COMMON_USERNAME", "admin")
 
