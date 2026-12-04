@@ -101,7 +101,10 @@
   import { useI18n } from 'vue-i18n';
 
   import { execCopy } from '@utils/assist';
-  import { isTenantDisplayNameReady } from '@utils/assist/tenant-display-name';
+  import {
+    isTenantDisplayNameReady,
+    subscribeTenantDisplayNameReady,
+  } from '@utils/assist/tenant-display-name';
 
   interface Props {
     data: Array<string> | string,
@@ -271,7 +274,12 @@
   }, {
     deep: true,
   });
-  watch(moreDataText, () => {
+  const displayNameReady = ref(isTenantDisplayNameReady());
+  const unsubscribeDisplayName = subscribeTenantDisplayNameReady((ready) => {
+    displayNameReady.value = ready;
+  });
+
+  watch([moreDataText, displayNameReady], () => {
     if (!moreDataText.value) {
       return;
     }
@@ -287,7 +295,7 @@
       const container = document.createElement('div');
       container.style.maxWidth = '300px';
       container.style.wordBreak = 'break-all';
-      if (props.isUser && isTenantDisplayNameReady()) {
+      if (props.isUser && displayNameReady.value) {
         const hiddenItems = initData.value.slice(renderTagNum.value);
         hiddenItems.forEach((item, index) => {
           if (index > 0) {
@@ -340,6 +348,7 @@
   });
 
   onBeforeUnmount(() => {
+    unsubscribeDisplayName();
     if (tippyIns) {
       tippyIns?.hide();
       tippyIns?.unmount();

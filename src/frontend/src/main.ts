@@ -53,6 +53,7 @@ import SearchBox from '@components/search-box/index.vue';
 
 import { warmAgents } from '@utils/assist/ping-agent';
 import { installTagOverflowTips } from '@utils/assist/tag-overflow-tips';
+import { configureTenantDisplayName } from '@utils/assist/tenant-display-name';
 import WaterMark from '@utils/assist/water-mark';
 
 import cursor from '@directives/cursor';
@@ -81,7 +82,9 @@ window.changeConfirm = false;
 
 Promise.all([RootManageService.config(), EntryManageService.watermark(), RootManageService.getUserPermission()])
   .then(([config, data]) => {
-    const BKApp = createApp(App, { tenantConfig: config.tenant_config });
+    // 后台非阻塞初始化多租户用户名组件，避免弱网下动态分包延迟拖慢首屏挂载
+    void configureTenantDisplayName(config.tenant_config);
+    const BKApp = createApp(App);
     sessionStorage.setItem('BK_AUDIT_CONFIG', JSON.stringify(config));
     BKApp.use(BkuiVue);
     BKApp.use(i18n);

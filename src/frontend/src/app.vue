@@ -148,7 +148,6 @@
   import Cookie from 'js-cookie';
   import {
     computed,
-    onMounted,
     ref,
     watch,
   } from 'vue';
@@ -172,8 +171,6 @@
   import SceneSystemSelector from '@components/scene-system-selector/index.vue';
   import VersionLog from '@components/version-log/index.vue';
 
-  import { configureTenantDisplayName } from '@utils/assist/tenant-display-name';
-
   import Layout from './layout.vue';
 
   interface SceneItem {
@@ -181,11 +178,6 @@
     name: string;
     type: 'aggregate' | 'scene' | 'system';
   }
-
-  const props = defineProps<{ tenantConfig?: ConfigModel['tenant_config'] }>();
-  onMounted(() => {
-    void configureTenantDisplayName(props.tenantConfig);
-  });
 
   const { locale, t } = useI18n();
   const route = useRoute();

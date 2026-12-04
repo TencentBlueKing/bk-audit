@@ -629,6 +629,8 @@
   const BKSEC_COLUMN_FIELD = 'bksec_enabled';
   const bksecFeatureEnabled = ref(false);
   const bksecFeatureLoaded = ref(false);
+  let pendingBksecInitialFetch = false;
+  let isListActive = false;
   const showBksecColumn = computed(() => (
     isBksecCapabilityVisible(bksecFeatureLoaded.value, bksecFeatureEnabled.value)
   ));
@@ -2525,6 +2527,9 @@
     nextTick(() => tryFetch());
   };
   const handlFetchData = () => {
+    if (pendingBksecInitialFetch && !bksecFeatureLoaded.value) {
+      return;
+    }
     const currentScopeKey = getScopeKey();
     // 深链场景：URL 已携带 strategy_id 等筛选条件时，首屏的 fetchData() 会立刻触发筛选请求；
     // 若此刻收到 scene:change 事件，handlFetchData 里调用无筛选的 listRef.fetchData() 会把筛选冲掉。
@@ -2606,6 +2611,9 @@
   });
 
   onMounted(() => {
+    isListActive = true;
+    const mountedRouteName = route.name;
+    const mountedScopeKey = getScopeKey();
     // 如果是页面刷新，则不高亮新建行
     if (sessionStorage.getItem('audit-strategy-page-reloaded')) {
       sessionStorage.removeItem('audit-strategy-page-reloaded');
@@ -2613,24 +2621,51 @@
     }
     syncPlatformTableColumns();
     syncBksecTableColumn();
-    BksecManageService.fetchFeature()
-      .then((data) => {
-        bksecFeatureEnabled.value = !!data?.enabled;
-      })
-      .catch(() => {
-        bksecFeatureEnabled.value = false;
-      })
-      .finally(() => {
-        bksecFeatureLoaded.value = true;
-      });
+    const initialSearch = getSearchParams();
+    const initialRecord = getRecordPageParams();
+    const waitForBksecFeature = Boolean(initialSearch.bksec_enabled || initialRecord?.bksec_enabled);
+    pendingBksecInitialFetch = waitForBksecFeature;
+
     if (isPlatformList.value) {
       fetchSceneAll({ status: 'enabled' });
     }
     // 立即注册监听，避免场景选择器在首屏解析场景时漏接事件导致空列表
     onEvent('scene:change', handlFetchData);
-    fetchData();
+
+    BksecManageService.fetchFeature()
+      .then((data) => {
+        if (!isListActive) return;
+        bksecFeatureEnabled.value = !!data?.enabled;
+      })
+      .catch(() => {
+        if (!isListActive) return;
+        bksecFeatureEnabled.value = false;
+      })
+      .finally(() => {
+        pendingBksecInitialFetch = false;
+        if (!isListActive || route.name !== mountedRouteName) {
+          return;
+        }
+        bksecFeatureLoaded.value = true;
+        syncBksecTableColumn();
+        refreshSearchData();
+        if (!showBksecColumn.value && getSearchParams().bksec_enabled) {
+          const nextParams = { ...getSearchParams() };
+          delete nextParams.bksec_enabled;
+          replaceSearchParams(nextParams);
+        }
+        if (waitForBksecFeature && getScopeKey() === mountedScopeKey) {
+          fetchData();
+        }
+      });
+
+    if (!waitForBksecFeature) {
+      fetchData();
+    }
   });
   onUnmounted(() => {
+    isListActive = false;
+    pendingBksecInitialFetch = false;
     off('scene:change', handlFetchData);
     window.removeEventListener('beforeunload', handleBeforeUnload);
     if (hoveredRiskJumpLeaveTimer !== undefined) {
@@ -2638,6 +2673,8 @@
     }
   });
   onBeforeRouteLeave(() => {
+    isListActive = false;
+    pendingBksecInitialFetch = false;
     clearTimeout(timeout);
   });
 
