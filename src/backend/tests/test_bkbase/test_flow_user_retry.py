@@ -1,6 +1,9 @@
 """已结束Flow改图发送失败允许显式用户重试，仍保护活动写者。"""
+
 import json
+from contextlib import contextmanager
 from copy import deepcopy
+from time import time
 from types import SimpleNamespace
 from unittest import mock
 
@@ -12,7 +15,7 @@ from django.test import TestCase, override_settings
 from api.bk_base_v4.default import BkBaseV4Resource
 from services.web.analyze import tasks
 from services.web.analyze.controls.rule_audit import RuleAuditController
-from services.web.bkbase import flow, flow_delete
+from services.web.bkbase import flow, flow_delete, flow_operation
 from services.web.bkbase.common import get_bkbase_context
 from services.web.bkbase.exceptions import (
     BKBaseException,
@@ -108,6 +111,418 @@ class FlowUserRetryTests(FastTransactionTestCase):
         )
         self.strategy.refresh_from_db()
         self.assertEqual(self.strategy.status, expected_status, self.strategy.status_msg)
+
+    def seed_crashed_edit_claim(self, *, expires_at=None, operation_id="original"):
+        pending_spec = deepcopy(self.spec)
+        pending_spec["nodes"][0]["config"]["sql"] = "SELECT 2"
+        receipt = {
+            "operation_id": operation_id,
+            "ref": deepcopy(self.ref),
+            "accepted": None,
+            "before": flow._edit_generation(self.remote["status"]),
+        }
+        marker = {"token": "crashed_writer", "operation_id": operation_id, "outcome_unknown": True}
+        if expires_at is not None:
+            receipt["claim_expires"] = expires_at
+            marker["claim_expires"] = expires_at
+        backend = deepcopy(self.strategy.backend_data)
+        backend["bkbase_v4"].update(
+            operation="wait_running",
+            requested_action="update",
+            pending_spec=pending_spec,
+            edit_receipt=receipt,
+            flow_write=marker,
+        )
+        self.strategy.status = StrategyStatusChoices.UPDATE_FAILED
+        self.strategy.backend_data = backend
+        self.strategy.save(update_fields=["status", "backend_data"])
+        return receipt
+
+    def test_expired_crashed_edit_claim_clears_flow_write_and_receipt_on_explicit_retry_when_remote_stable(self):
+        self.remote["status"].update(history_id=20, start_time=BEFORE_EDIT_START)
+        self.seed_crashed_edit_claim(expires_at=time() + 300)
+        alias = Strategy.objects.create(
+            namespace="audit",
+            strategy_name="alias",
+            strategy_type=StrategyType.RULE,
+            status=StrategyStatusChoices.RUNNING,
+            backend_data={"bkbase_v4": {"flow": self.ref, "operation_id": "alias"}},
+        )
+
+        with self.assertRaises(BKBaseFlowOperationPending):
+            flow.lock_strategy_configuration(self.strategy)
+        with self.assertRaises(BKBaseFlowOperationPending):
+            self.retry_graph_from_product()
+        with self.assertRaises(BKBaseFlowOperationPending):
+            RuleAuditController(self.strategy.pk).disabled()
+        with self.assertRaises(BKBaseFlowOperationPending):
+            flow_delete.reserve(self.strategy)
+        with self.assertRaises(BKBaseFlowOperationPending):
+            RuleAuditController(alias.pk).disabled()
+        self.assertEqual(self.calls.count("PUT"), 0)
+
+        self.strategy.status = StrategyStatusChoices.UPDATING
+        backend = deepcopy(self.strategy.backend_data)
+        backend["bkbase_v4"].pop("flow_write")
+        backend["bkbase_v4"]["poll_count"] = flow.BKBASE_V4_MAX_POLLS - 1
+        self.strategy.backend_data = backend
+        self.strategy.save(update_fields=["status", "backend_data"])
+        tasks.check_flow_status.run(
+            self.strategy.pk,
+            StrategyStatusChoices.RUNNING,
+            StrategyStatusChoices.UPDATE_FAILED,
+            StrategyStatusChoices.UPDATING,
+            operation_id="original",
+        )
+        self.strategy.refresh_from_db()
+        self.assertEqual(self.strategy.status, StrategyStatusChoices.UPDATE_FAILED)
+        self.requeue.assert_not_called()
+        self.seed_crashed_edit_claim(expires_at=time() + 300)
+
+        self.seed_crashed_edit_claim(expires_at=time() - 1)
+        self.remote.update(
+            metadata={**self.remote["metadata"], "annotations": {"task_stopped": "false"}},
+            spec=deepcopy(self.strategy.backend_data["bkbase_v4"]["pending_spec"]),
+        )
+        self.remote["status"].update(phase="Pending", history_id=21, start_time=EDIT_START)
+        with self.assertRaises(BKBaseFlowOperationPending):
+            flow.retry_unresolved_edit(self.strategy)
+        with self.assertRaises(BKBaseFlowOperationPending):
+            flow.ensure_unresolved_edit_not_applying(self.strategy)
+        self.strategy.refresh_from_db()
+        self.assertEqual(self.strategy.backend_data["bkbase_v4"]["edit_receipt"]["accepted"], None)
+        self.assertIn("flow_write", self.strategy.backend_data["bkbase_v4"])
+        self.assertEqual(self.calls.count("PUT"), 0)
+
+        self.remote["status"].update(phase="Ok", history_id=21, start_time=EDIT_START)
+        with (
+            mock.patch.object(flow.flow_operation, "enqueue_monitor_after_commit") as monitor,
+            mock.patch.object(tasks, "_sync_bksec_rule_after_status_change") as sync,
+        ):
+            self.assertTrue(flow.retry_unresolved_edit(self.strategy))
+        monitor.assert_called_once()
+        sync.assert_called_once()
+        self.strategy.refresh_from_db()
+        self.assertEqual(self.strategy.status, StrategyStatusChoices.RUNNING)
+        self.assertNotIn("flow_write", self.strategy.backend_data["bkbase_v4"])
+        self.assertTrue(self.strategy.backend_data["bkbase_v4"]["edit_receipt"]["confirmed"])
+        self.assertEqual(self.calls.count("PUT"), 0)
+
+        self.remote["status"].update(phase="Failed", history_id=21, start_time=EDIT_START)
+        self.strategy.status = StrategyStatusChoices.UPDATE_FAILED
+        self.strategy.status_msg = ""
+        failed_receipt = self.seed_crashed_edit_claim(expires_at=time() - 1)
+        failed_receipt["before"] = {"history_id": "20", "start_time": BEFORE_EDIT_START}
+        failed_receipt["pending"] = {"history_id": "21"}
+        backend = deepcopy(self.strategy.backend_data)
+        backend["bkbase_v4"]["edit_receipt"] = failed_receipt
+        self.strategy.backend_data = backend
+        self.strategy.save(update_fields=["status", "status_msg", "backend_data"])
+        with mock.patch.object(tasks, "_sync_bksec_rule_after_status_change") as failed_sync:
+            self.assertTrue(flow.retry_unresolved_edit(self.strategy))
+        failed_sync.assert_called_once()
+        self.strategy.refresh_from_db()
+        self.assertEqual(self.strategy.status, StrategyStatusChoices.UPDATE_FAILED)
+        self.assertNotIn("flow_write", self.strategy.backend_data["bkbase_v4"])
+        self.assertTrue(self.strategy.backend_data["bkbase_v4"]["edit_receipt"]["confirmed_failure"])
+
+        self.remote["status"].update(phase="Ok", history_id=20, start_time=BEFORE_EDIT_START)
+        self.remote["metadata"]["annotations"]["task_stopped"] = "true"
+        self.remote["spec"] = deepcopy(self.spec)
+        self.strategy.status = StrategyStatusChoices.UPDATE_FAILED
+        self.strategy.save(update_fields=["status"])
+        self.seed_crashed_edit_claim(expires_at=time() - 1)
+        old_operation_id = self.strategy.backend_data["bkbase_v4"]["operation_id"]
+        self.assertFalse(flow.retry_unresolved_edit(self.strategy))
+        self.strategy.refresh_from_db()
+        self.assertNotEqual(self.strategy.backend_data["bkbase_v4"]["operation_id"], old_operation_id)
+        self.assertIn("pending_spec", self.strategy.backend_data["bkbase_v4"])
+        self.assertNotIn("edit_receipt", self.strategy.backend_data["bkbase_v4"])
+        self.assertNotIn("flow_write", self.strategy.backend_data["bkbase_v4"])
+        tasks.check_flow_status.run(
+            self.strategy.pk,
+            StrategyStatusChoices.RUNNING,
+            StrategyStatusChoices.UPDATE_FAILED,
+            StrategyStatusChoices.UPDATING,
+            operation_id=old_operation_id,
+        )
+        self.requeue.assert_not_called()
+        self.assertEqual(self.calls.count("PUT"), 0)
+        self.failure = None
+        self.retry_graph_from_product()
+        self.strategy.refresh_from_db()
+        self.assertNotEqual(self.strategy.backend_data["bkbase_v4"]["operation_id"], "original")
+        self.assertEqual(self.calls.count("PUT"), 1)
+
+    def test_legacy_edit_claim_without_lease_stays_protected_and_does_not_crash(self):
+        self.seed_crashed_edit_claim()
+        self.assertFalse(flow_operation.is_claim_expired(self.strategy.backend_data["bkbase_v4"]["edit_receipt"]))
+        with self.assertRaises(BKBaseFlowOperationPending):
+            flow.retry_unresolved_edit(self.strategy)
+        with self.assertRaises(BKBaseFlowOperationPending):
+            flow.ensure_unresolved_edit_not_applying(self.strategy)
+        with self.assertRaises(BKBaseFlowOperationPending):
+            flow_delete.reserve(self.strategy)
+        self.assertEqual(self.calls.count("PUT"), 0)
+
+    def test_legacy_tenant_write_timestamp_recovers_only_after_expiring_and_checking_flow(self):
+        self.remote["status"].update(history_id=20, start_time=BEFORE_EDIT_START)
+        self.seed_crashed_edit_claim()
+        backend = self.strategy.backend_data
+        writer = backend["bkbase_v4"]["flow_write"]
+        writer["started_at"] = time()
+        self.strategy.save(update_fields=["backend_data"])
+
+        with self.assertRaises(BKBaseFlowOperationPending):
+            flow.retry_unresolved_edit(self.strategy)
+        self.assertEqual(self.calls.count("GET"), 0)
+
+        writer["started_at"] -= flow_operation.BKBASE_V4_WRITE_CLAIM_TTL_SECONDS + 1
+        self.strategy.save(update_fields=["backend_data"])
+        self.remote["status"]["phase"] = "Pending"
+        with self.assertRaises(BKBaseFlowOperationPending):
+            flow.retry_unresolved_edit(self.strategy)
+        self.assertIn("flow_write", self.strategy.backend_data["bkbase_v4"])
+
+        self.remote["status"]["phase"] = "Ok"
+        self.assertFalse(flow.retry_unresolved_edit(self.strategy))
+        self.strategy.refresh_from_db()
+        self.assertNotIn("flow_write", self.strategy.backend_data["bkbase_v4"])
+        self.assertNotIn("edit_receipt", self.strategy.backend_data["bkbase_v4"])
+        self.assertEqual(self.calls.count("PUT"), 0)
+
+    def test_concurrent_edit_readback_merges_late_same_generation_start_time(self):
+        self.remote["status"].update(history_id=20, start_time=BEFORE_EDIT_START)
+        snapshot = self.seed_crashed_edit_claim(expires_at=time() - 1)
+        current = deepcopy(snapshot)
+        current["pending"] = {"history_id": "21"}
+        backend = deepcopy(self.strategy.backend_data)
+        backend["bkbase_v4"]["edit_receipt"] = current
+        self.strategy.backend_data = backend
+        self.strategy.save(update_fields=["backend_data"])
+
+        self.assertFalse(
+            flow._record_edit_readback(
+                self.strategy,
+                snapshot,
+                generation={"history_id": "22", "start_time": EDIT_START},
+                pending={"start_time": EDIT_START},
+            )
+        )
+        self.assertFalse(
+            flow._record_edit_readback(
+                self.strategy,
+                snapshot,
+                generation={"start_time": "2026-12-01 08:02:00.100000000 UTC"},
+                pending={"start_time": "2026-12-01 08:02:00.100000000 UTC"},
+            )
+        )
+        self.assertTrue(
+            flow._record_edit_readback(
+                self.strategy,
+                snapshot,
+                generation={"history_id": "21", "start_time": EDIT_START},
+                pending={"start_time": EDIT_START},
+            )
+        )
+        self.strategy.refresh_from_db()
+        self.assertEqual(
+            self.strategy.backend_data["bkbase_v4"]["edit_receipt"]["pending"],
+            {"history_id": "21", "start_time": EDIT_START},
+        )
+
+        backend = deepcopy(self.strategy.backend_data)
+        backend["bkbase_v4"].update(operation_id="newer", edit_receipt={"operation_id": "newer", "accepted": None})
+        self.strategy.backend_data = backend
+        self.strategy.save(update_fields=["backend_data"])
+        self.assertFalse(flow._record_edit_readback(self.strategy, snapshot, confirmed=True))
+        self.strategy.refresh_from_db()
+        self.assertEqual(
+            self.strategy.backend_data["bkbase_v4"]["edit_receipt"], {"operation_id": "newer", "accepted": None}
+        )
+
+    def test_expired_no_message_new_ok_generation_is_not_treated_as_stable_old_state(self):
+        self.remote["status"].update(phase="Ok", history_id=20, start_time=BEFORE_EDIT_START)
+        self.seed_crashed_edit_claim(expires_at=time() - 1)
+        self.remote.update(
+            metadata={**self.remote["metadata"], "annotations": {"task_stopped": "false"}},
+            spec=deepcopy(self.strategy.backend_data["bkbase_v4"]["pending_spec"]),
+        )
+        self.remote["status"].update(phase="Ok", history_id=21, start_time=EDIT_START)
+
+        with self.assertRaises(BKBaseFlowOperationPending) as error:
+            flow.retry_unresolved_edit(self.strategy)
+        self.assertIn("无法确认上一笔 Flow 编辑结果", str(error.exception))
+        with self.assertRaises(BKBaseFlowOperationPending):
+            flow.ensure_unresolved_edit_not_applying(self.strategy)
+        self.strategy.refresh_from_db()
+        self.assertIn("flow_write", self.strategy.backend_data["bkbase_v4"])
+        self.assertTrue(flow._unresolved_edit(self.strategy.backend_data["bkbase_v4"]))
+        self.assertEqual(self.calls.count("PUT"), 0)
+
+    def test_expired_edit_claim_celery_pending_poll_stops_without_requeue_or_put(self):
+        self.remote["status"].update(phase="Ok", history_id=20, start_time=BEFORE_EDIT_START)
+        self.seed_crashed_edit_claim(expires_at=time() - 1)
+        self.remote.update(
+            metadata={**self.remote["metadata"], "annotations": {"task_stopped": "false"}},
+            spec=deepcopy(self.strategy.backend_data["bkbase_v4"]["pending_spec"]),
+        )
+        self.remote["status"].update(phase="Pending", history_id=21, start_time=EDIT_START)
+        self.strategy.status = StrategyStatusChoices.UPDATING
+        self.strategy.save(update_fields=["status"])
+
+        with mock.patch.object(tasks, "_sync_bksec_rule_after_status_change"):
+            tasks.check_flow_status.run(
+                self.strategy.pk,
+                StrategyStatusChoices.RUNNING,
+                StrategyStatusChoices.UPDATE_FAILED,
+                StrategyStatusChoices.UPDATING,
+                operation_id="original",
+            )
+
+        self.strategy.refresh_from_db()
+        self.assertEqual(self.strategy.status, StrategyStatusChoices.UPDATE_FAILED)
+        self.assertIn("flow_write", self.strategy.backend_data["bkbase_v4"])
+        self.assertFalse(self.strategy.backend_data["bkbase_v4"]["edit_receipt"].get("confirmed"))
+        self.requeue.assert_not_called()
+        self.assertEqual(self.calls.count("GET"), 1)
+        self.assertEqual(self.calls.count("PUT"), 0)
+
+    def test_expired_edit_claim_celery_terminal_poll_clears_writer_with_status(self):
+        self.remote["status"].update(phase="Ok", history_id=20, start_time=BEFORE_EDIT_START)
+        self.seed_crashed_edit_claim(expires_at=time() - 1)
+        backend = deepcopy(self.strategy.backend_data)
+        backend["bkbase_v4"]["edit_receipt"]["pending"] = {"history_id": "21"}
+        self.strategy.backend_data = backend
+        self.strategy.save(update_fields=["backend_data"])
+        self.remote.update(
+            metadata={**self.remote["metadata"], "annotations": {"task_stopped": "false"}},
+            spec=deepcopy(self.strategy.backend_data["bkbase_v4"]["pending_spec"]),
+        )
+        self.remote["status"].update(phase="Ok", history_id=21, start_time=EDIT_START)
+        self.strategy.status = StrategyStatusChoices.UPDATING
+        self.strategy.save(update_fields=["status"])
+
+        with (
+            mock.patch.object(flow_operation, "enqueue_monitor_after_commit") as monitor,
+            mock.patch.object(tasks, "_sync_bksec_rule_after_status_change"),
+        ):
+            tasks.check_flow_status.run(
+                self.strategy.pk,
+                StrategyStatusChoices.RUNNING,
+                StrategyStatusChoices.UPDATE_FAILED,
+                StrategyStatusChoices.UPDATING,
+                operation_id="original",
+            )
+
+        monitor.assert_called_once()
+        self.strategy.refresh_from_db()
+        self.assertEqual(self.strategy.status, StrategyStatusChoices.RUNNING)
+        self.assertTrue(self.strategy.backend_data["bkbase_v4"]["edit_receipt"]["confirmed"])
+        self.assertNotIn("flow_write", self.strategy.backend_data["bkbase_v4"])
+        self.assertNotIn("pending_spec", self.strategy.backend_data["bkbase_v4"])
+        self.requeue.assert_not_called()
+        self.assertEqual(self.calls.count("GET"), 1)
+        self.assertEqual(self.calls.count("PUT"), 0)
+
+    def test_terminal_readback_clears_expired_writer_before_status_persist(self):
+        self.remote["status"].update(phase="Ok", history_id=21, start_time=EDIT_START)
+        self.remote["metadata"]["annotations"]["task_stopped"] = "false"
+        receipt = self.seed_crashed_edit_claim(expires_at=time() - 1)
+        receipt["pending"] = {"history_id": "21"}
+        backend = deepcopy(self.strategy.backend_data)
+        backend["bkbase_v4"]["edit_receipt"] = receipt
+        self.strategy.backend_data = backend
+        self.strategy.status = StrategyStatusChoices.UPDATING
+        self.strategy.save(update_fields=["status", "backend_data"])
+
+        self.assertTrue(
+            flow._record_edit_readback(
+                self.strategy,
+                receipt,
+                generation={"history_id": "21", "start_time": EDIT_START},
+                confirmed=True,
+            )
+        )
+        self.strategy.refresh_from_db()
+        self.assertTrue(self.strategy.backend_data["bkbase_v4"]["edit_receipt"]["confirmed"])
+        self.assertNotIn("flow_write", self.strategy.backend_data["bkbase_v4"])
+
+        with mock.patch.object(tasks, "_sync_bksec_rule_after_status_change"):
+            tasks.check_flow_status.run(
+                self.strategy.pk,
+                StrategyStatusChoices.RUNNING,
+                StrategyStatusChoices.UPDATE_FAILED,
+                StrategyStatusChoices.UPDATING,
+                operation_id="original",
+            )
+
+        self.strategy.refresh_from_db()
+        self.assertEqual(self.strategy.status, StrategyStatusChoices.RUNNING)
+        self.assertEqual(self.calls.count("GET"), 1)
+        self.assertEqual(self.calls.count("PUT"), 0)
+
+    def test_pure_request_reuses_held_resource_lock_for_expired_edit_check(self):
+        self.remote["status"].update(phase="Ok", history_id=20, start_time=BEFORE_EDIT_START)
+        self.seed_crashed_edit_claim(expires_at=time() - 1)
+        backend = deepcopy(self.strategy.backend_data)
+        backend["bkbase_v4"].pop("pending_spec", None)
+        self.strategy.backend_data = backend
+        self.strategy.save(update_fields=["backend_data"])
+        lock_state = {"held": False}
+
+        @contextmanager
+        def non_reentrant_lock(_context, _ref):
+            self.assertFalse(lock_state["held"])
+            lock_state["held"] = True
+            try:
+                yield
+            finally:
+                lock_state["held"] = False
+
+        with (
+            mock.patch.object(flow, "resource_lock", side_effect=non_reentrant_lock) as lock,
+            mock.patch.object(flow_operation, "enqueue"),
+        ):
+            flow_operation.request(self.strategy, "stop")
+
+        self.assertEqual(lock.call_count, 1)
+        self.assertFalse(lock_state["held"])
+
+    def test_stale_pending_is_separated_from_get_failure_on_stop_delete_and_retry(self):
+        self.remote["status"].update(phase="Pending", history_id=20, start_time=BEFORE_EDIT_START)
+        receipt = self.seed_crashed_edit_claim(expires_at=time() - 1)
+        observed = flow._observe_flow_edit({**get_bkbase_context(), "operation_id": "original"}, self.strategy, receipt)
+        self.assertTrue(observed["stale_pending"])
+        self.assertFalse(observed["get_failed"])
+        with mock.patch.object(flow, "get_rule_flow_status", side_effect=APIRequestError("read failed")):
+            failed_observation = flow._observe_flow_edit(
+                {**get_bkbase_context(), "operation_id": "original"}, self.strategy, receipt
+            )
+        self.assertTrue(failed_observation["get_failed"])
+        self.assertFalse(failed_observation["stale_pending"])
+        for attempt in (
+            lambda: RuleAuditController(self.strategy.pk).disabled(),
+            lambda: flow_delete.reserve(self.strategy),
+            lambda: flow.retry_unresolved_edit(self.strategy),
+        ):
+            with self.assertRaises(BKBaseFlowOperationPending) as error:
+                attempt()
+            self.assertNotIn("Flow 正在应用中", str(error.exception))
+        self.strategy.refresh_from_db()
+        self.assertIn("flow_write", self.strategy.backend_data["bkbase_v4"])
+
+        for attempt in (
+            lambda: RuleAuditController(self.strategy.pk).disabled(),
+            lambda: flow_delete.reserve(self.strategy),
+            lambda: flow.retry_unresolved_edit(self.strategy),
+        ):
+            with mock.patch.object(flow, "get_rule_flow_status", side_effect=APIRequestError("read failed")):
+                with self.assertRaises(BKBaseFlowOperationPending) as error:
+                    attempt()
+            self.assertIn("无法核实", str(error.exception))
+        self.strategy.refresh_from_db()
+        self.assertIn("flow_write", self.strategy.backend_data["bkbase_v4"])
 
     def test_recovered_unknown_edit_enqueues_monitor_with_updated_configuration(self):
         operation_id = "recovered_edit"
@@ -369,9 +784,10 @@ class FlowUserRetryTests(FastTransactionTestCase):
         with mock.patch.object(flow, "BKBASE_V4_MAX_POLLS", 1):
             self.poll_edit(StrategyStatusChoices.UPDATE_FAILED, operation_id)
         self.remote["status"]["phase"] = "Ok"
-        with mock.patch.object(flow.flow_operation, "enqueue_monitor_after_commit") as monitor, mock.patch.object(
-            tasks, "_sync_bksec_rule_after_status_change"
-        ) as sync:
+        with (
+            mock.patch.object(flow.flow_operation, "enqueue_monitor_after_commit") as monitor,
+            mock.patch.object(tasks, "_sync_bksec_rule_after_status_change") as sync,
+        ):
             self.retry_graph_from_product()
         monitor.assert_called_once()
         sync.assert_called_once()
@@ -438,12 +854,14 @@ class FlowUserRetryTests(FastTransactionTestCase):
         self.remote.update(metadata=self.lost_edit_request["metadata"], spec=self.lost_edit_request["spec"])
         self.remote["status"].update(phase="Pending", history_id=21, start_time=EDIT_START)
         for strategy in (self.strategy, alias):
-            with self.subTest(phase="remote_pending_stop", strategy=strategy.pk), self.assertRaises(
-                BKBaseFlowOperationPending
+            with (
+                self.subTest(phase="remote_pending_stop", strategy=strategy.pk),
+                self.assertRaises(BKBaseFlowOperationPending),
             ):
                 RuleAuditController(strategy.pk).disabled()
-            with self.subTest(phase="remote_pending_delete", strategy=strategy.pk), self.assertRaises(
-                BKBaseFlowOperationPending
+            with (
+                self.subTest(phase="remote_pending_delete", strategy=strategy.pk),
+                self.assertRaises(BKBaseFlowOperationPending),
             ):
                 flow_delete.reserve(strategy)
         self.strategy.refresh_from_db()
@@ -576,9 +994,11 @@ class FlowUserRetryTests(FastTransactionTestCase):
             )
             return flow.update_or_create_controller(controller, StrategyStatusChoices.UPDATING)
 
-        with mock.patch.object(endpoint, "ensure_active_scene_binding_or_404"), mock.patch(
-            "services.web.strategy_v2.resources.get_request_username", return_value="synthetic_operator"
-        ), mock.patch("services.web.strategy_v2.resources.call_controller", side_effect=dispatch):
+        with (
+            mock.patch.object(endpoint, "ensure_active_scene_binding_or_404"),
+            mock.patch("services.web.strategy_v2.resources.get_request_username", return_value="synthetic_operator"),
+            mock.patch("services.web.strategy_v2.resources.call_controller", side_effect=dispatch),
+        ):
             endpoint.request({"strategy_id": self.strategy.pk})
         self.strategy.refresh_from_db()
 
