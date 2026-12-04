@@ -43,6 +43,7 @@ from apps.meta.serializers import EnumMappingSerializer
 from apps.permission.handlers.actions import ActionEnum
 from apps.permission.handlers.resource_types import ResourceEnum
 from apps.permission.handlers.service import PermissionService
+from core.exceptions import ValidationError as RequestValidationError
 from core.models import get_request_username
 from core.sql.parser.model import ParsedSQLInfo
 from core.sql.parser.praser import SqlQueryAnalysis
@@ -57,6 +58,7 @@ from services.web.common.scope_permission import ScopeContext, ScopePermission
 from services.web.scene.binding_validation import assert_binding_relation_integrity
 from services.web.scene.constants import (
     BindingType,
+    PanelStatus,
     ResourceVisibilityType,
     SceneStatus,
 )
@@ -73,24 +75,44 @@ from services.web.strategy_v2.serializers import (
     EnumMappingByCollectionKeysWithCallerSerializer,
     EnumMappingByCollectionWithCallerSerializer,
 )
+from services.web.tool.async_execution import execute_debug_trial, submit_async
 from services.web.tool.constants import (
+    ApiDebugStage,
     ApiToolConfig,
     DataSearchConfigTypeEnum,
     SmartPageToolConfig,
     SQLDataSearchConfig,
     TableFieldTypeConfig,
+    ToolExecutionMode,
+    ToolExecutionSource,
     ToolTagsEnum,
     ToolTypeEnum,
+    api_tool_has_dynamic_fields,
+    api_tool_requires_extended_execution,
 )
+from services.web.tool.data_sources import ToolDataSources, tool_request_scope
 from services.web.tool.exceptions import (
     DataSearchTablePermission,
     InputVariableDataSourceNotConfiguredError,
     InputVariableNotFoundError,
     SmartPageDataSourceNotFound,
+)
+from services.web.tool.exceptions import (
+    ToolDataSourceDoesNotExist as _ToolDataSourceDoesNotExist,
+)
+from services.web.tool.exceptions import (
     ToolDoesNotExist,
+    ToolExecutionUnavailable,
     ToolTypeNotSupport,
     ToolUsedByStrategyCannotDelete,
     ToolUsedByStrategyCannotDisable,
+)
+from services.web.tool.executions import (
+    ToolExecutionAccess,
+    adopted_debug_execution,
+    attachment_response,
+    execute_sync,
+    execution_detail,
 )
 from services.web.tool.executor.model import SmartPageExecuteParams
 from services.web.tool.executor.tool import (
@@ -98,6 +120,10 @@ from services.web.tool.executor.tool import (
     ToolExecutorFactory,
 )
 from services.web.tool.models import Tool, ToolFavorite, ToolTag
+from services.web.tool.permissions import (
+    require_debug_tool_scope,
+    require_tool_management_scope,
+)
 from services.web.tool.serializers import (
     ExecuteToolReqSerializer,
     ExecuteToolRespSerializer,
@@ -120,7 +146,17 @@ from services.web.tool.serializers import (
     SqlAnalyseResponseSerializer,
     SqlAnalyseWithToolRequestSerializer,
     ToolCreateRequestSerializer,
+    ToolDataSourceListItemSerializer,
+    ToolDataSourceListRequestSerializer,
+    ToolDataSourceQueryRequestSerializer,
+    ToolDataSourceQueryResponseSerializer,
+    ToolExecuteDebugResponseSerializer,
     ToolExecuteDebugSerializer,
+    ToolExecutionAttachmentRequestSerializer,
+    ToolExecutionDetailRequestSerializer,
+    ToolExecutionDetailResponseSerializer,
+    ToolExecutionListItemSerializer,
+    ToolExecutionListRequestSerializer,
     ToolFavoriteReqSerializer,
     ToolFavoriteRespSerializer,
     ToolListAllResponseSerializer,
@@ -131,6 +167,8 @@ from services.web.tool.serializers import (
     ToolRetrieveResponseSerializer,
     ToolUpdateRequestSerializer,
     UserQueryTableAuthCheckReqSerializer,
+    WebExecuteToolRequestSerializer,
+    WebExecuteToolResponseSerializer,
 )
 from services.web.tool.tasks import update_bkvision_config
 from services.web.tool.tool import (
@@ -139,6 +177,9 @@ from services.web.tool.tool import (
     get_blocking_strategy_names,
     recent_tool_usage_manager,
 )
+
+# Keep the prior resource-level exception import available to callers.
+ToolDataSourceDoesNotExist = _ToolDataSourceDoesNotExist
 
 
 class ToolBase(AuditMixinResource, abc.ABC):
@@ -794,13 +835,25 @@ class CreateTool(ToolBase):
     """
 
     name = gettext_lazy("新增工具")
+    support_data_collect = False
     RequestSerializer = ToolCreateRequestSerializer
     ResponseSerializer = ToolResponseSerializer
 
-    def perform_request(self, validated_request_data):
-        validated_request_data["permission_owner"] = get_request_username()
-        tool = create_tool_with_config(validated_request_data)
+    @transaction.atomic
+    def perform_request(self, validated_request_data, *, scope=None):
+        username = get_request_username()
+        namespace = validated_request_data["namespace"]
         config = validated_request_data.get("config", {})
+        sample = None
+        if validated_request_data["tool_type"] == ToolTypeEnum.API:
+            if api_tool_has_dynamic_fields(config):
+                ToolDataSources(namespace, username, scope).validate_config(config)
+            sample = adopted_debug_execution(config, namespace=namespace, username=username, scope=scope)
+        validated_request_data["permission_owner"] = username
+        tool = create_tool_with_config(validated_request_data)
+        if sample is not None:
+            sample.tool_uid = tool.uid
+            sample.save(update_fields=["tool_uid"])
         if tool.tool_type == ToolTypeEnum.DATA_SEARCH.value:
             # 使用 Pydantic 模型校验
             config_obj = SQLDataSearchConfig.model_validate(config)
@@ -830,6 +883,7 @@ class UpdateTool(ToolBase):
     """
 
     name = gettext_lazy("编辑工具")
+    support_data_collect = False
     RequestSerializer = ToolUpdateRequestSerializer
     ResponseSerializer = ToolResponseSerializer
 
@@ -878,7 +932,7 @@ class UpdateTool(ToolBase):
         return create_tool_with_config(new_tool_data)
 
     @transaction.atomic
-    def perform_request(self, validated_request_data: dict):
+    def perform_request(self, validated_request_data: dict, *, scope=None):
         uid = validated_request_data["uid"]
         tool = Tool.last_version_tool(uid)
         updated_time = validated_request_data.pop("updated_time", None)
@@ -901,7 +955,13 @@ class UpdateTool(ToolBase):
             )
 
         # 如果配置有变更则创建新版本
-        if validated_request_data.get("config") and validated_request_data.get("config") != tool.config:
+        config = validated_request_data.get("config")
+        if config and config != tool.config:
+            if tool.tool_type == ToolTypeEnum.API:
+                username = get_request_username()
+                if api_tool_has_dynamic_fields(config):
+                    ToolDataSources(tool.namespace, username, scope).validate_config(config)
+                adopted_debug_execution(config, namespace=tool.namespace, username=username, scope=scope, tool_uid=uid)
             new_tool = self.create_tool_new_version(
                 old_tool=tool, validated_request_data=validated_request_data, updated_time=updated_time
             )
@@ -1158,6 +1218,10 @@ class ExecuteTool(ToolBase):
     # 广场执行参与最近使用排序；子类（MCP）覆写为 False 仅记录不排序
     usage_for_square = True
 
+    def _check_execution_available(self, tool, request_data):
+        if tool.tool_type == ToolTypeEnum.API and api_tool_requires_extended_execution(tool.config):
+            raise ToolExecutionUnavailable()
+
     def _get_user_allowed_scopes(self, username: str) -> Tuple[List[str], List[str]]:
         """
         获取用户有权限的场景和系统列表。
@@ -1293,6 +1357,7 @@ class ExecuteTool(ToolBase):
         check_request_data["current_object_id"] = uid
         check_request_data["tool_variables"] = params.get("tool_variables", [])
         should_skip_permission_from(check_request_data, get_request_username())
+        scope = self._check_execution_available(tool, validated_request_data)
 
         # smart_page 工具参数结构适配:
         #   原始格式: {"data_source_name": "xxx", "params": {"game_ids": ["100","200"], "operator": "admin"}}
@@ -1327,10 +1392,58 @@ class ExecuteTool(ToolBase):
                 f"[record_tool_usage] Uid:{uid}; Current User:{current_user}; "
                 f"Err: {e}; Detail: {traceback.format_exc()}"
             )
-        executor = ToolExecutorFactory(sql_analyzer_cls=SqlQueryAnalysis).create_from_tool(tool)
-
-        data = executor.execute(params).model_dump()
+        data = self._execute_tool(tool, params, validated_request_data, current_user, scope)
         return {"data": data, "tool_type": tool.tool_type}
+
+    def _execute_tool(self, tool, params, request_data, username, scope):
+        executor = ToolExecutorFactory(sql_analyzer_cls=SqlQueryAnalysis).create_from_tool(tool)
+        return executor.execute(params).model_dump()
+
+
+class WebExecuteTool(ExecuteTool):
+    """保留同步调用，同时声明 Web 执行扩展协议。"""
+
+    RequestSerializer = WebExecuteToolRequestSerializer
+    support_data_collect = False
+    ResponseSerializer = WebExecuteToolResponseSerializer
+
+    def _check_execution_available(self, tool, request_data):
+        if request_data.get("caller_resource_type"):
+            return super()._check_execution_available(tool, request_data)
+        scope = tool_request_scope(request_data)
+        is_api = tool.tool_type == ToolTypeEnum.API
+        record_history = is_api and request_data.get("record_history")
+        extended = is_api and api_tool_requires_extended_execution(tool.config)
+        if scope or record_history or extended:
+            if request_data.get("namespace", tool.namespace) != tool.namespace:
+                raise ToolDoesNotExist()
+            if not scope:
+                raise RequestValidationError(gettext("API 工具扩展执行必须指定当前范围"))
+            ScopePermission(get_request_username()).check_resource_permission(
+                BindingResourceType.TOOL, tool.uid, scope=scope
+            )
+        if not is_api or scope is None:
+            return super()._check_execution_available(tool, request_data)
+        return scope
+
+    def _execute_tool(self, tool, params, request_data, username, scope):
+        if scope is None:
+            return super()._execute_tool(tool, params, request_data, username, scope)
+        if api_tool_has_dynamic_fields(tool.config):
+            ToolDataSources(tool.namespace, username, scope).validate_execution(
+                tool.config, params.get("tool_variables", []), tool_uid=tool.uid
+            )
+        executor = ToolExecutorFactory(sql_analyzer_cls=SqlQueryAnalysis).create_from_tool(tool)
+        options = {
+            "namespace": tool.namespace,
+            "tool_uid": tool.uid,
+            "username": username,
+            "scope": scope,
+            "source": ToolExecutionSource.SQUARE,
+        }
+        if executor.config.output_config.response_mode == ToolExecutionMode.ASYNC:
+            return submit_async(executor, params, **options)
+        return execute_sync(executor, params, record_history=bool(request_data.get("record_history")), **options)
 
 
 class MCPExecuteTool(ExecuteTool):
@@ -1424,6 +1537,7 @@ class ExecuteToolAPIGW(ExecuteTool):
         tool: Tool = Tool.last_version_tool(uid=uid)
         if not tool:
             raise ToolDoesNotExist()
+        self._check_execution_available(tool, validated_request_data)
 
         current_user = "admin"
         try:
@@ -1448,22 +1562,165 @@ class ToolExecuteDebug(ToolBase):
     - tool_type：工具类型（目前支持 data_search/sql、api）
     - config：与工具保存时一致的配置
     - params：与正式执行时一致的入参
-    响应结构与 ExecuteTool 相同。
+    submit 和 poll 返回一次试调样例，full 通过正式执行链路保存结果。
     """
 
     name = gettext_lazy("工具执行调试")
+    support_data_collect = False
     RequestSerializer = ToolExecuteDebugSerializer
-    ResponseSerializer = ExecuteToolRespSerializer
+    ResponseSerializer = ToolExecuteDebugResponseSerializer
 
     def perform_request(self, validated_request_data):
         tool_type = validated_request_data["tool_type"]
         config = validated_request_data["config"]
-        params = validated_request_data["params"]
+        params = dict(validated_request_data["params"])
+        is_api = tool_type == ToolTypeEnum.API
+        stage = params.pop("debug_stage", ApiDebugStage.FULL) if is_api else ApiDebugStage.FULL
+        scope = tool_request_scope(validated_request_data)
+        namespace = validated_request_data.get("namespace", "default")
+        username = get_request_username()
+        uid = validated_request_data.get("uid")
+        extended = is_api and (
+            validated_request_data.get("_explicit_debug_stage")
+            or uid
+            or scope
+            or api_tool_requires_extended_execution(config)
+        )
+        if uid:
+            tool = Tool.last_version_tool(uid)
+            if not tool or tool.namespace != namespace or tool_type != tool.tool_type:
+                raise ToolDoesNotExist()
+            require_debug_tool_scope(
+                username, tool, scope.scope_type if scope else None, scope.scope_id if scope else None
+            )
+        elif scope or extended:
+            require_tool_management_scope(
+                username, scope.scope_type if scope else None, scope.scope_id if scope else None
+            )
 
-        executor_factory = ToolExecutorFactory(sql_analyzer_cls=SqlQueryAnalysis)
-        executor = executor_factory.create_from_config(tool_type=tool_type, config=config)
-        data = executor.execute(params).model_dump()
+        if extended and stage != ApiDebugStage.POLL and api_tool_has_dynamic_fields(config):
+            ToolDataSources(namespace, username, scope).validate_execution(
+                config, params.get("tool_variables", []), uid
+            )
+        if stage != ApiDebugStage.FULL:
+            return {"data": execute_debug_trial(config, params, stage, username), "tool_type": tool_type}
+
+        executor = ToolExecutorFactory(sql_analyzer_cls=SqlQueryAnalysis).create_from_config(
+            tool_type=tool_type, config=config
+        )
+        if not extended:
+            return {"data": executor.execute(params).model_dump(), "tool_type": tool_type}
+        options = {
+            "namespace": namespace,
+            "tool_uid": uid,
+            "username": username,
+            "scope": scope,
+            "source": ToolExecutionSource.DEBUG,
+        }
+        if executor.config.output_config.response_mode == ToolExecutionMode.ASYNC:
+            data = submit_async(executor, params, **options)
+        else:
+            data = execute_sync(executor, params, record_history=True, **options)
         return {"data": data, "tool_type": tool_type}
+
+
+class _ToolExecutionContractResource(Resource):
+    """Shared resource configuration for the API execution protocol."""
+
+    tags = ["Tool"]
+    support_data_collect = False
+
+
+class _ToolExecutionReadResource(_ToolExecutionContractResource):
+    bind_request = True
+
+    def execution_access(self, data):
+        return ToolExecutionAccess(data["namespace"], get_request_username(data.get("_request")))
+
+
+class ListToolExecutions(_ToolExecutionReadResource):
+    """List the current user's visible API-tool history."""
+
+    name = gettext_lazy("查询工具执行历史")
+    RequestSerializer = ToolExecutionListRequestSerializer
+    ResponseSerializer = ToolExecutionListItemSerializer
+    many_response_data = True
+
+    def perform_request(self, validated_request_data):
+        return self.execution_access(validated_request_data).list(validated_request_data)
+
+
+class GetToolExecution(_ToolExecutionReadResource):
+    """Get a visible execution by its public UUID."""
+
+    name = gettext_lazy("查询工具执行详情")
+    RequestSerializer = ToolExecutionDetailRequestSerializer
+    ResponseSerializer = ToolExecutionDetailResponseSerializer
+
+    def perform_request(self, validated_request_data):
+        execution = self.execution_access(validated_request_data).get(validated_request_data["execution_id"])
+        return execution_detail(execution)
+
+
+class DownloadToolExecutionAttachment(_ToolExecutionReadResource):
+    """Download an attachment after checking its parent execution."""
+
+    name = gettext_lazy("读取工具执行附件")
+    RequestSerializer = ToolExecutionAttachmentRequestSerializer
+
+    def perform_request(self, validated_request_data):
+        attachment = self.execution_access(validated_request_data).get_attachment(
+            validated_request_data["attachment_id"]
+        )
+        return attachment_response(attachment, validated_request_data["disposition"])
+
+
+class ListToolDataSources(_ToolExecutionContractResource):
+    """List enabled candidate sources available in the management scope."""
+
+    name = gettext_lazy("查询工具候选数据源目录")
+    RequestSerializer = ToolDataSourceListRequestSerializer
+    ResponseSerializer = ToolDataSourceListItemSerializer
+    many_response_data = True
+
+    def perform_request(self, validated_request_data):
+        username = get_request_username()
+        scope = tool_request_scope(validated_request_data)
+        require_tool_management_scope(username, scope.scope_type if scope else None, scope.scope_id if scope else None)
+        return ToolDataSources(validated_request_data["namespace"], username, scope).list_sources()
+
+
+class QueryToolDataSource(_ToolExecutionContractResource):
+    """Resolve a saved tool field or an authorized draft's candidate source."""
+
+    name = gettext_lazy("查询工具字段候选")
+    RequestSerializer = ToolDataSourceQueryRequestSerializer
+    ResponseSerializer = ToolDataSourceQueryResponseSerializer
+
+    def perform_request(self, validated_request_data):
+        username = get_request_username()
+        scope = tool_request_scope(validated_request_data)
+        namespace = validated_request_data["namespace"]
+        sources = ToolDataSources(namespace, username, scope)
+        values = validated_request_data["params"]
+        uid = validated_request_data.get("uid")
+        if uid:
+            tool = Tool.last_version_tool(uid)
+            if (
+                not tool
+                or tool.namespace != namespace
+                or tool.tool_type != ToolTypeEnum.API
+                or tool.status != PanelStatus.PUBLISHED
+            ):
+                raise ToolDoesNotExist()
+            sources.permission.check_resource_permission(BindingResourceType.TOOL, uid, scope=scope)
+            items = sources.query_field(tool, validated_request_data["raw_name"], values)
+        else:
+            require_tool_management_scope(
+                username, scope.scope_type if scope else None, scope.scope_id if scope else None
+            )
+            items = sources.query_draft(validated_request_data["data_source_uid"], values)
+        return {"items": items}
 
 
 class ListToolAll(ToolBase):
@@ -1584,6 +1841,7 @@ class ExportToolData(ToolBase):
 
 class GetToolDetail(ToolBase):
     name = gettext_lazy("获取工具详情")
+    support_data_collect = False
     RequestSerializer = ToolRetrieveRequestSerializer
     ResponseSerializer = ToolRetrieveResponseSerializer
 
@@ -1664,9 +1922,17 @@ class GetToolDetail(ToolBase):
         # 权限判定仅用于 API 配置脱敏：平台工具需平台管理员，场景工具需对应场景管理员
         is_tool_manager = self._is_tool_manager(current_user, tool.uid)
 
-        if not is_tool_manager and tool.tool_type == ToolTypeEnum.API.value:
-            if "config" in data and "api_config" in data["config"]:
-                data["config"]["api_config"] = None
+        if tool.tool_type == ToolTypeEnum.API.value and "config" in data:
+            config = data["config"]
+            output_config = config.get("output_config")
+            if output_config is not None:
+                output_config.setdefault("response_mode", ToolExecutionMode.SYNC)
+            if not is_tool_manager:
+                if "api_config" in config:
+                    config["api_config"] = None
+                if output_config is not None:
+                    output_config.pop("polling", None)
+                    output_config.pop("last_debug_execution_id", None)
 
         return data
 
@@ -2212,7 +2478,7 @@ class CreateSceneScopeTool(CreateTool):
 
         with transaction.atomic():
             # 复用父类 CreateTool 的核心创建逻辑
-            tool = super().perform_request(validated_request_data)
+            tool = super().perform_request(validated_request_data, scope=ScopeContext(ScopeType.SCENE, scene_id))
 
             # 创建场景级绑定关系（有且仅有一个场景关联）
             binding = ResourceBinding.objects.create(
@@ -2258,7 +2524,7 @@ class UpdateSceneScopeTool(UpdateTool):
             raise SceneToolNotExist()
 
         # 复用父类 UpdateTool 的核心更新逻辑
-        return super().perform_request(validated_request_data)
+        return super().perform_request(validated_request_data, scope=ScopeContext(ScopeType.SCENE, scene_id))
 
 
 class DeleteSceneScopeTool(DeleteTool):

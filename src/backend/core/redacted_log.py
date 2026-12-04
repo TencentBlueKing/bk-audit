@@ -19,6 +19,8 @@ import json
 import logging
 import re
 import traceback as traceback_module
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 from blueapps.utils.logger import logger
 from blueapps.utils.request_provider import get_or_create_local_request_id
@@ -87,6 +89,19 @@ def redact_free_text(text: str) -> str:
     return FREE_TEXT_SECRET_PATTERN.sub(lambda m: "{}={}".format(m.group(1), REDACTED), text)
 
 
+_PRIVATE_BK_RESOURCE_EXCHANGE = ContextVar("private_bk_resource_exchange", default=False)
+
+
+@contextmanager
+def redact_bk_resource_exchange():
+    """Keep unstructured SDK logs from echoing private request or response values."""
+    token = _PRIVATE_BK_RESOURCE_EXCHANGE.set(True)
+    try:
+        yield
+    finally:
+        _PRIVATE_BK_RESOURCE_EXCHANGE.reset(token)
+
+
 class BkResourceLogRedactionFilter(logging.Filter):
     """bk_resource SDK 失败日志脱敏平替（BKSEC 1578945 SDK 残余）。
 
@@ -97,6 +112,12 @@ class BkResourceLogRedactionFilter(logging.Filter):
     """
 
     def filter(self, record):
+        if _PRIVATE_BK_RESOURCE_EXCHANGE.get():
+            record.msg = "Private BK Resource request failed"
+            record.args = ()
+            record.exc_info = record.exc_text = record.stack_info = None
+            record.__dict__.pop("url", None)
+            return record.levelno >= logging.WARNING
         try:
             message = record.getMessage()
             redacted = redact_free_text(message)
