@@ -26,7 +26,13 @@
             :key="item"
             class="audit-edit-tag__label"
             @click="handlerClick">
-            {{ item }}
+            <audit-user-display
+              v-if="isUser"
+              empty-text=""
+              :user-id="item" />
+            <template v-else>
+              {{ item }}
+            </template>
           </bk-tag>
         </div>
         <bk-tag
@@ -95,11 +101,13 @@
   import { useI18n } from 'vue-i18n';
 
   import { execCopy } from '@utils/assist';
+  import { isTenantDisplayNameReady } from '@utils/assist/tenant-display-name';
 
   interface Props {
     data: Array<string> | string,
     max?: number,
-    showCopy?: boolean
+    showCopy?: boolean,
+    isUser?: boolean,
   }
   interface Emits {
     (e: 'click'): void
@@ -108,6 +116,7 @@
   const props = withDefaults(defineProps<Props>(), {
     max: 0,
     showCopy: true,
+    isUser: false,
   });
   const emits = defineEmits<Emits>();
   const slots = useSlots();
@@ -272,10 +281,28 @@
       tippyIns?.destroy();
     }
     nextTick(() => {
+      if (!moreRef.value?.$el) {
+        return;
+      }
+      const container = document.createElement('div');
+      container.style.maxWidth = '300px';
+      container.style.wordBreak = 'break-all';
+      if (props.isUser && isTenantDisplayNameReady()) {
+        const hiddenItems = initData.value.slice(renderTagNum.value);
+        hiddenItems.forEach((item, index) => {
+          if (index > 0) {
+            container.appendChild(document.createTextNode(', '));
+          }
+          const el = document.createElement('bk-user-display-name');
+          el.setAttribute('user-id', String(item).trim());
+          container.appendChild(el);
+        });
+      } else {
+        container.textContent = moreDataText.value;
+      }
       tippyIns = tippy(moreRef.value.$el as SingleTarget, {
-        content: `<div style="max-width: 300px; word-break: break-all;">${moreDataText.value}</div>`,
+        content: container,
         placement: 'top',
-        allowHTML: true,
         appendTo: () => document.body,
         theme: 'dark',
         interactive: true,

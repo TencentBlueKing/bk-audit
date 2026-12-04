@@ -42,14 +42,26 @@ test('official display-name element queries the bound tenant and preserves an un
     platform: 'node',
     write: false,
   });
-  const { configureTenantDisplayName } = await import(`data:text/javascript;base64,${Buffer.from(bundle.contents).toString('base64')}`);
+  const {
+    configureTenantDisplayName,
+    isTenantDisplayNameReady,
+    subscribeTenantDisplayNameReady,
+  } = await import(`data:text/javascript;base64,${Buffer.from(bundle.contents).toString('base64')}`);
 
+  const readyEvents = [];
+  const unsubscribe = subscribeTenantDisplayNameReady(ready => readyEvents.push(ready));
+
+  assert.equal(isTenantDisplayNameReady(), false);
   assert.equal(await configureTenantDisplayName({ ...config, BKPAAS_MULTI_TENANT_MODE: false }), false);
   assert.equal(await configureTenantDisplayName({ ...config, BK_USER_WEB_APIGW_URL: '/stag' }), false);
   assert.equal(await configureTenantDisplayName({ ...config, BK_TENANT_ID: '' }), false);
   assert.equal(await configureTenantDisplayName(), false);
   assert.equal(elements.size, 0);
+  assert.equal(isTenantDisplayNameReady(), false);
   assert.equal(await configureTenantDisplayName(config), true);
+  assert.equal(isTenantDisplayNameReady(), true);
+  assert.deepEqual(readyEvents, [true]);
+  unsubscribe();
 
   const DisplayName = elements.get('bk-user-display-name');
   const element = new DisplayName();

@@ -259,7 +259,7 @@
       },
       // operator 列：传 row.operator || []
       operator: {
-        cell: (h: any, { row }: { row: RiskManageModel }) => <EditTag data={row.operator || []} />,
+        cell: (h: any, { row }: { row: RiskManageModel }) => <EditTag data={row.operator || []} isUser />,
       },
       // 风险标签：超过 1 个时展示首个标签 +N，hover 查看全部
       tags: {

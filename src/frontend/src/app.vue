@@ -116,11 +116,9 @@
         </bk-dropdown>
         <bk-dropdown class="site-top-dropdown-menu">
           <div class="account-info-btn">
-            <bk-user-display-name
-              v-if="displayNameReady && userInfo.username"
-              :key="userInfo.username"
+            <audit-user-display
+              empty-text=""
               :user-id="userInfo.username" />
-            <span v-else>{{ userInfo.username }}</span>
             <audit-icon
               class="logout-btn"
               type="angle-fill-down" />
@@ -185,9 +183,8 @@
   }
 
   const props = defineProps<{ tenantConfig?: ConfigModel['tenant_config'] }>();
-  const displayNameReady = ref(false);
-  onMounted(async () => {
-    displayNameReady.value = await configureTenantDisplayName(props.tenantConfig);
+  onMounted(() => {
+    void configureTenantDisplayName(props.tenantConfig);
   });
 
   const { locale, t } = useI18n();

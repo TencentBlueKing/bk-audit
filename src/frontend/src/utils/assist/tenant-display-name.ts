@@ -1,10 +1,33 @@
 import type Config from '@model/root/config';
 
+type ReadyListener = (ready: boolean) => void;
+
+let tenantDisplayNameReady = false;
+const readyListeners = new Set<ReadyListener>();
+
+const setTenantDisplayNameReady = (ready: boolean) => {
+  if (tenantDisplayNameReady === ready) {
+    return;
+  }
+  tenantDisplayNameReady = ready;
+  readyListeners.forEach(listener => listener(ready));
+};
+
+export const isTenantDisplayNameReady = () => tenantDisplayNameReady;
+
+export const subscribeTenantDisplayNameReady = (listener: ReadyListener) => {
+  readyListeners.add(listener);
+  return () => {
+    readyListeners.delete(listener);
+  };
+};
+
 /** 配置完成后才渲染自定义元素；缺少配置或加载失败时保留原账号展示。 */
 export async function configureTenantDisplayName(config?: Config['tenant_config']) {
   if (config?.BKPAAS_MULTI_TENANT_MODE !== true
     || !config.BK_TENANT_ID
     || !/^https:\/\//i.test(config.BK_USER_WEB_APIGW_URL)) {
+    setTenantDisplayNameReady(false);
     return false;
   }
   try {
@@ -13,8 +36,10 @@ export async function configureTenantDisplayName(config?: Config['tenant_config'
       tenantId: config.BK_TENANT_ID,
       apiBaseUrl: config.BK_USER_WEB_APIGW_URL,
     });
+    setTenantDisplayNameReady(true);
     return true;
   } catch {
+    setTenantDisplayNameReady(false);
     return false;
   }
 }

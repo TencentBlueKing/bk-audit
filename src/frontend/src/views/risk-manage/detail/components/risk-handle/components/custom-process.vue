@@ -17,7 +17,9 @@
 <template>
   <div class="reopen-mis-report-wrap">
     <div class="mis-title">
-      <span style="color: #313238">{{ data.operator }}</span>
+      <span style="color: #313238">
+        <audit-user-display :user-id="data.operator" />
+      </span>
       <span
         class="ml8"
         style="color: #979ba5">{{ data.time }}</span>

@@ -30,6 +30,7 @@ import AuditIcon from '@components/audit-icon';
 import AuditPopconfirm from '@components/audit-popconfirm/index.vue';
 import AuditRouterView from '@components/audit-router-view/index.vue';
 import AuditSideslider from '@components/audit-sideslider/index.vue';
+import AuditUserDisplay from '@components/audit-user-display/index.vue';
 import AuditUserSelectorTenant from '@components/audit-user-selector-tenant/index.vue';
 import AuthButton from '@components/auth/button.vue';
 import AuthComponent from '@components/auth/component';
@@ -93,6 +94,7 @@ Promise.all([RootManageService.config(), EntryManageService.watermark(), RootMan
     BKApp.component('AuditPopconfirm', AuditPopconfirm);
     BKApp.component('AuditRouterView', AuditRouterView);
     BKApp.component('AuditSideslider', AuditSideslider);
+    BKApp.component('AuditUserDisplay', AuditUserDisplay);
     BKApp.component('AuditUserSelectorTenant', AuditUserSelectorTenant);
     BKApp.component('AuthButton', AuthButton);
     BKApp.component('AuthComponent', AuthComponent);

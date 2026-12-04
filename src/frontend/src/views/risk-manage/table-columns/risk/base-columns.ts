@@ -125,7 +125,7 @@ export const createBaseRiskColumns = (deps: RiskColumnDeps, t: RiskColumnTransla
       title: t('责任人'),
       colKey: 'operator',
       width: 160,
-      cell: (_h: any, { row }: { row: RiskManageModel }) => h(EditTag, { data: row.operator }),
+      cell: (_h: any, { row }: { row: RiskManageModel }) => h(EditTag, { data: row.operator, isUser: true }),
     },
     {
       title: t('处理状态'),
@@ -180,13 +180,13 @@ export const createBaseRiskColumns = (deps: RiskColumnDeps, t: RiskColumnTransla
       title: t('当前处理人'),
       colKey: 'current_operator',
       width: 200,
-      cell: (_h: any, { row }: { row: RiskManageModel }) => h(EditTag, { data: row.current_operator }),
+      cell: (_h: any, { row }: { row: RiskManageModel }) => h(EditTag, { data: row.current_operator, isUser: true }),
     },
     {
       title: t('关注人'),
       colKey: 'notice_users',
       width: 200,
-      cell: (_h: any, { row }: { row: RiskManageModel }) => h(EditTag, { data: row.notice_users }),
+      cell: (_h: any, { row }: { row: RiskManageModel }) => h(EditTag, { data: row.notice_users, isUser: true }),
     },
     {
       title: t('风险命中策略(ID)'),

@@ -318,6 +318,7 @@
     useRouter,
   } from 'vue-router';
 
+  import BksecManageService from '@service/bksec-manage';
   import ControlManageService from '@service/control-manage';
   import IamManageService from '@service/iam-manage';
   import LinkDataManageService from '@service/link-data-manage';
@@ -342,6 +343,7 @@
   import {
     execCopy,
   } from '@utils/assist';
+  import { isBksecCapabilityVisible } from '@utils/feature-toggle';
   import getAssetsFile from '@utils/getAssetsFile';
 
   import ReportJumpScopeMenu, {
@@ -623,6 +625,48 @@
         : <span>--</span>;
     },
   });
+
+  const BKSEC_COLUMN_FIELD = 'bksec_enabled';
+  const bksecFeatureEnabled = ref(false);
+  const bksecFeatureLoaded = ref(false);
+  const showBksecColumn = computed(() => (
+    isBksecCapabilityVisible(bksecFeatureLoaded.value, bksecFeatureEnabled.value)
+  ));
+
+  const createBksecTableColumn = () => ({
+    label: () => t('BKSEC工单'),
+    field: () => BKSEC_COLUMN_FIELD,
+    width: 120,
+    filter: {
+      list: initBksecFilterList,
+      filterScope: SortScope.CURRENT,
+      checked: [] as Array<string>,
+      btnSave: t('确定'),
+      btnReset: t('重置'),
+      filterFn: (checked: Array<string | boolean>, row: StrategyModel) => {
+        if (!checked?.length) return true;
+        const enabled = row.bksecEnabled ? 'true' : 'false';
+        return checked.map(String).includes(enabled);
+      },
+    },
+    render: ({ data }: { data: StrategyModel }) => (
+      <bk-tag>{data.bksecEnabled ? t('已启用') : t('未启用')}</bk-tag>
+    ),
+  });
+
+  const syncBksecTableColumn = () => {
+    const columnIndex = tableColumn.value.findIndex(column => column.field?.() === BKSEC_COLUMN_FIELD);
+    const reportStatusIndex = tableColumn.value.findIndex(column => column.field?.() === 'report_status');
+    if (showBksecColumn.value) {
+      if (columnIndex < 0 && reportStatusIndex >= 0) {
+        tableColumn.value.splice(reportStatusIndex + 1, 0, createBksecTableColumn());
+      }
+      return;
+    }
+    if (columnIndex >= 0) {
+      tableColumn.value.splice(columnIndex, 1);
+    }
+  };
 
   const syncPlatformTableColumns = () => {
     const columnIndex = tableColumn.value.findIndex(column => column.field?.() === DISPATCH_SCENE_COLUMN_FIELD);
@@ -935,41 +979,48 @@
         onlyRecommendChildren: true,
       });
     }
-    next.push(
-      {
-        name: t('事件调查报告'),
-        id: 'report_status',
-        placeholder: t('请选择事件调查报告'),
-        children: buildReportStatusSearchChildren(),
-        onlyRecommendChildren: true,
-      },
-      {
+    next.push({
+      name: t('事件调查报告'),
+      id: 'report_status',
+      placeholder: t('请选择事件调查报告'),
+      children: buildReportStatusSearchChildren(),
+      onlyRecommendChildren: true,
+    });
+    if (showBksecColumn.value) {
+      next.push({
         name: t('BKSEC工单'),
         id: 'bksec_enabled',
         multiple: true,
         placeholder: t('请选择BKSEC工单'),
         children: buildBksecSearchChildren(),
         onlyRecommendChildren: true,
-      },
-      {
-        name: t('最近更新人'),
-        id: 'updated_by',
-        placeholder: t('请输入最近更新人'),
-        async: true,
-        children: [],
-      },
-    );
+      });
+    }
+    next.push({
+      name: t('最近更新人'),
+      id: 'updated_by',
+      placeholder: t('请输入最近更新人'),
+      async: true,
+      children: [],
+    });
     return next;
   };
 
   const searchData = ref<SearchData[]>(buildSearchData());
 
-  // 审计策略（场景）不含分派场景；仅全局策略展示
-  const searchPlaceholder = computed(() => (
-    isPlatformList.value
-      ? t('策略ID、策略名称、配置方式、标签、状态、分派场景、事件调查报告、BKSEC工单、最近更新人')
-      : t('策略ID、策略名称、配置方式、标签、状态、事件调查报告、BKSEC工单、最近更新人')
-  ));
+  // 审计策略（场景）不含分派场景；关闭 BKSEC 时不暴露 BKSEC工单提示
+  const searchPlaceholder = computed(() => {
+    const fields = [t('策略ID'), t('策略名称'), t('配置方式'), t('标签'), t('状态')];
+    if (isPlatformList.value) {
+      fields.push(t('分派场景'));
+    }
+    fields.push(t('事件调查报告'));
+    if (showBksecColumn.value) {
+      fields.push(t('BKSEC工单'));
+    }
+    fields.push(t('最近更新人'));
+    return fields.join('、');
+  });
 
   const {
     run: fetchUserList,
@@ -1415,26 +1466,6 @@
         >{reportStatusText(data.report_status) }</bk-tag>,
     },
     {
-      label: () => t('BKSEC工单'),
-      field: () => 'bksec_enabled',
-      width: 120,
-      filter: {
-        list: initBksecFilterList,
-        filterScope: SortScope.CURRENT,
-        checked: [],
-        btnSave: t('确定'),
-        btnReset: t('重置'),
-        filterFn: (checked: Array<string | boolean>, row: StrategyModel) => {
-          if (!checked?.length) return true;
-          const enabled = row.bksecEnabled ? 'true' : 'false';
-          return checked.map(String).includes(enabled);
-        },
-      },
-      render: ({ data }: { data: StrategyModel }) => (
-        <bk-tag>{data.bksecEnabled ? t('已启用') : t('未启用')}</bk-tag>
-      ),
-    },
-    {
       label: () => t('启停'),
       field: () => 'status',
       width: 90,
@@ -1508,6 +1539,9 @@
       label: () => t('最近更新人'),
       field: () => 'updated_by',
       width: 120,
+      render: ({ data }: { data: StrategyModel }) => (
+        <audit-user-display user-id={data.updated_by} />
+      ),
     },
     {
       label: () => t('最近更新时间'),
@@ -1519,6 +1553,9 @@
       label: () => t('创建人'),
       field: () => 'created_by',
       width: 140,
+      render: ({ data }: { data: StrategyModel }) => (
+        <audit-user-display user-id={data.created_by} />
+      ),
     },
     {
       label: () => t('创建时间'),
@@ -1802,16 +1839,22 @@
     }
     try {
       const jsonSetting = JSON.parse(jsonStr);
-      const savedFields = Array.isArray(jsonSetting.fields) ? jsonSetting.fields : [];
+      const validFieldSet = new Set(fresh.fields.map((field: StrategyColumnSettingField) => field.field));
+      const savedFields = (Array.isArray(jsonSetting.fields) ? jsonSetting.fields : [])
+        .filter((item: { field: string }) => validFieldSet.has(item.field));
       const fieldSet = new Set(savedFields.map((item: { field: string }) => item.field));
       fresh.fields.forEach((field: StrategyColumnSettingField) => {
         if (!fieldSet.has(field.field)) {
           savedFields.push(field);
         }
       });
+      const savedChecked = Array.isArray(jsonSetting.checked)
+        ? jsonSetting.checked.filter((field: string) => validFieldSet.has(field))
+        : fresh.checked;
       return {
         ...jsonSetting,
         fields: savedFields,
+        checked: savedChecked,
         showLineHeight: false,
       };
     } catch (error) {
@@ -2557,6 +2600,11 @@
     },
   );
 
+  watch(showBksecColumn, () => {
+    syncBksecTableColumn();
+    refreshSearchData();
+  });
+
   onMounted(() => {
     // 如果是页面刷新，则不高亮新建行
     if (sessionStorage.getItem('audit-strategy-page-reloaded')) {
@@ -2564,6 +2612,17 @@
       shouldHighlightNewRow.value = false;
     }
     syncPlatformTableColumns();
+    syncBksecTableColumn();
+    BksecManageService.fetchFeature()
+      .then((data) => {
+        bksecFeatureEnabled.value = !!data?.enabled;
+      })
+      .catch(() => {
+        bksecFeatureEnabled.value = false;
+      })
+      .finally(() => {
+        bksecFeatureLoaded.value = true;
+      });
     if (isPlatformList.value) {
       fetchSceneAll({ status: 'enabled' });
     }
