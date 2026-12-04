@@ -38,6 +38,11 @@ def use_multi_tenant_mode() -> bool:
     )
 
 
+def normalize_tenant_id(value) -> str:
+    """标准化租户 ID（去首尾空白并转小写），非字符串或空白返回空字符串。"""
+    return value.strip().lower() if isinstance(value, str) else ""
+
+
 @lru_cache(maxsize=1000)
 def get_admin_username(bk_tenant_id: str) -> str:
     """获取指定租户的 bk_admin 用户对应的 bk_username
@@ -109,7 +114,7 @@ def resolve_tenant_id(request) -> Optional[str]:
     4. apigw JWT payload 中的 user.tenant_id；
     5. 兜底为部署环境变量 BK_TENANT_ID。
     """
-    if request is None or not settings.BKPAAS_MULTI_TENANT_MODE:
+    if request is None or not use_multi_tenant_mode():
         return settings.BK_TENANT_ID
 
     # 1. 登录用户（User 表 tenant_id，登录时由 blueapps 写入，权威来源）
@@ -143,4 +148,4 @@ def resolve_tenant_id(request) -> Optional[str]:
 
 def get_bk_tenant_id() -> str:
     """获取当前实例绑定的租户 ID"""
-    return getattr(settings, "BK_TENANT_ID", "")
+    return normalize_tenant_id(getattr(settings, "BK_TENANT_ID", ""))

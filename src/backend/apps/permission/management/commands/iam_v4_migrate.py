@@ -10,6 +10,7 @@ from django.core.management.base import BaseCommand, CommandError
 from apps.permission.iam_v4_model.client import ModelAPIError, ModelClient
 from apps.permission.iam_v4_model.model import load_model
 from apps.permission.iam_v4_model.reconcile import build_plan
+from core.tenant import use_multi_tenant_mode
 
 DEFAULT_MODEL = Path(__file__).resolve().parents[4] / "support-files/iam_v4/model.json"
 CALLBACK_PATH = "/api/v1/iam/resources/"
@@ -28,7 +29,7 @@ def _csv(value: str) -> list[str]:
 
 def _model_tenant(explicit: str | None) -> str | None:
     # 全租户应用共用一份模型；部署实例的租户不是模型注册的租户。
-    if settings.BKPAAS_MULTI_TENANT_MODE:
+    if use_multi_tenant_mode():
         scope = settings.SYSTEM_TENANT_ID
         if explicit and explicit != scope:
             raise ValueError(f"multi-tenant IAM model management requires tenant={scope}")

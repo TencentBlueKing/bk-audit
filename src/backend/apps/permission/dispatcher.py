@@ -19,7 +19,6 @@ to the current version of the project delivered to anyone in the future.
 import json
 
 from blueapps.utils.logger import logger
-from django.conf import settings
 from django.http import JsonResponse
 from iam.contrib.django.dispatcher import (
     DjangoBasicResourceApiDispatcher,
@@ -31,6 +30,7 @@ from iam.resource.utils import get_filter_obj, get_page_obj
 
 from apps.permission.constants import RESOURCE_PRECHECK_HEADER
 from apps.permission.handlers.backends import CallbackAuthUnavailable, is_iam_v4_backend
+from core.tenant import get_bk_tenant_id, normalize_tenant_id, use_multi_tenant_mode
 
 RESOURCE_CALLBACK_PROTOCOL_V3 = "v3"
 RESOURCE_CALLBACK_PROTOCOL_V4 = "v4"
@@ -135,8 +135,8 @@ class BkAuditResourceApiDispatcher(DjangoBasicResourceApiDispatcher):
 
         if (
             protocol == RESOURCE_CALLBACK_PROTOCOL_V4
-            and settings.BKPAAS_MULTI_TENANT_MODE
-            and request.META.get("HTTP_X_BK_TENANT_ID", "") != settings.BK_TENANT_ID
+            and use_multi_tenant_mode()
+            and normalize_tenant_id(request.META.get("HTTP_X_BK_TENANT_ID", "")) != get_bk_tenant_id()
         ):
             logger.warning("resource request(%s) rejected because tenant header does not match instance", request_id)
             return self._fail_response(403, "tenant header does not match instance", request_id, protocol)

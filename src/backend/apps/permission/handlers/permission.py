@@ -45,6 +45,7 @@ from apps.permission.exceptions import ActionNotExistError, GetSystemInfoError
 from apps.permission.handlers.actions import ActionMeta, _all_actions, get_action_by_id
 from apps.permission.handlers.resource_types import _all_resources, get_resource_by_id
 from core.exceptions import PermissionException
+from core.tenant import get_bk_tenant_id, use_multi_tenant_mode
 
 
 class Permission(object):
@@ -70,10 +71,7 @@ class Permission(object):
     @classmethod
     def get_iam_client(cls):
         # 开启多租户时，传租户id，不开启时，传""
-        if getattr(settings, "BKPAAS_MULTI_TENANT_MODE", False):
-            tenant_id = getattr(settings, "BK_TENANT_ID", "")
-        else:
-            tenant_id = ""
+        tenant_id = get_bk_tenant_id() if use_multi_tenant_mode() else ""
         return IAM(settings.APP_CODE, settings.SECRET_KEY, bk_apigateway_url=BK_IAM_API_URL, bk_tenant_id=tenant_id)
 
     @classmethod

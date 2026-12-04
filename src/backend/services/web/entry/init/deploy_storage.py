@@ -10,6 +10,7 @@ from django.db import transaction
 from apps.meta.constants import GLOBAL_CONFIG_LEVEL_INSTANCE, ConfigLevelChoices
 from apps.meta.models import GlobalMetaConfig, Namespace
 from core.kms import get_secret_json
+from core.tenant import use_multi_tenant_mode
 from core.utils.distutils import strtobool
 from services.web.bkbase.common import (
     get_bkbase_context,
@@ -249,7 +250,7 @@ class DeployStorage:
 
     @staticmethod
     def _validate_v4_settings():
-        if settings.BKPAAS_MULTI_TENANT_MODE:
+        if use_multi_tenant_mode():
             if not settings.AUDIT_INSTANCE_TENANT_ID:
                 raise invalid("BKAPP_AUDIT_INSTANCE_TENANT_ID", "", "required", "多租户实例必须声明租户")
             if settings.BKBASE_V4_TENANT != settings.AUDIT_INSTANCE_TENANT_ID:

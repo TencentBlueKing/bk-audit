@@ -939,7 +939,7 @@ def configure_clean(
     field = "processing_id" if hasattr(owner, "processing_id") else "bkbase_processing_id"
     if getattr(owner, field, None) and not (owner.bkbase_v4_resources or {}).get("clean"):
         raise BKBaseResourceMappingError(message="Existing V3 clean requires an explicit V4 migration binding")
-    raw_id = source._positive_raw_data_id(str(params.get("raw_data_id")))
+    raw_id = source._positive_raw_data_id(params.get("raw_data_id"))
     bound_raw_id = (owner.bkbase_v4_resources or {}).get("source_raw_data_id")
     if raw_id is None or (bound_raw_id is not None and bound_raw_id != raw_id):
         raise BKBaseResourceMappingError(message="Clean raw_data_id does not match its source binding")

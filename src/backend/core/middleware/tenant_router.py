@@ -22,9 +22,14 @@ from django.http import HttpResponseRedirect, JsonResponse
 from django.utils.deprecation import MiddlewareMixin
 from django.utils.translation import gettext as _
 
-logger = logging.getLogger(__name__)
+from core.tenant import (
+    TENANT_ID_HEADER,
+    get_bk_tenant_id,
+    normalize_tenant_id,
+    use_multi_tenant_mode,
+)
 
-TENANT_ID_HEADER = "X-Bk-Tenant-Id"
+logger = logging.getLogger(__name__)
 
 
 class TenantCookieMiddleware(MiddlewareMixin):
@@ -55,7 +60,7 @@ class TenantCookieMiddleware(MiddlewareMixin):
         多租户模式下，已认证用户权威只认 user.tenant_id，不回退请求头或实例默认值。
         """
         # 因为没有开启多租户，说明不会有路由到错误的租户实例的可能，放行
-        if not settings.BKPAAS_MULTI_TENANT_MODE:
+        if not use_multi_tenant_mode():
             return False, None, False
 
         # 未登录请求直接放行，交由登录中间件或接口自身的鉴权逻辑处理
@@ -63,11 +68,11 @@ class TenantCookieMiddleware(MiddlewareMixin):
         if not (user and user.is_authenticated):
             return False, None, False
 
-        tenant_id = (getattr(user, "tenant_id", "") or "").strip().lower()
+        tenant_id = normalize_tenant_id(getattr(user, "tenant_id", ""))
         if not tenant_id:
             return True, "", False
 
-        cookie_tenant = (request.COOKIES.get(self.TENANT_COOKIE_NAME) or "").strip().lower()
+        cookie_tenant = normalize_tenant_id(request.COOKIES.get(self.TENANT_COOKIE_NAME))
         cookie_matched = cookie_tenant == tenant_id
         return True, tenant_id, cookie_matched
 
@@ -88,7 +93,7 @@ class TenantCookieMiddleware(MiddlewareMixin):
                 status=403,
             )
 
-        instance_tenant = (settings.BK_TENANT_ID or "").strip().lower()
+        instance_tenant = get_bk_tenant_id()
         # request租户和当前实例租户一致，放行process_view
         if tenant_id == instance_tenant:
             return None
@@ -126,8 +131,7 @@ class TenantCookieMiddleware(MiddlewareMixin):
 
     def process_response(self, request, response):
         authenticated, tenant_id, cookie_matched = self._resolve_tenant_context(request)
-        instance_tenant = (settings.BK_TENANT_ID or "").strip().lower()
-        if not authenticated or not tenant_id or tenant_id != instance_tenant:
+        if not authenticated or not tenant_id or tenant_id != get_bk_tenant_id():
             return response
 
         # 当前实例即用户归属租户：cookie 缺失或不一致则种植/覆盖

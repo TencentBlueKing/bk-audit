@@ -23,7 +23,7 @@ from bk_resource import BkApiResource
 from blueapps.utils.logger import logger
 from django.conf import settings
 
-from core.tenant import get_admin_username, use_multi_tenant_mode
+from core.tenant import TENANT_ID_HEADER, get_admin_username, use_multi_tenant_mode
 
 
 class AuditBkApiResource(BkApiResource):
@@ -86,7 +86,7 @@ class AuditBkApiResource(BkApiResource):
 
         if self.use_multi_tenant_mode():
             tenant_id = getattr(settings, "BK_TENANT_ID", "")
-            headers["X-Bk-Tenant-Id"] = tenant_id
+            headers[TENANT_ID_HEADER] = tenant_id
 
             if self.use_admin_username:
                 raw_auth = headers.get("x-bkapi-authorization", "{}")

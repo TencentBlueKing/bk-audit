@@ -21,9 +21,10 @@ from django.core.exceptions import ImproperlyConfigured
 
 from api.constants import AIAgentCode, APIProvider
 from api.utils import get_agent_base_url, get_endpoint, normalize_iam_v4_gateway_url
+from core.tenant import use_multi_tenant_mode
 
 APIGW_ENABLED = settings.USE_APIGW
-_TENANT_ENABLED = settings.BKPAAS_MULTI_TENANT_MODE
+_TENANT_ENABLED = use_multi_tenant_mode()
 
 # 权限中心地址
 BK_IAM_API_URL = (

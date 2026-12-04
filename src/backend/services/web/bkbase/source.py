@@ -141,7 +141,7 @@ def _legacy_source(resource):
 
 def _source_binding(context, resource, raw_data_id):
     """仅从已查询的当前项目来源提取并校验真实引用。"""
-    raw_id = _positive_raw_data_id(str(raw_data_id))
+    raw_id = _positive_raw_data_id(raw_data_id)
     label = (resource.get("metadata") or {}).get("labels", {}).get("raw_data_id")
     # 与按 DataID 首绑一致：平台的数字标签和十进制字符串表示同一个 ID。
     if raw_id is None or _positive_raw_data_id(label) != raw_id:
@@ -219,8 +219,8 @@ def bound_plugin_raw_id(context, binding, *, bk_biz_id=None):
     if "data_source" in binding:
         raw_id = bound_source_raw_id(context, binding, require_ready="source_bk_biz_id" in binding)
         if "source_bk_biz_id" in binding:
-            saved_biz = _positive_raw_data_id(str(binding["source_bk_biz_id"]))
-            if saved_biz is None or _positive_raw_data_id(str(bk_biz_id)) != saved_biz:
+            saved_biz = _positive_raw_data_id(binding["source_bk_biz_id"])
+            if saved_biz is None or _positive_raw_data_id(bk_biz_id) != saved_biz:
                 raise BKBaseResourceMappingError(message="Plugin business conflicts with its verified source binding")
             _verify_plugin_data_id(context, binding["data_id"], raw_id=raw_id, bk_biz_id=saved_biz)
         return raw_id
@@ -269,7 +269,7 @@ def _get_user_source_by_raw_id(bk_data_id, *, bk_biz_id=None):
     """读取真实用户唯一可见的来源并再次核对返回身份。"""
     context = get_data_source_context(user=get_request_username())
     biz_id = settings.DEFAULT_BK_BIZ_ID if bk_biz_id in (None, "") else bk_biz_id
-    raw_id = _positive_raw_data_id(str(bk_data_id))
+    raw_id = _positive_raw_data_id(bk_data_id)
     if raw_id is None:
         raise BKBaseResourceMappingError(message="Invalid raw_data_id")
     rows = [
@@ -328,7 +328,7 @@ def resolve_synced_source(context, collector, *, raw_data_id=None):
         if raw_data_id is not None
         else (getattr(collector, "bk_data_id", None) or getattr(collector, "bkbase_data_id", None))
     )
-    if isinstance(raw_id, bool) or _positive_raw_data_id(str(raw_id)) is None:
+    if _positive_raw_data_id(raw_id) is None:
         raise BKBaseResourceMappingError(message="Invalid synced raw DataID")
     is_api_push = (
         isinstance(collector, CollectorConfig)
@@ -2512,7 +2512,7 @@ def _list_sources_across_projects(context, projects, raw_data_id, *, use_bulk: b
             if meta.get("namespace") not in (None, params["namespace"]):
                 continue
             label = meta.get("labels", {}).get("raw_data_id")
-            if _positive_raw_data_id(str(label)) == int(raw_data_id):
+            if _positive_raw_data_id(label) == int(raw_data_id):
                 matches.append((params["namespace"], row))
     return matches, first_error
 
@@ -2521,7 +2521,7 @@ def _synced_source_binding(
     context, raw_data_id, *, api_push=False, strict_identity=False, use_predefined_projects=False
 ):
     """按数字 ID 沿预定义项目优先级查找 DataSource；单项目查失败不阻塞，跨项目多命中按优先级取首个。"""
-    if _positive_raw_data_id(str(raw_data_id)) is None:
+    if _positive_raw_data_id(raw_data_id) is None:
         raise BKBaseResourceMappingError(message="Invalid raw_data_id")
 
     use_bulk = api_push or use_predefined_projects
@@ -2595,7 +2595,7 @@ def bind_default_plugin_by_data_id(plugin, raw_data_id: int):
         raise BKBaseResourceMappingError(message="Explicit plugin DataID binding requires BKBase V4")
     if not isinstance(plugin, CollectorPlugin) or type(raw_data_id) is not int or raw_data_id <= 0:
         raise BKBaseResourceMappingError(message="Invalid default plugin DataID binding")
-    biz_id = _positive_raw_data_id(str(plugin.bkdata_biz_id))
+    biz_id = _positive_raw_data_id(plugin.bkdata_biz_id)
     if biz_id is None:
         raise BKBaseResourceMappingError(message="Default plugin business must be a positive numeric ID")
 
@@ -2627,7 +2627,7 @@ def bind_default_plugin_by_data_id(plugin, raw_data_id: int):
     if _explicit_plugin_source_data_ref(context, actual_source) != data_ref:
         raise BKBaseResourceMappingError(message="Plugin DataSource DataId reference changed")
     labels = actual_source["metadata"].get("labels", {})
-    if _positive_raw_data_id(str(labels.get("raw_data_id"))) != raw_data_id:
+    if _positive_raw_data_id(labels.get("raw_data_id")) != raw_data_id:
         raise BKBaseResourceMappingError(message="Plugin DataSource raw_data_id changed")
     phase = actual_source.get("status", {}).get("phase") if isinstance(actual_source.get("status"), dict) else None
     if phase in ("Pending", "Reconciling"):
@@ -2672,7 +2672,7 @@ def _verify_plugin_data_id(context, ref, *, raw_id, bk_biz_id):
     actual = api.bk_base_v4.data_id_get(**params)
     verify_native_data_id(context, actual, data_ref=ref, raw_data_id=raw_id)
     labels = actual["metadata"].get("labels", {})
-    if _positive_raw_data_id(str(labels.get("bk_biz_id"))) != bk_biz_id:
+    if _positive_raw_data_id(labels.get("bk_biz_id")) != bk_biz_id:
         raise BKBaseResourceMappingError(message="DataId origin business does not match the audit plugin")
     phase = actual.get("status", {}).get("phase") if isinstance(actual.get("status"), dict) else None
     if phase in ("Pending", "Reconciling"):
@@ -2685,7 +2685,7 @@ def _plugin_rawdata_list(context, *, name, bk_biz_id):
     """先完整范围消歧，再正式核验唯一Source及DataId，尚未核实的候选不能被过滤掉。"""
     if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", name):
         raise BKBaseResourceMappingError(message="Plugin source discovery requires its full English name")
-    biz_id = _positive_raw_data_id(str(bk_biz_id))
+    biz_id = _positive_raw_data_id(bk_biz_id)
     if biz_id is None:
         raise BKBaseResourceMappingError(message="Plugin business must be a positive numeric ID")
     candidates = []
@@ -2756,7 +2756,7 @@ def get_rawdata_tail(*, owner=None, **params):
         return api.bk_base.get_rawdata_tail(**params)
     context = get_bkbase_context()
     if owner is not None:
-        raw_id = _positive_raw_data_id(str(params.get("bk_data_id")))
+        raw_id = _positive_raw_data_id(params.get("bk_data_id"))
         if raw_id is None or raw_id != getattr(owner, "bk_data_id", None):
             raise BKBaseResourceMappingError(message="DataId owner does not match raw_data_id")
         binding = getattr(owner, "bkbase_v4_resources", None) or {}

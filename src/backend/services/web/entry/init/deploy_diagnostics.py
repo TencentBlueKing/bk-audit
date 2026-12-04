@@ -9,6 +9,7 @@ from django.conf import settings
 from django.core.management.base import CommandError
 
 from core.sensitive import scrub
+from core.tenant import use_multi_tenant_mode
 from services.web.bkbase.constants import BKBaseVersion
 from services.web.bkbase.exceptions import BKBaseResourceMappingError
 from services.web.entry.init.v4_wait import BKBaseV4InitTimeout
@@ -26,7 +27,7 @@ def log_identifier(value):
 
 
 def _tenant_scope():
-    multi_tenant = settings.BKPAAS_MULTI_TENANT_MODE
+    multi_tenant = use_multi_tenant_mode()
     tenant = settings.AUDIT_INSTANCE_TENANT_ID if multi_tenant else settings.BK_TENANT_ID
     return log_identifier(tenant), "多租户" if multi_tenant else "单租户"
 

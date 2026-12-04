@@ -145,7 +145,7 @@ def _validate_binding(context, snapshot, binding, storage_types):
         raise BKBaseResourceMappingError(message="Asset Clean owner binding is required")
     if binding.get("clean_pending_create"):
         raise BKBaseResourceMappingError(message="Asset Clean has an unresolved creation")
-    if source._positive_raw_data_id(str(snapshot.bkbase_data_id)) is None:
+    if source._positive_raw_data_id(snapshot.bkbase_data_id) is None:
         raise BKBaseResourceMappingError(message="Missing Asset raw data identity")
     _legacy_processing_id(snapshot)
     if (

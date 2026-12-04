@@ -21,7 +21,7 @@ from django.db.models.signals import post_migrate
 from django.utils.translation import gettext_lazy
 
 from apps.notice.constants import ADMIN_NOTICE_GROUP_ID
-from core.tenant import get_bk_tenant_id, use_multi_tenant_mode
+from core.tenant import TENANT_ID_HEADER, get_bk_tenant_id, use_multi_tenant_mode
 from core.utils.environ import get_env_or_raise
 
 
@@ -49,8 +49,8 @@ class NoticeConfig(AppConfig):
 
         def patched_handle_request(self, operation, context):
             headers = context.get("headers") or {}
-            if "X-Bk-Tenant-Id" not in headers:
-                headers["X-Bk-Tenant-Id"] = tenant_id
+            if TENANT_ID_HEADER not in headers:
+                headers[TENANT_ID_HEADER] = tenant_id
                 context["headers"] = headers
             return original_handle_request(self, operation, context)
 

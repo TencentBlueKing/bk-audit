@@ -41,7 +41,7 @@ from api.bk_iam_v4.serializers import (
 )
 from api.domains import BK_IAM_V4_API_URL
 from core.bk_api_base import AuditBkApiResource
-from core.tenant import get_platform_operator
+from core.tenant import TENANT_ID_HEADER, get_platform_operator
 
 
 class IAMV4BaseResource(AuditBkApiResource, abc.ABC):
@@ -159,7 +159,7 @@ class RetrieveCallbackSystemResource(RetrieveSystemResource):
             )
         }
         if self.use_multi_tenant_mode():
-            headers["X-Bk-Tenant-Id"] = settings.SYSTEM_TENANT_ID
+            headers[TENANT_ID_HEADER] = settings.SYSTEM_TENANT_ID
         return headers
 
     def before_request(self, kwargs):
