@@ -99,7 +99,11 @@ def get_user_source(context, source_ref, *, raw_id=None, bk_biz_id=None):
 
 
 def _positive_raw_data_id(value):
-    """只接受平台分配的十进制正整数标签；空值和非法值均不代表就绪。"""
+    """只接受平台分配的正整数或十进制正整数字符串标签；空值和非法值均不代表就绪。"""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
     if not isinstance(value, str) or not value.isascii() or not value.isdecimal():
         return None
     try:
@@ -140,7 +144,7 @@ def _source_binding(context, resource, raw_data_id):
     raw_id = _positive_raw_data_id(str(raw_data_id))
     label = (resource.get("metadata") or {}).get("labels", {}).get("raw_data_id")
     # 与按 DataID 首绑一致：平台的数字标签和十进制字符串表示同一个 ID。
-    if raw_id is None or _positive_raw_data_id(str(label)) != raw_id:
+    if raw_id is None or _positive_raw_data_id(label) != raw_id:
         raise BKBaseResourceMappingError(message="Invalid or mismatched raw_data_id")
     source_ref = reference(resource, context, "DataSource")
     if source_ref["namespace"] != context["namespace"]:

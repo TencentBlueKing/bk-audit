@@ -38,11 +38,13 @@ def get_app_info(request=None):
         if not app.verified:
             raise AppPermissionDenied()
         if use_multi_tenant_mode():
-            target_tenant = request.headers.get(TENANT_ID_HEADER)
-            if not target_tenant or target_tenant != settings.BK_TENANT_ID:
+            target_tenant = (request.headers.get(TENANT_ID_HEADER) or "").strip().lower()
+            instance_tenant = (settings.BK_TENANT_ID or "").strip().lower()
+            if not target_tenant or target_tenant != instance_tenant:
                 raise AppPermissionDenied()
             # 普通应用只能访问 JWT 中的归属租户。全租户应用由网关授权，租户头只用于核对目标实例。
-            if app.tenant_mode != "global" and app.tenant_id != target_tenant:
+            app_tenant = (app.tenant_id or "").strip().lower()
+            if app.tenant_mode != "global" and app_tenant != target_tenant:
                 raise AppPermissionDenied()
         return app
     except (IndexError, AttributeError):

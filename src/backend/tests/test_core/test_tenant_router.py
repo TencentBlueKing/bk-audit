@@ -181,3 +181,20 @@ class TestTenantCookieMiddleware(SimpleTestCase):
         # 返回了重定向响应，视图不应被调用
         self.assertIsNotNone(resp)
         self.assertFalse(spy.executed)
+
+    # ---- 7. 多租户已登录用户缺少 user.tenant_id 直接拒绝，不回退请求头或实例默认值 ----
+    @override_settings(**MT_SETTINGS)
+    def test_authenticated_user_missing_tenant_id_is_rejected(self):
+        mw = TenantCookieMiddleware(lambda req: None)
+        spy = _ViewSpy()
+        # 即使请求头伪造/携带与当前实例一致的 X-Bk-Tenant-Id，也不允许放行
+        request = _build_request("get", tenant_id="", headers={TENANT_ID_HEADER: INSTANCE_TENANT})
+        resp = mw.process_view(request, spy, (), {})
+        self.assertEqual(resp.status_code, 403)
+        self.assertEqual(json.loads(resp.content)["code"], "TenantMissing")
+        self.assertFalse(spy.executed)
+
+        # 响应阶段也不应补种 cookie
+        response_mock = MagicMock()
+        mw.process_response(request, response_mock)
+        self.assertFalse(response_mock.set_cookie.called)

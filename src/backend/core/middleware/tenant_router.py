@@ -22,8 +22,6 @@ from django.http import HttpResponseRedirect, JsonResponse
 from django.utils.deprecation import MiddlewareMixin
 from django.utils.translation import gettext as _
 
-from core.tenant import resolve_tenant_id
-
 logger = logging.getLogger(__name__)
 
 TENANT_ID_HEADER = "X-Bk-Tenant-Id"
@@ -52,33 +50,47 @@ class TenantCookieMiddleware(MiddlewareMixin):
         )
 
     def _resolve_tenant_context(self, request):
-        """返回 (tenant_id, cookie_matched)；无法处理时 tenant_id 为 None。"""
+        """返回 (authenticated, tenant_id, cookie_matched)。
+
+        多租户模式下，已认证用户权威只认 user.tenant_id，不回退请求头或实例默认值。
+        """
         # 因为没有开启多租户，说明不会有路由到错误的租户实例的可能，放行
         if not settings.BKPAAS_MULTI_TENANT_MODE:
-            return None, False
+            return False, None, False
 
-        # 因为这个中间件的前面是登录中间件，所以根本不会走这个条件，如果走到这条件，说明这个中间件排到了登录中间件的前面
-        # 这里直接放行，让下一个登录中间件进行登录验证
+        # 未登录请求直接放行，交由登录中间件或接口自身的鉴权逻辑处理
         user = getattr(request, "user", None)
         if not (user and user.is_authenticated):
-            return None, False
+            return False, None, False
 
-        # 正常来说，只要是部署多租户环境，就有租户id，获取不到租户id，说明配置或系统出了问题，最好的方式就是放行，让下一个中间件来判断处理
-        tenant_id = getattr(user, "tenant_id", "") or resolve_tenant_id(request)
+        tenant_id = (getattr(user, "tenant_id", "") or "").strip().lower()
         if not tenant_id:
-            return None, False
+            return True, "", False
 
-        cookie_matched = request.COOKIES.get(self.TENANT_COOKIE_NAME) == tenant_id
-        return tenant_id, cookie_matched
+        cookie_tenant = (request.COOKIES.get(self.TENANT_COOKIE_NAME) or "").strip().lower()
+        cookie_matched = cookie_tenant == tenant_id
+        return True, tenant_id, cookie_matched
 
     # 用于判断租户用户是否转发到错误的租户实例上
     def process_view(self, request, view, args, kwargs):
-        tenant_id, cookie_matched = self._resolve_tenant_context(request)
-        if not tenant_id:
+        authenticated, tenant_id, cookie_matched = self._resolve_tenant_context(request)
+        if not authenticated:
             return None
 
+        if not tenant_id:
+            logger.warning(
+                "tenant missing for authenticated user: username=%s path=%s",
+                getattr(request.user, "username", ""),
+                request.path,
+            )
+            return JsonResponse(
+                {"result": False, "code": "TenantMissing", "data": None, "message": _("用户租户信息缺失")},
+                status=403,
+            )
+
+        instance_tenant = (settings.BK_TENANT_ID or "").strip().lower()
         # request租户和当前实例租户一致，放行process_view
-        if tenant_id == settings.BK_TENANT_ID:
+        if tenant_id == instance_tenant:
             return None
 
         # 租户不一致，且 cookie 尚未带对：种正确 cookie 并纠正路由。
@@ -113,8 +125,9 @@ class TenantCookieMiddleware(MiddlewareMixin):
         )
 
     def process_response(self, request, response):
-        tenant_id, cookie_matched = self._resolve_tenant_context(request)
-        if not tenant_id or tenant_id != settings.BK_TENANT_ID:
+        authenticated, tenant_id, cookie_matched = self._resolve_tenant_context(request)
+        instance_tenant = (settings.BK_TENANT_ID or "").strip().lower()
+        if not authenticated or not tenant_id or tenant_id != instance_tenant:
             return response
 
         # 当前实例即用户归属租户：cookie 缺失或不一致则种植/覆盖

@@ -25,14 +25,19 @@ from services.web.scene.constants import (
     GrantStatus,
     ITSMV4TicketStatus,
     SceneRole,
+    get_scene_permission_callback_url,
 )
+from services.web.scene.exceptions import ApproveServiceNotConfigured
 from services.web.scene.models import Scene, ScenePermissionApplication
 from services.web.scene.permission import (
     _extract_reject_reason_from_logs,
     apply_ticket_result,
     parse_itsm_ticket_from_logs,
 )
-from services.web.scene.resources import ScenePermissionApplicationCallback
+from services.web.scene.resources import (
+    ApplyScenePermission,
+    ScenePermissionApplicationCallback,
+)
 from services.web.scene.tasks import (
     retry_scene_permission_grant,
     sync_scene_application_status,
@@ -616,3 +621,37 @@ class TestDeferredOperatorResolution(TestCase):
         self.assertEqual(application.grant_status, GrantStatus.FAILED)
         self.assertEqual(application.grant_error, str(self.error))
         self.assertEqual(application.retry_count, 1)
+
+
+class TestScenePermissionCallbackUrlValidation(TestCase):
+    """测试场景权限申请回调 URL 前缀校验。"""
+
+    def test_callback_url_requires_absolute_http_prefix(self):
+        for invalid in ("", "   ", "/relative/path", "ftp://example.com/api", "example.com/api"):
+            with self.subTest(prefix=invalid), override_settings(BKAUDIT_CALLBACK_URL_PREFIX=invalid):
+                self.assertEqual(get_scene_permission_callback_url(), "")
+
+        with override_settings(BKAUDIT_CALLBACK_URL_PREFIX="https://audit.example.com/api/v1/"):
+            self.assertEqual(
+                get_scene_permission_callback_url(),
+                "https://audit.example.com/api/v1/scene_permission_callback/callback/",
+            )
+
+    @override_settings(BKAUDIT_CALLBACK_URL_PREFIX="")
+    def test_apply_scene_permission_rejects_missing_callback_prefix(self):
+        scene = Scene.objects.create(
+            name="回调校验测试场景",
+            status="enabled",
+            managers=["admin"],
+        )
+        with (
+            mock.patch("services.web.scene.resources.get_request_username", return_value="applicant_a"),
+            mock.patch("services.web.scene.resources.SCENE_PERMISSION_WORKFLOW_KEY", "wf-scene"),
+            mock.patch("services.web.scene.resources.already_has_role", return_value=False),
+            mock.patch.object(ApplyScenePermission, "_create_itsm_ticket") as create_ticket,
+        ):
+            with self.assertRaises(ApproveServiceNotConfigured):
+                ApplyScenePermission().perform_request(
+                    {"scene_id": scene.scene_id, "role": SceneRole.USER, "reason": "申请测试"}
+                )
+        create_ticket.assert_not_called()

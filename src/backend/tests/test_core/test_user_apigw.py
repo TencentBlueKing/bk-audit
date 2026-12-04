@@ -21,6 +21,8 @@ class TestAPIGWTenantPermission(SimpleTestCase):
     def test_single_tenant_app_must_match_target_and_instance(self):
         permission = APIGWPermission()
         self.assertTrue(permission.has_permission(self.request("single", "tenant_a", "tenant_a"), None))
+        # 租户 ID 比对忽略首尾空白与大小写差异
+        self.assertTrue(permission.has_permission(self.request("single", " Tenant_A ", " TENANT_A "), None))
 
         for app_tenant, target_tenant in (("tenant_b", "tenant_a"), ("tenant_b", "tenant_b"), ("", "tenant_a")):
             with self.subTest(app_tenant=app_tenant, target_tenant=target_tenant):

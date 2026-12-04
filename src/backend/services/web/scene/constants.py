@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 import os
+from urllib.parse import urlparse
 
+from django.conf import settings
 from django.db.models import TextChoices
 from django.utils.translation import gettext_lazy
 
@@ -181,7 +183,17 @@ class GrantStatus(TextChoices):
     FAILED = "failed", gettext_lazy("授权失败")
 
 
-# ITSM 回调 URL（需要配置 BKAPP_BKAUDIT_CALLBACK_URL_PREFIX 环境变量）
-SCENE_PERMISSION_CALLBACK_URL = (
-    f'{os.getenv("BKAPP_BKAUDIT_CALLBACK_URL_PREFIX", "")}/scene_permission_callback/callback/'
-)
+SCENE_PERMISSION_CALLBACK_PATH = "/scene_permission_callback/callback/"
+
+
+def get_scene_permission_callback_url() -> str:
+    """按当前配置拼接并校验绝对 http(s) ITSM 回调地址；未配置或非法时返回空字符串。"""
+    prefix = (getattr(settings, "BKAUDIT_CALLBACK_URL_PREFIX", "") or "").strip().rstrip("/")
+    parsed = urlparse(prefix)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return ""
+    return f"{prefix}{SCENE_PERMISSION_CALLBACK_PATH}"
+
+
+# 兼容旧引用：导入期按配置解析，运行期请调用 get_scene_permission_callback_url()
+SCENE_PERMISSION_CALLBACK_URL = get_scene_permission_callback_url()

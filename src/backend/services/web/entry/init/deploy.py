@@ -241,12 +241,16 @@ class StrictSystemInit:
         plugins = self.ensure_plugins()
         enable_data_id_recovery = self.allow_default_plugin_data_id_binding and is_v4
         data_id_binding_pending = enable_data_id_recovery
+        data_id_step_announced = False
         retry_candidates = self.plugin_retry_candidates(plugins)
 
         def advance():
-            nonlocal data_id_binding_pending
+            nonlocal data_id_binding_pending, data_id_step_announced
             if data_id_binding_pending:
-                pending = self.bind_configured_default_plugin_data_ids(plugins)
+                pending = self.bind_configured_default_plugin_data_ids(
+                    plugins, announce_step=not data_id_step_announced
+                )
+                data_id_step_announced = True
                 if pending:
                     # 显式 DataID 未就绪时，不能让插件回退到按名称查找。
                     return pending
@@ -266,7 +270,7 @@ class StrictSystemInit:
         wait.until_ready("deployment finalize", advance)
         print("[InitSystem] Finalize 完成：默认采集、事件入库、内置资产和默认策略已就绪")
 
-    def bind_configured_default_plugin_data_ids(self, plugins):
+    def bind_configured_default_plugin_data_ids(self, plugins, *, announce_step=True):
         """解析临时 ID，保留已有绑定，并返回尚待同步的插件。"""
         if not self.allow_default_plugin_data_id_binding or get_bkbase_version() != BKBaseVersion.V4:
             return {}
@@ -279,7 +283,8 @@ class StrictSystemInit:
                 values.append((plugin, variable, value))
         if not values:
             return {}
-        set_deploy_step("finalize / 默认插件 DataID 回读")
+        if announce_step:
+            set_deploy_step("finalize / 默认插件 DataID 回读")
         configured = []
         for plugin, variable, value in values:
             if not value.isascii() or not value.isdecimal() or int(value) <= 0:

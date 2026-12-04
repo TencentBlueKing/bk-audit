@@ -306,7 +306,9 @@ class StrictDeployInitTests(TestCase):
             side_effect=AssertionError("Event plugin was already registered"),
         ) as create_event, mock.patch(
             "services.web.entry.init.v4_wait.sleep"
-        ):
+        ), mock.patch(
+            "services.web.entry.init.deploy.set_deploy_step", wraps=set_deploy_step
+        ) as mocked_step:
             output = StringIO()
             with deploy_command(output, "deploy_init", "测试"):
                 self.init.finalize()
@@ -314,6 +316,11 @@ class StrictDeployInitTests(TestCase):
         self.assertCountEqual(
             [(call.args[0].collector_plugin_id, call.args[1]) for call in bind_source.call_args_list],
             [(801, 8011), (801, 8011), (802, 8022)],
+        )
+        # 轮询等待期间“默认插件 DataID 回读”步骤只播报一次，避免刷重复日志
+        self.assertEqual(
+            [call.args[0] for call in mocked_step.call_args_list].count("finalize / 默认插件 DataID 回读"),
+            1,
         )
         regular.refresh_from_db()
         event.refresh_from_db()

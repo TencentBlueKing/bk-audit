@@ -217,6 +217,19 @@ class TrustedSourceBindingTests(TestCase):
             self.assertEqual(PluginEtlHandler(plugin=self.plugin).get_bk_data_id(), 11)
             self.assertEqual(self.plugin.bkbase_v4_resources["data_id"], self.data_ref)
 
+            # _positive_raw_data_id 本体应统一支持正整数和十进制正整数字符串，并拒绝 bool/非正数
+            self.assertEqual(source._positive_raw_data_id(11), 11)
+            self.assertEqual(source._positive_raw_data_id("11"), 11)
+            for invalid in (True, False, 0, -1, 1.5, "", "0", "-1", "11a", None):
+                with self.subTest(invalid=invalid):
+                    self.assertIsNone(source._positive_raw_data_id(invalid))
+
+            # 非显式 DataID 路径（如按名列表查询 / _legacy_source）也能正常解析整数标签
+            legacy = source._legacy_source(source_resource)
+            self.assertEqual(legacy["id"], 11)
+            rows = source.get_rawdata_list(bk_biz_id=2)
+            self.assertEqual([row["id"] for row in rows], [11])
+
     def test_default_plugin_data_id_rejects_zero_or_multiple_sources_without_binding(self):
         source_resource, _ = self._default_plugin_data_id_resources()
         context = {"tenant": "tenant_a", "namespace": "integration_project", "version": "v4"}
