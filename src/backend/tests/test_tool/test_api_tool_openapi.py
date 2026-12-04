@@ -149,21 +149,22 @@ def test_api_tool_configuration_components_are_valid_openapi_3_0(schema):
     )
 
 
-def test_unavailable_attachment_and_auth_errors_return_platform_json():
+@pytest.mark.django_db
+def test_missing_attachment_and_auth_errors_return_platform_json():
     path = f"/api/v1/namespaces/sample/tool/execution_attachments/{EXECUTION_ID}/"
     view = resolve(path)
 
     def request_attachment(authenticated):
         request = APIRequestFactory().get(path)
         if authenticated:
-            force_authenticate(request, user=Mock(is_authenticated=True, is_active=True))
+            force_authenticate(request, user=Mock(username="attachment-visitor", is_authenticated=True, is_active=True))
         response = view.func(request, **view.kwargs)
         response.render()
         return response.status_code, yaml.safe_load(response.content)
 
     code, body = request_attachment(authenticated=True)
-    assert code == 501
-    assert str(body["code"]) == "2905027"
+    assert code == 404
+    assert str(body["code"]) == "404"
     assert body["data"] is None
     assert body["result"] is False
     assert body["request_id"]

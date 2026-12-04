@@ -982,6 +982,17 @@ class ApiToolConfig(ApiToolRequestConfig):
         return self
 
 
+def api_tool_has_dynamic_fields(config):
+    """识别 API 工具独有的动态输入字段。"""
+    if not isinstance(config, dict):
+        return False
+    variables = config.get("input_variable")
+    return isinstance(variables, list) and any(
+        isinstance(field, dict) and field.get("field_category") == ApiFieldCategory.DYNAMIC_SELECT
+        for field in variables
+    )
+
+
 def api_tool_requires_extended_execution(config):
     """识别会进入扩展执行协议的 API 工具。"""
     if not isinstance(config, dict):
@@ -993,11 +1004,7 @@ def api_tool_requires_extended_execution(config):
         result_schema = output.get("result_schema")
         if isinstance(result_schema, dict) and result_schema.get("kind") in (ApiResultKind.FILES, ApiResultKind.MIXED):
             return True
-    variables = config.get("input_variable")
-    return isinstance(variables, list) and any(
-        isinstance(field, dict) and field.get("field_category") == ApiFieldCategory.DYNAMIC_SELECT
-        for field in variables
-    )
+    return api_tool_has_dynamic_fields(config)
 
 
 # ==========================================

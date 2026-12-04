@@ -822,6 +822,8 @@ class ToolExecuteDebugSerializer(OptionalScopeQuerySerializer):
         if attrs["tool_type"] != ToolTypeEnum.API:
             return attrs
         params = attrs["params"]
+        if "debug_stage" in params:
+            attrs["_explicit_debug_stage"] = True
         trial_params = ApiToolDebugParamsSerializer(data=params)
         trial_params.is_valid(raise_exception=True)
         stage = params["debug_stage"] = trial_params.validated_data["debug_stage"]
@@ -963,6 +965,14 @@ class ToolDataSourceParameterListSerializer(serializers.ListSerializer):
         names = [item["name"] for item in data]
         if len(names) != len(set(names)):
             raise serializers.ValidationError("数据源参数名必须唯一。")
+        bind_names = []
+        for item in data:
+            if split := item.get("split_config"):
+                bind_names.extend((split["start_field"], split["end_field"]))
+            else:
+                bind_names.append(item["name"])
+        if len(bind_names) != len(set(bind_names)):
+            raise serializers.ValidationError("时间区间拆分后用于 SQL 绑定的参数名必须唯一。")
         return data
 
 
