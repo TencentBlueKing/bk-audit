@@ -1,7 +1,16 @@
 # -*- coding: utf-8 -*-
 
-from django.contrib import admin
+from uuid import UUID
 
+from django import forms
+from django.contrib import admin
+from django.utils.translation import gettext_lazy
+
+from services.web.scene.constants import (
+    BindingType,
+    ResourceVisibilityType,
+    VisibilityScope,
+)
 from services.web.scene.models import (
     ResourceBinding,
     ResourceBindingScene,
@@ -11,6 +20,7 @@ from services.web.scene.models import (
     ScenePermissionApplication,
     SceneSystem,
 )
+from services.web.tool.models import ToolDataSource
 
 
 @admin.register(Scene)
@@ -58,8 +68,35 @@ class SceneDataTableAdmin(admin.ModelAdmin):
     readonly_fields = ["created_by", "created_at", "updated_by", "updated_at"]
 
 
+class ResourceBindingAdminForm(forms.ModelForm):
+    """维护数据源的场景授权，并把资源 UID 归一为标准格式。"""
+
+    def clean(self):
+        data = super().clean()
+        if data.get("resource_type") != ResourceVisibilityType.TOOL_DATA_SOURCE:
+            return data
+
+        resource_id = data.get("resource_id")
+        if resource_id:
+            try:
+                uid = UUID(resource_id)
+            except ValueError:
+                self.add_error("resource_id", gettext_lazy("请输入有效的数据源 UID。"))
+            else:
+                if not ToolDataSource.objects.filter(uid=uid).exists():
+                    self.add_error("resource_id", gettext_lazy("数据源不存在。"))
+                else:
+                    data["resource_id"] = str(uid)
+        if data.get("binding_type") != BindingType.PLATFORM_BINDING:
+            self.add_error("binding_type", gettext_lazy("数据源必须使用平台级绑定。"))
+        if data.get("visibility_type") not in {VisibilityScope.SPECIFIC_SCENES, VisibilityScope.ALL_SCENES}:
+            self.add_error("visibility_type", gettext_lazy("请选择指定场景或全部场景。"))
+        return data
+
+
 @admin.register(ResourceBinding)
 class ResourceBindingAdmin(admin.ModelAdmin):
+    form = ResourceBindingAdminForm
     list_display = ["id", "resource_type", "resource_id", "binding_type", "visibility_type", "updated_at"]
     list_filter = ["resource_type", "binding_type", "visibility_type"]
     search_fields = ["resource_id"]

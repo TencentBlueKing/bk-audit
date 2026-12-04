@@ -135,6 +135,32 @@ class BKResourceAutoSchema(AutoSchema):
             },
         }
 
+    def _error_envelope_schema(self) -> Dict[str, Any]:
+        """声明 APIRenderer 的标准错误响应；errors 为兼容诊断字段，不作为必填契约。"""
+
+        return {
+            "type": "object",
+            "required": ["result", "code", "message", "request_id", "trace_id", "data"],
+            "properties": {
+                "result": {"type": "boolean"},
+                "code": {
+                    "oneOf": [{"type": "integer"}, {"type": "string"}],
+                    "description": getattr(self, "_ERROR_CODE_DESCRIPTION", "平台错误码"),
+                },
+                "message": {"type": "string", "nullable": True},
+                "request_id": {"type": "string", "nullable": True},
+                "trace_id": {"type": "string", "nullable": True},
+                "data": {
+                    "nullable": True,
+                    "description": "普通错误为 null；IAM 权限错误沿用平台权限申请数据。",
+                },
+                "errors": {
+                    "nullable": True,
+                    "description": getattr(self, "_ERRORS_FIELD_DESCRIPTION", "可选的错误诊断信息。"),
+                },
+            },
+        }
+
     def get_override_parameters(self):
         params = super().get_override_parameters()
         route = self._get_matched_route()
@@ -339,32 +365,6 @@ class MCPToolAutoSchema(BKResourceAutoSchema):
                 "request_id": {"type": "string", "nullable": True},
                 "trace_id": {"type": "string", "nullable": True},
                 "data": data_schema,
-            },
-        }
-
-    def _error_envelope_schema(self) -> Dict[str, Any]:
-        """声明 APIRenderer 的标准错误响应；errors 为兼容诊断字段，不作为必填契约。"""
-
-        return {
-            "type": "object",
-            "required": ["result", "code", "message", "request_id", "trace_id", "data"],
-            "properties": {
-                "result": {"type": "boolean"},
-                "code": {
-                    "oneOf": [{"type": "integer"}, {"type": "string"}],
-                    "description": self._ERROR_CODE_DESCRIPTION,
-                },
-                "message": {"type": "string", "nullable": True},
-                "request_id": {"type": "string", "nullable": True},
-                "trace_id": {"type": "string", "nullable": True},
-                "data": {
-                    "nullable": True,
-                    "description": "普通错误为 null；IAM 权限错误沿用平台权限申请数据。",
-                },
-                "errors": {
-                    "nullable": True,
-                    "description": self._ERRORS_FIELD_DESCRIPTION,
-                },
             },
         }
 

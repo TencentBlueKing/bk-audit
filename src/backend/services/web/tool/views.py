@@ -3,6 +3,7 @@ import json
 
 from bk_resource import resource
 from bk_resource.viewsets import ResourceRoute, ResourceViewSet
+from blueapps.contrib.drf.utils.pagination import CustomPageNumberPagination
 from django.utils.translation import gettext
 
 from apps.permission.handlers.actions import ActionEnum
@@ -16,12 +17,29 @@ from apps.permission.handlers.resource_types import ResourceEnum
 from core.exceptions import ValidationError
 from core.utils.data import get_value_by_request, get_value_by_request_or_path
 from core.view_sets import APIGWViewSet, UserAPIGWViewSet
+from services.web.common.constants import ScopeQueryField
+from services.web.tool.constants import (
+    ToolTypeEnum,
+    api_tool_requires_extended_execution,
+)
 from services.web.tool.exceptions import ToolDoesNotExist
 from services.web.tool.models import Tool
+from services.web.tool.openapi import ToolExecutionAutoSchema
 from services.web.tool.permissions import CallerContextPermission, UseToolPermission
 
 _EXECUTE_ACTIONS = {"execute", "tool_execute_debug"}
 _SCENE_ADMIN_CONTACT = "，请联系场景管理员处理"
+
+
+def _validate_tool_post_scope(request):
+    """范围以请求体为准，拒绝重复参数给出的不同范围。"""
+    for field in ScopeQueryField.values:
+        if field not in request.data:
+            continue
+        body_value = request.data[field]
+        canonical_body_value = "" if body_value is None else str(body_value)
+        if any(value != canonical_body_value for value in request.query_params.getlist(field)):
+            raise ValidationError(gettext("请求体与查询参数的 %(field)s 不一致") % {"field": field})
 
 
 def _append_scene_admin_contact(message):
@@ -69,6 +87,30 @@ class ToolExecuteContactMixin:
 
 class ToolViewSet(ToolExecuteContactMixin, ResourceViewSet):
     lookup_field = "uid"
+    schema = ToolExecutionAutoSchema()
+    execution_contract_actions = _EXECUTE_ACTIONS
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        if self.action not in _EXECUTE_ACTIONS:
+            return
+        _validate_tool_post_scope(request)
+        if "HTTP_X_ASYNC_TASK" in request.META and self._uses_execution_contract(request.data):
+            raise ValidationError(gettext("工具扩展执行不接受 X-Async-Task 请求头"))
+
+    def _uses_execution_contract(self, data):
+        if any(field in data for field in ScopeQueryField.values):
+            return True
+        if self.action == "execute":
+            if "record_history" in data:
+                return True
+            tool = Tool.last_version_tool(self.kwargs["uid"])
+            return tool and tool.tool_type == ToolTypeEnum.API and api_tool_requires_extended_execution(tool.config)
+        if data.get("tool_type") == ToolTypeEnum.API:
+            params = data.get("params")
+            explicit_stage = isinstance(params, dict) and "debug_stage" in params
+            return "uid" in data or explicit_stage or api_tool_requires_extended_execution(data.get("config"))
+        return False
 
     def get_permissions(self):
         if self.action == "tool_execute_debug":
@@ -109,7 +151,7 @@ class ToolViewSet(ToolExecuteContactMixin, ResourceViewSet):
         ResourceRoute("POST", resource.tool.get_tool_enum_mapping_by_collection, endpoint="enum_mapping_by_collection"),
         ResourceRoute("GET", resource.tool.list_tool_tags, endpoint="tags"),
         ResourceRoute("GET", resource.tool.list_tool),
-        ResourceRoute("POST", resource.tool.execute_tool, endpoint="execute", pk_field="uid"),
+        ResourceRoute("POST", resource.tool.web_execute_tool, endpoint="execute", pk_field="uid"),
         ResourceRoute("GET", resource.tool.list_tool_all, endpoint="all"),
         ResourceRoute("GET", resource.tool.get_tool_detail, pk_field="uid"),
         ResourceRoute("POST", resource.tool.sql_analyse, endpoint="sql_analyse"),
@@ -123,6 +165,59 @@ class ToolViewSet(ToolExecuteContactMixin, ResourceViewSet):
             resource.tool.get_tool_input_variable_candidates,
             endpoint="input_variable_candidates",
         ),
+    ]
+
+
+class ToolExecutionContractViewSet(ResourceViewSet):
+    """新入口沿用登录态，并通过同步 HTTP 请求返回领域状态。"""
+
+    schema = ToolExecutionAutoSchema()
+    execution_contract_actions = {"list", "retrieve", "query"}
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        if request.method == "POST":
+            _validate_tool_post_scope(request)
+        if "HTTP_X_ASYNC_TASK" in request.META:
+            raise ValidationError(gettext("该接口不接受 X-Async-Task 请求头"))
+
+
+class ToolExecutionPagination(CustomPageNumberPagination):
+    page_size = 10
+
+    def get_paginated_response_schema(self, schema):
+        return {
+            "type": "object",
+            "required": ["page", "num_pages", "total", "results"],
+            "properties": {
+                "page": {"type": "integer", "minimum": 1},
+                "num_pages": {"type": "integer", "minimum": 1},
+                "total": {"type": "integer", "minimum": 0},
+                "results": schema,
+            },
+        }
+
+
+class ToolExecutionViewSet(ToolExecutionContractViewSet):
+    lookup_field = "execution_id"
+    pagination_class = ToolExecutionPagination
+    resource_routes = [
+        ResourceRoute("GET", resource.tool.list_tool_executions, enable_paginate=True),
+        ResourceRoute("GET", resource.tool.get_tool_execution, pk_field="execution_id"),
+    ]
+
+
+class ToolExecutionAttachmentViewSet(ToolExecutionContractViewSet):
+    lookup_field = "attachment_id"
+    resource_routes = [
+        ResourceRoute("GET", resource.tool.download_tool_execution_attachment, pk_field="attachment_id"),
+    ]
+
+
+class ToolDataSourceViewSet(ToolExecutionContractViewSet):
+    resource_routes = [
+        ResourceRoute("GET", resource.tool.list_tool_data_sources),
+        ResourceRoute("POST", resource.tool.query_tool_data_source, endpoint="query"),
     ]
 
 
