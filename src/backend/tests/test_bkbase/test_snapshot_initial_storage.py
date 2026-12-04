@@ -540,6 +540,19 @@ class SnapshotInitialStorageTests(SnapshotCleanProvisionFixture, FastTransaction
         self.tick(2)
         self.assertEqual(self.snapshot().status, SnapshotRunningStatus.RUNNING, self.snapshot().status_msg)
 
+    def test_initial_start_reuses_source_digest_without_changing_initial_activation_semantics(self):
+        self.ready_clean(join_data_type="basic")
+        self.tick()
+        self.reconcile_storages()
+        self.tick(5)
+
+        operation = self.snapshot().bkbase_v4_resources["source_replay"]
+        self.assertTrue(operation["initial_start"])
+        self.assertNotIn("source_digest_scope", operation["plan"]["data_source"])
+        [payload] = self.source_puts()
+        history_data = payload["spec"]["report_config"].get("history_data") or {}
+        self.assertNotEqual(history_data.get("start_time"), "0")
+
     @override_settings(BKBASE_API_VERSION="v3")
     def test_v3_toggle_and_tick_keep_the_existing_source_clean_storage_chain(self):
         with mock.patch.object(

@@ -339,6 +339,44 @@ class SnapshotReplayTests(TestCase):
         self.assertEqual(len(self.puts()), 1)
         self.assertIsNone(self.snapshot.bkbase_v4_resources["source_replay"]["data_completed"])
 
+    def test_pre_upgrade_dataconn_without_history_id_keeps_observing_when_operator_changed_and_start_time_unchanged(
+        self,
+    ):
+        def legacy_digest(resource):
+            normalized = deepcopy(resource)
+            for field in ("updated_at", "updated_by"):
+                normalized["spec"].pop(field, None)
+            return source._replay_digest(
+                [source._replay_resource_digest(normalized), normalized["metadata"].get("labels", {})]
+            )
+
+        baseline = deepcopy(self.resources["connection_a"])
+        baseline["status"].update(phase="Ok", start_time="same_lifecycle")
+        accepted = deepcopy(baseline)
+        accepted["metadata"]["annotations"]["bk_username"] = "platform_operator"
+        accepted["status"].pop("history_id", None)
+        operation = {
+            "connection_plan": {"baseline": legacy_digest(baseline)},
+            "connection_digest": legacy_digest(accepted),
+            "connection_start_time": "same_lifecycle",
+        }
+
+        self.assertIsNone(source._confirmed_pull_connection_phase(operation, accepted))
+
+        changed = deepcopy(baseline)
+        changed["spec"]["conn_info"]["url"] = "https://changed.test"
+        changed["status"].pop("history_id", None)
+        managed_operation = {
+            "connection_plan": {
+                "baseline": legacy_digest(baseline),
+                "managed_baseline": source.pull_connection_digest(baseline),
+            },
+            "connection_digest": legacy_digest(changed),
+            "managed_connection_digest": source.pull_connection_digest(changed),
+            "connection_start_time": "same_lifecycle",
+        }
+        self.assertEqual(source._confirmed_pull_connection_phase(managed_operation, changed), "Ok")
+
     def test_another_source_receipt_cannot_confirm_the_same_target_replay(self):
         current = self.resources["source_a"]
         current["spec"]["report_config"]["history_data"] = {"start_time": "0"}
