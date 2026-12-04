@@ -36,7 +36,6 @@
 - **BKBase V3／平台接口**：多租户网关头用租户管理员，但部分请求的业务参数仍填平台账号。先确认上游按哪个字段判权，避免一个请求里出现两个身份。[请求构造](../api/bk_base/default.py#L67)
 - **IAM／部署**：V4 常规 API 按实例租户调用；共享回调令牌读取和模型同步按注册租户（默认 `system`）。运行态不因为启用了 IAM V4
   就必须申请模型写入权限。[专项说明](../api/docs/direct-integrations.md#iam-v4-模型同步)
-- **ITSM V4／SOPS**：SDK 平台态与租户管理员是两回事。确认各环境可接受的调用 appcode、平台凭据及流程专属
-  Token，不按个人态统一处理。[接口明细](../api/docs/identity-and-workflow.md#bk_itsm_v4)
+- **ITSM V4／SOPS**：多租户下已切换为租户管理员身份（单租户保持 SDK 平台态），且多租户 SOPS 接口路径统一带 `/system/` 前缀。确认各环境可接受的调用 appcode、租户管理员权限及流程专属 Token，不按个人态统一处理。[接口明细](../api/docs/identity-and-workflow.md#bk_itsm_v4)
 
 以上是代码盘点和授权建议，不是线上已授权清单。新增或改动出站接口时，同步维护明细，并标注单／多租户差异、实际调用入口及凭据类型。

@@ -14,14 +14,14 @@
 ESB。告警策略读／写、通知组查询、告警查询与集群元数据分开核对。自定义指标／事件走 `BKAPP_BK_MONITOR_METRIC_PROXY_URL` 并提交
 data_id／通道 token，单独配通道而非套用常规网关权限。
 
-| Resource              | 方法   | 相对路径或配置项                                                              | 审计侧身份 | 已见引用                                            |
-|-----------------------|--------|-------------------------------------------------------------------------------|------------|-----------------------------------------------------|
-| `SaveAlarmStrategy`   | `POST` | 单 `/save_alarm_strategy_v3/`；多 `/app/alarm_strategy/save/`                 | 平台       | [代码](../../services/web/analyze/controls/bkm.py)  |
-| `DeleteAlarmStrategy` | `POST` | 单 `/delete_alarm_strategy_v3/`；多 `/app/alarm_strategy/delete/`             | 平台       | [代码](../../services/web/analyze/controls/bkm.py)  |
-| `SwitchAlarmStrategy` | `POST` | 单 `/switch_alarm_strategy/`；多 `/app/alarm_strategy/switch/`                | 平台       | [代码](../../services/web/analyze/controls/bkm.py)  |
-| `SearchNoticeGroup`   | `POST` | 单 `/search_notice_group/`；多 `/app/user_group/search/`                      | 平台       | [代码](../../services/web/entry/handler/healthz.py) |
-| `SearchAlert`         | `POST` | 单 `/search_alert/`；多 `/app/alert/search/`                                  | 平台       | [代码](../../services/web/risk/handlers/bkm.py)     |
-| `GetClusterInfo`      | `GET`  | 单 `/metadata_get_cluster_info/`；多 `/app/metadata/get_cluster_info/`        | 平台       | [代码](../../services/web/query/utils/elastic.py)   |
+| Resource              | 方法   | 相对路径或配置项                                                              | 审计侧身份               | 已见引用                                            |
+|-----------------------|--------|-------------------------------------------------------------------------------|--------------------------|-----------------------------------------------------|
+| `SaveAlarmStrategy`   | `POST` | 单 `/save_alarm_strategy_v3/`；多 `/app/alarm_strategy/save/`                 | 多：租户管理员；单：平台 | [代码](../../services/web/analyze/controls/bkm.py)  |
+| `DeleteAlarmStrategy` | `POST` | 单 `/delete_alarm_strategy_v3/`；多 `/app/alarm_strategy/delete/`             | 多：租户管理员；单：平台 | [代码](../../services/web/analyze/controls/bkm.py)  |
+| `SwitchAlarmStrategy` | `POST` | 单 `/switch_alarm_strategy/`；多 `/app/alarm_strategy/switch/`                | 多：租户管理员；单：平台 | [代码](../../services/web/analyze/controls/bkm.py)  |
+| `SearchNoticeGroup`   | `POST` | 单 `/search_notice_group/`；多 `/app/user_group/search/`                      | 多：租户管理员；单：平台 | [代码](../../services/web/entry/handler/healthz.py) |
+| `SearchAlert`         | `POST` | 单 `/search_alert/`；多 `/app/alert/search/`                                  | 多：租户管理员；单：平台 | [代码](../../services/web/risk/handlers/bkm.py)     |
+| `GetClusterInfo`      | `GET`  | 单 `/metadata_get_cluster_info/`；多 `/app/metadata/get_cluster_info/`        | 多：租户管理员；单：平台 | [代码](../../services/web/query/utils/elastic.py)   |
 | `ReportMetric` / `ReportEvent` | `POST` | `/v2/push/` | 通道 Token | [指标／事件上报](../../core/monitor.py) |
 
 ## bk_sec
@@ -55,18 +55,18 @@ SDK，不走审计统一租户头注入；个人风险类型与平台风险类�
 单租户使用 `BKAPP_BK_VISION_API_URL` 或网关名构造地址；多租户 `BKAPP_BK_VISION_API_NAME` 的 `prod`
 。视图／Dataset、订阅写入与分享权限接口分开核对；分享列表未配置平台鉴权。
 
-| Resource               | 方法     | 相对路径或配置项                               | 审计侧身份 | 已见引用                                             |
-|------------------------|----------|------------------------------------------------|------------|------------------------------------------------------|
-| `QueryMeta`            | `GET`    | `/api/v1/meta/query/`                          | 平台       | [代码](../../services/web/tool/tasks.py)             |
-| `QueryVariableData`    | `POST`   | `/api/v1/variable/query/`                      | 平台       | [代码](../../services/web/vision/handlers/query.py)  |
-| `QueryDataset`         | `POST`   | `/api/v1/dataset/query/`                       | 平台       | [代码](../../services/web/vision/handlers/query.py)  |
-| `QueryFieldData`       | `POST`   | `/api/v1/field/{uid}/preview_data/`            | 平台       | [代码](../../services/web/vision/handlers/query.py)  |
-| `CreateReportStrategy` | `POST`   | `/api/v1/report/create_report_strategy/`       | 平台       | [代码](../../apps/meta/handlers/system_diagnosis.py) |
-| `UpdateReportStrategy` | `PUT`    | `/api/v1/report/update_report_strategy/{uid}/` | 平台       | [代码](../../apps/meta/handlers/system_diagnosis.py) |
-| `DeleteReportStrategy` | `DELETE` | `/api/v1/report/delete_report_strategy/{uid}/` | 平台       | [代码](../../apps/meta/handlers/system_diagnosis.py) |
-| `GetShareList`         | `GET`    | `/api/v1/share/get_share_list/`                | SDK 默认   | [代码](../../services/web/vision/resources.py)       |
-| `CheckShareAuth`       | `GET`    | `/api/v1/share/check_share_auth/`              | 平台       | [代码](../../services/web/tool/permissions.py)       |
-| `QueryTestVariable`    | `POST`   | `/api/v1/variable/test/`                       | 平台       | [代码](../../services/web/vision/handlers/query.py)  |
+| Resource               | 方法     | 相对路径或配置项                               | 审计侧身份               | 已见引用                                             |
+|------------------------|----------|------------------------------------------------|--------------------------|------------------------------------------------------|
+| `QueryMeta`            | `GET`    | `/api/v1/meta/query/`                          | 多：租户管理员；单：平台 | [代码](../../services/web/tool/tasks.py)             |
+| `QueryVariableData`    | `POST`   | `/api/v1/variable/query/`                      | 多：租户管理员；单：平台 | [代码](../../services/web/vision/handlers/query.py)  |
+| `QueryDataset`         | `POST`   | `/api/v1/dataset/query/`                       | 多：租户管理员；单：平台 | [代码](../../services/web/vision/handlers/query.py)  |
+| `QueryFieldData`       | `POST`   | `/api/v1/field/{uid}/preview_data/`            | 多：租户管理员；单：平台 | [代码](../../services/web/vision/handlers/query.py)  |
+| `CreateReportStrategy` | `POST`   | `/api/v1/report/create_report_strategy/`       | 多：租户管理员；单：平台 | [代码](../../apps/meta/handlers/system_diagnosis.py) |
+| `UpdateReportStrategy` | `PUT`    | `/api/v1/report/update_report_strategy/{uid}/` | 多：租户管理员；单：平台 | [代码](../../apps/meta/handlers/system_diagnosis.py) |
+| `DeleteReportStrategy` | `DELETE` | `/api/v1/report/delete_report_strategy/{uid}/` | 多：租户管理员；单：平台 | [代码](../../apps/meta/handlers/system_diagnosis.py) |
+| `GetShareList`         | `GET`    | `/api/v1/share/get_share_list/`                | SDK 默认                 | [代码](../../services/web/vision/resources.py)       |
+| `CheckShareAuth`       | `GET`    | `/api/v1/share/check_share_auth/`              | 多：租户管理员；单：平台 | [代码](../../services/web/tool/permissions.py)       |
+| `QueryTestVariable`    | `POST`   | `/api/v1/variable/test/`                       | 多：租户管理员；单：平台 | [代码](../../services/web/vision/handlers/query.py)  |
 
 ## watermark
 

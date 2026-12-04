@@ -41,9 +41,9 @@
 | `DirectAuthByResourcesResource`    | `POST`   | `/api/v1/open/rbac/authorization/systems/{system_id}/auth-by-resources/`             | SDK 默认            | [代码](../../apps/permission/handlers/iam_v4.py) |
 | `ListAuthorizedResourceResource`   | `POST`   | `/api/v1/open/rbac/authorization/systems/{system_id}/relation/authorized-resources/` | SDK 默认            | [代码](../../apps/permission/handlers/iam_v4.py) |
 | `GeneratePermApplyUrlResource`     | `POST`   | `/api/v1/open/application/permission-apply-urls/`                                    | SDK 默认            | [代码](../../apps/permission/handlers/iam_v4.py) |
-| `AddAuthorizationResource`         | `POST`   | `/api/v1/open/rbac/mgmt/systems/{system_id}/authorizations/`                         | SDK 默认 + operator | [代码](../../apps/permission/handlers/iam_v4.py) |
-| `RevokeAuthorizationResource`      | `DELETE` | `/api/v1/open/rbac/mgmt/systems/{system_id}/authorizations/`                         | SDK 默认 + operator | [代码](../../apps/permission/handlers/iam_v4.py) |
-| `ListAuthorizationSubjectResource` | `POST`   | `/api/v1/open/rbac/mgmt/systems/{system_id}/authorizations/query-subject/`           | SDK 默认 + operator | [代码](../../apps/permission/handlers/iam_v4.py) |
+| `AddAuthorizationResource`         | `POST`   | `/api/v1/open/rbac/mgmt/systems/{system_id}/authorizations/`                         | 多：SDK 默认 + 租户管理员（未传 operator 时）；单：SDK 默认 + operator | [代码](../../apps/permission/handlers/iam_v4.py) |
+| `RevokeAuthorizationResource`      | `DELETE` | `/api/v1/open/rbac/mgmt/systems/{system_id}/authorizations/`                         | 多：SDK 默认 + 租户管理员（未传 operator 时）；单：SDK 默认 + operator | [代码](../../apps/permission/handlers/iam_v4.py) |
+| `ListAuthorizationSubjectResource` | `POST`   | `/api/v1/open/rbac/mgmt/systems/{system_id}/authorizations/query-subject/`           | 多：SDK 默认 + 租户管理员（未传 operator 时）；单：SDK 默认 + operator | [代码](../../apps/permission/handlers/iam_v4.py) |
 
 ## user_manage
 
@@ -59,7 +59,7 @@ SDK 继承 GET。用户快照 Schema 是独立的配置地址与 Basic 凭据，
 | `ListUserDepartments`            | `GET`  | 单 `/list_profile_departments/`；多 `/api/v3/open/tenant/users/{bk_username}/departments/` | SDK 默认                 | [代码](../../services/web/scene/resources.py)                            |
 | `ListDepartments`                | `GET`  | 单 `/list_departments/`；多 `/api/v3/open/tenant/departments/`                             | 平台                     | [代码](../../apps/permission/handlers/resource_types/dept_bk_usermgr.py) |
 | `RetrieveDepartment`             | `GET`  | 单 `/retrieve_department/`；多 `/api/v3/open/tenant/departments/{department_id}/`          | 平台                     | [代码](../../services/web/vision/handlers/convertor.py)                  |
-| `BatchLookupVirtualUserResource` | `GET`  | 单 `/batch_lookup_virtual_user/`；多 `/api/v3/open/tenant/virtual-users/-/lookup/`         | SDK 默认（内置查询参数） | [代码](../../core/tenant.py)                                             |
+| `BatchLookupVirtualUserResource` | `GET`  | 单 `/batch_lookup_virtual_user/`；多 `/api/v3/open/tenant/virtual-users/-/lookup/`         | 多：应用（仅 `bk_app_code`/`bk_app_secret`）；单：SDK 默认 | [代码](../../core/tenant.py)                                             |
 | `GetSnapshotSchema`              | `POST` | `/`                                                                                        | Basic（额外头）          | [代码](../../services/web/strategy_v2/resources.py)                      |
 
 ## bk_paas
@@ -79,47 +79,46 @@ SDK 继承 GET。用户快照 Schema 是独立的配置地址与 Basic 凭据，
 `BKAPP_BK_ITSM_APIGW_NAME`；多租户走 APIGW `prod`，单租户按 `BKAPP_USE_APIGW` 在 APIGW 与 ESB 间选路。新单默认版本由
 `BKAPP_ENABLE_ITSM_V4` 选择，与多租户独立；历史单据按自身版本处理，不能只凭新单版本撤掉旧授权。
 
-| Resource              | 方法   | 相对路径或配置项                                                         | 审计侧身份 | 已见引用                                           |
-|-----------------------|--------|--------------------------------------------------------------------------|------------|----------------------------------------------------|
-| `GetServices`         | `GET`  | APIGW `/v2/itsm/get_services/`；ESB `/get_services/`                     | 平台       | [代码](../../apps/itsm/resources.py)               |
-| `GetServiceDetail`    | `GET`  | APIGW `/v2/itsm/get_service_detail/`；ESB `/get_service_detail/`         | 平台       | [代码](../../apps/itsm/resources.py)               |
-| `CreateTicket`        | `POST` | APIGW `/v2/itsm/create_ticket/`；ESB `/create_ticket/`                   | 平台       | [代码](../../services/web/risk/handlers/ticket.py) |
-| `TicketApproveResult` | `POST` | APIGW `/v2/itsm/ticket_approval_result/`；ESB `/ticket_approval_result/` | 平台       | [代码](../../services/web/risk/handlers/ticket.py) |
-| `OperateTicket`       | `POST` | APIGW `/v2/itsm/operate_ticket/`；ESB `/operate_ticket/`                 | 平台       | [代码](../../services/web/risk/resources/risk.py)  |
+| Resource              | 方法   | 相对路径或配置项                                                         | 审计侧身份               | 已见引用                                           |
+|-----------------------|--------|--------------------------------------------------------------------------|--------------------------|----------------------------------------------------|
+| `GetServices`         | `GET`  | APIGW `/v2/itsm/get_services/`；ESB `/get_services/`                     | 多：租户管理员；单：平台 | [代码](../../apps/itsm/resources.py)               |
+| `GetServiceDetail`    | `GET`  | APIGW `/v2/itsm/get_service_detail/`；ESB `/get_service_detail/`         | 多：租户管理员；单：平台 | [代码](../../apps/itsm/resources.py)               |
+| `CreateTicket`        | `POST` | APIGW `/v2/itsm/create_ticket/`；ESB `/create_ticket/`                   | 多：租户管理员；单：平台 | [代码](../../services/web/risk/handlers/ticket.py) |
+| `TicketApproveResult` | `POST` | APIGW `/v2/itsm/ticket_approval_result/`；ESB `/ticket_approval_result/` | 多：租户管理员；单：平台 | [代码](../../services/web/risk/handlers/ticket.py) |
+| `OperateTicket`       | `POST` | APIGW `/v2/itsm/operate_ticket/`；ESB `/operate_ticket/`                 | 多：租户管理员；单：平台 | [代码](../../services/web/risk/resources/risk.py)  |
 
 ## bk_itsm_v4
 
 **ITSM V4** · [接口定义](../bk_itsm_v4/default.py)
 
-多租户用 `BKAPP_BK_CW_AITSM_APIGW_NAME`（默认 `cw-aitsm`）的 `prod`；单租户用 `BKAPP_BK_ITSM_V4_APIGW_NAME`。流程列表额外按配置发送
+多租户用 `BKAPP_BK_CW_AITSM_APIGW_NAME`（默认 `cw-aitsm`）的 `prod`，出站身份切换为租户管理员；单租户用 `BKAPP_BK_ITSM_V4_APIGW_NAME`。流程列表额外按配置发送
 `SYSTEM-TOKEN`，不替代网关凭据。系统／流程创建类接口按初始化需求单独确认，不默认纳入运行态授权。
 
-| Resource               | 方法   | 相对路径或配置项                          | 审计侧身份               | 已见引用                                           |
-|------------------------|--------|-------------------------------------------|--------------------------|----------------------------------------------------|
-| `TicketCreate`         | `POST` | `/api/v1/ticket/create/`                  | 平台                     | [代码](../../services/web/risk/handlers/ticket.py) |
-| `TicketLogs`           | `GET`  | `/api/v1/ticket/logs/`                    | 平台                     | [代码](../../services/web/scene/resources.py)      |
-| `SystemWorkflowList`   | `GET`  | `/api/v1/system_workflow/list/`           | 平台 + 可选 SYSTEM-TOKEN | [代码](../../apps/itsm/resources.py)               |
-| `Workflows`            | `GET`  | `/api/v1/workflows/`                      | 平台                     | [代码](../../apps/itsm/resources.py)               |
-| `TicketDetail`         | `GET`  | `/api/v1/ticket/detail/`                  | 平台                     | [代码](../../services/web/risk/handlers/ticket.py) |
-| `TicketHandle`         | `POST` | `/api/v1/ticket/handle/`                  | 平台                     | [代码](../../services/web/risk/resources/risk.py)  |
+| Resource               | 方法   | 相对路径或配置项                          | 审计侧身份                                | 已见引用                                           |
+|------------------------|--------|-------------------------------------------|-------------------------------------------|----------------------------------------------------|
+| `TicketCreate`         | `POST` | `/api/v1/ticket/create/`                  | 多：租户管理员；单：平台                  | [代码](../../services/web/risk/handlers/ticket.py) |
+| `TicketLogs`           | `GET`  | `/api/v1/ticket/logs/`                    | 多：租户管理员；单：平台                  | [代码](../../services/web/scene/resources.py)      |
+| `SystemWorkflowList`   | `GET`  | `/api/v1/system_workflow/list/`           | 多：租户管理员；单：平台（+ 可选 SYSTEM-TOKEN） | [代码](../../apps/itsm/resources.py)               |
+| `Workflows`            | `GET`  | `/api/v1/workflows/`                      | 多：租户管理员；单：平台                  | [代码](../../apps/itsm/resources.py)               |
+| `TicketDetail`         | `GET`  | `/api/v1/ticket/detail/`                  | 多：租户管理员；单：平台                  | [代码](../../services/web/risk/handlers/ticket.py) |
+| `TicketHandle`         | `POST` | `/api/v1/ticket/handle/`                  | 多：租户管理员；单：平台                  | [代码](../../services/web/risk/resources/risk.py)  |
 
 ## bk_sops
 
 **SOPS 标准运维** · [接口定义](../bk_sops/default.py)
 
-`BKAPP_BK_SOPS_APIGW_NAME` 或单租户显式 `BKAPP_BK_SOPS_API_URL`；多租户用该网关的 `prod`。模板读与任务／节点操作分开申请；当前用
-SDK 平台态，不等同于切换成租户管理员。
+`BKAPP_BK_SOPS_APIGW_NAME` 或单租户显式 `BKAPP_BK_SOPS_API_URL`；多租户用该网关的 `prod`，全部接口路径前统一增加 `/system` 前缀，且出站身份切换为租户管理员。模板读与任务／节点操作分开申请。
 
-| Resource          | 方法   | 相对路径或配置项                                | 审计侧身份 | 已见引用                                           |
-|-------------------|--------|-------------------------------------------------|------------|----------------------------------------------------|
-| `GetTemplateList` | `GET`  | `/get_template_list/{bk_biz_id}/`               | 平台       | [代码](../../apps/sops/resources.py)               |
-| `GetTemplateInfo` | `GET`  | `/get_template_info/{template_id}/{bk_biz_id}/` | 平台       | [代码](../../apps/sops/resources.py)               |
-| `CreateTask`      | `POST` | `/create_task/{template_id}/{bk_biz_id}/`       | 平台       | [代码](../../services/web/risk/handlers/ticket.py) |
-| `StartTask`       | `POST` | `/start_task/{task_id}/{bk_biz_id}/`            | 平台       | [代码](../../services/web/risk/handlers/ticket.py) |
-| `GetTaskStatus`   | `GET`  | `/get_task_status/{task_id}/{bk_biz_id}/`       | 平台       | [代码](../../services/web/risk/handlers/ticket.py) |
-| `OperateTask`     | `POST` | `/operate_task/{task_id}/{bk_biz_id}/`          | 平台       | [代码](../../services/web/risk/resources/risk.py)  |
-| `GetNodeData`     | `GET`  | `/get_task_node_data/{bk_biz_id}/{task_id}/`    | 平台       | [代码](../../services/web/risk/resources/risk.py)  |
-| `OperateNode`     | `POST` | `/operate_node/{bk_biz_id}/{task_id}/`          | 平台       | [代码](../../services/web/risk/resources/risk.py)  |
+| Resource          | 方法   | 相对路径或配置项                                                                                    | 审计侧身份               | 已见引用                                           |
+|-------------------|--------|-----------------------------------------------------------------------------------------------------|--------------------------|----------------------------------------------------|
+| `GetTemplateList` | `GET`  | 单 `/get_template_list/{bk_biz_id}/`；多 `/system/get_template_list/{bk_biz_id}/`                   | 多：租户管理员；单：平台 | [代码](../../apps/sops/resources.py)               |
+| `GetTemplateInfo` | `GET`  | 单 `/get_template_info/{template_id}/{bk_biz_id}/`；多 `/system/get_template_info/{template_id}/{bk_biz_id}/` | 多：租户管理员；单：平台 | [代码](../../apps/sops/resources.py)               |
+| `CreateTask`      | `POST` | 单 `/create_task/{template_id}/{bk_biz_id}/`；多 `/system/create_task/{template_id}/{bk_biz_id}/`   | 多：租户管理员；单：平台 | [代码](../../services/web/risk/handlers/ticket.py) |
+| `StartTask`       | `POST` | 单 `/start_task/{task_id}/{bk_biz_id}/`；多 `/system/start_task/{task_id}/{bk_biz_id}/`             | 多：租户管理员；单：平台 | [代码](../../services/web/risk/handlers/ticket.py) |
+| `GetTaskStatus`   | `GET`  | 单 `/get_task_status/{task_id}/{bk_biz_id}/`；多 `/system/get_task_status/{task_id}/{bk_biz_id}/`   | 多：租户管理员；单：平台 | [代码](../../services/web/risk/handlers/ticket.py) |
+| `OperateTask`     | `POST` | 单 `/operate_task/{task_id}/{bk_biz_id}/`；多 `/system/operate_task/{task_id}/{bk_biz_id}/`         | 多：租户管理员；单：平台 | [代码](../../services/web/risk/resources/risk.py)  |
+| `GetNodeData`     | `GET`  | 单 `/get_task_node_data/{bk_biz_id}/{task_id}/`；多 `/system/get_task_node_data/{bk_biz_id}/{task_id}/` | 多：租户管理员；单：平台 | [代码](../../services/web/risk/resources/risk.py)  |
+| `OperateNode`     | `POST` | 单 `/operate_node/{bk_biz_id}/{task_id}/`；多 `/system/operate_node/{bk_biz_id}/{task_id}/`         | 多：租户管理员；单：平台 | [代码](../../services/web/risk/resources/risk.py)  |
 
 ## bk_cmsi
 
