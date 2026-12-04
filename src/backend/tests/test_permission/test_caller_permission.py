@@ -1280,6 +1280,59 @@ class TestDrillSourceValidation(TestCase):
         with self.assertRaises(PermissionException):
             should_skip_permission_from(data, username="u1")
 
+    def _time_env_request(self, config_value, passed):
+        """以固定值 config_value 配置 time-ranger 变量，返回传入 passed 的执行请求"""
+        risk = self._create_time_ranger_env(
+            {"source_field": "date_summary", "target_value": config_value, "target_value_type": "fixed_value"}
+        )
+        return self._build_request(risk, "risk_id", [{"raw_name": "date_summary", "value": passed}])
+
+    def test_time_fixed_value_matched_matrix(self):
+        """时间类变量固定值规则的按端比较矩阵：相对端不比较，固定端必须一致"""
+        from services.web.common.caller_permission import (
+            _time_fixed_value_matched as matched,
+        )
+
+        mixed = ["now-1y", "2026-12-31 23:59:59"]
+        # 相对端传任意时刻、固定端一致（含写法不同）→ 匹配
+        self.assertTrue(matched(["2026-12-03 08:00:00", "2026-12-31 23:59:59"], mixed))
+        self.assertTrue(matched(list(mixed), mixed))
+        # 固定端仅写法不同（分隔符不同、同一时刻）→ 匹配；差 1 秒 → 不匹配
+        self.assertTrue(matched(["2026-12-03 08:00:00", "2026/12/31 23:59:59"], mixed))
+        self.assertFalse(matched(["2026-12-03 08:00:00", "2026-12-31 23:59:58"], mixed))
+        # 固定端不一致 / 端数不一致 → 不匹配
+        self.assertFalse(matched(["2026-12-03 08:00:00", "2025-01-01 00:00:00"], mixed))
+        self.assertFalse(matched(["2026-12-03 08:00:00"], mixed))
+        # 左端固定
+        self.assertTrue(matched(["2026-01-01 00:00:00", "2026-12-03 08:00:00"], ["2026-01-01 00:00:00", "now"]))
+        self.assertFalse(matched(["2025-06-01 00:00:00", "2026-12-03 08:00:00"], ["2026-01-01 00:00:00", "now"]))
+        # 纯相对（范围 / 单值）：默认值声明，不做比较 → 匹配
+        self.assertTrue(matched(["2026-12-03 08:00:00", "2026-12-03 18:00:00"], ["now-6h", "now"]))
+        self.assertTrue(matched("2026-12-03 08:00:00", "now"))
+        # 纯绝对：整体一致才匹配
+        self.assertFalse(
+            matched(["2026-01-01 00:00:00", "2026-01-31 23:59:59"], ["2026-01-01 00:00:00", "2026-01-31 23:59:58"])
+        )
+
+    @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
+    def test_time_ranger_mixed_range_fixed_end_mismatch_rejected(self, _):
+        """BKVision time-ranger 变量：混合范围的固定端与配置不一致时拒绝（相对端不比较）"""
+        data = self._time_env_request(["now-1y", "2026-12-31 23:59:59"], ["2026-12-03 08:00:00", "2025-01-01 00:00:00"])
+        with self.assertRaises(PermissionException):
+            should_skip_permission_from(data, username="u1")
+
+    @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
+    def test_time_ranger_mixed_range_fixed_end_matched_allowed(self, _):
+        """BKVision time-ranger 变量：混合范围的相对端传任意时刻、固定端一致时放行"""
+        data = self._time_env_request(["now-1y", "2026-12-31 23:59:59"], ["2026-12-03 08:00:00", "2026/12/31 23:59:59"])
+        should_skip_permission_from(data, username="u1")
+
+    @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
+    def test_time_ranger_single_relative_value_not_checked(self, _):
+        """BKVision 时间变量单值为相对时间（now）：默认值声明，不做值校验"""
+        data = self._time_env_request("now", "2026-12-03 08:00:00")
+        should_skip_permission_from(data, username="u1")
+
     @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
     def test_field_ref_missing_value_rejected_not_500(self, _):
         """FIELD 引用的字段在事件记录与风险快照均无值：正常拒绝（而非 expected=None 遍历 TypeError）"""

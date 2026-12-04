@@ -324,7 +324,12 @@ def validate_tool_variables_with_risk(
         match_result = []
         for rule in rules:
             if rule["type"] == TargetValueTypeEnum.FIXED_VALUE.value:
-                if value != rule["target"]:
+                # 时间类变量按端比较：相对时间端不比较，固定端必须一致；其他变量整体比较
+                if rule.get("is_time"):
+                    matched = _time_fixed_value_matched(value, rule["target"])
+                else:
+                    matched = value == rule["target"]
+                if not matched:
                     match_result.append(False)
                     continue
             elif rule["type"] == TargetValueTypeEnum.FIELD.value:
@@ -395,14 +400,63 @@ def validate_tool_variables_with_risk(
     return True
 
 
-def _is_relative_time_value(value: Any) -> bool:
-    """时间（范围）选择器的相对时间表达式（如 now / now-6h / now-1y / now-3M / now-93d）。
+def _is_relative_time_item(value: Any) -> bool:
+    """时间（范围）选择器的单个相对时间表达式（如 now / now-6h / now-1y / now-3M / now-93d）。
 
     相对表达式随当前时刻变化，属选择器的默认值声明而非固定约束：前端初始化时会将其
     展开为具体时刻传参，无法也不应与配置字符串直接比对。
     """
+    return isinstance(value, str) and value.strip().lower().startswith("now")
+
+
+def _is_relative_time_value(value: Any) -> bool:
+    """时间范围中是否含相对时间端（任一端为相对表达式即为真）。"""
     items = value if isinstance(value, list) else [value]
-    return any(isinstance(v, str) and v.strip().lower().startswith("now") for v in items)
+    return any(_is_relative_time_item(v) for v in items)
+
+
+_FIXED_TIME_FORMATS = (
+    "%Y-%m-%d %H:%M:%S",
+    "%Y-%m-%d %H:%M",
+    "%Y-%m-%d",
+    "%Y/%m/%d %H:%M:%S",
+    "%Y/%m/%d %H:%M",
+    "%Y/%m/%d",
+)
+
+
+def _parse_fixed_time(value: Any) -> Optional[datetime]:
+    """按常见时间格式解析固定时间端，无法解析返回 None。"""
+    for fmt in _FIXED_TIME_FORMATS:
+        with suppress(TypeError, ValueError):
+            return datetime.strptime(str(value).strip(), fmt)
+    return None
+
+
+def _is_same_fixed_time(expected: Any, actual: Any) -> bool:
+    """时间变量固定端的等值比较：先按原值比较，写法不同时各自解析为时刻后比较。"""
+    if expected == actual:
+        return True
+    expected_time, actual_time = _parse_fixed_time(expected), _parse_fixed_time(actual)
+    return expected_time is not None and expected_time == actual_time
+
+
+def _time_fixed_value_matched(value: Any, target: Any) -> bool:
+    """时间类变量固定值规则的匹配：相对时间端不比较，固定端必须与传入值一致。
+
+    - 全部为相对时间（如 ['now-1y', 'now']）：默认值声明，不做值校验
+    - 含固定端（如 ['now-1y', '2026-12-31 23:59:59']）：固定端逐一比较，相对端跳过
+    - 传入值与配置的端数不一致，或任一固定端不一致：不匹配
+    """
+    expected = target if isinstance(target, list) else [target]
+    actual = value if isinstance(value, list) else [value]
+    if expected and all(_is_relative_time_item(item) for item in expected):
+        return True
+    if len(expected) != len(actual):
+        return False
+    return all(
+        _is_relative_time_item(item) or _is_same_fixed_time(item, passed) for item, passed in zip(expected, actual)
+    )
 
 
 def _collect_check_rules(risk, tool_uid: str, drill_field: Optional[str] = None):
@@ -436,7 +490,7 @@ def _collect_check_rules(risk, tool_uid: str, drill_field: Optional[str] = None)
 
     # 某些字段类型不检查值，比如时间范围选择器常会有NOW等非具体值
     uncheck_field = set()
-    # 全部时间类变量（含 BKVision 报表工具的两类）：用于识别"相对时间表达式"规则
+    # 全部时间类变量（含 BKVision 报表工具的两类）：其固定值规则按端比较
     time_fields = set()
 
     tool = Tool.last_version_tool(tool_uid)
@@ -455,8 +509,8 @@ def _collect_check_rules(risk, tool_uid: str, drill_field: Optional[str] = None)
         # 数据查询类工具的时间（范围）选择器变量按原设计整体豁免值校验
         if ftype in [FieldCategory.TIME_RANGE_SELECT, FieldCategory.TIME_SELECT]:
             uncheck_field.add(name)
-    # BKVision 工具的时间变量不做整体豁免：仅"相对时间表达式"的固定值规则视为默认值声明
-    # 不参与校验（见下方收集逻辑），固定绝对时间与字段引用规则照常校验
+    # BKVision 工具的时间变量不做整体豁免：固定值规则按端比较——相对时间端为默认值声明
+    # 不比较，固定端（含混合范围的固定端）与字段引用规则照常校验
 
     # 收集所有字段的 drill_config 中与 tool_uid 匹配的映射（source_field -> (type, target, source_field_type)）
     # 遍历范围含四份字段配置：风险详情字段（risk_meta）+ 三组事件字段；
@@ -503,16 +557,16 @@ def _collect_check_rules(risk, tool_uid: str, drill_field: Optional[str] = None)
                         src,
                     )
                     continue
-                if (
-                    src in time_fields
-                    and tv_type == TargetValueTypeEnum.FIXED_VALUE.value
-                    and _is_relative_time_value(target_value)
-                ):
-                    # 时间变量的相对时间表达式（如 now / now-6h / now-1y）：前端会展开为具体时刻传参，
-                    # 属时间选择器的默认值声明而非硬约束，不作为校验规则；
-                    # 固定绝对时间与字段引用规则照常收集校验
-                    continue
-                mapping[src].append({"type": tv_type, "target": target_value, "target_field_type": target_field_type})
+                mapping[src].append(
+                    {
+                        "type": tv_type,
+                        "target": target_value,
+                        "target_field_type": target_field_type,
+                        # 时间类变量的固定值规则按端比较（见 _time_fixed_value_matched）：
+                        # 相对时间端视为默认值声明不比较，固定端必须一致
+                        "is_time": src in time_fields,
+                    }
+                )
     # 返回顺序需与调用方保持一致：(uncheck_field, mapping, has_binding)
     return uncheck_field, mapping, has_binding
 
