@@ -570,9 +570,29 @@ class TicketViewSet(ResourceViewSet):
 
         return strategy_id_of_risk(self.get_sample_risk_id())
 
+    def has_preview_config(self) -> bool:
+        """策略页保存前预览会传未保存配置；手动发单预览只传 risk_id。"""
+
+        data = getattr(self.request, "data", None) or {}
+        return bool(isinstance(data, dict) and data.get("bksec_config"))
+
     def get_permissions(self):
         if self.action == "preview":
-            # 手动发单预览只需要风险查看权限；策略页保存前预览也复用该口径。
+            if self.has_preview_config():
+                # 策略页保存前预览：保持原有策略编辑 + 风险查看口径。
+                return [
+                    InstanceActionPermission(
+                        actions=[ActionEnum.EDIT_STRATEGY],
+                        resource_meta=ResourceEnum.STRATEGY,
+                        get_instance_id=self.get_sample_strategy_id,
+                    ),
+                    RiskViewPermission(
+                        actions=[ActionEnum.LIST_RISK],
+                        resource_meta=ResourceEnum.RISK,
+                        get_instance_id=self.get_sample_risk_id,
+                    ),
+                ]
+            # 手动发单预览：只需要风险查看权限。
             return [
                 RiskViewPermission(
                     actions=[ActionEnum.LIST_RISK],

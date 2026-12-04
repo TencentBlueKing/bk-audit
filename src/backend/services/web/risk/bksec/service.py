@@ -46,12 +46,7 @@ from services.web.risk.bksec.constants import (
     BKSEC_RISK_TYPES_CACHE_KEY,
 )
 from services.web.risk.bksec.contract import build_plugin_constants
-from services.web.risk.constants import (
-    BkSecPushStatus,
-    RiskDisplayStatus,
-    RiskStatus,
-    TicketNodeStatus,
-)
+from services.web.risk.constants import RiskDisplayStatus, RiskStatus, TicketNodeStatus
 from services.web.risk.models import ProcessApplication, Risk, TicketNode
 from services.web.strategy_v2.models import Strategy
 
@@ -397,17 +392,6 @@ def prepare_test_constants(strategy: Strategy, config: BkSecConfig, risk: Risk, 
         raise serializers.ValidationError(gettext_lazy("字段模板渲染失败，请检查变量语法：%s") % err)
 
 
-def has_bksec_ticket_sent(risk: Risk) -> bool:
-    """
-    该风险单的 BKSEC 工单是否已推送成功（权威来源：风险单上的推送状态）
-
-    插件在 BKSEC 推单返回 2xx 那一刻主动上报置为「推送成功」，这是唯一可信来源：
-    SOPS 侧只能证明「套餐跑了」，不能证明「工单发了」。
-    """
-
-    return risk.bksec_push_status == BkSecPushStatus.SUCCESS
-
-
 def is_risk_bksec_sendable(risk: Risk) -> bool:
     """风险当前是否处于可发单状态（待处理 / 处理中）。
 
@@ -420,12 +404,26 @@ def is_risk_bksec_sendable(risk: Risk) -> bool:
     )
 
 
+def running_bksec_dispatch_risk_ids(risk_ids: List[str]) -> set:
+    """返回存在执行中 BKSEC 内置套餐任务的风险 ID 集合。"""
+
+    if not risk_ids:
+        return set()
+    from services.web.risk.handlers.ticket import AutoProcess
+
+    builtin_pa_ids = ProcessApplication.objects.filter(is_builtin=True).values_list("id", flat=True)
+    return set(
+        TicketNode.objects.filter(
+            risk_id__in=risk_ids,
+            action=AutoProcess.__name__,
+            pa_id__in=builtin_pa_ids,
+            is_test=False,
+            status=TicketNodeStatus.RUNNING,
+        ).values_list("risk_id", flat=True)
+    )
+
+
 def has_running_bksec_dispatch(risk_id: str) -> bool:
     """该风险是否存在执行中的正式发单任务，避免重复创建 SOPS 任务。"""
 
-    return TicketNode.objects.filter(
-        risk_id=risk_id,
-        action="AutoProcess",
-        is_test=False,
-        status=TicketNodeStatus.RUNNING,
-    ).exists()
+    return bool(running_bksec_dispatch_risk_ids([risk_id]))

@@ -43,6 +43,7 @@ from services.web.risk.constants import (
     EventFilterOperator,
     EventMappingFields,
     NL2RiskFilterLogStatus,
+    RiskDisplayStatus,
     RiskLabel,
     RiskRuleOperator,
     RiskStatus,
@@ -935,14 +936,24 @@ class ReportBkSecTicketSentReqSerializer(serializers.Serializer):
         allow_null=True,
         help_text=gettext_lazy("仅用于日志排查"),
     )
+    stage = serializers.ChoiceField(
+        label=gettext_lazy("上报阶段"),
+        choices=[("sent", "推送成功"), ("unfinished", "工单未办结"), ("finished", "工单办结")],
+        required=False,
+        default="sent",
+        help_text=gettext_lazy("sent=推单成功（默认）；finished=WeSec 工单已办结"),
+    )
 
 
 class ReportBkSecTicketSentResponseSerializer(serializers.Serializer):
-    """BKSEC 推送成功上报结果"""
+    """BKSEC 推送上报结果"""
 
     risk_id = serializers.CharField(label=gettext_lazy("风险ID"))
     push_status = serializers.CharField(label=gettext_lazy("推送状态"))
-    updated = serializers.BooleanField(label=gettext_lazy("是否实际更新"), help_text=gettext_lazy("False 表示状态未变化（已是推送成功）"))
+    ticket_finished = serializers.BooleanField(
+        label=gettext_lazy("工单是否已办结"), required=False, allow_null=True, default=None
+    )
+    updated = serializers.BooleanField(label=gettext_lazy("是否实际更新"), help_text=gettext_lazy("False 表示状态未变化"))
 
 
 class _OptionalDateTimeField(serializers.DateTimeField):
@@ -1097,6 +1108,20 @@ class SendTestTicketResponseSerializer(serializers.Serializer):
     constants = serializers.JSONField(label=gettext_lazy("插件入参常量"))
 
 
+class ListRiskResponseListSerializer(serializers.ListSerializer):
+    """列表响应一次性批量计算 BKSEC 运行中任务，避免逐行查询。"""
+
+    def to_representation(self, data):
+        risks = list(data) if not isinstance(data, list) else data
+        risk_ids = [getattr(risk, "risk_id", None) for risk in risks]
+        from services.web.risk.bksec.service import running_bksec_dispatch_risk_ids
+
+        self.child.context["_bksec_running_risk_ids"] = running_bksec_dispatch_risk_ids(
+            [risk_id for risk_id in risk_ids if risk_id]
+        )
+        return super().to_representation(risks)
+
+
 class ListRiskResponseSerializer(serializers.ModelSerializer):
     """
     List Risk
@@ -1113,9 +1138,48 @@ class ListRiskResponseSerializer(serializers.ModelSerializer):
     report_enabled = serializers.BooleanField(source="strategy.report_enabled", default=False, read_only=True)
     report_auto_render = serializers.BooleanField(source="strategy.report_auto_render", default=True, read_only=True)
     bksec_enabled = serializers.SerializerMethodField()
+    bksec_dispatch_allowed = serializers.SerializerMethodField()
+    bksec_dispatch_disabled_reason = serializers.SerializerMethodField()
+
+    def get_bksec_dispatch_disabled_reason(self, obj: Risk) -> str:
+        """单条入口的可用性原因，尽量与发单接口的同步准入保持一致。"""
+
+        if not self.get_bksec_enabled(obj):
+            return ""
+        if not (
+            obj.status == RiskStatus.AWAIT_PROCESS
+            and obj.display_status in (RiskDisplayStatus.AWAIT_PROCESS, RiskDisplayStatus.PROCESSING)
+        ):
+            return gettext("仅「待处理」「处理中」状态的风险单支持发送至BKSEC")
+        if obj.bksec_ticket_finished is False:
+            return gettext("该风险存在未办结的 BKSEC 工单")
+
+        from services.web.risk.bksec.service import (
+            find_preset_pa,
+            running_bksec_dispatch_risk_ids,
+        )
+
+        preset_ready = self.context.get("_bksec_preset_ready")
+        if preset_ready is None:
+            preset_ready = find_preset_pa() is not None
+            self.context["_bksec_preset_ready"] = preset_ready
+        if not preset_ready:
+            return gettext("BKSEC 内置发单套餐未就绪")
+        running_risk_ids = self.context.get("_bksec_running_risk_ids")
+        if running_risk_ids is None:
+            running_risk_ids = running_bksec_dispatch_risk_ids([obj.risk_id])
+        if obj.risk_id in running_risk_ids:
+            return gettext("该风险已有执行中的 BKSEC 发单任务")
+        return ""
+
+    def get_bksec_dispatch_allowed(self, obj: Risk) -> bool:
+        return self.get_bksec_enabled(obj) and not self.get_bksec_dispatch_disabled_reason(obj)
 
     def get_bksec_enabled(self, obj: Risk) -> bool:
-        """该风险是否可展示 BKSEC 发单入口：全局 feature 开启且所属策略开启 BKSEC。"""
+        """该风险是否可展示 BKSEC 发单入口：全局 feature 开启且所属策略开启 BKSEC。
+
+        与预览/发单共用 load_bksec_config 的解析口径，避免原始 JSON 非法时列表仍显示入口。
+        """
 
         feature_enabled = self.context.get("_bksec_feature_enabled")
         if feature_enabled is None:
@@ -1126,9 +1190,15 @@ class ListRiskResponseSerializer(serializers.ModelSerializer):
             self.context["_bksec_feature_enabled"] = feature_enabled
         if not feature_enabled:
             return False
-        strategy = getattr(obj, "strategy", None)
-        config = getattr(strategy, "bksec_config", None) if strategy else None
-        return bool(isinstance(config, dict) and config.get("enabled"))
+
+        cache = self.context.setdefault("_bksec_strategy_enabled", {})
+        strategy_id = getattr(obj, "strategy_id", None)
+        if strategy_id not in cache:
+            from services.web.risk.bksec.rules import load_bksec_config
+
+            config = load_bksec_config(getattr(obj, "strategy", None))
+            cache[strategy_id] = bool(config and config.enabled)
+        return cache[strategy_id]
 
     def get_has_report(self, obj: Risk):
         """
@@ -1185,6 +1255,7 @@ class ListRiskResponseSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Risk
+        list_serializer_class = ListRiskResponseListSerializer
         fields = [
             "risk_id",
             "event_content",
@@ -1207,7 +1278,10 @@ class ListRiskResponseSerializer(serializers.ModelSerializer):
             "report_auto_render",
             "risk_level",
             "bksec_push_status",
+            "bksec_ticket_finished",
             "bksec_enabled",
+            "bksec_dispatch_allowed",
+            "bksec_dispatch_disabled_reason",
         ]
 
 

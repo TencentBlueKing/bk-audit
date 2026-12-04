@@ -982,8 +982,11 @@ class AutoProcess(RiskFlowBaseHandler):
             pa_params = {}
         # BKSEC 规则/手动发单：pa_params 存的是模板，派单时按当前风险渲染成终值。
         # 渲染上下文只组装一次（load_risk_events 为外部查询，不可按字段重复触发）
-        is_bksec_auto_rule = bool(getattr(self.rule, "auto_strategy_id", None)) or bool(
-            (pa_config or {}).get("bksec_manual")
+        # 自动规则、内置套餐或手动标志都触发 BKSEC 渲染（内置套餐可持久恢复）。
+        is_bksec_auto_rule = (
+            bool(getattr(self.rule, "auto_strategy_id", None))
+            or bool(getattr(self.process_application, "is_builtin", False))
+            or bool((pa_config or {}).get("bksec_manual"))
         )
         # 内部标志不写入流转历史 extra
         if isinstance(pa_config, dict):

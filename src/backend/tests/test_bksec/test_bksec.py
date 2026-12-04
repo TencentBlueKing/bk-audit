@@ -37,7 +37,6 @@ from services.web.risk.bksec.contract import (
     build_plugin_constants,
 )
 from services.web.risk.bksec.render import build_render_context, render_value
-from services.web.risk.bksec.service import has_bksec_ticket_sent
 from services.web.risk.constants import TicketNodeStatus
 from services.web.risk.models import ProcessApplication, RiskRule, TicketNode
 from services.web.risk.permissions import (
@@ -1613,6 +1612,16 @@ class TestBkSecResources:
             assert risk_permission.actions == [ActionEnum.LIST_RISK]
             assert risk_permission.resource_meta is ResourceEnum.RISK
             assert risk_permission.get_instance_id() == risk_b.risk_id
+            # 带 bksec_config（策略页保存前预览）恢复策略编辑 + 风险查看
+            from apps.permission.handlers.drf import InstanceActionPermission
+
+            view.request = mock.Mock(
+                query_params={},
+                data={"risk_id": risk_b.risk_id, "bksec_config": {"enabled": True}},
+            )
+            permissions = view.get_permissions()
+            assert len(permissions) == 2
+            assert isinstance(permissions[0], InstanceActionPermission)
             view.action = "test_send"
             assert view.get_sample_risk_id() == risk_b.risk_id
             assert len(view.get_permissions()) == 2
@@ -1779,7 +1788,6 @@ class TestBkSecPushStatus:
                 {"risk_id": risk.risk_id, "event_id": "evt-1", "trace_id": "trace-1"}
             )
             assert second["updated"] is False
-            assert has_bksec_ticket_sent(risk) is True
 
     def test_push_failure_only_for_builtin_pa_and_keeps_success(self):
         """只有内置发单套餐失败才记推送失败，已成功不被其他套餐失败盖掉。"""
