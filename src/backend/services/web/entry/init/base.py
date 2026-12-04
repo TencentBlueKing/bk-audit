@@ -37,6 +37,8 @@ from apps.meta.utils.builtin_assets import (
     get_builtin_asset_system_id,
 )
 from apps.meta.utils.fields import STANDARD_FIELDS
+from apps.notice.constants import ADMIN_NOTICE_GROUP_ID
+from apps.notice.models import NoticeGroup
 from apps.permission.handlers.resource_types import ResourceEnum, ResourceTypeMeta
 from core.kms import (
     INIT_PASSWORD_ENCODING_CIPHERTEXT,
@@ -111,8 +113,13 @@ from services.web.risk.constants import (
     EVENT_ES_CLUSTER_ID_KEY,
 )
 from services.web.risk.handlers import EventHandler
-from services.web.scene.constants import DEFAULT_SCENE_NAME, BindingType
-from services.web.scene.models import Scene
+from services.web.scene.constants import (
+    DEFAULT_SCENE_NAME,
+    BindingType,
+    ResourceVisibilityType,
+    SceneStatus,
+)
+from services.web.scene.models import ResourceBinding, ResourceBindingScene, Scene
 from services.web.strategy_v2.constants import (
     StrategySource,
     StrategyStatusChoices,
@@ -851,11 +858,49 @@ class SystemInitHandler:
         params["rules"] = [self._build_manual_event_rule(rt_id, config)]
         return params
 
+    @staticmethod
+    def _ensure_default_admin_notice_binding() -> None:
+        """为迁移后创建的内置管理员通知组补齐系统默认场景绑定（已有绑定保持不变）。"""
+        if not NoticeGroup.objects.filter(pk=ADMIN_NOTICE_GROUP_ID).exists():
+            return
+
+        existing = ResourceBinding.objects.filter(
+            resource_type=ResourceVisibilityType.NOTICE_GROUP,
+            resource_id=str(ADMIN_NOTICE_GROUP_ID),
+        ).first()
+        if existing is not None and (
+            existing.binding_type != BindingType.SCENE_BINDING
+            or existing.binding_scenes.exists()
+            or existing.binding_systems.exists()
+        ):
+            return
+
+        scene = Scene.objects.filter(name=DEFAULT_SCENE_NAME, status=SceneStatus.ENABLED).order_by("scene_id").first()
+        if scene is None:
+            print(f"[InitSystemRuleAudit] 未找到已启用的默认场景 {DEFAULT_SCENE_NAME}，跳过内置管理员通知组补绑")
+            return
+
+        with transaction.atomic():
+            binding, _ = ResourceBinding.objects.select_for_update().get_or_create(
+                resource_type=ResourceVisibilityType.NOTICE_GROUP,
+                resource_id=str(ADMIN_NOTICE_GROUP_ID),
+                defaults={"binding_type": BindingType.SCENE_BINDING},
+            )
+            # 即使原场景已软删除，也保留原归属，由策略创建按原规则校验。
+            if (
+                binding.binding_type != BindingType.SCENE_BINDING
+                or binding.binding_scenes.exists()
+                or binding.binding_systems.exists()
+            ):
+                return
+            ResourceBindingScene.objects.get_or_create(binding=binding, scene=scene)
+
     def init_system_rule_audit(self):
         """
         创建系统默认规则审计策略，基于手工风险事件的快照结果表。
         """
 
+        self._ensure_default_admin_notice_binding()
         if self.pre_check(INIT_SYSTEM_RULE_AUDIT_FINISHED_KEY):
             return
         print("[InitSystemRuleAudit] Start")

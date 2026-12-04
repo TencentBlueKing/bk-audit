@@ -21,6 +21,8 @@ from io import StringIO
 from typing import Dict
 from unittest import mock
 
+from bk_resource.exceptions import ValidateException
+from django.apps import apps
 from django.conf import settings
 from django.core.management import call_command
 from django.core.management.base import CommandError
@@ -28,6 +30,8 @@ from django.test import SimpleTestCase
 from django.test.utils import override_settings
 
 from apps.meta.models import GlobalMetaConfig
+from apps.notice.constants import ADMIN_NOTICE_GROUP_ID
+from apps.notice.models import NoticeGroup
 from apps.permission.handlers.resource_types import ResourceEnum
 from services.web.bkbase.exceptions import (
     BKBaseFlowOperationPending,
@@ -35,11 +39,13 @@ from services.web.bkbase.exceptions import (
 )
 from services.web.databus.constants import (
     CLEAN_CONFIG_JSON_CONF_KEY,
+    DORIS_EVENT_PHYSICAL_TABLE_NAME_KEY,
     JoinDataType,
+    PluginSceneChoices,
     SnapshotRunningStatus,
     SnapShotStorageChoices,
 )
-from services.web.databus.models import RedisConfig, Snapshot
+from services.web.databus.models import CollectorPlugin, RedisConfig, Snapshot
 from services.web.entry.constants import (
     AGENT_AUTH_KEY,
     AUDIT_DOC_CONFIG_KEY,
@@ -48,18 +54,33 @@ from services.web.entry.constants import (
     INIT_DOC_CONFIG_FINISHED_KEY,
     INIT_SDK_CONFIG_FINISHED_KEY,
     INIT_SYSTEM_RULE_AUDIT_FINISHED_KEY,
+    INIT_SYSTEM_RULE_AUDIT_STRATEGY_ID_KEY,
     SDK_CONFIG_KEY,
 )
 from services.web.entry.init.base import SystemInitHandler
+from services.web.entry.init.deploy import StrictSystemInit
 from services.web.entry.init.v4_wait import BKBaseV4InitTimeout, V4InitWait
-from services.web.scene.constants import DEFAULT_SCENE_NAME, BindingType
-from services.web.scene.models import Scene
+from services.web.scene.constants import (
+    DEFAULT_SCENE_NAME,
+    BindingType,
+    ResourceVisibilityType,
+    SceneStatus,
+    VisibilityScope,
+)
+from services.web.scene.models import (
+    ResourceBinding,
+    ResourceBindingScene,
+    ResourceBindingSystem,
+    Scene,
+    SceneDataTable,
+)
 from services.web.strategy_v2.constants import (
     StrategySource,
     StrategyStatusChoices,
     StrategyType,
 )
 from services.web.strategy_v2.models import Strategy
+from services.web.strategy_v2.resources import CreateStrategy
 from tests.base import TestCase
 
 
@@ -444,6 +465,184 @@ class SystemInitRuleAuditTests(TestCase):
         )
         GlobalMetaConfig.set("init_system_rule_audit_strategy_id", strategy.strategy_id)
         return strategy
+
+    def _admin_group_bindings(self):
+        return ResourceBinding.objects.filter(
+            resource_type=ResourceVisibilityType.NOTICE_GROUP, resource_id=str(ADMIN_NOTICE_GROUP_ID)
+        )
+
+    def _mock_default_rule_external_calls(self):
+        self.enterContext(mock.patch.object(CreateStrategy, "_enabled_audit_report", return_value=False))
+        self.enterContext(mock.patch.object(CreateStrategy, "_check_source_type"))
+        self.enterContext(mock.patch("services.web.strategy_v2.resources.get_request_username", return_value=None))
+        self.enterContext(
+            mock.patch("services.web.strategy_v2.resources.RuleAuditSQLBuilder.build_sql", return_value="SELECT 1")
+        )
+        return self.enterContext(mock.patch("services.web.strategy_v2.resources.call_controller"))
+
+    @override_settings(BKPAAS_MULTI_TENANT_MODE=True, BK_TENANT_ID="test-tenant", BKBASE_API_VERSION="v4")
+    def test_strict_default_rule_creates_binding_after_notice_post_migrate(self):
+        # 模拟空库顺序：场景先由迁移创建，通知组在 post_migrate 时才落库。
+        seed = Scene.objects.get(name=DEFAULT_SCENE_NAME)
+        Scene.objects.filter(pk=seed.pk).update(name="previous_default_scene")
+        default_scene = Scene.objects.create(
+            scene_id=987654, name=DEFAULT_SCENE_NAME, description=seed.description, created_at=seed.created_at
+        )
+        self._admin_group_bindings().delete()
+        NoticeGroup._base_manager.filter(pk=ADMIN_NOTICE_GROUP_ID).delete()
+        apps.get_app_config("notice")._init_system_admin_notice()
+        self.assertTrue(NoticeGroup.objects.filter(pk=ADMIN_NOTICE_GROUP_ID).exists())
+        self.assertFalse(self._admin_group_bindings().exists())
+
+        snapshot = self._snapshot()
+        CollectorPlugin.objects.create(
+            namespace=settings.DEFAULT_NAMESPACE,
+            collector_plugin_id=101,
+            collector_plugin_name="test-event",
+            collector_plugin_name_en="test_event",
+            plugin_scene=PluginSceneChoices.EVENT,
+            has_storage=True,
+            bkdata_biz_id=1,
+            table_id=0,
+            index_set_id=0,
+            bkbase_v4_resources={"ready": True},
+        )
+        GlobalMetaConfig.set(
+            DORIS_EVENT_PHYSICAL_TABLE_NAME_KEY,
+            "test_event_table",
+            config_level="namespace",
+            instance_key=settings.DEFAULT_NAMESPACE,
+        )
+        dispatch = self._mock_default_rule_external_calls()
+
+        strict = StrictSystemInit(self.handler, None)
+        with self.assertRaisesMessage(ValidateException, "不在场景"):
+            strict.rule_pending()
+        dispatch.assert_not_called()
+        relation = self._admin_group_bindings().get().binding_scenes.get()
+
+        SceneDataTable.objects.create(scene=default_scene, table_id=snapshot.bkbase_table_id)
+        self.assertIn("default Flow", strict.rule_pending())
+        dispatch.assert_called_once()
+        self.assertEqual(self._admin_group_bindings().get().binding_scenes.get().pk, relation.pk)
+        binding = self._admin_group_bindings().get()
+        self.assertEqual(binding.binding_type, BindingType.SCENE_BINDING)
+        self.assertEqual(binding.binding_scenes.get().scene_id, default_scene.pk)
+        strategy = Strategy.objects.get(pk=GlobalMetaConfig.get(INIT_SYSTEM_RULE_AUDIT_STRATEGY_ID_KEY))
+        self.assertEqual(strategy.processor_groups, [ADMIN_NOTICE_GROUP_ID])
+
+    @override_settings(BKPAAS_MULTI_TENANT_MODE=False, BKBASE_API_VERSION="v3")
+    def test_legacy_init_reuses_empty_binding_and_does_not_repeat_writes(self):
+        snapshot = self._snapshot()
+        default_scene = Scene.objects.get(name=DEFAULT_SCENE_NAME)
+        SceneDataTable.objects.create(scene=default_scene, table_id=snapshot.bkbase_table_id)
+        binding = self._admin_group_bindings().create(
+            resource_type=ResourceVisibilityType.NOTICE_GROUP,
+            resource_id=str(ADMIN_NOTICE_GROUP_ID),
+            binding_type=BindingType.SCENE_BINDING,
+        )
+        dispatch = self._mock_default_rule_external_calls()
+        other_steps = (
+            "pre_init",
+            "init_standard_fields",
+            "init_es",
+            "init_doris",
+            "init_redis",
+            "init_snapshot",
+            "init_event",
+            "create_or_update_plugin_etl",
+            "init_system",
+            "init_asset",
+            "init_global_meta_config",
+            "init_itsm_v4",
+        )
+        with mock.patch.multiple(self.handler, **{name: mock.DEFAULT for name in other_steps}), mock.patch(
+            "services.web.entry.init.base.init_strategy_storage"
+        ):
+            self.assertTrue(self.handler.init())
+            relation = binding.binding_scenes.get()
+            self.assertTrue(self.handler.init())
+
+        self.assertEqual(self._admin_group_bindings().get().pk, binding.pk)
+        self.assertEqual(relation.scene_id, default_scene.pk)
+        self.assertEqual(binding.binding_scenes.get().pk, relation.pk)
+        self.assertEqual(binding.binding_scenes.get().updated_at, relation.updated_at)
+        self.assertEqual(self._admin_group_bindings().get().updated_at, binding.updated_at)
+        dispatch.assert_called_once()
+
+    def test_finished_init_repairs_only_the_reserved_admin_group(self):
+        other_group = NoticeGroup.objects.create(group_name="unrelated")
+        GlobalMetaConfig.set(INIT_SYSTEM_RULE_AUDIT_FINISHED_KEY, True)
+
+        self.handler.init_system_rule_audit()
+
+        relation = self._admin_group_bindings().get().binding_scenes.get()
+        self.assertEqual(relation.scene_id, Scene.objects.get(name=DEFAULT_SCENE_NAME).pk)
+        self.assertFalse(
+            ResourceBinding.objects.filter(
+                resource_type=ResourceVisibilityType.NOTICE_GROUP, resource_id=str(other_group.pk)
+            ).exists()
+        )
+        self.assertIsNone(GlobalMetaConfig.get(INIT_SYSTEM_RULE_AUDIT_STRATEGY_ID_KEY, default=None))
+
+    def test_default_rule_respects_notice_group_binding_conflicts(self):
+        self._snapshot()
+        dispatch = self._mock_default_rule_external_calls()
+        other = Scene.objects.create(name="another_scene")
+        deleted = Scene.objects.create(name="archived_scene")
+        deleted.delete()
+
+        for binding_type, visibility, scene, has_system in (
+            (BindingType.SCENE_BINDING, VisibilityScope.SPECIFIC_SCENES, other, False),
+            (BindingType.SCENE_BINDING, VisibilityScope.SPECIFIC_SCENES, deleted, False),
+            (BindingType.PLATFORM_BINDING, VisibilityScope.ALL_VISIBLE, None, False),
+            (BindingType.SCENE_BINDING, VisibilityScope.SPECIFIC_SCENES, None, True),
+        ):
+            with self.subTest(binding_type=binding_type, scene=scene, has_system=has_system):
+                binding = ResourceBinding.objects.create(
+                    resource_type=ResourceVisibilityType.NOTICE_GROUP,
+                    resource_id=str(ADMIN_NOTICE_GROUP_ID),
+                    binding_type=binding_type,
+                    visibility_type=visibility,
+                )
+                if scene:
+                    ResourceBindingScene.objects.create(binding=binding, scene=scene)
+                if has_system:
+                    ResourceBindingSystem.objects.create(binding=binding, system_id="other_system")
+                with self.assertRaisesMessage(ValidateException, "不属于场景"):
+                    self.handler.init_system_rule_audit()
+                self.assertEqual(
+                    list(binding.binding_scenes.values_list("scene_id", flat=True)), [scene.pk] if scene else []
+                )
+                self.assertEqual(
+                    list(binding.binding_systems.values_list("system_id", flat=True)),
+                    ["other_system"] if has_system else [],
+                )
+                self.assertEqual(self._admin_group_bindings().get().visibility_type, visibility)
+                self.assertEqual(self._admin_group_bindings().get().binding_type, binding_type)
+                self.assertEqual(self._admin_group_bindings().get().updated_at, binding.updated_at)
+                binding.delete()
+
+        dispatch.assert_not_called()
+        self.assertIsNone(GlobalMetaConfig.get(INIT_SYSTEM_RULE_AUDIT_STRATEGY_ID_KEY, default=None))
+
+    def test_default_rule_skips_disabled_default_scene_and_allows_updated_description(self):
+        self._snapshot()
+        dispatch = self._mock_default_rule_external_calls()
+        scene = Scene.objects.get(name=DEFAULT_SCENE_NAME)
+
+        # 默认场景停用时不自动补绑
+        Scene.objects.filter(pk=scene.pk).update(status=SceneStatus.DISABLED)
+        with self.assertRaisesMessage(ValidateException, "不属于场景"):
+            self.handler.init_system_rule_audit()
+        self.assertFalse(self._admin_group_bindings().exists())
+        dispatch.assert_not_called()
+
+        # 管理员修改默认场景描述后仍可正常补绑
+        Scene.objects.filter(pk=scene.pk).update(status=SceneStatus.ENABLED, description="自定义说明")
+        GlobalMetaConfig.set(INIT_SYSTEM_RULE_AUDIT_FINISHED_KEY, True)
+        self.handler.init_system_rule_audit()
+        self.assertEqual(self._admin_group_bindings().get().binding_scenes.get().scene_id, scene.pk)
 
     def test_init_default_rule_retries_existing_failed_id(self):
         self._snapshot()
