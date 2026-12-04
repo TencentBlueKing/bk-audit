@@ -16,6 +16,7 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 import json
+from contextvars import ContextVar
 from datetime import datetime, timedelta
 from typing import List, Optional, Tuple
 
@@ -33,7 +34,9 @@ from apps.meta.serializers import (
     EnumMappingByCollectionKeysSerializer,
     EnumMappingByCollectionSerializer,
 )
+from apps.meta.utils.builtin_assets import get_builtin_asset_system_id
 from apps.notice.models import NoticeGroup
+from apps.permission.handlers.resource_types import ResourceEnum
 from core.serializers import ChoiceListSerializer, OrderSerializer
 from core.sql.model import HavingCondition, WhereCondition
 from services.web.analyze.constants import (
@@ -51,6 +54,8 @@ from services.web.bkbase.common import get_bkbase_version
 from services.web.bkbase.constants import BKBaseVersion
 from services.web.common.caller_permission import CALLER_RESOURCE_TYPE_CHOICES
 from services.web.common.constants import ScopeType
+from services.web.databus.constants import JoinDataType, SnapshotRunningStatus
+from services.web.databus.models import Snapshot
 from services.web.risk.bksec.config import BkSecConfig
 from services.web.risk.bksec.constants import (
     BKSEC_FIELD_INITIAL_OWNER,
@@ -105,6 +110,9 @@ from services.web.strategy_v2.models import (
 )
 from services.web.tool.constants import DrillConfig, TargetValueTypeEnum
 from services.web.tool.models import Tool
+
+# 仅由 CreateStrategy.request_for_init 在进程内设置，外部公开请求无法伪造。
+INIT_STRATEGY_REQUEST = ContextVar("init_strategy_request", default=None)
 
 # 从 Pydantic BaseModel 生成的 DRF 序列化器类
 ReportConfigSerializer = type(ReportConfig.drf_serializer())
@@ -613,6 +621,23 @@ class StrategySerializer(serializers.Serializer):
                 if isinstance(mapping, dict) and mapping.get("key") == field:
                     mapping["value"] = value
 
+    @staticmethod
+    def _is_init_manual_event_table(validated_request_data: dict, rt_id: Optional[str]) -> bool:
+        """仅允许内部 request_for_init 创建系统默认手工事件策略时跳过场景数据表授权校验。"""
+        if (
+            INIT_STRATEGY_REQUEST.get() is None
+            or validated_request_data.get("source") != StrategySource.SYSTEM.value
+            or not rt_id
+        ):
+            return False
+        return Snapshot.objects.filter(
+            system_id=get_builtin_asset_system_id(),
+            resource_type_id=ResourceEnum.MANUAL_EVENT.id,
+            join_data_type=JoinDataType.ASSET.value,
+            status=SnapshotRunningStatus.RUNNING.value,
+            bkbase_table_id=rt_id,
+        ).exists()
+
     def _validate_strategy_data_permission(self, validated_request_data: dict):
         """
         校验策略配置中的系统和数据表是否在场景授权范围内
@@ -634,7 +659,12 @@ class StrategySerializer(serializers.Serializer):
                 config_type == RuleAuditConfigType.BIZ_RT.value
                 or config_type == RuleAuditConfigType.BUILD_ID_ASSET.value
             ):
-                self._check_table_permission(data_source.get("rt_id"), scene_id)
+                rt_id = data_source.get("rt_id")
+                if not (
+                    config_type == RuleAuditConfigType.BUILD_ID_ASSET.value
+                    and self._is_init_manual_event_table(validated_request_data, rt_id)
+                ):
+                    self._check_table_permission(rt_id, scene_id)
             if config_type == RuleAuditConfigType.MINE_BIZ_RT.value:
                 # MINE_BIZ_RT 类型：优先检查场景授权范围，不在范围内才校验用户权限
                 rt_id = data_source.get("rt_id")

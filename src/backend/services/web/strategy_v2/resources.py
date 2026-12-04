@@ -21,7 +21,6 @@ import datetime
 import json
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextvars import ContextVar
 from functools import cached_property
 from typing import Any, Dict, List, Optional
 
@@ -184,6 +183,7 @@ from services.web.strategy_v2.models import (
     StrategyTool,
 )
 from services.web.strategy_v2.serializers import (
+    INIT_STRATEGY_REQUEST,
     AggregationFunctionResponseSerializer,
     BulkGetRTFieldsRequestSerializer,
     BulkGetRTFieldsResponseSerializer,
@@ -707,9 +707,6 @@ class StrategyV2Base(AuditMixinResource, abc.ABC):
             raise Http404
 
 
-_INIT_STRATEGY_REQUEST = ContextVar("init_strategy_request", default=None)
-
-
 class CreateStrategy(StrategyV2Base):
     """
     创建策略时附带枚举映射示例。
@@ -743,11 +740,11 @@ class CreateStrategy(StrategyV2Base):
 
     def request_for_init(self, params: dict) -> dict:
         """内部初始化仍走完整 request 校验，归属能力不来自任何公开请求参数。"""
-        token = _INIT_STRATEGY_REQUEST.set(self)
+        token = INIT_STRATEGY_REQUEST.set(self)
         try:
             return self.request(params)
         finally:
-            _INIT_STRATEGY_REQUEST.reset(token)
+            INIT_STRATEGY_REQUEST.reset(token)
 
     @staticmethod
     def _lock_init_claim(params):
@@ -775,10 +772,10 @@ class CreateStrategy(StrategyV2Base):
         return claim, existing
 
     def perform_request(self, validated_request_data):
-        for_init = _INIT_STRATEGY_REQUEST.get() is self
+        for_init = INIT_STRATEGY_REQUEST.get() is self
         if for_init:
             # 立即消费能力，控制器或校验后续触发的普通创建不能继承初始化归属。
-            _INIT_STRATEGY_REQUEST.set(None)
+            INIT_STRATEGY_REQUEST.set(None)
         strategy_type = validated_request_data.get("strategy_type")
         scene_id = validated_request_data.pop("scene_id", None)
         # 草稿：完整配置仅落库，不部署

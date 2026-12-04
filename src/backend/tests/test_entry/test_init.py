@@ -516,26 +516,20 @@ class SystemInitRuleAuditTests(TestCase):
         dispatch = self._mock_default_rule_external_calls()
 
         strict = StrictSystemInit(self.handler, None)
-        with self.assertRaisesMessage(ValidateException, "不在场景"):
-            strict.rule_pending()
-        dispatch.assert_not_called()
-        relation = self._admin_group_bindings().get().binding_scenes.get()
-
-        SceneDataTable.objects.create(scene=default_scene, table_id=snapshot.bkbase_table_id)
+        # 无需把全租户手工事件汇总表写入 SceneDataTable，首装应直接完成补绑并创建默认策略
         self.assertIn("default Flow", strict.rule_pending())
         dispatch.assert_called_once()
-        self.assertEqual(self._admin_group_bindings().get().binding_scenes.get().pk, relation.pk)
         binding = self._admin_group_bindings().get()
         self.assertEqual(binding.binding_type, BindingType.SCENE_BINDING)
         self.assertEqual(binding.binding_scenes.get().scene_id, default_scene.pk)
+        self.assertFalse(SceneDataTable.objects.filter(scene=default_scene, table_id=snapshot.bkbase_table_id).exists())
         strategy = Strategy.objects.get(pk=GlobalMetaConfig.get(INIT_SYSTEM_RULE_AUDIT_STRATEGY_ID_KEY))
         self.assertEqual(strategy.processor_groups, [ADMIN_NOTICE_GROUP_ID])
 
     @override_settings(BKPAAS_MULTI_TENANT_MODE=False, BKBASE_API_VERSION="v3")
     def test_legacy_init_reuses_empty_binding_and_does_not_repeat_writes(self):
-        snapshot = self._snapshot()
+        self._snapshot()
         default_scene = Scene.objects.get(name=DEFAULT_SCENE_NAME)
-        SceneDataTable.objects.create(scene=default_scene, table_id=snapshot.bkbase_table_id)
         binding = self._admin_group_bindings().create(
             resource_type=ResourceVisibilityType.NOTICE_GROUP,
             resource_id=str(ADMIN_NOTICE_GROUP_ID),
@@ -643,6 +637,29 @@ class SystemInitRuleAuditTests(TestCase):
         GlobalMetaConfig.set(INIT_SYSTEM_RULE_AUDIT_FINISHED_KEY, True)
         self.handler.init_system_rule_audit()
         self.assertEqual(self._admin_group_bindings().get().binding_scenes.get().scene_id, scene.pk)
+
+    def test_public_create_strategy_and_non_manual_table_cannot_bypass_scene_table_permission(self):
+        snapshot = self._snapshot()
+        default_scene = Scene.objects.get(name=DEFAULT_SCENE_NAME)
+        binding = ResourceBinding.objects.create(
+            resource_type=ResourceVisibilityType.NOTICE_GROUP,
+            resource_id=str(ADMIN_NOTICE_GROUP_ID),
+            binding_type=BindingType.SCENE_BINDING,
+        )
+        ResourceBindingScene.objects.create(binding=binding, scene=default_scene)
+        dispatch = self._mock_default_rule_external_calls()
+
+        # 1. 公开 request 即使传 SYSTEM 和手工事件表，也不允许绕过场景数据表授权
+        params = self.handler._build_system_rule_audit_params(snapshot.bkbase_table_id)
+        with self.assertRaisesMessage(ValidateException, "不在场景"):
+            CreateStrategy().request(params)
+
+        # 2. request_for_init 传入非手工事件快照结果表，也不允许绕过场景数据表授权
+        other_params = self.handler._build_system_rule_audit_params("7_other_unrelated_asset")
+        with self.assertRaisesMessage(ValidateException, "不在场景"):
+            CreateStrategy().request_for_init(other_params)
+
+        dispatch.assert_not_called()
 
     def test_init_default_rule_retries_existing_failed_id(self):
         self._snapshot()
