@@ -297,7 +297,8 @@
             { type: 'tool', id: 'refresh', build_in: true },
             { type: 'menu', id: 'excel', build_in: true },
           ],
-          filters: props.isDrillDownOpen ? drillDownFilters : filters,
+          // 默认筛选值生效，再由有效的下钻映射覆盖（空目标字段的映射已跳过）
+          filters: { ...filters, ...drillDownFilters },
           constants,
           handleError,
         },
