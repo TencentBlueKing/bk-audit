@@ -283,6 +283,20 @@ class Risk(StrategyTagMixin, SoftDeleteModel):
         blank=True,
         help_text=gettext_lazy("BKSEC 推送返回的事件 ID（WeSec 侧 event_id，非工单号），用于排查"),
     )
+    bksec_ticket_finished = models.BooleanField(
+        gettext_lazy("BKSEC Ticket Finished"),
+        null=True,
+        blank=True,
+        default=None,
+        help_text=gettext_lazy("BKSEC 工单是否已办结：None=存量未知，False=未办结，True=已办结"),
+    )
+    bksec_push_trace_id = models.CharField(
+        gettext_lazy("BKSEC Push Trace ID"),
+        max_length=255,
+        null=True,
+        blank=True,
+        help_text=gettext_lazy("最近一次推送成功上报的发单 trace_id，用于办结上报校验"),
+    )
 
     def can_auto_generate_report(self) -> bool:
         """

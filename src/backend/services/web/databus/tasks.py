@@ -20,7 +20,7 @@ import datetime
 import os
 import time
 import traceback
-from typing import Dict, Optional, Type
+from typing import Any, Dict, List, Optional, Tuple, Type
 
 import requests
 from bk_resource import resource
@@ -36,6 +36,11 @@ from django.utils import timezone
 from django.utils.translation import gettext
 
 from api.bk_base.constants import StorageType
+from api.bk_monitor.constants import BKMONITOR_METRIC_MAX_BATCH_SIZE
+from api.bk_monitor.serializers import (
+    REPORT_REQUEST_TIMEOUT_MAX,
+    REPORT_REQUEST_TIMEOUT_MIN,
+)
 from apps.exceptions import CoreException
 from apps.meta.constants import ConfigLevelChoices
 from apps.meta.models import GlobalMetaConfig, ResourceType, System
@@ -53,8 +58,15 @@ from services.web.bkbase.constants import BKBaseVersion
 from services.web.common.monitor import (
     AssetSyncAnomalyEvent,
     AssetSyncCheckAnomalyEvent,
+    LogCollectFlowMetric,
 )
 from services.web.databus.collector.check.handlers import ReportCheckHandler
+from services.web.databus.collector.check.log_flow_sampler import (
+    SAMPLE_CUSTOM_TYPES,
+    STORAGE_TYPES,
+    sample_source,
+    sample_storage,
+)
 from services.web.databus.collector.etl.base import EtlClean
 from services.web.databus.collector.handlers import TailLogHandler
 from services.web.databus.collector.snapshot.join.base import (
@@ -82,6 +94,7 @@ from services.web.databus.constants import (
     JoinDataType,
     PluginSceneChoices,
     SnapshotRunningStatus,
+    SourcePlatformChoices,
 )
 from services.web.databus.models import (
     CollectorConfig,
@@ -935,3 +948,330 @@ def poll_bkbase_v4_clean_operations():
     """V4清洗/删源每次只做一次观测，避免请求线程等待。"""
     bkbase_clean.poll_clean_operations()
     bkbase_source.poll_source_operations()
+
+
+# =============================================================================
+# BK Log -> Doris 水位监控
+#
+# 口径：只上报指标，不判定断流、不写阈值、不落库、不发事件。
+#   - 采样对象：未删除 + 已接入 BK Log + log/otlp_log 日志采集项
+#   - 源端记录（每采集项 1 条）：source_query_ok / source_receive_time / source_age_seconds
+#   - 存储记录（每采集项 × 每 storage_type 1 条，首轮仅 doris）：
+#     storage_query_ok / storage_has_watermark / storage_receive_time /
+#     lag_seconds / lag_source_receive_time
+#   - 轮次记录（每轮 1 条）：heartbeat / duration_seconds / collector_total / collector_failed /
+#     collector_skipped / metric_report_failed（指标未送达批次数，与采样失败分开统计）
+#   - 每采集项采样完成后立即分批上报；达到软截止停止继续查询，避免慢查/硬杀丢失已采结果
+# 监控平台策略：
+#   - lag 大 + age 小 → 源端仍前进、Doris 没跟上
+#   - age 大 → BK Log 自身停滞；不再重复判定 Doris 停滞
+#   - query_ok=0 / has_watermark=0 → 接口异常 / 缺水位，单独观测
+# =============================================================================
+
+
+def _build_flow_dimension(collector: CollectorConfig, storage_type: Optional[str] = None) -> Dict[str, str]:
+    """维度统一转字符串并补空串：Metric 会静默丢弃 None 维度，避免维度集不一致。"""
+    dimension = {
+        "system_id": collector.system_id or "",
+        "collector_config_id": str(collector.collector_config_id),
+        "bk_data_id": "" if collector.bk_data_id is None else str(collector.bk_data_id),
+    }
+    if storage_type:
+        dimension["storage_type"] = storage_type
+    return dimension
+
+
+def _build_flow_records(
+    collector: CollectorConfig,
+    source: Dict[str, Any],
+    storage_type: str,
+    storage: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """组装单个采集项的单条存储记录（源端记录由调用方单独组装一次）。"""
+    dimension = _build_flow_dimension(collector, storage_type)
+    metrics: Dict[str, int] = {
+        "log_collect_storage_query_ok": storage["query_ok"],
+        "log_collect_storage_has_watermark": storage["has_watermark"],
+    }
+    if storage["receive_time"] is not None:
+        metrics["log_collect_storage_receive_time"] = storage["receive_time"]
+    # 至少两侧均查询成功且有可用水位才计算延迟；算不出就不报（缺值不补 0）
+    if (
+        source["query_ok"] == 1
+        and storage["query_ok"] == 1
+        and source["receive_time"] is not None
+        and storage["receive_time"] is not None
+    ):
+        metrics["log_collect_lag_seconds"] = source["receive_time"] - storage["receive_time"]
+        metrics["log_collect_lag_source_receive_time"] = source["receive_time"]
+    return [{"target": str(collector.collector_config_id), "metrics": metrics, "dimension": dimension}]
+
+
+LOG_FLOW_CURSOR_CACHE_KEY = "celery:collector_log_flow_check:cursor"
+LOG_FLOW_CURSOR_CACHE_TIMEOUT = 24 * 60 * 60
+
+
+def _flow_clock() -> float:
+    """单独封装时钟，便于在测试中确定性地模拟软截止与慢查硬杀时刻。"""
+    return time.time()
+
+
+def _get_flow_cursor(total: int) -> int:
+    """读取本轮起始位置；缓存不可用或值异常时退化为 0，不阻断采样。"""
+    if total <= 0:
+        return 0
+    try:
+        cursor = int(cache.get(LOG_FLOW_CURSOR_CACHE_KEY, 0))
+    except (TypeError, ValueError):
+        return 0
+    except Exception:  # NOCC:broad-except(缓存异常不能中断监控任务)
+        logger.warning("[CollectorLogFlowCheck] cursor read failed, fallback to 0")
+        return 0
+    return max(cursor, 0) % total
+
+
+def _set_flow_cursor(total: int, cursor: int, advanced: int) -> Optional[int]:
+    """写入分片游标并返回下一轮起点；advanced >= total 归 0，写入失败返回 None。"""
+    if total <= 0:
+        return 0
+    next_cursor = 0 if advanced >= total else (cursor + advanced) % total
+    try:
+        cache.set(LOG_FLOW_CURSOR_CACHE_KEY, next_cursor, LOG_FLOW_CURSOR_CACHE_TIMEOUT)
+    except Exception:  # NOCC:broad-except(缓存异常不能中断监控任务)
+        logger.warning("[CollectorLogFlowCheck] cursor write failed, keep previous position")
+        return None
+    return next_cursor
+
+
+def _rotate_collectors(collectors: List[CollectorConfig], cursor: int) -> List[CollectorConfig]:
+    """把上一轮未覆盖的采集项旋转到本轮队首，避免软截止造成永久饥饿。"""
+    if not cursor or not collectors:
+        return list(collectors)
+    return collectors[cursor:] + collectors[:cursor]
+
+
+def _flow_timeout(now: float, deadline: float, cap: float) -> float:
+    """按绝对截止时间裁剪单次查询/上报预算；``cap`` 为单次预算上限。"""
+    return min(max(float(cap), 0.0), max(deadline - now, 0.0))
+
+
+def _flow_report_timeout(now: float, deadline: float, cap: float, minimum_timeout: float = 0.0) -> float:
+    """裁剪上报预算到 ReportMetricSerializer 接受的范围；预算耗尽返回 0。
+
+    ``minimum_timeout`` 给轮次心跳兜底：即使预算耗尽，仍保留一次最小发送机会。
+    """
+    floor = 0.0
+    if minimum_timeout > 0:
+        floor = min(max(float(minimum_timeout), REPORT_REQUEST_TIMEOUT_MIN), REPORT_REQUEST_TIMEOUT_MAX)
+    timeout = _flow_timeout(now, deadline, cap)
+    if timeout <= 0:
+        return floor
+    return min(max(float(timeout), REPORT_REQUEST_TIMEOUT_MIN), REPORT_REQUEST_TIMEOUT_MAX)
+
+
+def _report_flow_metrics(
+    records: List[Dict[str, Any]],
+    deadline: float,
+    cap: float,
+    minimum_timeout: float = 0.0,
+    now: Optional[float] = None,
+) -> Tuple[int, bool]:
+    """分块上报并返回 ``(失败批次数, 是否因预算耗尽停止)``。
+
+    ``deadline`` 是绝对截止时间；除调用方传入的 ``now`` 用于首批外，每批发送前
+    都重新取时钟计算预算，避免首批耗时后后续批次仍使用同一份过期预算。
+    未配置 BKM 指标数据源时跳过且不记为失败。
+    """
+    metric = LogCollectFlowMetric(records=records)
+    if not metric.is_configured:
+        logger.warning("[CollectorLogFlowCheck] metric skipped, data_id/access_token unset")
+        return 0, False
+    ready_records = metric.records
+    # 单批不超过 ReportMetric 上限，避免内部分片共用同一份超时预算。
+    chunk_size = min(max(settings.LOG_FLOW_METRIC_CHUNK_SIZE, 1), BKMONITOR_METRIC_MAX_BATCH_SIZE)
+    failed = 0
+    exhausted = False
+    for index, start in enumerate(range(0, len(ready_records), chunk_size)):
+        batch_now = now if index == 0 and now is not None else _flow_clock()
+        timeout = _flow_report_timeout(batch_now, deadline, cap, minimum_timeout)
+        if timeout <= 0:
+            remaining_batches = (len(ready_records) - start + chunk_size - 1) // chunk_size
+            failed += remaining_batches
+            exhausted = True
+            logger.warning(
+                "[CollectorLogFlowCheck] metric report skipped, reason=budget exhausted, batches=%s",
+                remaining_batches,
+            )
+            break
+        chunk = ready_records[start : start + chunk_size]
+        if Metric(records=chunk).report(request_timeout=timeout) is None:
+            failed += 1
+            logger.warning("[CollectorLogFlowCheck] metric report failed, records=%s", len(chunk))
+    return failed, exhausted
+
+
+def _flush_flow_records(records: List[Dict[str, Any]], deadline: float, cap: float) -> Tuple[int, bool]:
+    """立即上报当前批次并清空，返回 ``(失败批次数, 是否因预算耗尽停止)``。"""
+    if not records:
+        return 0, False
+    # 传入副本，后续 clear 不会影响 Metric 已构建的 records。
+    failed, exhausted = _report_flow_metrics(list(records), deadline=deadline, cap=cap)
+    records.clear()
+    return failed, exhausted
+
+
+@periodic_task(
+    # timedelta 对任意周期都保持等间隔。
+    run_every=datetime.timedelta(seconds=settings.LOG_FLOW_PERIOD_MINUTES * 60),
+    time_limit=settings.LOG_FLOW_TIME_LIMIT,
+)
+@lock(lock_name="celery:collector_log_flow_check", timeout=settings.LOG_FLOW_LOCK_TIMEOUT)
+def collector_log_flow_check():
+    """链路一 3.1 期：BK Log -> Doris 水位监控（纯指标上报、分批发送、分片续采）"""
+    started_at = _flow_clock()
+    # 硬时限内切出：采样窗口、上报预留、心跳窗口。
+    time_limit = max(float(settings.LOG_FLOW_TIME_LIMIT), 1.0)
+    reserve = min(max(float(settings.LOG_FLOW_REPORT_RESERVE_SECONDS), 0.0), time_limit / 2)
+    # 心跳独占窗口，单项查询/上报不得侵入。
+    heartbeat_reserve = min(max(float(settings.LOG_FLOW_HEARTBEAT_RESERVE_SECONDS), 1.0), time_limit / 4)
+    report_reserve = max(reserve, heartbeat_reserve)
+    hard_deadline = started_at + time_limit
+    soft_deadline = hard_deadline - report_reserve  # 停止启动新采集项
+    item_deadline = hard_deadline - heartbeat_reserve  # 单项查询/上报硬边界
+    # SoftDeleteModelManager 自动过滤 is_deleted=False
+    collectors = sorted(
+        CollectorConfig.objects.filter(
+            source_platform=SourcePlatformChoices.BKLOG.value,
+            custom_type__in=SAMPLE_CUSTOM_TYPES,
+        ),
+        key=lambda collector: collector.collector_config_id,
+    )
+    total = len(collectors)
+    # 单轮跑不完时，下一轮从上次未覆盖的位置继续，保证每个采集项最终都产出指标。
+    cursor = _get_flow_cursor(total)
+    next_cursor = cursor
+    ordered = _rotate_collectors(collectors, cursor)
+
+    records: List[Dict[str, Any]] = []
+    failed = 0
+    processed = 0
+    metric_report_failed = 0
+    stopped_early = False
+    for collector in ordered:
+        now = _flow_clock()
+        if now >= soft_deadline:
+            stopped_early = True
+            break
+        # 每项操作都按当前剩余时间裁剪预算，避免 60s 默认 TIMEOUT 越过硬时限。
+        source_cap = max(float(settings.LOG_FLOW_SOURCE_QUERY_TIMEOUT), 1.0)
+        source_timeout = _flow_timeout(now, item_deadline, source_cap)
+        if source_timeout <= 0:
+            stopped_early = True
+            break
+        # 先占住游标：硬杀时下一轮仍从后续项继续。
+        written = _set_flow_cursor(total, cursor, processed + failed + 1)
+        if written is not None:
+            next_cursor = written
+        try:
+            source = sample_source(collector, timeout=source_timeout)
+        except Exception:  # NOCC:broad-except(单采集项失败不能中断整轮)
+            logger.exception("[CollectorLogFlowCheck] source failed, collector=%s", collector.collector_config_id)
+            failed += 1
+            continue
+
+        # 源端记录：查询成功但无有效水位时，只保留 query_ok=1，时间/停滞指标留空。
+        source_metrics: Dict[str, int] = {"log_collect_source_query_ok": source["query_ok"]}
+        if source["receive_time"] is not None:
+            source_metrics["log_collect_source_receive_time"] = source["receive_time"]
+        if source["age_seconds"] is not None:
+            source_metrics["log_collect_source_age_seconds"] = source["age_seconds"]
+        records.append(
+            {
+                "target": str(collector.collector_config_id),
+                "metrics": source_metrics,
+                "dimension": _build_flow_dimension(collector),
+            }
+        )
+
+        # 首轮 STORAGE_TYPES 只有 doris；HDFS 查询/容量问题后续排查后再加入。
+        for storage_type in STORAGE_TYPES:
+            now = _flow_clock()
+            storage_timeout = _flow_timeout(now, item_deadline, settings.LOG_FLOW_STORAGE_QUERY_TIMEOUT)
+            if storage_timeout <= 0:
+                # 预算只够心跳时跳过 Doris 慢查。
+                logger.warning(
+                    "[CollectorLogFlowCheck] storage skipped, collector=%s, storage=%s, reason=budget exhausted",
+                    collector.collector_config_id,
+                    storage_type,
+                )
+                storage = {"query_ok": 0, "has_watermark": 0, "receive_time": None}
+            else:
+                try:
+                    storage = sample_storage(collector, storage_type, timeout=storage_timeout)
+                except Exception:  # NOCC:broad-except(单采集项失败不能中断整轮)
+                    logger.exception(
+                        "[CollectorLogFlowCheck] storage failed, collector=%s, storage=%s",
+                        collector.collector_config_id,
+                        storage_type,
+                    )
+                    storage = {"query_ok": 0, "has_watermark": 0, "receive_time": None}
+            records.extend(_build_flow_records(collector, source, storage_type, storage))
+
+        # 每个采集项采样完即发送，后续 Doris 慢查/硬杀不会吞掉前面已采结果。
+        # 用绝对截止时间逐批重算预算；发送失败不阻断续采，但必须带回到轮次心跳。
+        report_failed, exhausted = _flush_flow_records(records, deadline=item_deadline, cap=report_reserve)
+        metric_report_failed += report_failed
+        if exhausted:
+            # 回退游标，下一轮重采本项；failed 只计采样异常。
+            rewound = _set_flow_cursor(total, cursor, processed + failed)
+            if rewound is None:
+                logger.warning("[CollectorLogFlowCheck] cursor rewind failed, next round may skip collector")
+            else:
+                next_cursor = rewound
+            stopped_early = True
+            break
+        processed += 1
+
+    # 循环内已逐项 flush，records 此时为空；单独上报轮次心跳。
+    skipped = total - processed - failed
+    now = _flow_clock()
+    records.append(
+        {
+            "target": "collector_log_flow_check",
+            "metrics": {
+                "log_collect_check_heartbeat": 1,
+                "log_collect_check_duration_seconds": int(now - started_at),
+                "log_collect_collector_total": total,
+                "log_collect_collector_failed": failed,
+                "log_collect_collector_skipped": skipped,
+                "log_collect_metric_report_failed": metric_report_failed,
+                "log_collect_check_cursor": next_cursor,
+            },
+            "dimension": {"stage": "round"},
+        }
+    )
+
+    # 心跳自身的发送结果无法再写回同一条心跳，只能记录日志；此前各批次的失败已带上。
+    # 即使预算耗尽也保留最小发送预算，避免整轮静默。
+    heartbeat_report_failed, _ = _report_flow_metrics(
+        records,
+        deadline=hard_deadline,
+        cap=heartbeat_reserve,
+        minimum_timeout=REPORT_REQUEST_TIMEOUT_MIN,
+        now=now,
+    )
+    if heartbeat_report_failed:
+        logger.warning("[CollectorLogFlowCheck] heartbeat report failed, batches=%s", heartbeat_report_failed)
+    logger.info(
+        "[CollectorLogFlowCheck] finished: collectors=%s processed=%s failed=%s skipped=%s "
+        "stopped_early=%s cursor=%s metric_report_failed=%s heartbeat_report_failed=%s cost=%ss",
+        total,
+        processed,
+        failed,
+        skipped,
+        stopped_early,
+        cursor,
+        metric_report_failed,
+        heartbeat_report_failed,
+        int(_flow_clock() - started_at),
+    )

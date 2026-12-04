@@ -980,9 +980,17 @@ class AutoProcess(RiskFlowBaseHandler):
         pa_params = pa_params if pa_params is not None else (self.rule.pa_params if self.rule else {})
         if not isinstance(pa_params, dict):
             pa_params = {}
-        # BKSEC 自动规则：pa_params 存的是模板，派单时按当前风险渲染成终值。
+        # BKSEC 规则/手动发单：pa_params 存的是模板，派单时按当前风险渲染成终值。
         # 渲染上下文只组装一次（load_risk_events 为外部查询，不可按字段重复触发）
-        is_bksec_auto_rule = bool(getattr(self.rule, "auto_strategy_id", None))
+        # 自动规则、内置套餐或手动标志都触发 BKSEC 渲染（内置套餐可持久恢复）。
+        is_bksec_auto_rule = (
+            bool(getattr(self.rule, "auto_strategy_id", None))
+            or bool(getattr(self.process_application, "is_builtin", False))
+            or bool((pa_config or {}).get("bksec_manual"))
+        )
+        # 内部标志不写入流转历史 extra
+        if isinstance(pa_config, dict):
+            pa_config.pop("bksec_manual", None)
         bksec_context = None
         if is_bksec_auto_rule:
             from services.web.risk.bksec.render import build_render_context

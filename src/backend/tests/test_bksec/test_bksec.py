@@ -26,7 +26,6 @@ from django.http import Http404
 from rest_framework import serializers
 
 from apps.permission.handlers.actions import ActionEnum
-from apps.permission.handlers.drf import InstanceActionPermission
 from apps.permission.handlers.resource_types import ResourceEnum
 from core.exceptions import PermissionException, ValidationError
 from services.web.risk.bksec import sync_bksec_rule
@@ -38,7 +37,6 @@ from services.web.risk.bksec.contract import (
     build_plugin_constants,
 )
 from services.web.risk.bksec.render import build_render_context, render_value
-from services.web.risk.bksec.service import has_bksec_ticket_sent
 from services.web.risk.constants import TicketNodeStatus
 from services.web.risk.models import ProcessApplication, RiskRule, TicketNode
 from services.web.risk.permissions import (
@@ -1591,7 +1589,7 @@ class TestBkSecResources:
             create_task.assert_called_once()
 
     def test_preview_permission_binds_sample_risk_strategy(self):
-        """预览按请求体里的样例风险做策略编辑和风险查看鉴权，查询参数不参与。"""
+        """预览只需风险查看权限；测试发送仍需策略编辑 + 风险查看。"""
         from services.web.risk.models import Risk
         from services.web.strategy_v2.models import Strategy
         from tests.test_risk.test_tickets.constants import RISK_INFO
@@ -1608,16 +1606,22 @@ class TestBkSecResources:
             assert view.get_sample_risk_id() == risk_b.risk_id
             assert view.get_sample_strategy_id() == risk_b.strategy_id
             permissions = view.get_permissions()
-            assert len(permissions) == 2
-            strategy_permission, risk_permission = permissions
-            assert isinstance(strategy_permission, InstanceActionPermission)
-            assert strategy_permission.actions == [ActionEnum.EDIT_STRATEGY]
-            assert strategy_permission.resource_meta is ResourceEnum.STRATEGY
-            assert strategy_permission.get_instance_id() == risk_b.strategy_id
+            assert len(permissions) == 1
+            (risk_permission,) = permissions
             assert isinstance(risk_permission, RiskViewPermission)
             assert risk_permission.actions == [ActionEnum.LIST_RISK]
             assert risk_permission.resource_meta is ResourceEnum.RISK
             assert risk_permission.get_instance_id() == risk_b.risk_id
+            # 带 bksec_config（策略页保存前预览）恢复策略编辑 + 风险查看
+            from apps.permission.handlers.drf import InstanceActionPermission
+
+            view.request = mock.Mock(
+                query_params={},
+                data={"risk_id": risk_b.risk_id, "bksec_config": {"enabled": True}},
+            )
+            permissions = view.get_permissions()
+            assert len(permissions) == 2
+            assert isinstance(permissions[0], InstanceActionPermission)
             view.action = "test_send"
             assert view.get_sample_risk_id() == risk_b.risk_id
             assert len(view.get_permissions()) == 2
@@ -1784,7 +1788,6 @@ class TestBkSecPushStatus:
                 {"risk_id": risk.risk_id, "event_id": "evt-1", "trace_id": "trace-1"}
             )
             assert second["updated"] is False
-            assert has_bksec_ticket_sent(risk) is True
 
     def test_push_failure_only_for_builtin_pa_and_keeps_success(self):
         """只有内置发单套餐失败才记推送失败，已成功不被其他套餐失败盖掉。"""

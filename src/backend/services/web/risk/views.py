@@ -148,6 +148,7 @@ class RisksViewSet(ResourceViewSet):
             "bulk_unmisreport",
             "bulk_auto_process",
             "batch_actions/preview",
+            "bksec_dispatch",
         ]:
             return [BatchRiskTicketPermission(get_risk_ids=self.get_bulk_risk_ids)]
         # 二次确认：确认人，或平台管理员
@@ -268,6 +269,8 @@ class RisksViewSet(ResourceViewSet):
         ResourceRoute("POST", resource.risk.bulk_misreport, endpoint="bulk_misreport"),
         ResourceRoute("POST", resource.risk.bulk_unmisreport, endpoint="bulk_unmisreport"),
         ResourceRoute("POST", resource.risk.bulk_auto_process, endpoint="bulk_auto_process"),
+        # 手动发送 BKSEC 工单（单条/批量共用）
+        ResourceRoute("POST", resource.risk.bk_sec_dispatch, endpoint="bksec_dispatch"),
     ]
 
 
@@ -567,8 +570,37 @@ class TicketViewSet(ResourceViewSet):
 
         return strategy_id_of_risk(self.get_sample_risk_id())
 
+    def has_preview_config(self) -> bool:
+        """策略页保存前预览会传未保存配置；手动发单预览只传 risk_id。"""
+
+        data = getattr(self.request, "data", None) or {}
+        return bool(isinstance(data, dict) and data.get("bksec_config"))
+
     def get_permissions(self):
-        if self.action in ["preview", "test_send"]:
+        if self.action == "preview":
+            if self.has_preview_config():
+                # 策略页保存前预览：保持原有策略编辑 + 风险查看口径。
+                return [
+                    InstanceActionPermission(
+                        actions=[ActionEnum.EDIT_STRATEGY],
+                        resource_meta=ResourceEnum.STRATEGY,
+                        get_instance_id=self.get_sample_strategy_id,
+                    ),
+                    RiskViewPermission(
+                        actions=[ActionEnum.LIST_RISK],
+                        resource_meta=ResourceEnum.RISK,
+                        get_instance_id=self.get_sample_risk_id,
+                    ),
+                ]
+            # 手动发单预览：只需要风险查看权限。
+            return [
+                RiskViewPermission(
+                    actions=[ActionEnum.LIST_RISK],
+                    resource_meta=ResourceEnum.RISK,
+                    get_instance_id=self.get_sample_risk_id,
+                ),
+            ]
+        if self.action == "test_send":
             return [
                 InstanceActionPermission(
                     actions=[ActionEnum.EDIT_STRATEGY],

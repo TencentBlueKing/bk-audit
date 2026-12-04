@@ -134,6 +134,8 @@ class ListAllProcessApplications(ProcessApplicationMeta):
         scene_id = validated_request_data["scene_id"]
         has_execution_records = validated_request_data.get("has_execution_records")
         process_applications = ProcessApplication.objects.all()
+        if not validated_request_data.get("include_builtin", True):
+            process_applications = process_applications.filter(is_builtin=False)
         process_applications = CompositeScopeFilter.filter_queryset(
             queryset=process_applications,
             scene_id=scene_id,
@@ -156,7 +158,13 @@ class ListAllProcessApplications(ProcessApplicationMeta):
                 else process_applications.exclude(id__in=pa_ids)
             )
         return [
-            {"id": pa.id, "name": pa.name, "sops_template_id": pa.sops_template_id, "is_enabled": pa.is_enabled}
+            {
+                "id": pa.id,
+                "name": pa.name,
+                "sops_template_id": pa.sops_template_id,
+                "is_enabled": pa.is_enabled,
+                "is_builtin": pa.is_builtin,
+            }
             for pa in process_applications
         ]
 

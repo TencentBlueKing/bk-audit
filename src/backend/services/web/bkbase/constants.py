@@ -21,6 +21,7 @@ class BKBaseVersion(TextChoices):
 
 BKBASE_V4_REDIS_BINDING = "bkbase_v4"
 BKBASE_V4_PULL_RESULTS_PATH = ".data.results"
+BKBASE_V4_WRITE_CLAIM_TTL_SECONDS = 300
 
 
 class TableBindingKind(TextChoices):
