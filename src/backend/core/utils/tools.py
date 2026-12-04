@@ -20,11 +20,12 @@ from blueapps.utils.request_provider import get_local_request
 from django.conf import settings
 
 from core.exceptions import AppPermissionDenied
+from core.tenant import TENANT_ID_HEADER, use_multi_tenant_mode
 
 
 def get_app_info(request=None):
     """
-    获取APP信息，确保请求来自APIGW
+    获取 APIGW 已认证的应用，并在多租户下校验目标与实例是否一致。
     """
 
     # 开发环境忽略校验
@@ -36,6 +37,13 @@ def get_app_info(request=None):
         app = request.app
         if not app.verified:
             raise AppPermissionDenied()
+        if use_multi_tenant_mode():
+            target_tenant = request.headers.get(TENANT_ID_HEADER)
+            if not target_tenant or target_tenant != settings.BK_TENANT_ID:
+                raise AppPermissionDenied()
+            # 普通应用只能访问 JWT 中的归属租户。全租户应用由网关授权，租户头只用于核对目标实例。
+            if app.tenant_mode != "global" and app.tenant_id != target_tenant:
+                raise AppPermissionDenied()
         return app
     except (IndexError, AttributeError):
         raise AppPermissionDenied()
