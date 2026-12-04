@@ -3,10 +3,13 @@
 短事务登记后才发送，HTTP不持有数据库行锁；相同目标未决仅观察。
 发送者在途时保留写保护；发送结束或观察结束后按操作代次允许用户重试。
 """
+
 import hashlib
 import json
 from contextlib import contextmanager
 from copy import deepcopy
+from time import time
+from typing import Optional
 from uuid import uuid4
 
 from bk_resource import api
@@ -24,7 +27,11 @@ from services.web.bkbase.common import (
     get_resource_or_none,
     resource_params,
 )
-from services.web.bkbase.constants import BKBASE_V4_MAX_POLLS, TaskState
+from services.web.bkbase.constants import (
+    BKBASE_V4_MAX_POLLS,
+    BKBASE_V4_WRITE_CLAIM_TTL_SECONDS,
+    TaskState,
+)
 from services.web.bkbase.exceptions import (
     BKBaseFlowOperationPending,
     BKBaseOperationSuperseded,
@@ -37,6 +44,21 @@ from services.web.strategy_v2.models import Strategy
 def binding(strategy):
     """取得当前实例的V4绑定，不修改原对象。"""
     return (strategy.backend_data or {}).get("bkbase_v4", {})
+
+
+def new_claim_lease(*, ttl: int = BKBASE_V4_WRITE_CLAIM_TTL_SECONDS) -> dict:
+    """返回写入认领的租约截止时间。"""
+    return {"claim_expires": time() + ttl}
+
+
+def is_claim_expired(claim: Optional[dict], *, now: Optional[float] = None) -> bool:
+    """只判断带租约的认领；旧数据缺少截止时间时继续保护。"""
+    expires = claim.get("claim_expires") if isinstance(claim, dict) else None
+    return (
+        isinstance(expires, (int, float))
+        and not isinstance(expires, bool)
+        and expires <= (time() if now is None else now)
+    )
 
 
 def is_pure(strategy, operation_id=None):
@@ -137,9 +159,9 @@ def assert_edit_can_be_superseded(rows):
         raise BKBaseFlowOperationPending(message="上一笔 Flow 编辑受理结果未知，请先核实原操作")
 
 
-def _save(current, strategy, saved, *, status=None, message=None, rows=()):
+def _save(current, strategy, saved, *, status=None, message=None, rows=(), edit_recovery=False):
     """只合并本阶段状态；调用方必须已经持有当前行锁。"""
-    if binding(current).get("operation_id") != saved.get("operation_id"):
+    if binding(current).get("operation_id") != saved.get("operation_id") and not edit_recovery:
         assert_edit_can_be_superseded(rows or (current,))
     backend = deepcopy(current.backend_data or {})
     backend["bkbase_v4"] = saved
@@ -194,7 +216,11 @@ def write_guard(context, strategy):
         expected_create = context.get("missing_create_expected")
         if expected_create is not None:
             check_create_rebuild(current, rows, expected_create)
-        saved["flow_write"] = {"token": token, "operation_id": context.get("operation_id")}
+        saved["flow_write"] = {
+            "token": token,
+            "operation_id": context.get("operation_id"),
+            **new_claim_lease(),
+        }
         _save(current, strategy, saved)
     finished = False
     try:
@@ -433,7 +459,7 @@ def request(strategy, target, *, expected_restart=None, expected_recovery=None, 
     params = resource_params(context, ref, kind="Flow")
     monitor_accepted = False
     with flow.resource_lock(context, ref):
-        flow.ensure_unresolved_edit_not_applying(strategy)
+        flow.ensure_unresolved_edit_not_applying(strategy, resource_lock_held=True)
         with locked_rows(strategy) as (current, rows):
             assert_active(current)
             _check_restart_retry(current, expected_restart)
@@ -581,7 +607,7 @@ def _receipt(strategy, operation_id, *, attempted, accepted=False, reason="", wr
                 strategy,
                 saved,
                 status=_statuses(pure["target"])[2] if config_matches else None,
-                message=("读取Flow失败，启停未发送；可重新发起" + (f"：{reason}" if reason else "")) if config_matches else None,
+                message=(("读取Flow失败，启停未发送；可重新发起" + (f"：{reason}" if reason else "")) if config_matches else None),
             )
             for row in rows:
                 if row.pk == current.pk or not is_pure(row, operation_id):
@@ -744,7 +770,12 @@ def enqueue(strategy, countdown=None):
                 and binding(current)["pure_operation"].get("observing")
                 and _configuration(current) == pure["configuration"]
             ):
-                _save(current, strategy, deepcopy(binding(current)), message="Flow观察任务未入队，等待现有周期任务补排；不补发启停")
+                _save(
+                    current,
+                    strategy,
+                    deepcopy(binding(current)),
+                    message="Flow观察任务未入队，等待现有周期任务补排；不补发启停",
+                )
 
 
 def _restart_receipt(resource):
