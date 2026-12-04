@@ -6,8 +6,8 @@ from unittest import mock
 
 import requests
 from bk_resource.exceptions import APIRequestError
-from django.db import connection
-from django.test import override_settings
+from django.db import connection, transaction
+from django.test import TestCase, override_settings
 
 from api.bk_base_v4.default import BkBaseV4Resource
 from services.web.analyze import tasks
@@ -108,6 +108,35 @@ class FlowUserRetryTests(FastTransactionTestCase):
         )
         self.strategy.refresh_from_db()
         self.assertEqual(self.strategy.status, expected_status, self.strategy.status_msg)
+
+    def test_recovered_unknown_edit_enqueues_monitor_with_updated_configuration(self):
+        operation_id = "recovered_edit"
+        self.strategy.status = StrategyStatusChoices.UPDATE_FAILED
+        self.strategy.backend_data = {
+            "flow_id": 123,
+            "retained": {"keep": True},
+            "bkbase_v4": {
+                "flow": self.ref,
+                "managed_nodes": ["sql"],
+                "operation_id": operation_id,
+                "pending_spec": {"nodes": [{"name": "sql", "kind": "StreamNode", "config": {"sql": "SELECT 2"}}]},
+                "edit_receipt": {"operation_id": operation_id, "accepted": None, "confirmed": True},
+            },
+        }
+        self.strategy.save(update_fields=["status", "backend_data"])
+
+        with mock.patch.object(tasks.toggle_monitor, "delay") as toggle_monitor:
+            with transaction.atomic():
+                with TestCase.captureOnCommitCallbacks(execute=True):
+                    self.assertTrue(
+                        flow.persist_operation_status(self.strategy, operation_id, StrategyStatusChoices.RUNNING)
+                    )
+
+                saved = Strategy.objects.get(pk=self.strategy.pk)
+                self.assertEqual(saved.status, StrategyStatusChoices.RUNNING)
+                self.assertNotIn("pending_spec", saved.backend_data["bkbase_v4"])
+                transaction.set_rollback(True)
+        toggle_monitor.assert_called_once_with(strategy_id=self.strategy.pk, is_active=True, operation_id=operation_id)
 
     def begin_edit(self, **receipt):
         self.failure = None
