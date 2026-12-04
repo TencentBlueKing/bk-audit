@@ -59,7 +59,7 @@ flowchart LR
 
 - 启动配置写入 `sessionStorage['BK_AUDIT_CONFIG']`，含 `super_manager`、`aegis_id`、`agent_auth`、`metric` 等字段。
 - `config.super_manager === true` 时，路由表动态追加 `StorageManage`（数据存储模块）。
-- 全局注册的 23 个组件：`ApplyPermissionCatch`、`AuditForm`、`AuditIcon`、`AuditPopconfirm`、`AuditRouterView`、`AuditSideslider`、`AuditUserSelectorTenant`、`AuthButton`、`AuthComponent`、`AuthOption`、`AuthSwitch`、`AuthRouterLink`、`AuthCollapsePanel`、`RelationShip`、`RenderList`、`TdesignList`、`RenderSensitivityLevel`、`ScrollFaker`、`SkeletonLoading`、`SmartAction`、`DatePicker`（来自 `@blueking/date-picker`）、`SelectVerify`、`SearchBox`。
+- 全局注册的 24 个组件：`ApplyPermissionCatch`、`AuditForm`、`AuditIcon`、`AuditPopconfirm`、`AuditRouterView`、`AuditSideslider`、`AuditUserDisplay`、`AuditUserSelectorTenant`、`AuthButton`、`AuthComponent`、`AuthOption`、`AuthSwitch`、`AuthRouterLink`、`AuthCollapsePanel`、`RelationShip`、`RenderList`、`TdesignList`、`RenderSensitivityLevel`、`ScrollFaker`、`SkeletonLoading`、`SmartAction`、`DatePicker`（来自 `@blueking/date-picker`）、`SelectVerify`、`SearchBox`。
 - 全局注册的 2 个指令：`bk-tooltips`、`cursor`。
 
 ## 目录结构
