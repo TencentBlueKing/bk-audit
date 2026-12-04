@@ -718,18 +718,61 @@ def _operation_source_matches(operation, value, key, join_data_type):
 
 
 def pull_connection_digest(resource, *, public=False):
-    """连接摘要保留配置和标签，公开目标允许平台加密 Authorization。"""
+    """只摘要受管连接字段；公开目标忽略平台加密后的 Authorization。"""
+    spec = resource["spec"]
+    conn_info = deepcopy(spec["conn_info"])
+    if public:
+        headers = conn_info.get("headers")
+        if isinstance(headers, dict):
+            headers.pop("Authorization", None)
+    digest = {"conn_info": conn_info, "data_conn_alias": spec.get("data_conn_alias")}
+    if not public:
+        annotations = resource["metadata"].get("annotations") or {}
+        digest["conn_info_encrypted"] = annotations.get("conn_info_encrypted")
+    return _replay_digest(digest)
+
+
+def _legacy_pull_connection_digest(resource, *, public=False):
+    """复算升级前整包 DataConn 摘要，以继续观察已登记的旧计划。"""
     normalized = deepcopy(resource)
     for field in ("updated_at", "updated_by"):
         normalized["spec"].pop(field, None)
     if public:
-        normalized["spec"]["conn_info"]["headers"].pop("Authorization", None)
-        normalized["metadata"].get("annotations", {}).pop("conn_info_encrypted", None)
+        headers = normalized["spec"]["conn_info"].get("headers")
+        if isinstance(headers, dict):
+            headers.pop("Authorization", None)
+        annotations = normalized["metadata"].get("annotations")
+        if isinstance(annotations, dict):
+            annotations.pop("conn_info_encrypted", None)
     return _replay_digest([_replay_resource_digest(normalized), normalized["metadata"].get("labels", {})])
 
 
-def accepted_pull_connection_digest(context, ref, result, desired, public_target):
-    """核对正式 DataConn 受理回执，返回后续独立 GET 使用的密文摘要。"""
+def managed_digest(record, key):
+    """读取滚动发布期间可选的受管 SHA-256 摘要。"""
+    value = record.get(f"managed_{key}")
+    if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value):
+        return value
+
+
+def pull_connection_digest_fields(resource, key, *, public=False):
+    """旧键保留旧摘要，新 Worker 使用同一份资源的受管摘要。"""
+    return {
+        key: _legacy_pull_connection_digest(resource, public=public),
+        f"managed_{key}": pull_connection_digest(resource, public=public),
+    }
+
+
+def pull_connection_matches_digest(resource, record, key, *, public=False):
+    """受管摘要存在时必须匹配，否则沿用旧 Worker 的整包检查。"""
+    expected = managed_digest(record, key)
+    if expected:
+        return pull_connection_digest(resource, public=public) == expected
+    legacy = record.get(key)
+    return bool(legacy) and _legacy_pull_connection_digest(resource, public=public) == legacy
+
+
+def accepted_pull_connection_digests(context, ref, result, desired, plan):
+    """核对正式 DataConn 受理回执，返回两版 Worker 后续 GET 使用的密文摘要。"""
     try:
         result = {"kind": "DataConn", **result}
         submitted_auth = desired["spec"]["conn_info"]["headers"].get("Authorization")
@@ -737,7 +780,7 @@ def accepted_pull_connection_digest(context, ref, result, desired, public_target
         if (
             result["status"].get("phase") == "Pending"
             and _binding_resource_ref(context, result, "DataConn") == ref
-            and pull_connection_digest(result, public=True) == public_target
+            and pull_connection_matches_digest(result, plan, "public_target", public=True)
             and (
                 not submitted_auth
                 or (
@@ -747,7 +790,7 @@ def accepted_pull_connection_digest(context, ref, result, desired, public_target
                 )
             )
         ):
-            return pull_connection_digest(result)
+            return pull_connection_digest_fields(result, "connection_digest")
     except (AttributeError, KeyError, TypeError, BKBaseResourceMappingError):
         pass
     return None
@@ -1442,7 +1485,9 @@ def _prepare_snapshot_replay_locked(
             if (
                 _confirmed_pull_connection_phase(previous, observed_connection) != "Failed"
                 or not any(failed_generation)
-                or pull_connection_digest(connection, public=True) != previous["connection_plan"]["public_target"]
+                or not pull_connection_matches_digest(
+                    connection, previous["connection_plan"], "public_target", public=True
+                )
                 or not _operation_source_matches(previous, current, "source_digest", snapshot.join_data_type)
                 or not _operation_source_matches(previous, desired, "desired_digest", snapshot.join_data_type)
                 or ("storage_targets" in previous["baseline"] and previous["baseline"] != baseline)
@@ -1482,8 +1527,8 @@ def _prepare_snapshot_replay_locked(
                 binding["source_replay"]["connection_required"] = connection is not None
                 if connection is not None:
                     binding["source_replay"]["connection_plan"] = {
-                        "baseline": pull_connection_digest(observed_connection),
-                        "public_target": pull_connection_digest(connection, public=True),
+                        **pull_connection_digest_fields(observed_connection, "baseline"),
+                        **pull_connection_digest_fields(connection, "public_target", public=True),
                     }
                     if retry_connection:
                         binding["source_replay"]["connection_plan"]["failed_generation"] = failed_generation
@@ -1598,16 +1643,17 @@ def _connection_generation(status):
 def _confirmed_pull_connection_phase(operation, current):
     """识别当前 GET 是否仍对应已受理的连接目标及其代次。"""
     plan = operation["connection_plan"]
-    observed = pull_connection_digest(current)
-    accepted = operation.get("connection_digest")
-    if not accepted or observed != accepted:
+    if not pull_connection_matches_digest(current, operation, "connection_digest"):
         return None
     current_history, start_time = _connection_generation(current["status"])
     history = operation.get("connection_history_id")
     if history is not None:
         matches = current_history == history
     else:
-        matches = observed != plan["baseline"] or (start_time and start_time != operation.get("connection_start_time"))
+        start_changed = bool(start_time and start_time != operation.get("connection_start_time"))
+        baseline = managed_digest(plan, "baseline")
+        business_changed = baseline is not None and pull_connection_digest(current) != baseline
+        matches = start_changed or business_changed
     if plan.get("failed_generation"):
         old_history, old_start = plan["failed_generation"]
         matches = matches and (
@@ -1626,12 +1672,12 @@ def _advance_replay_connection(snapshot, params, context, operation, current, de
         failed_generation = plan.get("failed_generation")
         if failed_generation:
             desired = desired or current
-        if desired is None or pull_connection_digest(desired, public=True) != plan["public_target"]:
+        if desired is None or not pull_connection_matches_digest(desired, plan, "public_target", public=True):
             raise BKBaseResourceMappingError(message="DataConn configuration target changed")
         with resource_lock(context, ref):
             latest = _replay_resource(context, ref, "DataConn", api.bk_base_v4.data_conn_get)
             status = latest.get("status")
-            if not isinstance(status, dict) or pull_connection_digest(latest) != plan["baseline"]:
+            if not isinstance(status, dict) or not pull_connection_matches_digest(latest, plan, "baseline"):
                 raise BKBaseResourceMappingError(message="DataConn configuration baseline changed or is not ready")
             expected_phase = "Failed" if failed_generation else "Ok"
             if status.get("phase") != expected_phase or (
@@ -1663,8 +1709,8 @@ def _advance_replay_connection(snapshot, params, context, operation, current, de
                 )
             except (APIRequestError, ValidateException):
                 return False
-            digest = accepted_pull_connection_digest(context, ref, result, desired, plan["public_target"])
-            if digest:
+            digests = accepted_pull_connection_digests(context, ref, result, desired, plan)
+            if digests:
                 _save_snapshot_replay(
                     snapshot,
                     params,
@@ -1672,7 +1718,7 @@ def _advance_replay_connection(snapshot, params, context, operation, current, de
                     operation_id,
                     {
                         "connection_accepted": True,
-                        "connection_digest": digest,
+                        **digests,
                         "connection_history_id": result["status"].get("history_id"),
                         "outcome_unknown": False,
                         "message": "",
@@ -1681,10 +1727,11 @@ def _advance_replay_connection(snapshot, params, context, operation, current, de
                 )
         return False
 
-    observed = pull_connection_digest(current)
     accepted = operation.get("connection_digest")
-    if observed not in (plan["baseline"], accepted) and (
-        accepted or pull_connection_digest(current, public=True) != plan["public_target"]
+    if (
+        not pull_connection_matches_digest(current, plan, "baseline")
+        and not pull_connection_matches_digest(current, operation, "connection_digest")
+        and (accepted or not pull_connection_matches_digest(current, plan, "public_target", public=True))
     ):
         raise BKBaseResourceMappingError(message="DataConn configuration drifted during observation")
     phase = _confirmed_pull_connection_phase(operation, current)
