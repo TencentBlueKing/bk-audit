@@ -625,6 +625,8 @@
         const searchItem = createSearchItem(item);
         const configItem = configMap.get(searchItem.raw_name);
         if (!configItem) return searchItem;
+        // 字段引用未选择目标字段（空串 / null）：按未映射变量处理，保留默认值
+        if (configItem.target_value_type !== 'fixed_value' && !configItem.target_value) return searchItem;
 
         // 动态值处理逻辑
         let dynamicValue = '';
