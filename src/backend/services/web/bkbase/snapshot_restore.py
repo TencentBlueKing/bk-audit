@@ -12,7 +12,6 @@ from django.db import transaction
 from django.db.models import Q
 
 from apps.exceptions import SnapshotPreparingException
-from apps.meta.models import System
 from core.exceptions import LockError
 from services.web.bkbase import basic_snapshot_link, metadata, source
 from services.web.bkbase.asset_etl_maintenance import _canonical_spec
@@ -126,9 +125,8 @@ def _read(context, snapshot, params, *, configure_source=False, reconnect=None):
         raise BKBaseResourceMappingError(message="Snapshot DataSource input or connection changed")
     connection = _get(context, conn_ref, api.bk_base_v4.data_conn_get)
     if reconnect is None:
-        base = System.objects.get(system_id=snapshot.system_id).callback_url.rstrip("/")
-        conn_info = connection["spec"].get("conn_info")
-        reconnect = isinstance(conn_info, dict) and conn_info.get("url") != base
+        # 迁移后的前缀可能在连接地址或采集路径中。完整回调相同时直接沿用原连接。
+        reconnect = not source.pull_url_matches(connection, spec, params)
         if reconnect:
             _check_stopped_source(snapshot, source_value, conn_ref)
     conn_target = src_target = None

@@ -907,18 +907,37 @@ def _set_pull_replay_history(report_config):
     report_config["history_data"] = history
 
 
+def pull_url_matches(connection: dict, spec: dict, params: dict) -> bool:
+    """检查 DataConn 基址与 DataSource 路径拼接后是否等于完整回调地址。"""
+    try:
+        (scope,) = params["access_conf_info"]["resource"]["scope"]
+        conn = connection["spec"]["conn_info"]
+        base, path, expected = conn["url"], spec["report_config"]["path"], scope["url"]
+        return (
+            conn["type"] == "rest_api"
+            and isinstance(base, str)
+            and bool(base)
+            and isinstance(path, str)
+            and bool(path)
+            and isinstance(expected, str)
+            and bool(expected)
+            and base + path == expected == base.rstrip("/") + "/" + path.lstrip("/")
+        )
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
+
+
 def _validate_replay_pull(params, spec, connection, *, preserve_encrypted_auth=False):
     """验证现有PULL连接与采集配置，供只改变生命周期的快照操作复用。"""
     try:
         (scope,) = params["access_conf_info"]["resource"]["scope"]
-        body, report, conn = scope["body"], spec["report_config"], connection["spec"]["conn_info"]
-        base, path, page, expected_page = conn["url"], report["path"], report["pagination"], body["page"]
+        body, report = scope["body"], spec["report_config"]
+        page, expected_page = report["pagination"], body["page"]
         valid = (
             report["type"] == "rest_api"
             and report["http_mode"] == "PULL"
-            and conn["type"] == "rest_api"
             and report["data_conn_name"] == spec["data_conn"]["name"]
-            and base + path == scope["url"] == base.rstrip("/") + "/" + path.lstrip("/")
+            and pull_url_matches(connection, spec, params)
             and _pull_headers_match(scope["headers"], connection, preserve_encrypted_auth=preserve_encrypted_auth)
             and report["method"].lower() == scope["method"].lower() == "post"
             and report["body"] == body["content"]
