@@ -1584,10 +1584,10 @@ def persist_operation_status(strategy, operation_id, status, message=None):
         current.save(update_record=False, update_fields=fields)
         if graph_became_running:
             flow_operation.enqueue_monitor_after_commit(
-                strategy,
+                current,
                 operation_id,
                 is_active=True,
-                expected_configuration=flow_operation._configuration(strategy),
+                expected_configuration=flow_operation._configuration(current),
                 expected_status=StrategyStatusChoices.RUNNING,
             )
     strategy.status = current.status
