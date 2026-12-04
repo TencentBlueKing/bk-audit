@@ -814,6 +814,11 @@ class SystemInitHandler:
             "follower": config.get("notice_groups") or [],
         }
 
+    @staticmethod
+    def _get_default_scene():
+        """按内置名称查找已启用的系统默认场景。"""
+        return Scene.objects.filter(name=DEFAULT_SCENE_NAME, status=SceneStatus.ENABLED).order_by("scene_id").first()
+
     def _build_system_rule_audit_params(self, rt_id: str) -> dict:
         """
         使用 quick_run.py 的模板生成系统默认规则审计参数。
@@ -844,7 +849,7 @@ class SystemInitHandler:
         params.setdefault("tags", [])
         params.setdefault("notice_groups", [])
         params.setdefault("processor_groups", [])
-        default_scene = Scene.objects.filter(name=DEFAULT_SCENE_NAME).order_by("scene_id").first()
+        default_scene = self._get_default_scene()
         if not default_scene:
             return {}
         params["binding_type"] = BindingType.SCENE_BINDING
@@ -875,7 +880,7 @@ class SystemInitHandler:
         ):
             return
 
-        scene = Scene.objects.filter(name=DEFAULT_SCENE_NAME, status=SceneStatus.ENABLED).order_by("scene_id").first()
+        scene = SystemInitHandler._get_default_scene()
         if scene is None:
             print(f"[InitSystemRuleAudit] 未找到已启用的默认场景 {DEFAULT_SCENE_NAME}，跳过内置管理员通知组补绑")
             return

@@ -189,7 +189,7 @@ SCENE_PERMISSION_CALLBACK_PATH = "/scene_permission_callback/callback/"
 def get_scene_permission_callback_url() -> str:
     """按当前配置拼接并校验绝对 http(s) ITSM 回调地址；未配置或非法时返回空字符串。"""
     prefix = (getattr(settings, "BKAUDIT_CALLBACK_URL_PREFIX", "") or "").strip()
-    if not prefix or "?" in prefix or "#" in prefix:
+    if not prefix or "?" in prefix or "#" in prefix or any(ch.isspace() or ord(ch) < 32 for ch in prefix):
         return ""
     prefix = prefix.rstrip("/")
     try:

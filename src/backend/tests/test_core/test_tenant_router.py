@@ -218,6 +218,17 @@ class TestTenantCookieMiddleware(SimpleTestCase):
         exempt_req.user = _FakeUser("")
         self.assertIsNone(mw.process_view(exempt_req, exempt_view, (), {}))
 
+        # 子路径 /ping/ 探针按 path_info 标记免登录并放行
+        from core.middleware.login_exempt import LoginExemptMiddleware
+
+        ping_req = factory.get("/o/bk_audit/ping/")
+        ping_req.path_info = "/ping/"
+        ping_req.user = _FakeUser("")
+        ping_view = _ViewSpy()
+        LoginExemptMiddleware(lambda req: None).process_view(ping_req, ping_view, (), {})
+        self.assertTrue(getattr(ping_view, "login_exempt", False))
+        self.assertIsNone(mw.process_view(ping_req, ping_view, (), {}))
+
 
 class TestAuditTokenBackend(SimpleTestCase):
     """覆盖老管理员 tenant_id 持久化与真实 Django 认证分派（含 APIGW 用户态/应用态）。"""

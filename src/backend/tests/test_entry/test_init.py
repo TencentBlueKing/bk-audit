@@ -625,14 +625,24 @@ class SystemInitRuleAuditTests(TestCase):
         dispatch = self._mock_default_rule_external_calls()
         scene = Scene.objects.get(name=DEFAULT_SCENE_NAME)
 
-        # 默认场景停用时不自动补绑
+        # 默认场景停用时：无论是否已有通知组绑定，均不补绑也不创建默认策略或调度 Flow
         Scene.objects.filter(pk=scene.pk).update(status=SceneStatus.DISABLED)
-        with self.assertRaisesMessage(ValidateException, "不属于场景"):
-            self.handler.init_system_rule_audit()
+        self.handler.init_system_rule_audit()
         self.assertFalse(self._admin_group_bindings().exists())
         dispatch.assert_not_called()
 
-        # 管理员修改默认场景描述后仍可正常补绑
+        binding = ResourceBinding.objects.create(
+            resource_type=ResourceVisibilityType.NOTICE_GROUP,
+            resource_id=str(ADMIN_NOTICE_GROUP_ID),
+            binding_type=BindingType.SCENE_BINDING,
+        )
+        ResourceBindingScene.objects.create(binding=binding, scene=scene)
+        self.handler.init_system_rule_audit()
+        self.assertIsNone(GlobalMetaConfig.get(INIT_SYSTEM_RULE_AUDIT_STRATEGY_ID_KEY, default=None))
+        dispatch.assert_not_called()
+        binding.delete()
+
+        # 管理员修改默认场景描述并启用后仍可正常补绑
         Scene.objects.filter(pk=scene.pk).update(status=SceneStatus.ENABLED, description="自定义说明")
         GlobalMetaConfig.set(INIT_SYSTEM_RULE_AUDIT_FINISHED_KEY, True)
         self.handler.init_system_rule_audit()
