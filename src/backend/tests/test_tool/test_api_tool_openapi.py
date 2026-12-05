@@ -39,6 +39,33 @@ def _response_data(operation):
     return operation["responses"]["200"]["content"]["application/json"]["schema"]["properties"]["data"]
 
 
+def test_frontend_swagger_explains_how_to_follow_an_async_execution(schema):
+    paths = schema["paths"]
+    expected = {
+        ("/{uid}/execute/", "post"): ("执行工具（同步或异步）", "HTTP 200 不表示任务完成"),
+        ("/tool_execute_debug/", "post"): ("调试 API 工具", "不记历史"),
+        ("/executions/", "get"): ("查询执行历史", "当前登录人"),
+        ("/executions/{execution_id}/", "get"): ("查看或恢复一次执行", "同一个 execution_id"),
+        ("/execution_attachments/{attachment_id}/", "get"): ("下载或预览执行附件", "错误仍为 JSON"),
+        ("/data_sources/", "get"): ("列出可用共享数据源", "依赖声明"),
+        ("/data_sources/query/", "post"): ("按表单依赖查询候选", "items"),
+    }
+    for (path, method), (summary, phrase) in expected.items():
+        operation = paths[f"{TOOL_PATH}{path}"][method]
+        assert operation["summary"] == summary
+        assert phrase in operation["description"]
+        assert "框架阶段" not in operation["responses"]["501"]["description"]
+
+
+def test_swagger_declares_api_display_purpose_with_query_default(schema):
+    output = schema["components"]["schemas"]["ApiOutputConfiguration"]
+    field = output["properties"]["display_purpose"]
+
+    assert set(_component(schema, field)["enum"]) == {"query", "analysis"}
+    assert field["default"] == "query"
+    assert "display_purpose" not in output.get("required", [])
+
+
 def test_history_schema_uses_actual_pagination_and_public_record_shape(schema):
     paths = schema["paths"]
     operations = [paths[f"{TOOL_PATH}/executions/"]["get"], paths[f"{TOOL_PATH}/executions/{{execution_id}}/"]["get"]]

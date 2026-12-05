@@ -59,6 +59,31 @@ class ApiToolConfigurationOpenApiExtension(PydanticExtension):
 class ToolExecutionAutoSchema(BKResourceAutoSchema):
     """描述工具执行的 HTTP 错误及文件响应。"""
 
+    _OPERATION_GUIDES = {
+        "WebExecuteTool": (
+            "执行工具（同步或异步）",
+            "同步保留原结果。异步返回审计侧 execution_id 和业务状态；HTTP 200 不表示任务完成。" "用原 ID 查询执行详情，不因提交结果未知而自动重发。",
+        ),
+        "ToolExecuteDebug": (
+            "调试 API 工具",
+            "提交试调、轮询试调各发一次请求且不记历史；完整调试复用执行协议并记录结果。",
+        ),
+        "ListToolExecutions": (
+            "查询执行历史",
+            "仅返回当前登录人的可访问记录。广场和调试分别按 source、工具和范围筛选。",
+        ),
+        "GetToolExecution": (
+            "查看或恢复一次执行",
+            "切页或刷新后读同一个 execution_id。提交中或处理中继续读取；成功展示结果和附件；" "失败、超时或提交结果未知不自动重发。",
+        ),
+        "DownloadToolExecutionAttachment": (
+            "下载或预览执行附件",
+            "按执行归属和当前权限校验。成功返回文件字节，缺省为下载；错误仍为 JSON。",
+        ),
+        "ListToolDataSources": ("列出可用共享数据源", "返回当前管理范围有权使用的数据源及依赖声明。"),
+        "QueryToolDataSource": ("按表单依赖查询候选", "传当前表单的依赖值，返回统一的 items 候选列表。"),
+    }
+
     def get_response_serializers(self):
         route = self._get_matched_route()
         if route and route.pk_field == "attachment_id":
@@ -69,6 +94,10 @@ class ToolExecutionAutoSchema(BKResourceAutoSchema):
         operation = super().get_operation(*args, **kwargs)
         if self.view.action not in self.view.execution_contract_actions:
             return operation
+        route = self._get_matched_route()
+        guide = self._OPERATION_GUIDES.get(route.resource_class.__name__) if route else None
+        if guide:
+            operation["summary"], operation["description"] = guide
         operation["responses"].update(
             {
                 code: {
@@ -79,11 +108,10 @@ class ToolExecutionAutoSchema(BKResourceAutoSchema):
                     "400": "请求参数无效",
                     "403": "需要登录或当前用户没有访问权限",
                     "404": "工具、执行记录、文件或数据源不存在或不可见",
-                    "501": "框架阶段已声明协议，运行服务尚未开放",
+                    "501": "当前调用入口不支持所请求的扩展执行能力",
                 }.items()
             }
         )
-        route = self._get_matched_route()
         if route and route.pk_field == "attachment_id":
             operation["responses"]["500"] = {
                 "description": "读取或校验已授权的附件失败",

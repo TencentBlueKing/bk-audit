@@ -9,12 +9,15 @@ import pytest
 from django.http import QueryDict
 from django.urls import resolve
 from pydantic import ValidationError
+from rest_framework.exceptions import ValidationError as RequestValidationError
 from rest_framework.test import APIRequestFactory, force_authenticate
 
+from core.exceptions import ValidationError as BusinessValidationError
 from services.web.tool import resources, serializers
 from services.web.tool.constants import ApiToolConfig
+from services.web.tool.executions import _debug_config_digest
 from services.web.tool.models import Tool, ToolExecution
-from tests.test_tool.test_api_tool_files import NAMESPACE, USER
+from tests.test_tool.test_api_tool_files import NAMESPACE, USER, UpstreamResponse
 from tests.test_tool.test_api_tool_files import file_tool as _file_tool
 
 file_tool = _file_tool
@@ -76,8 +79,75 @@ def async_config(api_config):
 def test_legacy_api_configuration_defaults_to_sync_and_milliseconds(api_config):
     config = ApiToolConfig.model_validate(api_config).model_dump(mode="json")
     assert config["output_config"]["response_mode"] == "sync"
+    assert config["output_config"]["display_purpose"] == "query"
     assert config["output_config"]["result_schema"]["tree_data"] == {"name": "root"}
     assert config["input_variable"][0]["split_config"]["output_format"] == "epoch_ms"
+
+
+@pytest.mark.django_db
+def test_saved_api_pagination_bypasses_only_default_value_checks_for_page_controls(file_tool):
+    tool, scene = file_tool
+    tool.config["output_config"].update(
+        enable_pagination=True,
+        pagination_config=[
+            {
+                "list_field": {"json_path": "rows", "raw_name": "rows", "display_name": "Rows"},
+                "total_field": {"json_path": "total", "raw_name": "total", "display_name": "Total"},
+                "page_param": {"raw_name": "page", "var_name": "pageNumber"},
+                "page_size_param": {"raw_name": "page_size", "var_name": "pageSize"},
+            }
+        ],
+    )
+    tool.config = serializers.validate_api_tool_config(tool.config)
+    tool.save(update_fields=["config"])
+    variables = [
+        {"raw_name": "condition", "value": "example"},
+        {"raw_name": "page", "value": 2},
+        {"raw_name": "page_size", "value": 5},
+    ]
+    request = {
+        "namespace": NAMESPACE,
+        "uid": tool.uid,
+        "scope_type": "scene",
+        "scope_id": str(scene.scene_id),
+        "record_history": False,
+        "params": {"tool_variables": variables},
+    }
+    response = UpstreamResponse("application/json", b'{"rows": [], "total": 9}')
+    with patch("services.web.tool.executor.tool.requests.request", return_value=response) as upstream:
+        result = resources.WebExecuteTool().request(request)
+        assert result["data"]["result"] == {"rows": [], "total": 9}
+        assert upstream.call_args.kwargs["params"] == {"pageNumber": 2, "pageSize": 5}
+        variables.append({"raw_name": "undeclared", "value": 1})
+        with pytest.raises(BusinessValidationError, match="undeclared"):
+            resources.WebExecuteTool().request(request)
+        upstream.assert_called_once()
+
+
+@pytest.mark.parametrize("purpose", ["query", "analysis"])
+@pytest.mark.parametrize(("mode", "fixture"), [("sync", "api_config"), ("async", "async_config")])
+def test_api_display_purpose_is_independent_of_execution_mode(request, purpose, mode, fixture):
+    config = request.getfixturevalue(fixture)
+    config["output_config"]["display_purpose"] = purpose
+
+    output = serializers.validate_api_tool_config(config)["output_config"]
+
+    assert output["display_purpose"] == purpose and output["response_mode"] == mode
+
+
+def test_invalid_api_display_purpose_reports_the_config_field(api_config):
+    api_config["output_config"]["display_purpose"] = "other"
+    with pytest.raises(RequestValidationError) as error:
+        serializers.validate_api_tool_config(api_config)
+    assert "output_config.display_purpose" in error.value.detail["config"]
+
+
+def test_display_purpose_preserves_existing_debug_sample_digest(api_config, settings):
+    settings.SECRET_KEY = "apitool-purpose-test-key"
+    api_config["output_config"]["display_purpose"] = "analysis"
+    config = ApiToolConfig.model_validate(api_config)
+
+    assert _debug_config_digest(config) == "8f71a9add37d38d0851b459b52d744647d5b2087c9cf70b15f2ff2546c7e1c25"
 
 
 def test_async_configuration_accepts_polling_and_defaults_to_ten_seconds(async_config):
