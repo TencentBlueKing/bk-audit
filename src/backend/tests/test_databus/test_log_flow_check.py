@@ -227,22 +227,41 @@ class GetResultTableIdTests(TestCase):
 
     @override_settings(BKBASE_API_VERSION="v4")
     @mock.patch(SAMPLER_COLLECTOR_PLUGIN)
-    def test_v4_uses_binding_not_derived_name(self, mock_plugin):
+    def test_v4_uses_saved_table_not_v4_binding(self, mock_plugin):
+        """全量 V4 直接读插件保存的表 ID"""
         plugin = make_plugin(bkbase_v4_resources={"result_table_id": V4_BOUND_RESULT_TABLE_ID, "ready": True})
         mock_plugin.objects.filter.return_value.first.return_value = plugin
         collector = make_collector(collector_plugin_id=321)
 
-        self.assertEqual(get_result_table_id(collector), V4_BOUND_RESULT_TABLE_ID)
+        self.assertEqual(get_result_table_id(collector), LEGACY_RESULT_TABLE_ID)
+        self.assertNotEqual(get_result_table_id(collector), V4_BOUND_RESULT_TABLE_ID)
         self.assertNotEqual(get_result_table_id(collector), DERIVED_RESULT_TABLE_ID)
         mock_plugin.objects.filter.assert_called_with(collector_plugin_id=321)
 
     @override_settings(BKBASE_API_VERSION="v4")
     @mock.patch(SAMPLER_COLLECTOR_PLUGIN)
-    def test_unready_v4_binding_returns_none(self, mock_plugin):
+    def test_unready_v4_binding_still_returns_saved_table(self, mock_plugin):
         plugin = make_plugin(bkbase_v4_resources={"result_table_id": V4_BOUND_RESULT_TABLE_ID, "ready": False})
         mock_plugin.objects.filter.return_value.first.return_value = plugin
 
+        self.assertEqual(get_result_table_id(make_collector()), LEGACY_RESULT_TABLE_ID)
+
+    @override_settings(BKBASE_API_VERSION="v4")
+    @mock.patch(SAMPLER_COLLECTOR_PLUGIN)
+    def test_empty_v4_binding_still_returns_saved_table(self, mock_plugin):
+        mock_plugin.objects.filter.return_value.first.return_value = make_plugin(bkbase_v4_resources={})
+
+        self.assertEqual(get_result_table_id(make_collector()), LEGACY_RESULT_TABLE_ID)
+
+    @override_settings(BKBASE_API_VERSION="v4")
+    @mock.patch(SAMPLER_COLLECTOR_PLUGIN)
+    @mock.patch(SAMPLER_LOGGER)
+    def test_missing_saved_table_returns_none_and_warns(self, mock_logger, mock_plugin):
+        mock_plugin.objects.filter.return_value.first.return_value = make_plugin(bkbase_table_id=None)
+
         self.assertIsNone(get_result_table_id(make_collector()))
+        mock_logger.warning.assert_called_once()
+        self.assertIn("[LogFlowStorageMissingTableID]", mock_logger.warning.call_args.args[0])
 
     @mock.patch(SAMPLER_COLLECTOR_PLUGIN)
     def test_missing_plugin_returns_none(self, mock_plugin):

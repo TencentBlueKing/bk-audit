@@ -1188,7 +1188,7 @@ def _flush_flow_records(records: List[Dict[str, Any]], deadline: float, cap: flo
 )
 @lock(lock_name="celery:collector_log_flow_check", timeout=settings.LOG_FLOW_LOCK_TIMEOUT)
 def collector_log_flow_check():
-    """链路一 3.1 期：BK Log -> Doris 水位监控（纯指标上报、分批发送、分片续采）"""
+    """BK Log -> Doris 水位监控（纯指标上报、分批发送、分片续采）"""
     started_at = _flow_clock()
     # 硬时限内切出：采样窗口、上报预留、心跳窗口。
     time_limit = max(float(settings.LOG_FLOW_TIME_LIMIT), 1.0)
