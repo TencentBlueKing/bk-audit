@@ -352,3 +352,20 @@ class CheckErrorType(TextChoices):
 
     SOURCE = "source", gettext_lazy("源系统拉取失败")
     STORAGE = "storage", gettext_lazy("存储查询失败")
+
+
+class CheckErrorReason(TextChoices):
+    """资产同步检查失败原因，按捕获到的异常类型归类，作为监控指标维度"""
+
+    TIMEOUT = "timeout", gettext_lazy("超时")
+    CONNECTION_ERROR = "connection_error", gettext_lazy("连接失败")
+    QUERY_FAILED = "query_failed", gettext_lazy("查询返回失败")
+    UNKNOWN = "unknown", gettext_lazy("未知")
+
+
+# Doris 和 HDFS 两种存储都查询失败时，失败存储字段的取值
+CHECK_FAILED_STORAGE_ALL = "all"
+# 检查结果指标里，「没有失败类型 / 失败原因 / 失败存储」时的维度填充值；基类会丢弃值为 None 的维度
+CHECK_METRIC_NONE = "none"
+# 同步失败告警正文里 status_msg 的最大长度
+ASSET_SYNC_STATUS_MSG_ALERT_MAX_LENGTH = 200

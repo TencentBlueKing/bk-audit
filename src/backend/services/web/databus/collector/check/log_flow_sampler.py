@@ -24,12 +24,9 @@ from typing import Any, Dict, List, Optional
 from bk_resource import api
 from blueapps.utils.logger import logger
 from django.conf import settings
-from django.core.exceptions import ImproperlyConfigured
 from django.utils import timezone
 
 from api.bk_base.constants import StorageType
-from services.web.bkbase import clean as bkbase_clean
-from services.web.bkbase.exceptions import BKBaseResourceMappingError
 from services.web.databus.constants import CustomTypeEnum
 from services.web.databus.models import CollectorConfig, CollectorPlugin
 
@@ -64,22 +61,19 @@ def _now_seconds() -> int:
 
 
 def get_result_table_id(collector: CollectorConfig) -> Optional[str]:
-    """由采集插件读取当前版本绑定的结果表；缺失或绑定未就绪即无法查存储。"""
+    """由采集插件读取已保存的结果表 ID；插件缺失或结果表为空即无法查存储。"""
     plugin = CollectorPlugin.objects.filter(collector_plugin_id=collector.collector_plugin_id).first()
     if plugin is None:
         return None
-    try:
-        # V3 返回 bkbase_table_id，V4 返回 bkbase_v4_resources 里的实际逻辑表绑定
-        # 不能再用插件名推导 result_table_id（绑定表名可能与之不同）
-        return bkbase_clean.result_table_id(plugin)
-    except (ImproperlyConfigured, BKBaseResourceMappingError) as err:
+    # 全量 V4 环境下结果表 ID 保存在插件的 bkbase_table_id
+    table_id = plugin.bkbase_table_id
+    if not table_id:
         logger.warning(
-            "[LogFlowStorageInvalidBinding] CollectorConfigID => %s; CollectorPluginID => %s; Reason => %s",
+            "[LogFlowStorageMissingTableID] CollectorConfigID => %s; CollectorPluginID => %s",
             collector.collector_config_id,
             collector.collector_plugin_id,
-            err,
         )
-        return None
+    return table_id
 
 
 def build_storage_sql(
