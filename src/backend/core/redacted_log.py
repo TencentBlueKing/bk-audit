@@ -19,6 +19,8 @@ import json
 import logging
 import re
 import traceback as traceback_module
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 from blueapps.utils.logger import logger
 from blueapps.utils.request_provider import get_or_create_local_request_id
@@ -87,16 +89,37 @@ def redact_free_text(text: str) -> str:
     return FREE_TEXT_SECRET_PATTERN.sub(lambda m: "{}={}".format(m.group(1), REDACTED), text)
 
 
+# 仅让当前敏感调用的 bk_resource 日志保留固定失败摘要，避免记录 SQL、参数和上游诊断。
+# ContextVar 隔离并发请求，退出调用时重置标记，恢复常规 SDK 日志。
+_PRIVATE_BK_RESOURCE_EXCHANGE = ContextVar("private_bk_resource_exchange", default=False)
+
+
+@contextmanager
+def redact_bk_resource_exchange():
+    """Keep unstructured SDK logs from echoing private request or response values."""
+    token = _PRIVATE_BK_RESOURCE_EXCHANGE.set(True)
+    try:
+        yield
+    finally:
+        _PRIVATE_BK_RESOURCE_EXCHANGE.reset(token)
+
+
 class BkResourceLogRedactionFilter(logging.Filter):
     """bk_resource SDK 失败日志脱敏平替（BKSEC 1578945 SDK 残余）。
 
     锁定依赖 bk-resource==0.4.11 在异常到达应用层 mixin 前打印上游错误原文
     （contrib/api.py L150/L188/L194/L218-224），不受 support_data_collect 控制、
     资源层无法拦截。本过滤器对 bk_resource logger 的消息文本与异常 traceback
-    做疑似凭据打码，日志上下文（错误消息/URL/traceback）完整保留；SDK 修复后可移除。
+    做疑似凭据打码，常规调用保留日志上下文，敏感调用仅保留固定失败摘要。
     """
 
     def filter(self, record):
+        if _PRIVATE_BK_RESOURCE_EXCHANGE.get():
+            record.msg = "Private BK Resource request failed"
+            record.args = ()
+            record.exc_info = record.exc_text = record.stack_info = None
+            record.__dict__.pop("url", None)
+            return record.levelno >= logging.WARNING
         try:
             message = record.getMessage()
             redacted = redact_free_text(message)

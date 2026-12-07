@@ -1,0 +1,390 @@
+# -*- coding: utf-8 -*-
+import logging
+from datetime import timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
+from tempfile import SpooledTemporaryFile
+from threading import Thread
+from types import SimpleNamespace
+from unittest.mock import patch
+from uuid import uuid4
+
+import pytest
+from bkstorages.backends.bkrepo import BKRepoStorage
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
+from django.urls import resolve
+from django.utils import timezone
+from rest_framework.test import APIRequestFactory, force_authenticate
+
+from apps.permission.handlers.actions import ActionEnum
+from services.web.scene.constants import (
+    BindingType,
+    PanelStatus,
+    ResourceVisibilityType,
+    VisibilityScope,
+)
+from services.web.scene.models import ResourceBinding, ResourceBindingScene, Scene
+from services.web.tool import attachments, executions
+from services.web.tool.models import Tool, ToolExecution, ToolExecutionAttachment
+
+NAMESPACE = "execution-history-test"
+OPERATOR = "history-test-alice"
+TEST_SPOOL_MEMORY = 1024 * 1024
+
+
+def _execution(tool, scene, **fields):
+    return ToolExecution.objects.create(
+        **{
+            "namespace": NAMESPACE,
+            "created_by": OPERATOR,
+            "tool_uid": tool.uid,
+            "scope_type": "scene",
+            "scope_id": str(scene.scene_id),
+            "source": "square",
+            "execution_mode": "sync",
+            "status": "succeeded",
+            "finished_at": timezone.now(),
+            **fields,
+        }
+    )
+
+
+def _get(path, query=None, namespace=NAMESPACE):
+    route_path = f"/api/v1/namespaces/{namespace}/tool/{path}"
+    match = resolve(route_path)
+    request = APIRequestFactory().get(route_path, query or {})
+    force_authenticate(request, user=SimpleNamespace(username=OPERATOR, is_authenticated=True))
+    return match.func(request, **match.kwargs)
+
+
+@pytest.fixture
+def history_scope():
+    with (
+        patch("services.web.common.scope_permission.Permission") as permission,
+        patch("services.web.tool.resources.get_request_username", return_value=OPERATOR),
+    ):
+        first = Scene.objects.create(name="visible execution history")
+        second = Scene.objects.create(name="unavailable execution history")
+        visible = {str(first.scene_id)}
+        permission.return_value.is_allowed.side_effect = lambda action, instances, **options: (
+            action in (ActionEnum.VIEW_SCENE, ActionEnum.MANAGE_SCENE) and instances[0].id in visible
+        )
+        permission.return_value.has_action_any_permission.side_effect = (
+            lambda action: action == ActionEnum.MANAGE_PLATFORM
+        )
+        tool = Tool.objects.create(
+            namespace=NAMESPACE, name="Execution history tool", version=1, tool_type="api", status=PanelStatus.PUBLISHED
+        )
+        binding = ResourceBinding.objects.create(
+            resource_type=ResourceVisibilityType.TOOL,
+            resource_id=tool.uid,
+            binding_type=BindingType.PLATFORM_BINDING,
+            visibility_type=VisibilityScope.SPECIFIC_SCENES,
+        )
+        ResourceBindingScene.objects.bulk_create(
+            [ResourceBindingScene(binding=binding, scene=scene) for scene in (first, second)]
+        )
+        yield tool, first, second, visible
+
+
+@pytest.mark.django_db
+def test_execution_list_filters_permissions_and_hidden_history_before_pagination(history_scope):
+    tool, first, second, visible = history_scope
+    allowed = _execution(tool, first)
+    _execution(tool, first, context_data={"history_visible": False})
+    _execution(tool, first, created_by="unrelated-user")
+    _execution(tool, first, namespace="another-namespace")
+    for _ in range(12):
+        _execution(tool, second)
+
+    response = _get("executions/", {"source": "square", "tool_uid": tool.uid})
+    assert response.status_code == 200, response.data
+    assert response.data["total"] == 1
+    assert [str(row["execution_id"]) for row in response.data["results"]] == [str(allowed.uid)]
+
+    visible.clear()
+    assert _get("executions/", {"source": "square"}).data["total"] == 0
+    assert _get(f"executions/{allowed.uid}/").status_code == 404
+
+
+@pytest.mark.django_db
+def test_explicit_blank_scope_only_selects_unscoped_debug_records(history_scope):
+    tool, first, _, _ = history_scope
+    _execution(tool, first, source="debug")
+    unscoped = _execution(tool, first, source="debug", tool_uid="", scope_type="", scope_id="")
+    _execution(tool, first)
+
+    response = _get("executions/", {"source": "debug", "scope_type": ""})
+    assert response.status_code == 200, response.data
+    assert response.data["total"] == 1
+    assert [str(row["execution_id"]) for row in response.data["results"]] == [str(unscoped.uid)]
+    assert _get("executions/", {"source": "debug"}).data["total"] == 2
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("scope_type", ["cross_scene", "cross_system"])
+@pytest.mark.parametrize(
+    "scope_query", [pytest.param({}, id="omitted-id"), pytest.param({"scope_id": "redundant"}, id="redundant-id")]
+)
+def test_execution_list_finds_cross_scope_history_with_or_without_scope_id(history_scope, scope_type, scope_query):
+    tool, first, _, _ = history_scope
+    cross_history = {
+        kind: _execution(tool, first, source="debug", scope_type=kind, scope_id="")
+        for kind in ("cross_scene", "cross_system")
+    }
+    _execution(tool, first, source="debug")
+
+    response = _get("executions/", {"source": "debug", "scope_type": scope_type, **scope_query})
+
+    assert response.status_code == 200, response.data
+    assert response.data["total"] == 1
+    assert [str(row["execution_id"]) for row in response.data["results"]] == [str(cross_history[scope_type].uid)]
+    assert response.data["results"][0]["scope_id"] == ""
+
+
+@pytest.mark.django_db
+def test_execution_list_fetches_and_formats_only_the_requested_page(history_scope):
+    tool, first, _, _ = history_scope
+    created_at = timezone.now()
+    records = [_execution(tool, first, created_at=created_at) for _ in range(5)]
+    expected = [records[2].uid, records[1].uid]
+
+    with (
+        CaptureQueriesContext(connection) as queries,
+        patch.object(executions, "execution_summary", wraps=executions.execution_summary) as summarize,
+    ):
+        response = _get("executions/", {"page": 2, "page_size": 2})
+
+    assert response.status_code == 200, response.data
+    assert {key: response.data[key] for key in ("page", "num_pages", "total")} == {
+        "page": 2,
+        "num_pages": 3,
+        "total": 5,
+    }
+    assert [str(row["execution_id"]) for row in response.data["results"]] == [str(uid) for uid in expected]
+    assert [call.args[0].uid for call in summarize.call_args_list] == expected
+    fetches = [
+        query["sql"]
+        for query in queries
+        if ToolExecution._meta.db_table in query["sql"] and "input_data" in query["sql"]
+    ]
+    assert len(fetches) == 1
+    assert "LIMIT 2 OFFSET 2" in fetches[0]
+
+
+@pytest.mark.django_db
+def test_execution_detail_uses_record_owner_namespace_and_public_fields(history_scope):
+    tool, first, _, _ = history_scope
+    started = timezone.now() - timedelta(minutes=10)
+    record = _execution(
+        tool,
+        first,
+        created_at=started,
+        finished_at=started + timedelta(seconds=3),
+        input_data={
+            "summary": [
+                {
+                    "raw_name": "visible",
+                    "display_name": "Visible",
+                    "hidden": False,
+                    "refillable": True,
+                    "value": "sample",
+                },
+                {
+                    "raw_name": "secret",
+                    "display_name": "Hidden",
+                    "hidden": True,
+                    "refillable": True,
+                    "value": "secret-sample",
+                },
+            ],
+            "private": "internal-input",
+        },
+        context_data={"history_visible": False, "poll_snapshot": "not-for-client", "upstream_task_id": "upstream-id"},
+        output_data={"items": [{"name": "example"}]},
+    )
+    foreign = _execution(tool, first, created_by="unrelated-user")
+    attachment = ToolExecutionAttachment.objects.create(
+        execution=record, storage_key="private-key", filename="report.md", content_type="text/markdown", size_bytes=5
+    )
+
+    response = _get(f"executions/{record.uid}/")
+    assert response.status_code == 200, response.data
+    result = response.data
+    assert result["duration_ms"] == 3000
+    assert result["result"] == {"items": [{"name": "example"}]}
+    assert result["input_summary"] == [
+        {"raw_name": "visible", "display_name": "Visible", "hidden": False, "refillable": True, "value": "sample"},
+        {"raw_name": "secret", "display_name": "Hidden", "hidden": True, "refillable": False},
+    ]
+    assert str(result["attachments"][0]["attachment_id"]) == str(attachment.uid)
+    assert not {"input_data", "context_data", "output_data", "id"} & result.keys()
+    assert "storage_key" not in result["attachments"][0]
+    assert _get(f"executions/{record.uid}/", namespace="another-namespace").status_code == 404
+    assert _get(f"executions/{foreign.uid}/").status_code == 404
+
+
+@pytest.mark.django_db
+def test_attachment_access_rejects_soft_deleted_execution(history_scope):
+    tool, first, _, _ = history_scope
+    execution = _execution(tool, first)
+    attachment = ToolExecutionAttachment.objects.create(
+        execution=execution, storage_key="private-key", filename="report.md", content_type="text/markdown", size_bytes=5
+    )
+    execution.delete()
+
+    with patch("services.web.tool.executions.open_attachment") as opener:
+        response = _get(f"execution_attachments/{attachment.uid}/")
+    assert response.status_code == 404, response.data
+    attachment.refresh_from_db()
+    assert attachment.execution_id == execution.id
+    opener.assert_not_called()
+
+
+def test_attachment_stream_closes_on_response_close_even_before_first_chunk():
+    from services.web.tool.executions import attachment_response
+
+    body = BytesIO(b"report")
+    attachment = SimpleNamespace(
+        filename="report.html", content_type="text/html", size_bytes=6, storage_key="internal-blob-key"
+    )
+    with patch("services.web.tool.executions.open_attachment", return_value=body):
+        response = attachment_response(attachment, "inline")
+
+    assert response["Content-Disposition"] == 'inline; filename="report.html"'
+    assert response["Content-Security-Policy"] == "sandbox"
+    assert response["X-Content-Type-Options"] == "nosniff"
+    assert not body.closed
+    with patch("django.http.response.signals.request_finished.send"):
+        response.close()
+    assert body.closed
+
+
+@pytest.fixture
+def attachment_repository():
+    requests = []
+    objects = {}
+
+    class Repository(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *args):
+            pass
+
+        def _response(self, payload, declared_size):
+            self.send_response(200)
+            if declared_size is None:
+                self.send_header("Transfer-Encoding", "chunked")
+            else:
+                self.send_header("Content-Length", str(declared_size))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            if declared_size is None:
+                # A complete first chunk without the final zero-length chunk is a transport error.
+                payload = f"{len(payload):x}\r\n".encode() + payload + b"\r\n"
+            self.wfile.write(payload)
+            self.close_connection = True
+
+        def do_PUT(self):
+            requests.append(("PUT", self.path))
+            payload = self.rfile.read(int(self.headers["Content-Length"]))
+            objects[self.path] = (payload, len(payload))
+            receipt = b'{"code":0}'
+            self._response(receipt, len(receipt))
+
+        def do_GET(self):
+            requests.append(("GET", self.path))
+            if self.path == "/repository/api/repo/info/diagnostic/private/GENERIC":
+                receipt = b'{"code":0,"data":{"public":false}}'
+                self._response(receipt, len(receipt))
+                return
+            self._response(*objects.get(self.path, (b"", 0)))
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Repository) as server:
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        thread.start()
+        storage = BKRepoStorage(
+            root_path="diagnostic-root",
+            username="synthetic-user",
+            password="synthetic-only",
+            project_id="diagnostic",
+            bucket="private",
+            endpoint_url=f"http://127.0.0.1:{server.server_port}/bk-repository",
+        )
+        session = storage.client.get_client()
+        session.trust_env = False
+        try:
+            with patch.object(attachments, "LogExportStorage", return_value=storage):
+                assert attachments.private_attachment_storage() is storage
+                requests.clear()
+                yield storage, objects, requests
+        finally:
+            session.close()
+            server.shutdown()
+            thread.join(timeout=2)
+
+
+@pytest.mark.parametrize("size", [628, 0, TEST_SPOOL_MEMORY + 17])
+def test_attachment_download_uses_sdk_root_path(attachment_repository, caplog, size):
+    storage, objects, requests = attachment_repository
+    payload = b"x" * size
+    uid = uuid4()
+    key = attachments.attachment_key("execution", uid, storage=storage)
+    path = f"/generic/diagnostic/private/{key}"
+    with SpooledTemporaryFile(max_size=TEST_SPOOL_MEMORY, mode="w+b") as spool:
+        spool.write(payload)
+        with caplog.at_level(logging.INFO, logger="bkstorages.backends.bkrepo"):
+            attachments.write_attachment(key, spool, storage=storage)
+    assert requests == [("PUT", path)]
+    assert objects[path][1] == size
+    assert objects[path][0] == payload
+    assert not any("Authorization:" in entry.message for entry in caplog.records)
+    fixture = SimpleNamespace(storage_key=key, size_bytes=size, filename="report.png", content_type="image/png")
+
+    with patch("services.web.tool.executions.ToolExecutionAccess.get_attachment", return_value=fixture):
+        response = _get(f"execution_attachments/{uid}/", {"disposition": "inline"})
+    try:
+        assert response.status_code == 200
+        assert response["Content-Type"] == "image/png"
+        assert response["Content-Disposition"] == 'inline; filename="report.png"'
+        assert response["Content-Length"] == str(size)
+        if size > TEST_SPOOL_MEMORY:
+            assert response.file_to_stream._rolled
+        assert b"".join(response.streaming_content) == payload
+        assert requests == [("PUT", path), ("GET", path)]
+    finally:
+        with patch("django.http.response.signals.request_finished.send"):
+            response.close()
+
+
+@pytest.mark.parametrize(
+    ("payload", "declared_size", "message"),
+    [
+        pytest.param(b"", 0, "工具附件传输不完整", id="empty-object"),
+        pytest.param(b"", 628, "工具附件传输不完整", id="empty-body"),
+        pytest.param(b"short body", 628, "工具附件传输不完整", id="short-body"),
+        pytest.param(b"x" * 629, 629, "工具附件大小与执行记录不一致", id="oversized-object"),
+        pytest.param(b"partial chunk", None, "读取工具附件失败", id="interrupted-transfer"),
+    ],
+)
+def test_attachment_download_rejects_incomplete_or_oversized_body(
+    attachment_repository, payload, declared_size, message
+):
+    storage, objects, requests = attachment_repository
+    uid = uuid4()
+    key = attachments.attachment_key("execution", uid, storage=storage)
+    path = f"/generic/diagnostic/private/{key}"
+    objects[path] = (payload, declared_size)
+    fixture = SimpleNamespace(storage_key=key, size_bytes=628, filename="report.png", content_type="image/png")
+
+    with patch("services.web.tool.executions.ToolExecutionAccess.get_attachment", return_value=fixture):
+        response = _get(f"execution_attachments/{uid}/")
+    try:
+        assert response.status_code >= 500
+        assert not response.streaming
+        assert response.data["message"] == message
+        assert requests == [("GET", path)]
+    finally:
+        with patch("django.http.response.signals.request_finished.send"):
+            response.close()

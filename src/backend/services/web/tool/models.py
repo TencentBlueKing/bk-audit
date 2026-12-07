@@ -1,18 +1,30 @@
 # -*- coding: utf-8 -*-
 from typing import Optional
+from uuid import uuid4
 
 from django.db import models
 from django.db.models import F, OuterRef, QuerySet, Subquery
 from django.utils.translation import gettext_lazy
 
-from core.models import OperateRecordModel, SoftDeleteModel, UUIDField
+from core.models import (
+    OperateRecordModel,
+    SoftDeleteModel,
+    SoftDeleteModelManager,
+    UUIDField,
+)
 from core.sql.parser.praser import SqlQueryAnalysis
 from core.utils.data import unique_id
+from services.web.common.constants import ScopeType
 from services.web.scene.constants import PanelStatus
 from services.web.tool.constants import (
     BkVisionConfig,
     DataSearchConfigTypeEnum,
     SQLDataSearchConfig,
+    ToolDisplayPurpose,
+    ToolExecutionMode,
+    ToolExecutionSource,
+    ToolExecutionStatus,
+    ToolExecutionTaskType,
     ToolTypeEnum,
 )
 from services.web.vision.models import Scenario, VisionPanel
@@ -29,6 +41,14 @@ class Tool(SoftDeleteModel):
     version = models.IntegerField(gettext_lazy("版本"), db_index=True)
     description = models.TextField(gettext_lazy("工具描述"), null=True, blank=True)
     tool_type = models.CharField(gettext_lazy("工具类型"), choices=ToolTypeEnum.choices, max_length=16)
+    display_purpose = models.CharField(
+        gettext_lazy("展示用途"),
+        max_length=8,
+        choices=ToolDisplayPurpose.choices,
+        default=ToolDisplayPurpose.QUERY,
+        # 滚动更新期间，旧 Web 进程仍可能插入不包含该列的记录。
+        null=True,
+    )
     config = models.JSONField(gettext_lazy("工具配置"), default=dict, blank=True)
     permission_owner = models.CharField(gettext_lazy("权限负责人"), max_length=255, help_text="用于工具的权限认证")
     is_bkvision = models.BooleanField(gettext_lazy("是否更新BkVision工具"), default=False)
@@ -46,6 +66,18 @@ class Tool(SoftDeleteModel):
         verbose_name_plural = verbose_name
         unique_together = [("uid", "version")]
         ordering = ["namespace", "-updated_at"]
+
+    @property
+    def effective_display_purpose(self) -> str:
+        if self.display_purpose is not None:
+            return self.display_purpose
+
+        # 回填完成后，滚动发布中的旧进程仍可能写入只有原 JSON 用途的新版本。
+        if self.tool_type == ToolTypeEnum.API and isinstance(self.config, dict):
+            output = self.config.get("output_config")
+            if isinstance(output, dict) and output.get("display_purpose") == ToolDisplayPurpose.ANALYSIS:
+                return ToolDisplayPurpose.ANALYSIS
+        return ToolDisplayPurpose.QUERY
 
     @classmethod
     def all_latest_tools(cls):
@@ -185,3 +217,101 @@ class ToolFavorite(OperateRecordModel):
         verbose_name = gettext_lazy("Tool Favorite")
         verbose_name_plural = verbose_name
         unique_together = [["tool_uid", "username"]]
+
+
+class ToolExecutionManager(SoftDeleteModelManager):
+    """执行记录的普通查询始终排除软删记录。"""
+
+    def get_queryset(self):
+        return super().get_queryset().filter(is_deleted=False)
+
+
+class ToolExecution(SoftDeleteModel):
+    """保存一次 API 工具执行及其调度上下文。"""
+
+    objects = ToolExecutionManager()
+
+    uid = models.UUIDField(gettext_lazy("执行 UID"), default=uuid4, unique=True, editable=False)
+    namespace = models.CharField(gettext_lazy("命名空间"), max_length=255, db_index=True)
+    task_type = models.CharField(
+        gettext_lazy("任务类型"),
+        max_length=16,
+        choices=ToolExecutionTaskType.choices,
+        default=ToolExecutionTaskType.API_TOOL,
+    )
+    execution_mode = models.CharField(gettext_lazy("执行方式"), max_length=8, choices=ToolExecutionMode.choices)
+    source = models.CharField(gettext_lazy("执行来源"), max_length=8, choices=ToolExecutionSource.choices)
+    # Tool.uid 跨版本稳定，草稿调试在保存工具前可以没有 UID。
+    tool_uid = models.CharField(gettext_lazy("工具 UID"), max_length=64, blank=True, default="")
+    scope_type = models.CharField(
+        gettext_lazy("范围类型"), max_length=16, choices=ScopeType.choices, blank=True, default=""
+    )
+    scope_id = models.CharField(gettext_lazy("范围 ID"), max_length=255, blank=True, default="")
+    status = models.CharField(gettext_lazy("状态"), max_length=16, choices=ToolExecutionStatus.choices)
+    message = models.TextField(gettext_lazy("状态说明"), blank=True, default="")
+    finished_at = models.DateTimeField(gettext_lazy("结束时间"), null=True, blank=True)
+    next_poll_at = models.DateTimeField(gettext_lazy("下次轮询时间"), null=True, blank=True)
+    deadline_at = models.DateTimeField(gettext_lazy("等待截止时间"), null=True, blank=True)
+    input_data = models.JSONField(gettext_lazy("执行输入"), default=dict, blank=True)
+    context_data = models.JSONField(gettext_lazy("执行上下文"), default=dict, blank=True)
+    output_data = models.JSONField(gettext_lazy("执行结果"), null=True, blank=True)
+
+    class Meta:
+        verbose_name = gettext_lazy("工具执行")
+        verbose_name_plural = verbose_name
+        ordering = ["-created_at", "-id"]
+        indexes = [
+            models.Index(
+                fields=["created_by", "tool_uid", "scope_type", "scope_id", "source", "is_deleted", "created_at", "id"],
+                name="tool_exec_history_idx",
+            ),
+            models.Index(fields=["created_by", "is_deleted", "created_at", "id"], name="tool_exec_user_idx"),
+            models.Index(fields=["task_type", "status", "is_deleted", "next_poll_at"], name="tool_exec_poll_idx"),
+        ]
+
+    def __str__(self):
+        return str(self.uid)
+
+
+class ToolExecutionAttachment(models.Model):
+    """记录一个已转存的执行文件及私有存储位置。"""
+
+    uid = models.UUIDField(gettext_lazy("附件 UID"), default=uuid4, unique=True, editable=False)
+    execution = models.ForeignKey(
+        ToolExecution,
+        verbose_name=gettext_lazy("所属执行"),
+        related_name="attachments",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+    )
+    storage_key = models.CharField(gettext_lazy("内部存储键"), max_length=1024)
+    filename = models.CharField(gettext_lazy("文件名"), max_length=255)
+    content_type = models.CharField(gettext_lazy("媒体类型"), max_length=255)
+    size_bytes = models.PositiveBigIntegerField(gettext_lazy("字节数"))
+    extra = models.JSONField(gettext_lazy("存储扩展信息"), default=dict, blank=True)
+
+    class Meta:
+        verbose_name = gettext_lazy("工具执行附件")
+        verbose_name_plural = verbose_name
+
+    def __str__(self):
+        return str(self.uid)
+
+
+class ToolDataSource(OperateRecordModel):
+    """平台配置的共享工具候选数据源。"""
+
+    uid = models.UUIDField(gettext_lazy("数据源 UID"), default=uuid4, primary_key=True, editable=False)
+    namespace = models.CharField(gettext_lazy("命名空间"), max_length=255, db_index=True)
+    name = models.CharField(gettext_lazy("数据源名称"), max_length=255)
+    is_enabled = models.BooleanField(gettext_lazy("启用"), default=True)
+    sql_template = models.TextField(gettext_lazy("SQL 模板"))
+    parameter_schema = models.JSONField(gettext_lazy("参数声明"), default=list, blank=True)
+
+    class Meta:
+        verbose_name = gettext_lazy("工具候选数据源")
+        verbose_name_plural = verbose_name
+
+    def __str__(self):
+        return self.name

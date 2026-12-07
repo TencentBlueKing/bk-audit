@@ -248,18 +248,20 @@ class ScopePermission:
         resource_type: BindingResourceType,
         resource_id: str,
         raise_exception: bool = True,
+        scope: Optional[ScopeContext] = None,
     ) -> bool:
         """校验用户能否消费指定资源。
 
-        不需要传 scope —— 遍历用户所有有权限的场景+系统范围做 any 匹配。
+        未传 scope 时，遍历用户所有有权限的场景和系统。
+        传入 scope 时，仅检查该范围内的资源可见性。
 
         业务侧常见使用场景：
         - 用户点开某个处理套餐、面板、工具详情前，先判断该资源是否在自己的可见范围内
         - 用户对某个资源执行启停、编辑、删除等实例操作前，先做一次资源消费权限校验
         """
-        all_scene_ids = self._get_all_scene_ids()
-        all_system_ids = self._get_all_system_ids()
-        result = self._check_visibility_intersection(resource_type, resource_id, all_scene_ids, all_system_ids)
+        scene_ids = self.get_scene_ids(scope, ActionEnum.VIEW_SCENE) if scope else self._get_all_scene_ids()
+        system_ids = self.get_system_ids(scope, ActionEnum.VIEW_SYSTEM) if scope else self._get_all_system_ids()
+        result = self._check_visibility_intersection(resource_type, resource_id, scene_ids, system_ids)
 
         if not result and raise_exception:
             raise PermissionException(

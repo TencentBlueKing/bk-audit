@@ -18,15 +18,23 @@ to the current version of the project delivered to anyone in the future.
 
 from bk_resource import api
 from django.utils.translation import gettext
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import BasePermission
 
 from apps.feature.constants import FeatureTypeChoices
 from apps.feature.handlers import FeatureHandler
+from apps.permission.handlers.actions import ActionEnum
 from core.exceptions import PermissionException, ValidationError
 from core.models import get_request_username
 from services.web.common.caller_permission import should_skip_permission_from
-from services.web.common.constants import BindingResourceType
-from services.web.common.scope_permission import ScopeInstancePermission
+from services.web.common.constants import BindingResourceType, ScopeType
+from services.web.common.scope_permission import (
+    ScopeContext,
+    ScopeInstancePermission,
+    ScopePermission,
+)
+from services.web.scene.constants import BindingType, SceneStatus, VisibilityScope
+from services.web.scene.models import ResourceBinding, Scene
 from services.web.tool.exceptions import BkVisionSearchPermissionProhibited
 from services.web.tool.models import Tool
 
@@ -66,6 +74,59 @@ class UseToolPermission(ScopeInstancePermission):
         except PermissionException as exc:
             reason = str(exc.args[0] if exc.args else exc.message or "").strip().rstrip("。；;，, ")
             raise ValidationError(message=gettext("%(reason)s，联系场景管理员") % {"reason": reason}) from exc
+
+
+def get_resource_visible_scenes(resource_type, resource_id, scene_ids):
+    """Narrow a preauthorized set of scene IDs to those allowing this resource."""
+    if not scene_ids:
+        return set()
+    binding = ResourceBinding.objects.filter(resource_type=resource_type, resource_id=str(resource_id)).first()
+    if binding is None:
+        return set()
+    if binding.binding_type == BindingType.PLATFORM_BINDING:
+        if binding.visibility_type == VisibilityScope.ALL_SCENES:
+            return scene_ids
+        if binding.visibility_type == VisibilityScope.ALL_VISIBLE and resource_type == BindingResourceType.TOOL:
+            return scene_ids
+        if binding.visibility_type == VisibilityScope.SPECIFIC_SCENES or (
+            binding.visibility_type == VisibilityScope.SCENES_AND_SYSTEMS and resource_type == BindingResourceType.TOOL
+        ):
+            return set(binding.binding_scenes.filter(scene_id__in=scene_ids).values_list("scene_id", flat=True))
+    if binding.binding_type == BindingType.SCENE_BINDING and resource_type == BindingResourceType.TOOL:
+        return set(binding.binding_scenes.filter(scene_id__in=scene_ids).values_list("scene_id", flat=True))
+    return set()
+
+
+def require_tool_management_scope(username, scope_type=None, scope_id=None):
+    """平台管理员可配置平台工具，场景管理员只可配置其具体场景。"""
+    permission = ScopePermission(username)
+    if scope_type:
+        scope = ScopeContext(scope_type, scope_id)
+        if scope.scope_type == ScopeType.SCENE:
+            if permission.check_scope_entry(scope, ActionEnum.MANAGE_SCENE, raise_exception=False):
+                return
+            if not Scene.objects.filter(scene_id=scope.scope_id, status=SceneStatus.ENABLED).exists():
+                raise PermissionDenied()
+    if not permission.permission.has_action_any_permission(ActionEnum.MANAGE_PLATFORM):
+        raise PermissionDenied()
+
+
+def require_debug_tool_scope(username, tool, scope_type, scope_id):
+    """已有草稿只可按工具的实际归属进入相应的管理入口。"""
+    binding = ResourceBinding.objects.filter(resource_type=BindingResourceType.TOOL, resource_id=tool.uid).first()
+    if not binding:
+        raise PermissionDenied()
+    if binding.binding_type == BindingType.PLATFORM_BINDING:
+        require_tool_management_scope(username)
+        return
+    if (
+        scope_type != ScopeType.SCENE
+        or not binding.binding_scenes.filter(
+            scene_id=scope_id, scene__is_deleted=False, scene__status=SceneStatus.ENABLED
+        ).exists()
+    ):
+        raise PermissionDenied()
+    require_tool_management_scope(username, scope_type, scope_id)
 
 
 def check_bkvision_share_permission(user_id, share_uid) -> bool:

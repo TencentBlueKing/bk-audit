@@ -1,0 +1,130 @@
+# -*- coding: utf-8 -*-
+
+from drf_spectacular.contrib.pydantic import PydanticExtension
+from drf_spectacular.plumbing import ResolvedComponent
+from drf_spectacular.settings import spectacular_settings
+from drf_spectacular.types import OpenApiTypes
+
+from core.utils.spectacular import BKResourceAutoSchema, error_envelope_schema
+
+
+class ApiToolConfigurationOpenApiExtension(PydanticExtension):
+    """将本次 API 工具配置的可空字段转换为 OpenAPI 3.0 形状。"""
+
+    target_class = "services.web.tool.constants.ApiToolRequestConfig"
+    match_subclasses = True
+    priority = 1
+
+    _CONFIG_COMPONENTS = (
+        "ApiDynamicSelectInputVariable",
+        "ApiOutputConfiguration",
+        "ApiPollResponse",
+        "ApiPollRetryableError",
+        "ApiPollingParameter",
+        "ApiResultSchema",
+        "ApiTrialOutputConfig",
+        "ApiTrialPollingConfig",
+    )
+
+    def map_serializer(self, auto_schema, direction):
+        schema = super().map_serializer(auto_schema, direction)
+        if not spectacular_settings.OAS_VERSION.startswith("3.0"):
+            return schema
+
+        self._allow_null_fields(schema)
+        for name in self._CONFIG_COMPONENTS:
+            try:
+                component = auto_schema.registry[name, ResolvedComponent.SCHEMA]
+            except KeyError:
+                # 完整配置与试调草稿会注册不同的子模型。
+                continue
+            self._allow_null_fields(component.schema)
+        return schema
+
+    @staticmethod
+    def _allow_null_fields(schema):
+        for field in schema.get("properties", {}).values():
+            alternatives = field.get("anyOf", [])
+            concrete = [alternative for alternative in alternatives if alternative.get("type") != "null"]
+            if len(concrete) == len(alternatives):
+                continue
+            if len(concrete) == 1 and "type" in concrete[0] and "enum" not in concrete[0]:
+                field.pop("anyOf")
+                field.update(concrete[0], nullable=True)
+            else:
+                # nullable 需要同层的 type。独立的空值分支保留引用和其他类型的限制。
+                field["anyOf"] = [*concrete, {"type": "string", "nullable": True, "enum": [None]}]
+
+
+class ToolExecutionAutoSchema(BKResourceAutoSchema):
+    """描述工具执行的 HTTP 错误及文件响应。"""
+
+    _OPERATION_GUIDES = {
+        "WebExecuteTool": (
+            "执行工具（同步或异步）",
+            "同步保留原结果。异步返回审计侧 execution_id 和业务状态；HTTP 200 不表示任务完成。" "用原 ID 查询执行详情，不因提交结果未知而自动重发。",
+        ),
+        "ToolExecuteDebug": (
+            "调试 API 工具",
+            "提交试调、轮询试调各发一次请求且不记历史；完整调试复用执行协议并记录结果。",
+        ),
+        "ListToolExecutions": (
+            "查询执行历史",
+            "仅返回当前登录人的可访问记录。广场和调试分别按 source、工具和范围筛选。",
+        ),
+        "GetToolExecution": (
+            "查看或恢复一次执行",
+            "切页或刷新后读同一个 execution_id。提交中或处理中继续读取；成功展示结果和附件；" "失败、超时或提交结果未知不自动重发。",
+        ),
+        "DownloadToolExecutionAttachment": (
+            "下载或预览执行附件",
+            "按执行归属和当前权限校验。成功返回文件字节，缺省为下载；错误仍为 JSON。",
+        ),
+        "ListToolDataSources": ("列出可用共享数据源", "返回当前管理范围有权使用的数据源及依赖声明。"),
+        "QueryToolDataSource": ("按表单依赖查询候选", "传当前表单的依赖值，返回统一的 items 候选列表。"),
+    }
+
+    def get_response_serializers(self):
+        route = self._get_matched_route()
+        if route and route.pk_field == "attachment_id":
+            return {(200, "application/octet-stream"): OpenApiTypes.BINARY}
+        return super().get_response_serializers()
+
+    def get_operation(self, *args, **kwargs):
+        operation = super().get_operation(*args, **kwargs)
+        if self.view.action not in self.view.execution_contract_actions:
+            return operation
+        route = self._get_matched_route()
+        guide = self._OPERATION_GUIDES.get(route.resource_class.__name__) if route else None
+        if guide:
+            operation["summary"], operation["description"] = guide
+        errors = {
+            "400": "请求参数无效",
+            "403": "需要登录或当前用户没有访问权限",
+            "404": "工具、执行记录、文件或数据源不存在或不可见",
+            "501": "当前调用入口不支持所请求的扩展执行能力",
+        }
+        if route and route.pk_field == "attachment_id":
+            errors["500"] = "读取或校验已授权的附件失败"
+            response = operation["responses"]["200"]
+            response["description"] = "鉴权后的文件字节流，Content-Type 根据实际文件设置"
+            response["headers"] = {
+                "Content-Disposition": {
+                    "description": "inline 或 attachment，含安全编码的文件名",
+                    "schema": {"type": "string"},
+                },
+                "Content-Type": {"description": "实际文件媒体类型", "schema": {"type": "string"}},
+            }
+            for parameter in operation.get("parameters", []):
+                if parameter["name"] == "disposition":
+                    parameter["schema"]["default"] = "attachment"
+        operation["responses"].update(
+            {
+                code: {
+                    "description": description,
+                    "content": {"application/json": {"schema": error_envelope_schema()}},
+                }
+                for code, description in errors.items()
+            }
+        )
+        return operation
