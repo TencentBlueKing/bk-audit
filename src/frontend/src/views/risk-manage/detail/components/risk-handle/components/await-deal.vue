@@ -451,6 +451,7 @@
     defaultValue: [],
     defaultParams: {
       scene_id: props.detailData.scene_id,
+      include_builtin: false,
     },
     manual: true,
   });
