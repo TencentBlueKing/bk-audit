@@ -278,6 +278,16 @@ export default {
   },
 
   /**
+   * @desc 手动发送 BKSEC 工单（单条/批量共用）
+   */
+  bksecDispatch(params: {
+    risk_ids: string[],
+  }) {
+    return RiskManageSource.bksecDispatch(params)
+      .then(({ data }) => data);
+  },
+
+  /**
    * @desc 批量人工关单
    */
   bulkCloseRisk(params: {

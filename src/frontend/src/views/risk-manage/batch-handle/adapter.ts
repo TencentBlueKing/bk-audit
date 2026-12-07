@@ -28,8 +28,10 @@ export const fetchBatchPreview = (riskIds: string[]): Promise<BatchPreview> => (
   RiskManageService.previewBatchActions({ risk_ids: riskIds })
 );
 
+type ProcessActionId = Exclude<BatchActionId, 'whitelist' | 'bksec'>;
+
 const requestBatchProcess = (input: {
-  action: Exclude<BatchActionId, 'whitelist'>;
+  action: ProcessActionId;
   riskIds: string[];
   description: string;
   operators?: string[];
@@ -38,7 +40,7 @@ const requestBatchProcess = (input: {
   autoCloseRisk?: boolean;
 }) => {
   const { action, riskIds, description } = input;
-  const requests: Record<Exclude<BatchActionId, 'whitelist'>, () => Promise<unknown>> = {
+  const requests: Record<ProcessActionId, () => Promise<unknown>> = {
     close: () => RiskManageService.bulkCloseRisk({ risk_ids: riskIds, description }),
     // $OPERATOR / $OPERATOR_LEADER 等人员变量也按 user 传，由后端展开
     transfer: () => RiskManageService.batchTransRisk({
@@ -63,6 +65,11 @@ const requestBatchProcess = (input: {
     }),
   };
   return requests[action]();
+};
+
+export const submitBksecDispatch = async (riskIds: string[]): Promise<BatchReceipt> => {
+  const data = await RiskManageService.bksecDispatch({ risk_ids: riskIds });
+  return normalizeReceipt(riskIds, data);
 };
 
 export const submitBatchProcess = async (input: Parameters<typeof requestBatchProcess>[0]): Promise<BatchReceipt> => {
