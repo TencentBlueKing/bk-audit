@@ -248,7 +248,8 @@ def submit_async(executor, params, *, namespace, tool_uid, username, scope, sour
         encrypted = cipher.encrypt(json.dumps(snapshot, ensure_ascii=False, allow_nan=False))
     except Exception as error:
         logger.warning(
-            "API tool submit receipt unavailable: execution=%s error=%s", execution.uid, type(error).__name__
+            "API tool submit receipt unavailable",
+            extra={"execution_uid": str(execution.uid), "api_tool_stage": "submit", "error_type": type(error).__name__},
         )
         # 读取回执失败时远端可能已受理，重发有创建第二个任务的风险。
         finish_execution(
@@ -286,10 +287,18 @@ def _retryable_http(http_status, result, rules):
     )
 
 
+def _finish_poll_timeout(execution):
+    if finish_execution(execution, ToolExecutionStatus.TIMED_OUT, message=gettext("等待上游任务超时")):
+        logger.info(
+            "API tool poll deadline exceeded",
+            extra={"execution_uid": str(execution.uid), "api_tool_stage": "poll", "outcome": "timed_out"},
+        )
+
+
 def _retry_poll(execution, snapshot, stage):
     now = timezone.now()
     if now >= execution.deadline_at:
-        finish_execution(execution, ToolExecutionStatus.TIMED_OUT, message=gettext("等待上游任务超时"))
+        _finish_poll_timeout(execution)
         return
     context = {**execution.context_data, "last_poll": stage}
     ToolExecution.objects.filter(pk=execution.pk, status=ToolExecutionStatus.PROCESSING).update(
@@ -297,7 +306,10 @@ def _retry_poll(execution, snapshot, stage):
         next_poll_at=min(execution.deadline_at, now + timedelta(seconds=snapshot["interval"])),
         updated_at=now,
     )
-    logger.info("API tool poll remains pending: execution=%s state=%s", execution.uid, stage)
+    logger.info(
+        "API tool poll remains pending",
+        extra={"execution_uid": str(execution.uid), "api_tool_stage": "poll", "outcome": stage},
+    )
 
 
 def _public_poll_result(payload, rules, snapshot, request):
@@ -386,7 +398,7 @@ def poll_execution(execution_id):
     if execution is None:
         return
     if execution.deadline_at is None or now >= execution.deadline_at:
-        finish_execution(execution, ToolExecutionStatus.TIMED_OUT, message=gettext("等待上游任务超时"))
+        _finish_poll_timeout(execution)
         return
     try:
         snapshot = json.loads(_poll_cipher().decrypt(execution.context_data["poll_snapshot"]))
@@ -398,7 +410,12 @@ def poll_execution(execution_id):
         rules = ApiPollResponse.model_validate(snapshot["poll_response"])
     except Exception as error:
         logger.warning(
-            "Protected API poll snapshot unavailable: execution=%s error=%s", execution.uid, type(error).__name__
+            "Protected API poll snapshot unavailable",
+            extra={
+                "execution_uid": str(execution.uid),
+                "api_tool_stage": "poll_snapshot",
+                "error_type": type(error).__name__,
+            },
         )
         finish_execution(execution, ToolExecutionStatus.FAILED, message=gettext("无法读取本次任务的轮询配置"))
         return
@@ -407,7 +424,7 @@ def poll_execution(execution_id):
     published = False
     remaining = (execution.deadline_at - timezone.now()).total_seconds()
     if remaining <= 0:
-        finish_execution(execution, ToolExecutionStatus.TIMED_OUT, message=gettext("等待上游任务超时"))
+        _finish_poll_timeout(execution)
         return
     try:
         timeout = min(remaining, settings.API_TOOL_POLL_HTTP_TIMEOUT)
@@ -416,7 +433,7 @@ def poll_execution(execution_id):
             http_status = response.status_code
             payload = parse_http_payload(response, on_file=pending.add, deadline=body_deadline)
         if timezone.now() >= execution.deadline_at:
-            finish_execution(execution, ToolExecutionStatus.TIMED_OUT, message=gettext("等待上游任务超时"))
+            _finish_poll_timeout(execution)
             return
         if not 200 <= http_status < 300:
             if _retryable_http(http_status, payload.result, rules):

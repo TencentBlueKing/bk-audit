@@ -36,6 +36,12 @@ from services.web.tool.executor.http_response import (
 )
 from services.web.tool.executor.model import ApiToolExecuteResult
 from services.web.tool.models import Tool, ToolExecution, ToolExecutionAttachment
+from services.web.tool.observability import (
+    EXECUTION_TERMINAL_STATUSES,
+    ExecutionTerminalSnapshot,
+    duration_ms,
+    report_execution_terminals_on_commit,
+)
 from services.web.tool.permissions import (
     require_debug_tool_scope,
     require_tool_management_scope,
@@ -347,6 +353,21 @@ def finish_execution(
     record.save(update_fields=update_fields)
     if files:
         ToolExecutionAttachment.objects.bulk_create(files)
+    if (
+        record.task_type == ToolExecutionTaskType.API_TOOL
+        and expected in (ToolExecutionStatus.SUBMITTING, ToolExecutionStatus.PROCESSING)
+        and status in EXECUTION_TERMINAL_STATUSES
+    ):
+        report_execution_terminals_on_commit(
+            ExecutionTerminalSnapshot(
+                source=record.source,
+                execution_mode=record.execution_mode,
+                status=status,
+                count=1,
+                total_duration_ms=duration_ms(record.created_at, record.finished_at),
+            ),
+            using=record._state.db,
+        )
     return True
 
 

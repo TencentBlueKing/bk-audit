@@ -16,6 +16,8 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 import json
+import time
+from collections import Counter
 from datetime import timedelta
 
 from bk_resource import api
@@ -24,6 +26,7 @@ from blueapps.contrib.celery_tools.periodic import periodic_task
 from blueapps.core.celery import celery_app
 from celery.schedules import crontab
 from django.conf import settings
+from django.db import DatabaseError, transaction
 from django.utils import timezone
 from django.utils.translation import gettext
 
@@ -36,6 +39,14 @@ from services.web.tool.constants import (
     ToolTypeEnum,
 )
 from services.web.tool.models import Tool, ToolExecution
+from services.web.tool.observability import (
+    ExecutionTerminalSnapshot,
+    ScanMetricSnapshot,
+    duration_ms,
+    report_execution_terminals_on_commit,
+    report_scan_database_error,
+    report_scan_finished,
+)
 
 
 @periodic_task(run_every=crontab(minute=settings.BKVISION_UPDATE_CRON_MINUTE))
@@ -183,33 +194,96 @@ def _should_update_bkvision_tool(tool: Tool, bkvision_meta: dict) -> bool:
     return False
 
 
+def _converge_abandoned_submissions(due, now):
+    """收敛全部到期回执，只有赢得数据库写入的扫描记录终态。"""
+    submitting = due.filter(status=ToolExecutionStatus.SUBMITTING)
+    candidates = submitting.select_for_update().order_by("next_poll_at", "pk").values_list("pk", "source", "created_at")
+    database = candidates.db
+    submitting = submitting.using(database)
+    candidates = candidates.using(database)
+    counts: Counter[str] = Counter()
+    durations: Counter[str] = Counter()
+    batch_size = max(1, settings.API_TOOL_POLL_SCAN_BATCH)
+    with transaction.atomic(using=database):
+        # 逐批锁定并更新明确的 PK，避免 READ COMMITTED 下把未读到的并发记录计入本批。
+        # 派发上限只限制每条 SQL 的规模。所有回执仍在同一事务收敛，迟到的回执不能恢复轮询。
+        while candidates_batch := list(candidates[:batch_size]):
+            submitting.filter(pk__in=[pk for pk, _, _ in candidates_batch]).update(
+                status=ToolExecutionStatus.SUBMIT_UNKNOWN,
+                message=gettext("没有取得可用于轮询的受理回执"),
+                next_poll_at=None,
+                finished_at=now,
+                updated_at=now,
+            )
+            for _, source, created_at in candidates_batch:
+                counts[source] += 1
+                durations[source] += duration_ms(created_at, now)
+        if counts:
+            snapshots = (
+                ExecutionTerminalSnapshot(
+                    source=source,
+                    execution_mode=ToolExecutionMode.ASYNC,
+                    status=ToolExecutionStatus.SUBMIT_UNKNOWN,
+                    count=count,
+                    total_duration_ms=durations[source],
+                )
+                for source, count in counts.items()
+            )
+            report_execution_terminals_on_commit(*snapshots, using=database)
+
+
 @periodic_task(run_every=timedelta(seconds=settings.API_TOOL_POLL_SCAN_INTERVAL), ignore_result=True)
 @lock("celery:scan_api_tool_executions", timeout=3 * settings.API_TOOL_POLL_SCAN_INTERVAL)
 def scan_api_tool_executions():
     """三个扫描周期后可接管失联的扫描，并重新派发仍到期的记录。"""
-    now = timezone.now()
-    due = ToolExecution.objects.filter(
-        task_type=ToolExecutionTaskType.API_TOOL, execution_mode=ToolExecutionMode.ASYNC, next_poll_at__lte=now
-    )
-    # 提交进程失联时，上游可能已接收请求。收敛本地状态，避免创建重复的上游任务。
-    due.filter(status=ToolExecutionStatus.SUBMITTING).update(
-        status=ToolExecutionStatus.SUBMIT_UNKNOWN,
-        message=gettext("没有取得可用于轮询的受理回执"),
-        next_poll_at=None,
-        finished_at=now,
-        updated_at=now,
-    )
-    execution_ids = (
-        due.filter(status=ToolExecutionStatus.PROCESSING)
-        .order_by("next_poll_at", "pk")
-        .values_list("pk", flat=True)[: settings.API_TOOL_POLL_SCAN_BATCH]
-    )
-    # 保留数据库的到期时间，沿用早 ACK 时也能从丢失投递或 Worker 退出中恢复。
-    for execution_id in execution_ids:
-        try:
-            poll_api_tool_execution.apply_async(args=(execution_id,))
-        except Exception as error:
-            logger.warning("API tool poll dispatch failed: execution=%s error=%s", execution_id, type(error).__name__)
+    started = time.monotonic()
+    dispatched = dispatch_failed = oldest_due_ms = 0
+    status = "failed"
+    database_failed = False
+    try:
+        now = timezone.now()
+        due = ToolExecution.objects.filter(
+            task_type=ToolExecutionTaskType.API_TOOL, execution_mode=ToolExecutionMode.ASYNC, next_poll_at__lte=now
+        )
+        _converge_abandoned_submissions(due, now)
+        candidates = list(
+            due.filter(status=ToolExecutionStatus.PROCESSING)
+            .order_by("next_poll_at", "pk")
+            .values_list("pk", "next_poll_at")[: settings.API_TOOL_POLL_SCAN_BATCH]
+        )
+        if candidates:
+            oldest_due_ms = duration_ms(candidates[0][1], now)
+        # 保留数据库的到期时间，沿用早 ACK 时也能从丢失投递或 Worker 退出中恢复。
+        for execution_id, _ in candidates:
+            try:
+                poll_api_tool_execution.apply_async(args=(execution_id,))
+                dispatched += 1
+            except Exception as error:
+                dispatch_failed += 1
+                logger.warning(
+                    "API tool poll dispatch failed",
+                    extra={
+                        "execution_pk": execution_id,
+                        "api_tool_stage": "dispatch",
+                        "error_type": type(error).__name__,
+                    },
+                )
+        status = "success"
+    except DatabaseError:
+        database_failed = True
+        raise
+    finally:
+        report_scan_finished(
+            ScanMetricSnapshot(
+                status=status,
+                duration_ms=int((time.monotonic() - started) * 1000),
+                dispatched_count=dispatched,
+                dispatch_failed_count=dispatch_failed,
+                oldest_due_ms=oldest_due_ms,
+            )
+        )
+        if database_failed:
+            report_scan_database_error()
 
 
 @celery_app.task(time_limit=settings.API_TOOL_POLL_TASK_TIME_LIMIT, ignore_result=True)
