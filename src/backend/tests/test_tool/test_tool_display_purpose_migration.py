@@ -67,13 +67,31 @@ class ToolDisplayPurposeMigrationTest(FastTransactionTestCase):
             == "query"
         )
 
-        late = old_tool.objects.create(**fields, version=9, config=fixtures[0][0])
-        assert Tool.objects.get(pk=late.pk).effective_display_purpose == "query"
+        late_new = old_tool.objects.create(
+            namespace=fields["namespace"], name="Old process create", tool_type="api", version=1, config=fixtures[0][0]
+        )
+        late_version = old_tool.objects.create(**fields, version=9, config=fixtures[0][0])
+        for pk in (late_new.pk, late_version.pk):
+            current = Tool.objects.get(pk=pk)
+            assert current.display_purpose is None
+            assert current.effective_display_purpose == "analysis"
+        assert Tool.last_version_tool(fields["uid"]).pk == late_version.pk
+
+        Tool.objects.filter(pk=late_new.pk).update(display_purpose="query")
+        assert Tool.objects.get(pk=late_new.pk).effective_display_purpose == "query"
+
+        for tool_type, config in (("bk_vision", fixtures[0][0]), ("api", fixtures[5][0]), ("api", fixtures[6][0])):
+            row = old_tool.objects.create(
+                namespace=fields["namespace"], name="Old process default", tool_type=tool_type, version=1, config=config
+            )
+            assert Tool.objects.get(pk=row.pk).effective_display_purpose == "query"
+
         # 数据迁移回退保留已写入的新用途。复跑只处理旧写入者留下的 NULL。
         backfilled_tool.objects.filter(pk=overlap.pk).update(display_purpose="query")
         self.migrate(self.expanded)
         rerun_tool = self.migrate(self.backfilled)
-        assert rerun_tool.objects.get(pk=late.pk).display_purpose == "analysis"
+        assert rerun_tool.objects.get(pk=late_version.pk).display_purpose == "analysis"
+        assert rerun_tool.objects.get(pk=late_new.pk).display_purpose == "query"
         assert rerun_tool.objects.get(pk=overlap.pk).display_purpose == "query"
 
         # 扩列回退移除字段。旧应用仍从迁移前配置读取原用途。

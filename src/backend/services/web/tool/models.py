@@ -69,7 +69,15 @@ class Tool(SoftDeleteModel):
 
     @property
     def effective_display_purpose(self) -> str:
-        return self.display_purpose or ToolDisplayPurpose.QUERY
+        if self.display_purpose is not None:
+            return self.display_purpose
+
+        # 回填完成后，滚动发布中的旧进程仍可能写入只有原 JSON 用途的新版本。
+        if self.tool_type == ToolTypeEnum.API and isinstance(self.config, dict):
+            output = self.config.get("output_config")
+            if isinstance(output, dict) and output.get("display_purpose") == ToolDisplayPurpose.ANALYSIS:
+                return ToolDisplayPurpose.ANALYSIS
+        return ToolDisplayPurpose.QUERY
 
     @classmethod
     def all_latest_tools(cls):
