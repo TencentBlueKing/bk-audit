@@ -224,6 +224,7 @@ class PendingAttachments:
         self.ensure_execution = ensure_execution
         self.storage = None
         self.pending = []
+        self._committed = False
 
     def add(self, spool, metadata):
         uid = uuid4()
@@ -242,7 +243,18 @@ class PendingAttachments:
             logger.warning("API tool attachment storage failed: %s", type(error).__name__)
             raise ApiHttpPayloadError(gettext("文件转存失败"), retryable=True) from None
 
+    def publish(self, *, using):
+        if self.pending:
+            ToolExecutionAttachment.objects.bulk_create(self.pending)
+            # 先解除本轮的清理，再运行可能阻塞在监控投递上的提交回调。
+            transaction.on_commit(self._mark_committed, using=using)
+
+    def _mark_committed(self):
+        self._committed = True
+
     def discard(self):
+        if self._committed:
+            return
         for attachment in self.pending:
             try:
                 attachments.delete_attachment(attachment.storage_key)
@@ -334,7 +346,14 @@ def create_execution(*, namespace, tool_uid, username, scope, source, mode, conf
 
 @transaction.atomic
 def finish_execution(
-    execution, status, *, message="", result=None, files=(), result_kind=None, expected=ToolExecutionStatus.PROCESSING
+    execution,
+    status,
+    *,
+    message="",
+    result=None,
+    pending_files: PendingAttachments | None = None,
+    result_kind=None,
+    expected=ToolExecutionStatus.PROCESSING,
 ):
     """锁住仍处于预期状态的记录，原子发布终态及完整附件清单。"""
     # 重复轮询可能已完成上传，只有赢得终态的轮询能写入结果和附件记录。
@@ -351,8 +370,8 @@ def finish_execution(
         record.context_data = {**record.context_data, "result_kind": result_kind}
         update_fields.append("context_data")
     record.save(update_fields=update_fields)
-    if files:
-        ToolExecutionAttachment.objects.bulk_create(files)
+    if pending_files is not None:
+        pending_files.publish(using=record._state.db)
     if (
         record.task_type == ToolExecutionTaskType.API_TOOL
         and expected in (ToolExecutionStatus.SUBMITTING, ToolExecutionStatus.PROCESSING)
@@ -413,7 +432,7 @@ def execute_sync(executor, params, *, namespace, tool_uid, username, scope, sour
                 ToolExecutionStatus.SUCCEEDED if succeeded else ToolExecutionStatus.FAILED,
                 message=message,
                 result=payload.result if save_result else None,
-                files=pending.pending,
+                pending_files=pending,
                 result_kind=payload.kind if succeeded else None,
             )
             if not published:

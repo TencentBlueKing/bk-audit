@@ -7,6 +7,7 @@ import pytest
 import requests
 from django.db import OperationalError, transaction
 from django.utils import timezone
+from gevent import Timeout
 
 from core.monitor import Event, report_event_to_bk_monitor, report_metric_to_bk_monitor
 from services.web.tool.constants import (
@@ -15,11 +16,11 @@ from services.web.tool.constants import (
     ToolExecutionStatus,
 )
 from services.web.tool.executions import finish_execution
-from services.web.tool.models import ToolExecution
+from services.web.tool.models import ToolExecution, ToolExecutionAttachment
 from services.web.tool.tasks import poll_api_tool_execution, scan_api_tool_executions
 from tests.test_tool.test_api_tool_async import _due, _response
 from tests.test_tool.test_api_tool_async import async_tool as _async_tool
-from tests.test_tool.test_api_tool_files import _run
+from tests.test_tool.test_api_tool_files import UpstreamResponse, _run
 from tests.test_tool.test_api_tool_files import file_tool as _file_tool
 
 async_tool = _async_tool
@@ -260,3 +261,60 @@ def test_sync_observes_only_persisted_execution_and_ignores_monitor_delivery_fai
     [terminal] = _terminal_records(monitor)
     _assert_terminal(terminal, source="square", mode="sync", status="succeeded")
     monitor.event.assert_not_called()
+
+
+@pytest.mark.django_db(transaction=True, available_apps=["services.web.scene", "services.web.tool"])
+@pytest.mark.parametrize("tool_fixture", ["file_tool", "async_tool"])
+@pytest.mark.parametrize("committed", [False, True], ids=["during-write", "during-report"])
+def test_attachment_cleanup_respects_commit_when_interrupted(tool_fixture, committed, request, monitor, monkeypatch):
+    tool, scene = request.getfixturevalue(tool_fixture)
+    stored = {}
+    interruption = Timeout()
+    response = UpstreamResponse("application/pdf", b"fixture file", disposition='attachment; filename="report.pdf"')
+    assert transaction.get_autocommit()
+
+    def write(key, file, *, storage):
+        stored[key] = file.read()
+
+    if committed:
+        monitor.metric.side_effect = interruption
+    else:
+        bulk_create = ToolExecutionAttachment.objects.bulk_create
+
+        def interrupted_write(*args, **kwargs):
+            bulk_create(*args, **kwargs)
+            raise interruption
+
+        monkeypatch.setattr(ToolExecutionAttachment.objects, "bulk_create", interrupted_write)
+
+    with (
+        patch("services.web.tool.executor.tool.requests.request") as upstream,
+        patch("services.web.tool.attachments.write_attachment", side_effect=write),
+        patch("services.web.tool.attachments.delete_attachment", side_effect=stored.pop) as delete,
+    ):
+        if tool_fixture == "async_tool":
+            upstream.return_value = _response(202, {"data": {"id": "fixture-upstream-id"}})
+            accepted = _run(tool, scene, True)["data"]
+            execution = ToolExecution.objects.get(uid=accepted["execution_id"])
+            _due(execution)
+        upstream.return_value = response
+        with pytest.raises(Timeout) as raised:
+            if tool_fixture == "async_tool":
+                poll_api_tool_execution.run(execution.pk)
+            else:
+                _run(tool, scene, True)
+
+    assert raised.value is interruption
+    execution = ToolExecution.objects.get(tool_uid=tool.uid)
+    if committed:
+        monitor.metric.assert_called_once()
+        assert execution.status == ToolExecutionStatus.SUCCEEDED
+        attachment = execution.attachments.get()
+        assert stored == {attachment.storage_key: b"fixture file"}
+        delete.assert_not_called()
+    else:
+        monitor.metric.assert_not_called()
+        assert execution.status == ToolExecutionStatus.PROCESSING
+        assert not execution.attachments.exists()
+        assert not stored
+        delete.assert_called_once()

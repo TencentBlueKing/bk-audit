@@ -448,7 +448,7 @@ def poll_execution(execution_id):
         if pending.pending or upstream_status in rules.success_values:
             result = _public_poll_result(payload.result, rules, snapshot, request)
             published = finish_execution(
-                execution, ToolExecutionStatus.SUCCEEDED, result=result, files=pending.pending, result_kind=payload.kind
+                execution, ToolExecutionStatus.SUCCEEDED, result=result, pending_files=pending, result_kind=payload.kind
             )
         elif upstream_status in rules.failure_values or payload.kind is None:
             finish_execution(
