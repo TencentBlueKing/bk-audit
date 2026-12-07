@@ -5,7 +5,7 @@ from drf_spectacular.plumbing import ResolvedComponent
 from drf_spectacular.settings import spectacular_settings
 from drf_spectacular.types import OpenApiTypes
 
-from core.utils.spectacular import BKResourceAutoSchema
+from core.utils.spectacular import BKResourceAutoSchema, error_envelope_schema
 
 
 class ApiToolConfigurationOpenApiExtension(PydanticExtension):
@@ -98,25 +98,14 @@ class ToolExecutionAutoSchema(BKResourceAutoSchema):
         guide = self._OPERATION_GUIDES.get(route.resource_class.__name__) if route else None
         if guide:
             operation["summary"], operation["description"] = guide
-        operation["responses"].update(
-            {
-                code: {
-                    "description": description,
-                    "content": {"application/json": {"schema": self._error_envelope_schema()}},
-                }
-                for code, description in {
-                    "400": "请求参数无效",
-                    "403": "需要登录或当前用户没有访问权限",
-                    "404": "工具、执行记录、文件或数据源不存在或不可见",
-                    "501": "当前调用入口不支持所请求的扩展执行能力",
-                }.items()
-            }
-        )
+        errors = {
+            "400": "请求参数无效",
+            "403": "需要登录或当前用户没有访问权限",
+            "404": "工具、执行记录、文件或数据源不存在或不可见",
+            "501": "当前调用入口不支持所请求的扩展执行能力",
+        }
         if route and route.pk_field == "attachment_id":
-            operation["responses"]["500"] = {
-                "description": "读取或校验已授权的附件失败",
-                "content": {"application/json": {"schema": self._error_envelope_schema()}},
-            }
+            errors["500"] = "读取或校验已授权的附件失败"
             response = operation["responses"]["200"]
             response["description"] = "鉴权后的文件字节流，Content-Type 根据实际文件设置"
             response["headers"] = {
@@ -129,4 +118,13 @@ class ToolExecutionAutoSchema(BKResourceAutoSchema):
             for parameter in operation.get("parameters", []):
                 if parameter["name"] == "disposition":
                     parameter["schema"]["default"] = "attachment"
+        operation["responses"].update(
+            {
+                code: {
+                    "description": description,
+                    "content": {"application/json": {"schema": error_envelope_schema()}},
+                }
+                for code, description in errors.items()
+            }
+        )
         return operation

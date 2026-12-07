@@ -405,6 +405,40 @@ def test_platform_tool_presentation_edit_skips_rechecking_unchanged_visibility(c
     assert Tool.last_version_tool(tool.uid).display_purpose == "analysis"
 
 
+@pytest.mark.django_db
+@pytest.mark.parametrize("replace_source", [False, True], ids=["missing-source", "valid-source"])
+def test_scene_tool_namespace_edit_validates_sources_in_destination(candidate_permissions, replace_source):
+    scene = Scene.objects.create(name="Scene tool source namespace")
+    source, _ = _source("Original candidate", scene)
+    original = resources.CreateSceneScopeTool().request(
+        {
+            "namespace": NAMESPACE,
+            "name": "Scene tool with a namespace change",
+            "tool_type": "api",
+            "scene_id": scene.scene_id,
+            "config": _config(_dynamic_field("biz", source)),
+        }
+    )
+    destination = f"{NAMESPACE}-destination"
+    update = {"uid": original["uid"], "namespace": destination, "scene_id": scene.scene_id}
+
+    if not replace_source:
+        with pytest.raises(ToolDataSourceDoesNotExist):
+            resources.UpdateSceneScopeTool().request(update)
+        unchanged = Tool.last_version_tool(original["uid"])
+        assert (unchanged.namespace, unchanged.version) == (NAMESPACE, 1)
+        return
+
+    new_source, _ = _source("Destination candidate", scene)
+    new_source.namespace = destination
+    new_source.save(update_fields=["namespace"])
+    result = resources.UpdateSceneScopeTool().request({**update, "config": _config(_dynamic_field("biz", new_source))})
+    assert result["version"] == 2
+    saved = Tool.last_version_tool(original["uid"])
+    assert saved.namespace == destination
+    assert saved.config["input_variable"][0]["data_source"]["uid"] == str(new_source.uid)
+
+
 def test_shared_source_renderer_quotes_scalar_and_preserves_new_and_legacy_binding_shapes():
     from services.web.tool.executor.smart_page import render_sql_template
 

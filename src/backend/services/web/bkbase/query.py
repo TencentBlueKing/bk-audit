@@ -24,7 +24,7 @@ def query_sync(sql, *, prefer_storage=None, debug=False, safe=False, collect_dat
     resource = _resource(debug, safe)
     if collect_data:
         return resource(**params)
-    # Candidate queries can contain identity values in both SQL and upstream diagnostics.
+    # 候选 SQL 和上游错误都可能含身份值，走 SDK request 并在本次调用内屏蔽采集、收敛日志。
     with redact_bk_resource_exchange(), suppress_instrumentation():
         return resource.request(params)
 

@@ -972,7 +972,8 @@ class UpdateTool(ToolBase):
         config = validated_request_data.get("config")
         config_changed = bool(config and config != tool.config)
         if tool.tool_type == ToolTypeEnum.API:
-            namespace = validated_request_data.get("namespace", tool.namespace) if platform_binding else tool.namespace
+            # 场景和平台编辑都可写入新命名空间，来源和新采纳的样例须在目标命名空间核验。
+            namespace = validated_request_data.get("namespace", tool.namespace)
             config_changed = config_changed and not self._api_config_matches(tool.config, config)
             if config_changed or visibility_changed or namespace != tool.namespace:
                 username = get_request_username()

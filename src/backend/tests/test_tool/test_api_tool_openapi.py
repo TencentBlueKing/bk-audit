@@ -176,6 +176,32 @@ def test_candidate_and_attachment_have_distinct_content_contracts(schema):
     assert disposition["schema"]["default"] == "attachment"
 
 
+def test_web_and_mcp_share_platform_error_schema_with_specific_descriptions(schema):
+    paths = schema["paths"]
+    attachment = paths[f"{TOOL_PATH}/execution_attachments/{{attachment_id}}/"]["get"]
+    candidate = paths[f"{TOOL_PATH}/data_sources/query/"]["post"]
+    aggregate = paths["/api/v1/query/namespaces/{namespace}/mcp_user/logs/aggregate/"]["post"]
+    envelope = attachment["responses"]["500"]["content"]["application/json"]["schema"]
+
+    for operation, statuses in ((attachment, ("400", "403", "404", "501")), (candidate, ("400", "403", "404"))):
+        for status in statuses:
+            assert operation["responses"][status]["content"]["application/json"]["schema"] == envelope
+
+    mcp = aggregate["responses"]["502"]["content"]["application/json"]["schema"]
+    assert envelope["properties"]["code"]["description"] == "平台错误码"
+    assert "2926006" in mcp["properties"]["code"]["description"]
+    assert "suggested_interval" in mcp["properties"]["errors"]["description"]
+    assert mcp["required"] == envelope["required"]
+    assert "errors" not in envelope["required"]
+    assert {
+        name: {key: value for key, value in field.items() if key != "description"}
+        for name, field in mcp["properties"].items()
+    } == {
+        name: {key: value for key, value in field.items() if key != "description"}
+        for name, field in envelope["properties"].items()
+    }
+
+
 def test_api_dynamic_select_is_not_a_builtin_candidate_dependency(schema):
     components = schema["components"]["schemas"]
     api_field = components["ApiDynamicSelectInputVariable"]["properties"]["field_category"]

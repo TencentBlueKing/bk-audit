@@ -1,4 +1,4 @@
-"""Shared API-tool candidate binding and validation."""
+"""API 工具共享数据源的候选查询与选中值校验。"""
 import json
 
 import sqlglot
@@ -40,7 +40,7 @@ def _field_error(field, message):
 
 
 class ToolDataSources:
-    """Resolve live source definitions and scope permissions for one request."""
+    """按本次请求解析最新来源与权限，并复用同一依赖条件下的查询结果。"""
 
     def __init__(self, namespace, username, scope):
         self.namespace = namespace
@@ -72,7 +72,7 @@ class ToolDataSources:
         return set(Scene.objects.filter(status=SceneStatus.ENABLED).values_list("scene_id", flat=True))
 
     def _authorize_sources(self, source_uids, tool_uid=None):
-        """All participating sources and the tool must share one accessible scene."""
+        """逐层缩小场景交集，工具和每个依赖各自可见仍须落在同一启用场景。"""
         scene_ids = self._visible_scenes()
         if tool_uid is not None:
             scene_ids = get_resource_visible_scenes(BindingResourceType.TOOL, tool_uid, scene_ids)
@@ -132,7 +132,7 @@ class ToolDataSources:
         return list(ordered.values())
 
     def validate_execution(self, config, variables, tool_uid=None):
-        """Check selected values using the inputs that will be sent to the API."""
+        """用本次请求入参先核验上游选值，再查询依赖它的候选。"""
         dynamic_fields = self.validate_config(config, tool_uid)
         if not dynamic_fields:
             return

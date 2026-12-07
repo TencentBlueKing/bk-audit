@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import pytest
 import requests
+from bk_resource.exceptions import APIRequestError
 from django.urls import resolve
 from opentelemetry.instrumentation.requests import RequestsInstrumentor
 from opentelemetry.sdk.trace import TracerProvider
@@ -15,6 +16,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from core.observability import BKResourceAPIInstrumentor
+from services.web.bkbase import query as bkbase_query
 from services.web.scene.models import Scene
 from services.web.tool.executor.tool import ApiToolExecutor
 from tests.test_tool.test_api_tool_files import NAMESPACE, USER, UpstreamResponse
@@ -195,6 +197,11 @@ def test_bkbase_candidate_query_does_not_log_rendered_sql_or_rows(
         if failed
         else {"result": True, "data": {"list": [{"value": "590", "label": row_marker}]}}
     ).encode()
+    ordinary_message = "Ordinary SDK diagnostic"
+    ordinary_response = requests.Response()
+    ordinary_response.status_code = 200
+    ordinary_response.request = upstream.request
+    ordinary_response._content = json.dumps({"result": False, "code": 42, "message": ordinary_message}).encode()
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
@@ -204,7 +211,7 @@ def test_bkbase_candidate_query_does_not_log_rendered_sql_or_rows(
     try:
         with (
             patch("services.web.tool.resources.get_request_username", return_value=USER),
-            patch("requests.Session.request", return_value=upstream) as query,
+            patch("requests.Session.request", side_effect=[upstream, ordinary_response]) as query,
             patch("core.observability.trace.get_tracer", return_value=tracer),
         ):
             response = _call(
@@ -217,11 +224,14 @@ def test_bkbase_candidate_query_does_not_log_rendered_sql_or_rows(
                     "params": {"identity": sql_marker},
                 },
             )
+            assert not any(span.name.endswith(".QuerySyncResource") for span in exporter.get_finished_spans())
+            with pytest.raises(APIRequestError):
+                bkbase_query.query_sync("SELECT 1")
     finally:
         instrumentor.uninstrument()
         provider.shutdown()
 
-    assert sql_marker in query.call_args.kwargs["json"]["sql"]
+    assert sql_marker in query.call_args_list[0].kwargs["json"]["sql"]
     if failed:
         assert response.status_code == 400, response.data
         assert sql_marker not in response.data["message"] and row_marker not in response.data["message"]
@@ -230,7 +240,10 @@ def test_bkbase_candidate_query_does_not_log_rendered_sql_or_rows(
         assert response.data["items"] == [{"value": "590", "label": row_marker}]
     assert sql_marker not in captured_resource_logs.text
     assert row_marker not in captured_resource_logs.text
-    for span in exporter.get_finished_spans():
+    assert ordinary_message in captured_resource_logs.text
+    spans = exporter.get_finished_spans()
+    assert sum(span.name.endswith(".QuerySyncResource") for span in spans) == 1
+    for span in spans:
         assert sql_marker not in span.to_json()
         assert row_marker not in span.to_json()
 
