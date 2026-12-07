@@ -86,6 +86,11 @@ class ToolTypeEnum(TextChoices):
     SMART_PAGE = "smart_page", gettext_lazy("智能页面")
 
 
+class ToolDisplayPurpose(TextChoices):
+    QUERY = "query", gettext_lazy("数据查询")
+    ANALYSIS = "analysis", gettext_lazy("数据分析")
+
+
 # ==========================================
 # SQL 工具配置
 # ==========================================
@@ -868,11 +873,6 @@ class ApiDynamicSelectInputVariable(ApiInputVariableBase):
     data_source: ApiDynamicDataSourceBinding
 
 
-class ApiToolDisplayPurpose(TextChoices):
-    QUERY = "query", gettext_lazy("数据查询")
-    ANALYSIS = "analysis", gettext_lazy("数据分析")
-
-
 class ApiOutputConfiguration(BaseModel):
     """
     API 输出整体配置
@@ -892,11 +892,6 @@ class ApiOutputConfiguration(BaseModel):
         title=gettext_lazy("调试输出Schema"),
     )
     response_mode: ToolExecutionMode = ToolExecutionMode.SYNC
-    display_purpose: ApiToolDisplayPurpose = PydanticField(
-        default=ApiToolDisplayPurpose.QUERY,
-        title=gettext_lazy("展示用途"),
-        description=gettext_lazy("仅用于展示文案。执行方式由 response_mode 决定。"),
-    )
     polling: Optional[ApiPollingConfig] = None
     last_debug_execution_id: Optional[UUID] = None
 

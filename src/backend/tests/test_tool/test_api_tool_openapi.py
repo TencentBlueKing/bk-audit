@@ -57,13 +57,35 @@ def test_frontend_swagger_explains_how_to_follow_an_async_execution(schema):
         assert "框架阶段" not in operation["responses"]["501"]["description"]
 
 
-def test_swagger_declares_api_display_purpose_with_query_default(schema):
-    output = schema["components"]["schemas"]["ApiOutputConfiguration"]
-    field = output["properties"]["display_purpose"]
+@pytest.mark.parametrize(
+    ("suffix", "method"),
+    [
+        ("/platform/", "post"),
+        ("/scene/", "post"),
+        ("/platform/{id}/", "put"),
+        ("/scene/{uid}/", "put"),
+    ],
+)
+def test_swagger_declares_tool_display_purpose_at_top_level(schema, suffix, method):
+    operation = schema["paths"][f"{TOOL_PATH}{suffix}"][method]
+    body = _component(schema, operation["requestBody"]["content"]["application/json"]["schema"])
+    field = body["properties"]["display_purpose"]
 
     assert set(_component(schema, field)["enum"]) == {"query", "analysis"}
+    if method == "post":
+        assert field["default"] == "query"
+    else:
+        assert "default" not in field
+    assert "display_purpose" not in body.get("required", [])
+    assert "display_purpose" not in schema["components"]["schemas"]["ApiOutputConfiguration"]["properties"]
+
+
+@pytest.mark.parametrize("component", ["ToolListResponse", "ToolListAllResponse", "ToolRetrieveResponse"])
+def test_swagger_advertises_display_purpose_on_web_reads(schema, component):
+    field = schema["components"]["schemas"][component]["properties"]["display_purpose"]
+    assert set(_component(schema, field)["enum"]) == {"query", "analysis"}
     assert field["default"] == "query"
-    assert "display_purpose" not in output.get("required", [])
+    assert not field.get("nullable")
 
 
 @pytest.mark.parametrize(("suffix", "method"), [("/platform/", "post"), ("/platform/{id}/", "put")])

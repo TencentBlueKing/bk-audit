@@ -9,14 +9,16 @@ import pytest
 from django.http import QueryDict
 from django.urls import resolve
 from pydantic import ValidationError
-from rest_framework.exceptions import ValidationError as RequestValidationError
+from rest_framework.request import Request
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from core.exceptions import ValidationError as BusinessValidationError
+from services.web.scene.models import ResourceBinding, ResourceBindingScene, Scene
 from services.web.tool import resources, serializers
 from services.web.tool.constants import ApiToolConfig
 from services.web.tool.executions import _debug_config_digest
 from services.web.tool.models import Tool, ToolExecution
+from services.web.tool.providers import ToolResourceProvider
 from tests.test_tool.test_api_tool_files import NAMESPACE, USER, UpstreamResponse
 from tests.test_tool.test_api_tool_files import file_tool as _file_tool
 
@@ -79,7 +81,7 @@ def async_config(api_config):
 def test_legacy_api_configuration_defaults_to_sync_and_milliseconds(api_config):
     config = ApiToolConfig.model_validate(api_config).model_dump(mode="json")
     assert config["output_config"]["response_mode"] == "sync"
-    assert config["output_config"]["display_purpose"] == "query"
+    assert "display_purpose" not in config["output_config"]
     assert config["output_config"]["result_schema"]["tree_data"] == {"name": "root"}
     assert config["input_variable"][0]["split_config"]["output_format"] == "epoch_ms"
 
@@ -124,22 +126,145 @@ def test_saved_api_pagination_bypasses_only_default_value_checks_for_page_contro
         upstream.assert_called_once()
 
 
+@pytest.mark.django_db
 @pytest.mark.parametrize("purpose", ["query", "analysis"])
 @pytest.mark.parametrize(("mode", "fixture"), [("sync", "api_config"), ("async", "async_config")])
-def test_api_display_purpose_is_independent_of_execution_mode(request, purpose, mode, fixture):
+def test_api_display_purpose_is_independent_of_execution_mode(request, purpose, mode, fixture, monkeypatch):
     config = request.getfixturevalue(fixture)
-    config["output_config"]["display_purpose"] = purpose
+    config["output_config"]["display_purpose"] = "obsolete-nested-value"
+    payload = {"namespace": "sample", "tool_type": "api", "name": "Display contract", "config": config}
+    if purpose == "analysis":
+        payload["display_purpose"] = purpose
+    monkeypatch.setattr(resources.GetToolDetail, "_is_tool_manager", lambda *args: True)
 
-    output = serializers.validate_api_tool_config(config)["output_config"]
+    scene = Scene.objects.create(name="Display contract")
+    scope = {"scope_type": "scene", "scope_id": str(scene.scene_id)}
+    if mode == "sync":
+        created = resources.CreatePlatformSceneTool().request(payload)
+    else:
+        created = resources.CreateSceneScopeTool().request({**payload, "scene_id": scene.scene_id})
+    detail = resources.GetToolDetail().request({"uid": created["uid"]})
+    persisted = Tool.last_version_tool(created["uid"])
 
-    assert output["display_purpose"] == purpose and output["response_mode"] == mode
+    assert {item["uid"]: item["display_purpose"] for item in resources.ListToolAll().request(scope)}[
+        created["uid"]
+    ] == purpose
+    monkeypatch.setattr(resources.ScopePermission, "get_scene_ids", lambda *args: [scene.scene_id])
+    monkeypatch.setattr(resources.ScopePermission, "get_system_ids", lambda *args: [])
+    list_request = Request(APIRequestFactory().get(API_PREFIX, data=scope))
+    listing = resources.ListTool().request(scope, _request=list_request)
+    assert {item["uid"]: item["display_purpose"] for item in listing}[created["uid"]] == purpose
+    assert persisted.display_purpose == detail["display_purpose"] == purpose
+    assert detail["config"]["output_config"]["response_mode"] == mode
+    assert "display_purpose" not in persisted.config["output_config"]
+    assert "display_purpose" not in detail["config"]["output_config"]
 
 
-def test_invalid_api_display_purpose_reports_the_config_field(api_config):
-    api_config["output_config"]["display_purpose"] = "other"
-    with pytest.raises(RequestValidationError) as error:
-        serializers.validate_api_tool_config(api_config)
-    assert "output_config.display_purpose" in error.value.detail["config"]
+@pytest.mark.django_db
+@pytest.mark.parametrize("purpose", ["other", None, ""])
+@pytest.mark.parametrize(
+    "request_serializer", [serializers.ToolCreateRequestSerializer, serializers.ToolUpdateRequestSerializer]
+)
+def test_invalid_display_purpose_reports_the_top_level_field(api_config, purpose, request_serializer):
+    tool = Tool.objects.create(namespace="sample", name="Existing", version=1, tool_type="api", config=api_config)
+    serializer = request_serializer(
+        data={"uid": tool.uid, "tool_type": "api", "name": "Invalid", "config": api_config, "display_purpose": purpose}
+    )
+    assert not serializer.is_valid()
+    assert set(serializer.errors) == {"display_purpose"}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("new_purpose", [{}, {"display_purpose": "query"}])
+def test_api_config_revision_copies_current_or_explicit_display_purpose(api_config, new_purpose):
+    created = resources.CreatePlatformSceneTool().request(
+        {
+            "namespace": "sample",
+            "tool_type": "api",
+            "name": "Versioned display purpose",
+            "config": api_config,
+            "display_purpose": "analysis",
+        }
+    )
+    uid = created["uid"]
+    updated = resources.UpdatePlatformSceneTool().request({"uid": uid, "description": "Metadata only"})
+    assert updated["version"] == 1
+    assert Tool.last_version_tool(uid).display_purpose == "analysis"
+
+    api_config["api_config"]["url"] = "https://sample.example/v2/tasks"
+    revised = resources.UpdatePlatformSceneTool().request({"uid": uid, "config": api_config, **new_purpose})
+
+    assert revised["version"] == 2
+    assert list(Tool.objects.filter(uid=uid).order_by("version").values_list("display_purpose", flat=True)) == [
+        "analysis",
+        new_purpose.get("display_purpose", "analysis"),
+    ]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("tool_type", "config", "new_config", "extra"),
+    [
+        (
+            "data_search",
+            {"sql": "SELECT 1", "referenced_tables": [], "input_variable": [], "output_fields": []},
+            {"sql": "SELECT 2", "referenced_tables": [], "input_variable": [], "output_fields": []},
+            {"data_search_config_type": "sql"},
+        ),
+        ("bk_vision", {"uid": "vision-reference"}, {"uid": "new-vision-reference"}, {}),
+    ],
+)
+def test_non_api_tool_can_edit_display_purpose_and_keeps_it_when_config_is_versioned(
+    tool_type, config, new_config, extra, monkeypatch
+):
+    monkeypatch.setattr(resources, "update_bkvision_config", lambda **kwargs: None)
+    created = resources.CreatePlatformSceneTool().request(
+        {"namespace": "sample", "tool_type": tool_type, "name": "Non-API tool", "config": config, **extra}
+    )
+    uid = created["uid"]
+    assert Tool.last_version_tool(uid).display_purpose == "query"
+
+    updated = resources.UpdatePlatformSceneTool().request({"uid": uid, "display_purpose": "analysis"})
+    assert updated["version"] == 1
+    assert Tool.last_version_tool(uid).display_purpose == "analysis"
+
+    revised = resources.UpdatePlatformSceneTool().request({"uid": uid, "config": new_config})
+    assert revised["version"] == 2
+    assert resources.GetToolDetail().request({"uid": uid})["display_purpose"] == "analysis"
+
+
+@pytest.mark.django_db
+def test_existing_smart_page_accepts_display_purpose_in_scene_edit():
+    scene = Scene.objects.create(name="Legacy smart page scene")
+    tool = Tool.objects.create(
+        namespace="sample",
+        name="Legacy page",
+        version=1,
+        tool_type="smart_page",
+        config={"default_value_overrides": {}},
+    )
+    binding = ResourceBinding.objects.create(resource_type="tool", resource_id=tool.uid, binding_type="scene_binding")
+    ResourceBindingScene.objects.create(binding=binding, scene=scene)
+
+    updated = resources.UpdateSceneScopeTool().request(
+        {"uid": tool.uid, "scene_id": scene.scene_id, "config": tool.config, "display_purpose": "analysis"}
+    )
+
+    assert updated["version"] == 2
+    assert resources.GetToolDetail().request({"uid": tool.uid})["display_purpose"] == "analysis"
+    assert Tool.objects.get(uid=tool.uid, version=1).display_purpose == "query"
+
+    create = serializers.SceneScopeToolCreateRequestSerializer(
+        data={"name": "New smart page", "tool_type": "smart_page", "scene_id": scene.scene_id, "config": tool.config}
+    )
+    assert not create.is_valid()
+    assert set(create.errors) == {"tool_type"}
+
+
+def test_tool_display_purpose_does_not_change_iam_resource_attributes():
+    schema = ToolResourceProvider().fetch_resource_type_schema()
+    assert {"config", "tool_type", "version"} <= schema.properties.keys()
+    assert "display_purpose" not in schema.properties
 
 
 def test_display_purpose_preserves_existing_debug_sample_digest(api_config, settings):
@@ -272,12 +397,22 @@ def test_candidate_query_requires_exactly_one_locator():
 
 @pytest.mark.django_db
 def test_detail_redacts_poll_requests_from_regular_users(async_config):
+    async_config["output_config"]["display_purpose"] = "query"
     tool = Tool.objects.create(
-        namespace="sample", name="contract example", version=1, tool_type="api", config=async_config
+        namespace="sample",
+        name="contract example",
+        version=1,
+        tool_type="api",
+        config=async_config,
+        display_purpose="analysis",
     )
-    output = resources.GetToolDetail().request({"uid": tool.uid})["config"]["output_config"]
+    detail = resources.GetToolDetail().request({"uid": tool.uid})
+    output = detail["config"]["output_config"]
 
+    assert detail["display_purpose"] == "analysis"
+    assert detail["config"]["api_config"] is None
     assert output["response_mode"] == "async"
+    assert "display_purpose" not in output
     assert "polling" not in output
 
 

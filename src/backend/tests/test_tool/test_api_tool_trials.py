@@ -170,6 +170,7 @@ def test_editing_display_purpose_preserves_an_adopted_sample_for_another_editor(
     )
     uid = saved["uid"]
     stored = Tool.last_version_tool(uid)
+    original_version = stored.version
     if legacy:
         stored.config.pop("default_value_overrides")
         for field in (
@@ -180,26 +181,27 @@ def test_editing_display_purpose_preserves_an_adopted_sample_for_another_editor(
             "pagination_config",
             "polling",
         ):
-            stored.config["output_config"].pop(field)
+            stored.config["output_config"].pop(field, None)
+        stored.config["output_config"]["display_purpose"] = "query"
         stored.save(update_fields=["config"])
 
     path = f"/api/v1/namespaces/{NAMESPACE}/tool/platform/{uid}/"
     route = resolve(path)
     editor = SimpleNamespace(username="another-editor", is_authenticated=True)
 
-    def edit(config):
-        request = APIRequestFactory().put(path, {"config": config}, format="json")
+    def edit(config, **metadata):
+        request = APIRequestFactory().put(path, {"config": config, **metadata}, format="json")
         force_authenticate(request, user=editor)
         return route.func(request, **route.kwargs)
 
     updated = deepcopy(stored.config)
-    updated["output_config"]["display_purpose"] = "analysis"
     with (
         patch("services.web.tool.resources.get_request_username", return_value=editor.username),
         patch("apps.permission.handlers.service.PermissionService.is_allowed", return_value=True),
     ):
-        response = edit(updated)
+        response = edit(updated, display_purpose="analysis", description="Renamed metadata")
         assert response.status_code == 200, response.data
+        assert response.data["version"] == original_version
 
         upstream_change = deepcopy(updated)
         upstream_change["api_config"]["url"] = "https://another-origin.example/report"
@@ -217,9 +219,11 @@ def test_editing_display_purpose_preserves_an_adopted_sample_for_another_editor(
         rejected = edit(source_change)
         assert rejected.status_code == 404, rejected.data
 
-    output = Tool.last_version_tool(uid).config["output_config"]
-    assert output["display_purpose"] == "analysis"
-    assert output["last_debug_execution_id"] == str(record_id)
+    current = Tool.last_version_tool(uid)
+    assert current.display_purpose == "analysis"
+    assert current.description == "Renamed metadata"
+    assert current.config == stored.config
+    assert current.config["output_config"]["last_debug_execution_id"] == str(record_id)
 
 
 @pytest.mark.django_db

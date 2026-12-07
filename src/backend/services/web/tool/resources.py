@@ -82,7 +82,6 @@ from services.web.tool.async_execution import execute_debug_trial, submit_async
 from services.web.tool.constants import (
     ApiDebugStage,
     ApiToolConfig,
-    ApiToolDisplayPurpose,
     DataSearchConfigTypeEnum,
     SmartPageToolConfig,
     SQLDataSearchConfig,
@@ -902,6 +901,7 @@ class UpdateTool(ToolBase):
         new_tool_data = {
             "uid": old_tool.uid,
             "tool_type": old_tool.tool_type,
+            "display_purpose": validated_request_data.get("display_purpose", old_tool.effective_display_purpose),
             "name": new_name,
             "description": validated_request_data.get("description", old_tool.description),
             "namespace": validated_request_data.get("namespace", old_tool.namespace),
@@ -937,15 +937,13 @@ class UpdateTool(ToolBase):
         return create_tool_with_config(new_tool_data)
 
     @staticmethod
-    def _api_config_matches_except_display_purpose(previous_config, config):
-        """Compare valid API configs after applying the same defaults to both."""
+    def _api_config_matches(previous_config, config):
+        """按和请求相同的配置模型补齐存量默认值，避免元数据编辑重验样例或升版。"""
         try:
             previous = ApiToolConfig.model_validate(previous_config)
         except ValidationError:
             return False
-        current = ApiToolConfig.model_validate(config)
-        exclude = {"output_config": {"display_purpose"}}
-        return previous.model_dump(mode="json", exclude=exclude) == current.model_dump(mode="json", exclude=exclude)
+        return previous.model_dump(mode="json") == config
 
     @transaction.atomic
     def perform_request(
@@ -976,17 +974,17 @@ class UpdateTool(ToolBase):
         config_changed = bool(config and config != tool.config)
         if tool.tool_type == ToolTypeEnum.API:
             namespace = validated_request_data.get("namespace", tool.namespace) if platform_binding else tool.namespace
-            api_config_changed = config_changed and not self._api_config_matches_except_display_purpose(
-                tool.config, config
-            )
-            if api_config_changed or visibility_changed or namespace != tool.namespace:
+            config_changed = config_changed and not self._api_config_matches(tool.config, config)
+            if config_changed or visibility_changed or namespace != tool.namespace:
                 username = get_request_username()
                 effective_config = config or tool.config
                 if api_tool_has_dynamic_fields(effective_config):
                     sources = ToolDataSources(namespace, username, None if platform_binding else scope)
                     sources.validate_config(effective_config, tool_uid=uid if platform_binding else None)
-                if api_config_changed:
+                if config_changed:
                     adopted_debug_execution(config, namespace=namespace, username=username, scope=scope, tool_uid=uid)
+            if not config_changed:
+                validated_request_data.pop("config", None)
         # 如果配置有变更则创建新版本
         if config_changed:
             new_tool = self.create_tool_new_version(
@@ -1033,8 +1031,15 @@ class UpdateTool(ToolBase):
                 has_changes = True
 
         # 检查基础信息变更（name、description、status 等）
-        for field in ["name", "description", "namespace", "status"]:
-            if field in validated_request_data and getattr(tool, field, None) != validated_request_data[field]:
+        metadata = {
+            "name": tool.name,
+            "description": tool.description,
+            "namespace": tool.namespace,
+            "status": tool.status,
+            "display_purpose": tool.display_purpose,
+        }
+        for field, current_value in metadata.items():
+            if field in validated_request_data and current_value != validated_request_data[field]:
                 has_changes = True
                 break
 
@@ -1977,8 +1982,9 @@ class GetToolDetail(ToolBase):
             config = data["config"]
             output_config = config.get("output_config")
             if output_config is not None:
+                output_config = config["output_config"] = output_config.copy()
                 output_config.setdefault("response_mode", ToolExecutionMode.SYNC)
-                output_config.setdefault("display_purpose", ApiToolDisplayPurpose.QUERY)
+                output_config.pop("display_purpose", None)
             if not is_tool_manager:
                 if "api_config" in config:
                     config["api_config"] = None

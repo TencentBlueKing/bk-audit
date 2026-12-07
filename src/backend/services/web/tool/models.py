@@ -20,6 +20,7 @@ from services.web.tool.constants import (
     BkVisionConfig,
     DataSearchConfigTypeEnum,
     SQLDataSearchConfig,
+    ToolDisplayPurpose,
     ToolExecutionMode,
     ToolExecutionSource,
     ToolExecutionStatus,
@@ -40,6 +41,14 @@ class Tool(SoftDeleteModel):
     version = models.IntegerField(gettext_lazy("版本"), db_index=True)
     description = models.TextField(gettext_lazy("工具描述"), null=True, blank=True)
     tool_type = models.CharField(gettext_lazy("工具类型"), choices=ToolTypeEnum.choices, max_length=16)
+    display_purpose = models.CharField(
+        gettext_lazy("展示用途"),
+        max_length=8,
+        choices=ToolDisplayPurpose.choices,
+        default=ToolDisplayPurpose.QUERY,
+        # 滚动更新期间，旧 Web 进程仍可能插入不包含该列的记录。
+        null=True,
+    )
     config = models.JSONField(gettext_lazy("工具配置"), default=dict, blank=True)
     permission_owner = models.CharField(gettext_lazy("权限负责人"), max_length=255, help_text="用于工具的权限认证")
     is_bkvision = models.BooleanField(gettext_lazy("是否更新BkVision工具"), default=False)
@@ -57,6 +66,10 @@ class Tool(SoftDeleteModel):
         verbose_name_plural = verbose_name
         unique_together = [("uid", "version")]
         ordering = ["namespace", "-updated_at"]
+
+    @property
+    def effective_display_purpose(self) -> str:
+        return self.display_purpose or ToolDisplayPurpose.QUERY
 
     @classmethod
     def all_latest_tools(cls):

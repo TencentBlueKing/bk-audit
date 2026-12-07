@@ -4,7 +4,9 @@ import json
 
 from django import forms
 from django.contrib import admin
+from django.utils.translation import gettext_lazy
 
+from services.web.tool.constants import ToolDisplayPurpose
 from services.web.tool.models import (
     Tool,
     ToolDataSource,
@@ -17,10 +19,14 @@ from services.web.tool.serializers import ToolDataSourceParameterSerializer
 
 @admin.register(Tool)
 class ToolAdmin(admin.ModelAdmin):
-    list_display = ["uid", "name", "namespace", "tool_type", "version", "updated_at"]
+    list_display = ["uid", "name", "namespace", "tool_type", "display_purpose_label", "version", "updated_at"]
     search_fields = ["uid", "name", "namespace", "description"]
-    list_filter = ["tool_type", "namespace"]
+    list_filter = ["tool_type", "namespace", "display_purpose"]
     readonly_fields = ["created_at", "updated_at"]
+
+    @admin.display(description=gettext_lazy("展示用途"), ordering="display_purpose")
+    def display_purpose_label(self, obj):
+        return ToolDisplayPurpose(obj.effective_display_purpose).label
 
 
 @admin.register(ToolFavorite)

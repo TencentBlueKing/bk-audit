@@ -264,9 +264,7 @@ def input_summary(config, params):
 
 
 def _debug_config_digest(config):
-    saved = config.model_dump(
-        mode="json", exclude={"output_config": {"result_schema", "last_debug_execution_id", "display_purpose"}}
-    )
+    saved = config.model_dump(mode="json", exclude={"output_config": {"result_schema", "last_debug_execution_id"}})
     canonical = json.dumps(saved, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hmac.new(
         settings.SECRET_KEY.encode("utf-8"), b"api-tool/debug-config/v1\0" + canonical, hashlib.sha256

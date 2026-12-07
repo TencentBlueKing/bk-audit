@@ -392,18 +392,17 @@ def test_platform_tool_presentation_edit_skips_rechecking_unchanged_visibility(c
     source, _ = _source("Legacy platform candidate", source_scene)
     tool = _tool("Legacy platform tool visibility", tool_scene, fields=[_dynamic_field("biz", source)])
     config = _config(_dynamic_field("biz", source))
-    config["output_config"]["display_purpose"] = "analysis"
-
     result = resources.UpdatePlatformSceneTool().request(
         {
             "uid": tool.uid,
             "namespace": NAMESPACE,
             "config": config,
+            "display_purpose": "analysis",
             "visibility": {"visibility_type": "specific_scenes", "scene_ids": [tool_scene.scene_id]},
         }
     )
-    assert result["version"] == 2
-    assert Tool.last_version_tool(tool.uid).config["output_config"]["display_purpose"] == "analysis"
+    assert result["version"] == 1
+    assert Tool.last_version_tool(tool.uid).display_purpose == "analysis"
 
 
 def test_shared_source_renderer_quotes_scalar_and_preserves_new_and_legacy_binding_shapes():

@@ -46,6 +46,7 @@ from services.web.tool.constants import (
     FieldCategory,
     SmartPageToolConfig,
     SQLDataSearchConfig,
+    ToolDisplayPurpose,
     ToolExecutionMode,
     ToolExecutionSource,
     ToolExecutionStatus,
@@ -165,6 +166,9 @@ class ToolResultField(serializers.DictField):
 
 class ToolCreateRequestSerializer(serializers.Serializer):
     tool_type = serializers.ChoiceField(choices=ToolTypeEnum.choices, label=gettext_lazy("工具类型"))
+    display_purpose = serializers.ChoiceField(
+        choices=ToolDisplayPurpose.choices, default=ToolDisplayPurpose.QUERY, label=gettext_lazy("展示用途")
+    )
     config = ToolConfigField(label=gettext_lazy("工具配置"), help_text=gettext_lazy("根据工具类型，配置结构不同"))
     name = serializers.CharField(label=gettext_lazy("工具名称"))
     description = serializers.CharField(required=False, allow_blank=True, label=gettext_lazy("工具描述"))
@@ -207,6 +211,9 @@ class ToolCreateRequestSerializer(serializers.Serializer):
 
 class ToolUpdateRequestSerializer(serializers.Serializer):
     uid = serializers.CharField(label=gettext_lazy("工具 UID"))
+    display_purpose = serializers.ChoiceField(
+        choices=ToolDisplayPurpose.choices, required=False, label=gettext_lazy("展示用途")
+    )
     config = ToolConfigField(required=False, label=gettext_lazy("工具配置"), help_text=gettext_lazy("根据工具类型，配置结构不同"))
     name = serializers.CharField(required=False, label=gettext_lazy("工具名称"))
     namespace = serializers.CharField(required=False, label=gettext_lazy("命名空间"))
@@ -233,10 +240,6 @@ class ToolUpdateRequestSerializer(serializers.Serializer):
                 validated_config = SQLDataSearchConfig.model_validate(config).model_dump()
             elif tool_type == ToolTypeEnum.API:
                 validated_config = validate_api_tool_config(config)
-                if "display_purpose" not in config["output_config"]:
-                    existing_output = tool.config.get("output_config") or {}
-                    if "display_purpose" in existing_output:
-                        validated_config["output_config"]["display_purpose"] = existing_output["display_purpose"]
             elif tool_type == ToolTypeEnum.SMART_PAGE:
                 # smart_page 仅提取 default_value_overrides 和 usage_limits，忽略 data_sources 等敏感字段
                 validated_config = SmartPageToolConfig.model_validate(config)
@@ -247,12 +250,14 @@ class ToolUpdateRequestSerializer(serializers.Serializer):
                     "uid",
                     "name",
                     "description",
+                    "display_purpose",
                     "namespace",
                     "status",
                     "tags",
                     "_smart_page_overrides",
                     "_smart_page_usage_limits",
                     "visibility",
+                    "scene_id",
                     "updated_time",
                 }
                 for key in [k for k in list(attrs.keys()) if k not in allowed_keys]:
@@ -337,7 +342,22 @@ class ToolStrategyRefSerializer(serializers.Serializer):
     strategy_name = serializers.CharField(label=gettext_lazy("策略名称"))
 
 
-class ToolListAllResponseSerializer(serializers.ModelSerializer):
+class ToolMetadataResponseSerializer(serializers.ModelSerializer):
+    display_purpose = serializers.ChoiceField(
+        choices=ToolDisplayPurpose.choices,
+        default=ToolDisplayPurpose.QUERY,
+        label=gettext_lazy("展示用途"),
+    )
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if isinstance(instance, Tool):
+            # 列表 Resource 还会用本序列化器校验字典，保留对外字段名。
+            data["display_purpose"] = instance.effective_display_purpose
+        return data
+
+
+class ToolListAllResponseSerializer(ToolMetadataResponseSerializer):
     tags = serializers.ListField(child=serializers.CharField(), label=gettext_lazy("标签列表"))
     strategies = serializers.ListField(child=serializers.IntegerField(), label="关联策略")
     strategy_refs = ToolStrategyRefSerializer(many=True, required=False, default=list, label=gettext_lazy("引用策略"))
@@ -360,6 +380,7 @@ class ToolListAllResponseSerializer(serializers.ModelSerializer):
             "name",
             "description",
             "tool_type",
+            "display_purpose",
             "created_by",
             "updated_by",
             "version",
@@ -403,12 +424,14 @@ class ToolVisibilitySerializer(serializers.Serializer):
 
 
 class ToolSerializer(serializers.ModelSerializer):
+    """供 IAM 资源供应商读取已有属性。"""
+
     class Meta:
         model = Tool
-        fields = "__all__"
+        exclude = ["display_purpose"]
 
 
-class ToolListResponseSerializer(serializers.ModelSerializer):
+class ToolListResponseSerializer(ToolMetadataResponseSerializer):
     tags = serializers.ListField(child=serializers.CharField(), label=gettext_lazy("标签列表"))
     permission = serializers.DictField(required=False, label=gettext_lazy("权限信息"))
     strategies = serializers.ListField(child=serializers.IntegerField(), label="关联策略")
@@ -432,6 +455,7 @@ class ToolListResponseSerializer(serializers.ModelSerializer):
             "uid",
             "name",
             "tool_type",
+            "display_purpose",
             "version",
             "description",
             "namespace",
@@ -453,7 +477,7 @@ class ToolListResponseSerializer(serializers.ModelSerializer):
         ]
 
 
-class ToolRetrieveResponseSerializer(serializers.ModelSerializer):
+class ToolRetrieveResponseSerializer(ToolMetadataResponseSerializer):
     strategies = serializers.ListField(child=serializers.IntegerField(), label="关联策略")
     strategy_refs = ToolStrategyRefSerializer(many=True, required=False, default=list, label=gettext_lazy("引用策略"))
     can_disable = serializers.BooleanField(required=False, default=True, label=gettext_lazy("是否可停用"))
@@ -484,6 +508,7 @@ class ToolRetrieveResponseSerializer(serializers.ModelSerializer):
             "uid",
             "name",
             "tool_type",
+            "display_purpose",
             "version",
             "description",
             "namespace",
