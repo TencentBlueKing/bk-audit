@@ -410,6 +410,10 @@
         // 创建弹框form
         createDialogContent(data);
       } else {
+        // 下钻弹窗从其他工具切到 BKVision：清空沿用的表单值，报表只用当前工具的默认值与下钻映射
+        if (isDrillDownOpen.value) {
+          searchList.value = [];
+        }
         // bkVision工具直接执行
         nextTick(() => {
           if (bkVisionResultRef.value) {
