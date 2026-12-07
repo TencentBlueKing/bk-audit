@@ -4,6 +4,7 @@ import re
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass, field
+from io import BytesIO
 from itertools import chain
 from pathlib import PurePosixPath
 from tempfile import SpooledTemporaryFile
@@ -143,6 +144,21 @@ def _reject_non_finite(_value):
     raise ValueError("Non-finite JSON number")
 
 
+def _read_sync_json(raw, encoding):
+    # 只把已限量读取的响应体交给 Requests，复用旧同步执行的字符集检测和 JSON 解码。
+    buffered = requests.Response()
+    buffered.encoding = encoding
+    with BytesIO(raw) as body:
+        buffered.raw = body
+        try:
+            return ApiHttpPayload(ApiResultKind.JSON, buffered.json(parse_constant=_reject_non_finite))
+        except requests.exceptions.JSONDecodeError:
+            excerpt = buffered.text[: settings.API_TOOL_EXECUTE_DEFAULT_MAX_RETURN_CHAR]
+            return ApiHttpPayload(None, non_json_excerpt=excerpt)
+        except (ValueError, RecursionError):
+            raise ApiHttpPayloadError(gettext("上游返回无效的 JSON")) from None
+
+
 def _decode_events(chunks, boundary):
     decoder = MultipartDecoder(
         boundary, max_form_memory_size=_READ_SIZE * 2, max_parts=settings.API_TOOL_ATTACHMENT_MAX_FILES + 1
@@ -213,7 +229,7 @@ def _parse_multipart(chunks, boundary, on_file):
     return ApiHttpPayload(kind, result, attachments)
 
 
-def parse_http_payload(response, *, on_file=None, deadline=None, prefer_plain_text_json=False):
+def parse_http_payload(response, *, on_file=None, deadline=None, legacy_sync_json=False):
     """Parse a response by status and headers, calling on_file with one seekable spool at a time."""
     content_type = response.headers.get("Content-Type", "")
     media_type, options = parse_options_header(content_type)
@@ -222,7 +238,7 @@ def parse_http_payload(response, *, on_file=None, deadline=None, prefer_plain_te
     success = 200 <= response.status_code < 300
     multipart = success and media_type == "multipart/mixed" and disposition.lower() != "attachment"
     file_response = success and (disposition.lower() == "attachment" or media_type in _FILE_TYPES)
-    try_plain_json = prefer_plain_text_json and media_type == "text/plain" and disposition.lower() != "attachment"
+    try_plain_json = legacy_sync_json and media_type == "text/plain" and disposition.lower() != "attachment"
     chunks = _chunks(response, deadline)
     slot = _FILE_SLOTS if multipart or file_response else nullcontext()
     if slot is _FILE_SLOTS and not slot.acquire(blocking=False):
@@ -241,9 +257,12 @@ def parse_http_payload(response, *, on_file=None, deadline=None, prefer_plain_te
                 if try_plain_json and size <= json_limit:
                     spool.seek(0)
                     try:
-                        return ApiHttpPayload(ApiResultKind.JSON, _read_json(spool.read()))
+                        payload = _read_sync_json(spool.read(), response.encoding)
                     except ApiHttpPayloadError:
                         pass
+                    else:
+                        if payload.kind is not None:
+                            return payload
                 if size > file_limit:
                     raise ApiHttpPayloadError(gettext("上游文件或 JSON 结果大小超出限制"))
                 return ApiHttpPayload(
@@ -255,6 +274,8 @@ def parse_http_payload(response, *, on_file=None, deadline=None, prefer_plain_te
             if len(raw) + len(chunk) > settings.API_TOOL_HTTP_MAX_JSON_BYTES:
                 raise ApiHttpPayloadError(gettext("上游 JSON 结果大小超出限制"))
             raw.extend(chunk)
+        if legacy_sync_json:
+            return _read_sync_json(raw, response.encoding)
         try:
             return ApiHttpPayload(ApiResultKind.JSON, _read_json(raw))
         except ApiHttpPayloadError:

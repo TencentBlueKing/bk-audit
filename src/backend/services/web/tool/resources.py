@@ -28,6 +28,7 @@ from bk_resource.utils.common_utils import get_md5
 from blueapps.utils.logger import logger
 from django.db import transaction
 from django.db.models import Count, Exists, OuterRef, Q
+from django.utils import timezone
 from django.utils.translation import gettext, gettext_lazy
 from pydantic import ValidationError
 from pypinyin import lazy_pinyin
@@ -61,6 +62,7 @@ from services.web.scene.constants import (
     PanelStatus,
     ResourceVisibilityType,
     SceneStatus,
+    VisibilityScope,
 )
 from services.web.scene.data_filter import SceneDataFilter
 from services.web.scene.filters import BindingMetadataHelper, CompositeScopeFilter
@@ -75,6 +77,7 @@ from services.web.strategy_v2.serializers import (
     EnumMappingByCollectionKeysWithCallerSerializer,
     EnumMappingByCollectionWithCallerSerializer,
 )
+from services.web.tool import executions
 from services.web.tool.async_execution import execute_debug_trial, submit_async
 from services.web.tool.constants import (
     ApiDebugStage,
@@ -841,13 +844,14 @@ class CreateTool(ToolBase):
     ResponseSerializer = ToolResponseSerializer
 
     @transaction.atomic
-    def perform_request(self, validated_request_data, *, scope=None):
+    def perform_request(self, validated_request_data, *, scope=None, platform_binding=False):
         username = get_request_username()
         namespace = validated_request_data["namespace"]
         config = validated_request_data.get("config", {})
         sample = None
         if validated_request_data["tool_type"] == ToolTypeEnum.API:
-            if api_tool_has_dynamic_fields(config):
+            # 平台入口将在工具绑定落库后核验来源和可见范围。
+            if not platform_binding and api_tool_has_dynamic_fields(config):
                 ToolDataSources(namespace, username, scope).validate_config(config)
             sample = adopted_debug_execution(config, namespace=namespace, username=username, scope=scope)
         validated_request_data["permission_owner"] = username
@@ -944,7 +948,9 @@ class UpdateTool(ToolBase):
         return previous.model_dump(mode="json", exclude=exclude) == current.model_dump(mode="json", exclude=exclude)
 
     @transaction.atomic
-    def perform_request(self, validated_request_data: dict, *, scope=None):
+    def perform_request(
+        self, validated_request_data: dict, *, scope=None, platform_binding=False, visibility_changed=False
+    ):
         uid = validated_request_data["uid"]
         tool = Tool.last_version_tool(uid)
         updated_time = validated_request_data.pop("updated_time", None)
@@ -966,16 +972,23 @@ class UpdateTool(ToolBase):
                 tool, smart_page_overrides, smart_page_usage_limits, validated_request_data, updated_time
             )
 
-        # 如果配置有变更则创建新版本
         config = validated_request_data.get("config")
-        if config and config != tool.config:
-            if tool.tool_type == ToolTypeEnum.API and not self._api_config_matches_except_display_purpose(
+        config_changed = bool(config and config != tool.config)
+        if tool.tool_type == ToolTypeEnum.API:
+            namespace = validated_request_data.get("namespace", tool.namespace) if platform_binding else tool.namespace
+            api_config_changed = config_changed and not self._api_config_matches_except_display_purpose(
                 tool.config, config
-            ):
+            )
+            if api_config_changed or visibility_changed or namespace != tool.namespace:
                 username = get_request_username()
-                if api_tool_has_dynamic_fields(config):
-                    ToolDataSources(tool.namespace, username, scope).validate_config(config)
-                adopted_debug_execution(config, namespace=tool.namespace, username=username, scope=scope, tool_uid=uid)
+                effective_config = config or tool.config
+                if api_tool_has_dynamic_fields(effective_config):
+                    sources = ToolDataSources(namespace, username, None if platform_binding else scope)
+                    sources.validate_config(effective_config, tool_uid=uid if platform_binding else None)
+                if api_config_changed:
+                    adopted_debug_execution(config, namespace=namespace, username=username, scope=scope, tool_uid=uid)
+        # 如果配置有变更则创建新版本
+        if config_changed:
             new_tool = self.create_tool_new_version(
                 old_tool=tool, validated_request_data=validated_request_data, updated_time=updated_time
             )
@@ -1438,9 +1451,9 @@ class WebExecuteTool(ExecuteTool):
             return super()._check_execution_available(tool, request_data)
         scope = tool_request_scope(request_data)
         is_api = tool.tool_type == ToolTypeEnum.API
-        record_history = is_api and request_data.get("record_history")
+        has_history_option = is_api and "record_history" in request_data
         extended = is_api and api_tool_requires_extended_execution(tool.config)
-        if scope or record_history or extended:
+        if scope or has_history_option or extended:
             if request_data.get("namespace", tool.namespace) != tool.namespace:
                 raise ToolDoesNotExist()
             if not scope:
@@ -1673,7 +1686,16 @@ class ListToolExecutions(_ToolExecutionReadResource):
     many_response_data = True
 
     def perform_request(self, validated_request_data):
-        return self.execution_access(validated_request_data).list(validated_request_data)
+        return self.execution_access(validated_request_data).list_queryset(validated_request_data)
+
+    def validate_response_data(self, response_data):
+        # 先把 QuerySet 交给 ResourceRoute 分页，避免提前加载和序列化全部记录。
+        return response_data
+
+    def serialize_page(self, records):
+        now = timezone.now()
+        summaries = [executions.execution_summary(record, now) for record in records]
+        return super().validate_response_data(summaries)
 
 
 class GetToolExecution(_ToolExecutionReadResource):
@@ -2324,43 +2346,30 @@ class CreatePlatformSceneTool(CreateTool):
     name = gettext_lazy("创建平台级场景工具")
     RequestSerializer = PlatformSceneToolCreateRequestSerializer
 
+    @transaction.atomic
     def perform_request(self, validated_request_data):
-        from services.web.scene.constants import (
-            BindingType,
-            PanelStatus,
-            ResourceVisibilityType,
-            VisibilityScope,
-        )
-        from services.web.scene.models import (
-            ResourceBinding,
-            ResourceBindingScene,
-            ResourceBindingSystem,
-        )
-
         visibility_data = validated_request_data.pop("visibility", None) or {}
+        scope = tool_request_scope(validated_request_data)
+        validated_request_data.pop("scope_type", None)
+        validated_request_data.pop("scope_id", None)
         validated_request_data.setdefault("status", PanelStatus.UNPUBLISHED)
 
-        with transaction.atomic():
-            # 复用父类 CreateTool 的核心创建逻辑
-            tool = super().perform_request(validated_request_data)
-
-            # 创建平台级绑定关系
-            binding = ResourceBinding.objects.create(
-                resource_type=ResourceVisibilityType.TOOL,
-                resource_id=tool.uid,
-                binding_type=BindingType.PLATFORM_BINDING,
-                visibility_type=VisibilityScope.ALL_VISIBLE,
+        tool = super().perform_request(validated_request_data, scope=scope, platform_binding=True)
+        binding = ResourceBinding.objects.create(
+            resource_type=ResourceVisibilityType.TOOL,
+            resource_id=tool.uid,
+            binding_type=BindingType.PLATFORM_BINDING,
+            visibility_type=visibility_data.get("visibility_type", VisibilityScope.ALL_VISIBLE),
+        )
+        for sid in visibility_data.get("scene_ids", []):
+            ResourceBindingScene.objects.create(binding=binding, scene_id=sid)
+        for sys_id in visibility_data.get("system_ids", []):
+            ResourceBindingSystem.objects.create(binding=binding, system_id=sys_id)
+        self._ensure_binding_integrity_or_raise(binding)
+        if tool.tool_type == ToolTypeEnum.API and api_tool_has_dynamic_fields(tool.config):
+            ToolDataSources(tool.namespace, get_request_username(), None).validate_config(
+                tool.config, tool_uid=tool.uid
             )
-
-            # 处理可见范围配置
-            if visibility_data:
-                binding.visibility_type = visibility_data.get("visibility_type", VisibilityScope.ALL_VISIBLE)
-                binding.save(update_fields=["visibility_type"])
-                for sid in visibility_data.get("scene_ids", []):
-                    ResourceBindingScene.objects.create(binding=binding, scene_id=sid)
-                for sys_id in visibility_data.get("system_ids", []):
-                    ResourceBindingSystem.objects.create(binding=binding, system_id=sys_id)
-            self._ensure_binding_integrity_or_raise(binding)
 
         return tool
 
@@ -2371,23 +2380,14 @@ class UpdatePlatformSceneTool(UpdateTool):
     name = gettext_lazy("编辑平台级场景工具")
     RequestSerializer = PlatformSceneToolUpdateRequestSerializer
 
+    @transaction.atomic
     def perform_request(self, validated_request_data):
-        from services.web.scene.constants import (
-            BindingType,
-            ResourceVisibilityType,
-            VisibilityScope,
-        )
-        from services.web.scene.models import (
-            ResourceBinding,
-            ResourceBindingScene,
-            ResourceBindingSystem,
-        )
         from services.web.tool.exceptions import SceneToolNotExist
 
         uid = validated_request_data.get("uid")
         # 通过 ResourceBinding 确认是平台级工具
         try:
-            binding = ResourceBinding.objects.get(
+            binding = ResourceBinding.objects.select_for_update().get(
                 resource_type=ResourceVisibilityType.TOOL,
                 resource_id=uid,
                 binding_type=BindingType.PLATFORM_BINDING,
@@ -2395,24 +2395,35 @@ class UpdatePlatformSceneTool(UpdateTool):
         except ResourceBinding.DoesNotExist:
             raise SceneToolNotExist()
 
+        scope = tool_request_scope(validated_request_data)
+        validated_request_data.pop("scope_type", None)
+        validated_request_data.pop("scope_id", None)
         visibility_data = validated_request_data.pop("visibility", None)
-        with transaction.atomic():
-            # 复用父类 UpdateTool 的核心更新逻辑
-            result = super().perform_request(validated_request_data)
-
-            # 处理可见范围配置
-            if visibility_data:
-                binding.visibility_type = visibility_data.get("visibility_type", VisibilityScope.ALL_VISIBLE)
+        visibility_changed = False
+        if visibility_data:
+            visibility_type = visibility_data.get("visibility_type", VisibilityScope.ALL_VISIBLE)
+            scene_ids = visibility_data.get("scene_ids", [])
+            system_ids = visibility_data.get("system_ids", [])
+            visibility_changed = (
+                binding.visibility_type != visibility_type
+                or sorted(binding.binding_scenes.values_list("scene_id", flat=True)) != sorted(scene_ids)
+                or sorted(binding.binding_systems.values_list("system_id", flat=True)) != sorted(system_ids)
+            )
+            if visibility_changed:
+                binding.visibility_type = visibility_type
                 binding.save(update_fields=["visibility_type"])
                 binding.binding_scenes.all().delete()
-                for sid in visibility_data.get("scene_ids", []):
+                for sid in scene_ids:
                     ResourceBindingScene.objects.create(binding=binding, scene_id=sid)
                 binding.binding_systems.all().delete()
-                for sys_id in visibility_data.get("system_ids", []):
+                for sys_id in system_ids:
                     ResourceBindingSystem.objects.create(binding=binding, system_id=sys_id)
-            self._ensure_binding_integrity_or_raise(binding)
+        self._ensure_binding_integrity_or_raise(binding)
 
-        return result
+        # 动态候选在新可见范围落库后核验，失败时工具和绑定一起回滚。
+        return super().perform_request(
+            validated_request_data, scope=scope, platform_binding=True, visibility_changed=visibility_changed
+        )
 
 
 class DeletePlatformSceneTool(DeleteTool):

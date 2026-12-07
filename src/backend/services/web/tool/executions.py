@@ -101,7 +101,7 @@ class ToolExecutionAccess:
         if not self._can_access(execution.source, execution.tool_uid, execution.scope_type, execution.scope_id):
             raise NotFound()
 
-    def list(self, filters):
+    def list_queryset(self, filters):
         queryset = self._records().filter(
             Q(context_data__history_visible__isnull=True) | Q(context_data__history_visible=True)
         )
@@ -113,8 +113,7 @@ class ToolExecutionAccess:
         for authorization in queryset.order_by().values_list(*authorization_fields).distinct():
             if self._can_access(*authorization):
                 visible |= Q(**dict(zip(authorization_fields, authorization)))
-        now = timezone.now()
-        summaries = queryset.filter(visible).only(
+        return queryset.filter(visible).only(
             "uid",
             "source",
             "tool_uid",
@@ -126,7 +125,6 @@ class ToolExecutionAccess:
             "finished_at",
             "input_data",
         )
-        return [execution_summary(execution, now) for execution in summaries.iterator()]
 
     def get(self, public_id):
         execution = self._records().filter(uid=public_id).first()
@@ -381,7 +379,7 @@ def execute_sync(executor, params, *, namespace, tool_uid, username, scope, sour
     try:
         with executor.request_stream(request, allow_redirects=True) as response:
             status_code = response.status_code
-            payload = parse_http_payload(response, on_file=pending.add, deadline=deadline, prefer_plain_text_json=True)
+            payload = parse_http_payload(response, on_file=pending.add, deadline=deadline, legacy_sync_json=True)
         succeeded = 200 <= status_code < 300 and payload.kind is not None
         message = "" if succeeded else gettext("上游返回异常")
         if execution is not None:

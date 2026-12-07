@@ -285,14 +285,14 @@ class ToolRetrieveRequestSerializer(serializers.Serializer):
     system_id = serializers.CharField(required=False, allow_null=True, allow_blank=True, label=gettext_lazy("所属系统ID"))
 
 
-class PlatformSceneToolCreateRequestSerializer(ToolCreateRequestSerializer):
-    """平台级工具创建请求（支持可见范围校验）"""
+class PlatformSceneToolCreateRequestSerializer(ToolCreateRequestSerializer, OptionalScopeQuerySerializer):
+    """平台级工具创建请求。顶层 scope 用于采纳调试样例。"""
 
     visibility = ResourceBindingInputSerializer(required=False)
 
 
-class PlatformSceneToolUpdateRequestSerializer(ToolUpdateRequestSerializer):
-    """平台级工具更新请求（支持可见范围校验）"""
+class PlatformSceneToolUpdateRequestSerializer(ToolUpdateRequestSerializer, OptionalScopeQuerySerializer):
+    """平台级工具更新请求。顶层 scope 用于采纳调试样例。"""
 
     visibility = ResourceBindingInputSerializer(required=False)
 
@@ -664,9 +664,15 @@ class ExecuteToolReqSerializer(serializers.Serializer):
     event_end_time = serializers.CharField(required=False, allow_blank=True)
 
 
+class _ExplicitBooleanField(serializers.BooleanField):
+    """表单和 JSON 一致保留布尔字段的缺省状态。"""
+
+    default_empty_html = serializers.empty
+
+
 class WebExecuteToolRequestSerializer(ExecuteToolReqSerializer, OptionalScopeQuerySerializer):
     namespace = serializers.CharField(required=False, max_length=255)
-    record_history = serializers.BooleanField(required=False, help_text=gettext_lazy("广场主动查询为 true，分页为 false，省略兼容原调用。"))
+    record_history = _ExplicitBooleanField(required=False, help_text=gettext_lazy("广场主动查询为 true，分页为 false，省略兼容原调用。"))
 
 
 class ExecuteToolRespSerializer(serializers.Serializer):
@@ -879,7 +885,10 @@ class ToolExecutionListRequestSerializer(OptionalScopeQuerySerializer):
                 raise serializers.ValidationError({"scope_id": "无范围记录没有 scope_id。"})
             attrs["scope_id"] = ""
             return attrs
-        return super().validate(attrs)
+        attrs = super().validate(attrs)
+        if attrs.get("scope_type") in (ScopeType.CROSS_SCENE, ScopeType.CROSS_SYSTEM):
+            attrs["scope_id"] = ""
+        return attrs
 
 
 class ToolExecutionDetailRequestSerializer(serializers.Serializer):

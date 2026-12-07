@@ -333,6 +333,79 @@ def test_tool_save_rejects_cyclic_platform_bindings(candidate_permissions):
     assert not Tool.objects.filter(name="cyclic candidate tool").exists()
 
 
+@pytest.mark.django_db
+def test_platform_tool_creation_requires_one_scene_shared_with_all_sources(candidate_permissions):
+    tool_scene = Scene.objects.create(name="Platform tool visible here")
+    source_scene = Scene.objects.create(name="Platform source visible here")
+    candidate, _ = _source("Platform candidate", tool_scene, source_scene)
+    dependency, _ = _source("Platform dependent candidate", source_scene)
+    candidate.parameter_schema = [
+        {
+            "name": "business",
+            "value_type": "string",
+            "required": True,
+            "source": {"kind": "platform", "uid": str(dependency.uid)},
+        }
+    ]
+    candidate.save(update_fields=["parameter_schema"])
+    config = _config(_dynamic_field("account", candidate, {"business": "biz"}), _dynamic_field("biz", dependency))
+    payload = {"namespace": NAMESPACE, "name": "Platform tool with candidates", "tool_type": "api", "config": config}
+    unchanged_binding_count = ResourceBinding.objects.count()
+
+    with pytest.raises(ToolDataSourceDoesNotExist):
+        resources.CreatePlatformSceneTool().request(
+            {**payload, "visibility": {"visibility_type": "specific_scenes", "scene_ids": [tool_scene.scene_id]}}
+        )
+    assert not Tool.objects.filter(name=payload["name"]).exists()
+    assert ResourceBinding.objects.count() == unchanged_binding_count
+
+    saved = resources.CreatePlatformSceneTool().request(
+        {**payload, "visibility": {"visibility_type": "specific_scenes", "scene_ids": [source_scene.scene_id]}}
+    )
+    assert Tool.last_version_tool(saved["uid"]).namespace == NAMESPACE
+
+
+@pytest.mark.django_db
+def test_platform_tool_visibility_update_rolls_back_when_sources_are_disjoint(candidate_permissions):
+    allowed_scene = Scene.objects.create(name="Allowed platform candidate scene")
+    disjoint_scene = Scene.objects.create(name="Disjoint platform candidate scene")
+    source, _ = _source("Platform candidate", allowed_scene)
+    tool = _tool("Platform tool visibility", allowed_scene, fields=[_dynamic_field("biz", source)])
+
+    with pytest.raises(ToolDataSourceDoesNotExist):
+        resources.UpdatePlatformSceneTool().request(
+            {
+                "uid": tool.uid,
+                "namespace": NAMESPACE,
+                "visibility": {"visibility_type": "specific_scenes", "scene_ids": [disjoint_scene.scene_id]},
+            }
+        )
+    binding = ResourceBinding.objects.get(resource_type=ResourceVisibilityType.TOOL, resource_id=tool.uid)
+    assert list(binding.binding_scenes.values_list("scene_id", flat=True)) == [allowed_scene.scene_id]
+    assert Tool.last_version_tool(tool.uid).version == 1
+
+
+@pytest.mark.django_db
+def test_platform_tool_presentation_edit_skips_rechecking_unchanged_visibility(candidate_permissions):
+    tool_scene = Scene.objects.create(name="Legacy platform tool scene")
+    source_scene = Scene.objects.create(name="Legacy platform disjoint source scene")
+    source, _ = _source("Legacy platform candidate", source_scene)
+    tool = _tool("Legacy platform tool visibility", tool_scene, fields=[_dynamic_field("biz", source)])
+    config = _config(_dynamic_field("biz", source))
+    config["output_config"]["display_purpose"] = "analysis"
+
+    result = resources.UpdatePlatformSceneTool().request(
+        {
+            "uid": tool.uid,
+            "namespace": NAMESPACE,
+            "config": config,
+            "visibility": {"visibility_type": "specific_scenes", "scene_ids": [tool_scene.scene_id]},
+        }
+    )
+    assert result["version"] == 2
+    assert Tool.last_version_tool(tool.uid).config["output_config"]["display_purpose"] == "analysis"
+
+
 def test_shared_source_renderer_quotes_scalar_and_preserves_new_and_legacy_binding_shapes():
     from services.web.tool.executor.smart_page import render_sql_template
 

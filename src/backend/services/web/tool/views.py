@@ -26,6 +26,7 @@ from services.web.tool.exceptions import ToolDoesNotExist
 from services.web.tool.models import Tool
 from services.web.tool.openapi import ToolExecutionAutoSchema
 from services.web.tool.permissions import CallerContextPermission, UseToolPermission
+from services.web.tool.resources import ListToolExecutions
 
 _EXECUTE_ACTIONS = {"execute", "tool_execute_debug"}
 _SCENE_ADMIN_CONTACT = "，请联系场景管理员处理"
@@ -205,6 +206,9 @@ class ToolExecutionViewSet(ToolExecutionContractViewSet):
         ResourceRoute("GET", resource.tool.list_tool_executions, enable_paginate=True),
         ResourceRoute("GET", resource.tool.get_tool_execution, pk_field="execution_id"),
     ]
+
+    def get_paginated_response(self, data):
+        return super().get_paginated_response(ListToolExecutions().serialize_page(data))
 
 
 class ToolExecutionAttachmentViewSet(ToolExecutionContractViewSet):

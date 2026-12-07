@@ -44,6 +44,7 @@ class UpstreamResponse(requests.Response):
         super().__init__()
         self.status_code = 200
         self.headers["Content-Type"] = content_type
+        self.encoding = requests.utils.get_encoding_from_headers(self.headers)
         if disposition is not None:
             self.headers["Content-Disposition"] = disposition
         self.body = body
@@ -162,17 +163,41 @@ def test_multipart_interruption_cleans_unpublished_objects(file_tool):
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("content_type", ["application/json", "text/plain; charset=UTF-8"])
-def test_plain_sync_json_keeps_result_shape_and_history_opt_out(file_tool, content_type):
+@pytest.mark.parametrize(
+    ("content_type", "encoding"),
+    [
+        ("application/json", "utf-8"),
+        ("application/json; charset=ISO-8859-1", "iso-8859-1"),
+        ("text/plain; charset=ISO-8859-1", "iso-8859-1"),
+    ],
+)
+def test_plain_sync_json_keeps_result_shape_and_history_opt_out(file_tool, content_type, encoding):
     tool, scene = file_tool
-    response = UpstreamResponse(content_type, b'{"value": "existing"}')
+    response = UpstreamResponse(content_type, '{"value": "résumé"}'.encode(encoding))
     with patch("services.web.tool.executor.tool.requests.request", return_value=response):
         result = _run(tool, scene, False)
     assert result == {
         "tool_type": "api",
-        "data": {"status_code": 200, "result": {"value": "existing"}, "err_type": "none", "message": ""},
+        "data": {"status_code": 200, "result": {"value": "résumé"}, "err_type": "none", "message": ""},
     }
     assert not ToolExecution.objects.filter(namespace=NAMESPACE).exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("content_type", ["application/json", "application/problem+json"])
+def test_malformed_sync_json_keeps_legacy_error_type_and_fails_history(file_tool, content_type):
+    tool, scene = file_tool
+    response = UpstreamResponse(content_type, b'{"value":')
+    with patch("services.web.tool.executor.tool.requests.request", return_value=response):
+        result = _run(tool, scene, True)
+
+    assert result == {
+        "tool_type": "api",
+        "data": {"status_code": 200, "result": None, "err_type": "non_json_response", "message": '{"value":'},
+    }
+    record = ToolExecution.objects.get(namespace=NAMESPACE)
+    assert record.status == "failed"
+    assert record.output_data is None
 
 
 @pytest.mark.django_db
@@ -283,6 +308,7 @@ def test_streaming_http_parser_supports_file_and_mixed_shapes(content_type, body
         (b'{"count":1}', None, True, "json"),
         (b'{"count":1}', None, False, "files"),
         (b'{"count":1}', 'attachment; filename="report.txt"', True, "files"),
+        (b'{"n":NaN}', None, True, "files"),
         (b'report', None, True, "files"),
         (b'', None, True, "files"),
         (b'{"content":"over size cap"}', None, True, "files"),
@@ -295,7 +321,7 @@ def test_streaming_http_parser_can_prefer_bounded_plain_text_json(settings, body
     response = UpstreamResponse("text/plain; charset=UTF-8", body, disposition=disposition)
     uploaded = []
     payload = parse_http_payload(
-        response, prefer_plain_text_json=prefer_json, on_file=lambda file, metadata: uploaded.append(file.read())
+        response, legacy_sync_json=prefer_json, on_file=lambda file, metadata: uploaded.append(file.read())
     )
 
     assert payload.kind == expected
@@ -314,10 +340,40 @@ def test_plain_text_json_preference_keeps_file_fallback_bounded(settings):
     )
 
     settings.API_TOOL_ATTACHMENT_MAX_FILE_BYTES = 4
-    payload = parse_http_payload(UpstreamResponse("text/plain", b'{"count":1}'), prefer_plain_text_json=True)
+    payload = parse_http_payload(UpstreamResponse("text/plain", b'{"count":1}'), legacy_sync_json=True)
     assert payload.result == {"count": 1}
     with pytest.raises(ApiHttpPayloadError, match="大小超出限制"):
-        parse_http_payload(UpstreamResponse("text/plain", b"long report"), prefer_plain_text_json=True)
+        parse_http_payload(UpstreamResponse("text/plain", b"long report"), legacy_sync_json=True)
+
+
+@pytest.mark.parametrize("media_type", ["application/json", "application/problem+json"])
+def test_sync_parser_honors_http_charset_and_legacy_json_failure(media_type):
+    from services.web.tool.executor.http_response import parse_http_payload
+
+    content_type = f"{media_type}; charset=ISO-8859-1"
+    valid = parse_http_payload(
+        UpstreamResponse(content_type, '{"value": "résumé"}'.encode("iso-8859-1")), legacy_sync_json=True
+    )
+    assert valid.result == {"value": "résumé"}
+    malformed = '{"value": "résumé"'
+    invalid = parse_http_payload(UpstreamResponse(content_type, malformed.encode("iso-8859-1")), legacy_sync_json=True)
+    assert invalid.kind is None
+    assert invalid.non_json_excerpt == malformed
+
+
+def test_sync_parser_separates_size_and_non_finite_failures_from_invalid_json(settings):
+    from services.web.tool.executor.http_response import (
+        ApiHttpPayloadError,
+        parse_http_payload,
+    )
+
+    settings.API_TOOL_HTTP_MAX_JSON_BYTES = 20
+    with pytest.raises(ApiHttpPayloadError, match="无效的 JSON"):
+        parse_http_payload(UpstreamResponse("application/json", b'{"value": NaN}'), legacy_sync_json=True)
+    with pytest.raises(ApiHttpPayloadError, match="大小超出限制"):
+        parse_http_payload(UpstreamResponse("application/json", b"{" + b" " * 21), legacy_sync_json=True)
+    with pytest.raises(ApiHttpPayloadError, match="无效的 JSON"):
+        parse_http_payload(UpstreamResponse("application/json", b'{"incomplete":'))
 
 
 def test_streaming_http_parser_rejects_missing_closing_boundary_and_file_size(settings):

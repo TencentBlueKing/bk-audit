@@ -15,7 +15,7 @@
 | `GET /data_sources/` | 管理端读取授权数据源目录 |
 | `POST /data_sources/query/` | 根据表单依赖查询候选 |
 
-- `scope_type` 可取 `scene`、`system`、`cross_scene`、`cross_system`。具体场景或系统必传 `scope_id`。跨范围记录的 `scope_id` 为空字符串。POST 以请求体中的范围为准，查询参数重复传入时须一致。无范围的管理端调试可省略两项。
+- `scope_type` 可取 `scene`、`system`、`cross_scene`、`cross_system`。具体场景或系统必传 `scope_id`。跨范围记录的 `scope_id` 为空字符串。执行、调试和候选查询 POST 以请求体中的范围为准，查询参数重复传入时须一致。无范围的管理端调试可省略两项。
 - 审计 Web JSON 成功均为 HTTP 200。执行和调试保持 `data.tool_type = "api"`。上游 HTTP 状态使用业务结果字段。登录人由服务端识别。
 - `execution_id` 和 `attachment_id` 是审计侧 UUID。执行、历史和文件按对应的本地 UUID 关联。上游任务 ID 只在用于选择字段的管理端试调样例里出现。
 - 异步执行受理后，前端通过执行详情读取状态。扩展执行、历史、附件和候选接口拒绝 `X-Async-Task` 请求头。
@@ -281,7 +281,7 @@
 
 ### 试调轮询
 
-在 `params.poll_params` 手填此次需要的全部轮询参数，以配置里的 `name` 为键。可先省略任务 ID 提取、状态和结果映射。
+在 `params.poll_params` 手填此次需要的全部轮询参数，以配置里的 `name` 为键。可先省略任务 ID 提取、状态和结果映射。正式轮询按位置分别取值，轮询试调对不同位置的同名参数使用同一个试调值。
 
 ```json
 {
@@ -324,6 +324,8 @@
 
 完整调试使用正式配置。轮询复用提交认证，URL 必须同源。轮询间隔为 10 至 3600 秒，默认十秒。等待上限为 1 至 10080 分钟。参数位置为 `path`、`query`、`body`。参数来源为 `task_id`、`submit_response` 或 `literal`。提交响应字段使用 `path`，固定值使用 `value`。GET 轮询使用路径和查询参数。
 
+`poll_response.result_path` 指定成功时写入执行详情的 JSON 字段。省略时使用整个轮询 JSON，并去掉 `status_path` 对应字段。写入前去除匹配的任务 ID 和请求认证回显，并遮蔽已知凭据字段和值。业务字段如 `token_count`、`authorization_status` 及嵌套内容按原值返回。
+
 ```json
 {
   "tool_type": "api", "uid": "sample-tool", "scope_type": "scene", "scope_id": "17",
@@ -361,11 +363,15 @@
 
 完整调试返回执行 ID 后，用详情中的 `status` 和 `message` 判断是否成功。异步调试按原 ID 查询到终态。同步调试还返回当次结果，其中的 `status_code` 是上游 HTTP 状态。记录的 `source` 为 `debug`。完整调试成功后，编辑器设置 `output_config.result_schema.kind` 为 `json`、`files` 或 `mixed`。JSON 字段树继续保存到 `result_schema.tree_data`。保存工具时用 `output_config.last_debug_execution_id` 引用采纳的完整调试。存量客户端在未指定调试阶段、范围和工具 UID，且使用普通同步配置时，仍收到旧同步 JSON。管理端完整调试显式传 `debug_stage=full`，首次调试可以由实际 HTTP 响应识别文件，无需预填 `result_schema.kind`。
 
+平台管理员通过 `POST /platform/` 创建工具或通过 `PUT /platform/{uid}/` 编辑工具。采纳带范围的完整调试时，在保存请求体顶层传该次调试的 `scope_type` 和 `scope_id`。跨范围传 `scope_type` 即可，无范围时省略两项。服务端核对调试成功记录的创建人、命名空间、工具 UID、范围和执行配置。创建时使用未关联工具的草稿样例，编辑时使用该工具的调试样例。保存中的 `scope_*` 用于匹配调试样例，`visibility` 决定工具可见范围。样例采纳后保留原调试范围。
+
 ## 共享数据源
 
 `GET /data_sources/?scope_type=scene&scope_id=17` 供管理表单读取授权数据源及依赖。API 工具配置的动态单选使用 `field_category: "dynamic_select"`。在 `data_source.uid` 保存数据源 UID，`data_source.param_bindings` 的键为依赖名，值为当前工具字段 `raw_name`。
 
 共享数据源使用场景授权。正式候选仅支持 `scene` 和 `cross_scene`。在系统或跨系统范围查询场景数据源会返回 404。没有动态字段的存量工具仍可沿用已授权的系统范围。平台管理员可以在管理草稿省略范围，候选仍须关联有效场景。配置 SQL 时，根据声明的依赖值和允许访问的数据范围约束返回行。正式执行按完整依赖关系核验每个动态字段的选中值。
+
+平台工具创建、修改 API 执行配置或调整 `visibility` 时，工具、各动态字段引用的数据源及其依赖须至少共享一个启用场景。无有效交集时，保存失败并回滚本次改动。
 
 平台 SQL 模板用 `column = {{ bind('rtx') }}` 绑定字符串，候选服务会生成带引号的 SQL 字面量。多值可用 `column IN ({{ bind_in('values') }})`。日期区间按 `split_config` 拆成毫秒起止值，拆分后的名字不得与其他 SQL 绑定重复。查询只接受一条只读 SQL。
 
