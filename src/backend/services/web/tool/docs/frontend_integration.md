@@ -1,12 +1,12 @@
 # API 工具执行接入协议
 
-接口根路径为 `/api/v1/namespaces/{namespace}/tool`。在当前审计后端的 `/swagger/` 中按 HTTP 方法和完整接口路径定位操作，例如 `POST /api/v1/namespaces/{namespace}/tool/{uid}/execute/`。从 `/api/schema/` 获取 OpenAPI。下文使用虚构命名空间 `sample`、工具 UID `sample-tool` 和场景 ID `17`。
+接口根路径为 `/api/v1/namespaces/{namespace}/tool`。在当前审计后端的 `/swagger/` 按 HTTP 方法和完整接口路径查看字段及响应，或从 `/api/schema/` 获取 OpenAPI。下文使用虚构命名空间 `sample`、工具 UID `sample-tool` 和场景 ID `17`。
 
 工具广场与管理端可以使用异步任务、共享候选、执行历史和附件。存量同步 JSON 保留原响应形状。三方接口、BKBase 数据源及私有 BKRepo 需要由联调环境提供实际配置。
 
 | 方法和相对路径 | 用途 |
 | --- | --- |
-| `GET /{uid}/` | 获取工具与渲染配置 |
+| `GET /{uid}/` | 获取工具与渲染配置，可按场景或系统读取默认值覆盖 |
 | `POST /{uid}/execute/` | 广场执行或同步分页 |
 | `POST /tool_execute_debug/` | 提交试调、轮询试调或完整调试 |
 | `GET /executions/` | 分页查看当前登录人的执行记录 |
@@ -14,32 +14,60 @@
 | `GET /execution_attachments/{attachment_id}/` | 下载或预览文件 |
 | `GET /data_sources/` | 管理端读取授权数据源目录 |
 | `POST /data_sources/query/` | 根据表单依赖查询候选 |
+| `POST /platform/`、`PUT /platform/{id}/` | 创建或编辑平台工具，`{id}` 为工具 UID |
+| `POST /scene/`、`PUT /scene/{uid}/` | 创建或编辑场景工具 |
 
-- `scope_type` 可取 `scene`、`system`、`cross_scene`、`cross_system`。具体场景或系统必传 `scope_id`。跨范围记录的 `scope_id` 为空字符串。执行、调试和候选查询 POST 以请求体中的范围为准，查询参数重复传入时须一致。无范围的管理端调试可省略两项。
-- 审计 Web JSON 成功均为 HTTP 200。执行和调试保持 `data.tool_type = "api"`。上游 HTTP 状态使用业务结果字段。登录人由服务端识别。
-- `execution_id` 和 `attachment_id` 是审计侧 UUID。执行、历史和文件按对应的本地 UUID 关联。上游任务 ID 只在用于选择字段的管理端试调样例里出现。
-- 异步执行受理后，前端通过执行详情读取状态。扩展执行、历史、附件和候选接口拒绝 `X-Async-Task` 请求头。
-- `time_range_select` 是现有时间范围组件，提交两个绝对时间值。已有的 `time_select` 是单时间组件。范围的 `split_config.output_format` 省略时使用 `epoch_ms`。
-- 详情对普通使用者提供 `response_mode` 和渲染配置，旧配置默认为 `sync`。管理端能按现有管理权限读取请求认证、轮询配置和 `last_debug_execution_id`。
+- `scope_type` 可取 `scene`、`system`、`cross_scene`、`cross_system`。具体场景或系统必传 `scope_id`。跨范围请求可以省略 `scope_id`，记录中的 `scope_id` 为空字符串。执行、调试和候选查询 POST 以请求体中的范围为准，查询参数重复传入时须一致。扩展正式执行必传范围，无范围的平台管理调试省略两项。
+- 审计 Web JSON 成功均为 HTTP 200。执行和调试保持 `data.tool_type = "api"`。同步结果通过 `data.data.status_code` 返回上游状态或请求异常状态，单步试调使用 `data.data.http_status`。登录人由服务端识别。
+- `execution_id` 和 `attachment_id` 是审计侧 UUID。详情用 `execution_id`，文件用详情或同步响应中的 `attachment_id`。试调可以展示上游样例中的任务 ID。
+- 扩展执行、扩展调试、历史、附件及候选接口拒绝 `X-Async-Task` 请求头。
+- `time_range_select` 接收 `[开始毫秒时间戳, 结束毫秒时间戳]`，起止均为整数。`split_config` 指定传给上游的两个参数，`output_format` 默认且仅支持 `epoch_ms`。已有的 `time_select` 是单时间组件。历史的 `submitted_at`、`updated_at`、`finished_at` 是独立的 ISO 8601 字段。
+- 工具详情对普通使用者提供 `config.output_config.response_mode` 和渲染配置，旧配置默认为 `sync`。管理端按现有管理权限读取请求认证、轮询配置和 `config.output_config.last_debug_execution_id`。
 
-## 五步完成前端联调
+## 从正式执行到结果
 
-1. **准备工具**：在工具详情确认 `response_mode`。按返回的渲染配置显示字段；关联候选随依赖变化重新查询。旧工具默认同步。
-2. **提交一次**：调用执行入口。同步按原结果渲染。异步只保存审计侧 `execution_id`；HTTP 200 代表审计接口成功返回，不能代替业务状态。
-3. **恢复原任务**：切页或刷新后，从当前登录人的工具历史找到原 ID，再读详情。不因为刷新重发 POST；仅 `submitting` / `processing` 继续读详情。
-4. **展示结果**：成功时分别判断详情的 `result` 和 `attachments`，有内容就展示，文件用内部 `attachment_id` 走鉴权地址。失败展示错误；超时停止等待；`submit_unknown` 不自动重发，由用户决定是否新建一次执行。
-5. **从管理端验证配置**：先分别试调提交、轮询以配置字段；再完整调试验证结果及文件。单步试调不写历史；完整调试写调试历史，不混入广场历史。
+```mermaid
+sequenceDiagram
+    participant UI as 前端
+    participant API as 审计 API
+    UI->>API: POST /{uid}/execute/ 提交一次
+    alt 同步 JSON
+        API-->>UI: 原响应，直接渲染 result
+    else 同步文件或混合结果
+        API-->>UI: execution_id、attachments 及可用 result
+    else 异步提交
+        API-->>UI: response_mode、execution_id、status
+    end
+    opt 刷新或从历史打开
+        UI->>API: GET /executions/ 按工具及范围查原记录
+        API-->>UI: 当前用户可访问的 execution_id
+    end
+    opt 读取带执行 ID 的详情
+        UI->>API: GET /executions/{execution_id}/
+        API-->>UI: status、result、attachments、message
+        loop 仅 submitting 或 processing
+            UI->>API: GET 同一 execution_id
+            API-->>UI: 本次执行的最新状态
+        end
+    end
+    opt 结果含文件
+        UI->>API: GET /execution_attachments/{attachment_id}/
+        API-->>UI: 鉴权后的文件字节
+    end
+```
+
+收到执行 ID 后按本次提交保存。页面切换或请求结果未知时先从历史找回记录，避免重复提交。`submit_unknown`、`failed` 和 `timed_out` 都是终态。HTTP 200 表示审计 API 已返回业务响应，界面按 `status` 或同步结果字段判断任务成败。
 
 ## 工具展示用途
 
 平台和场景的工具创建、编辑接口都在请求体顶层接收 `display_purpose`。`query` 对应「数据查询」，
 `analysis` 对应「数据分析」。新建缺省为 `query`，编辑时省略会保留当前用途，提交其他值返回 HTTP 400。
-工具列表和详情都在顶层返回有效用途。
-前端用它控制文案。`response_mode` 独立决定同步或异步执行，两种执行方式都可以搭配任一种用途。
+工具列表和详情都在顶层返回有效用途。存量 API 工具此前显式配置的合法用途会保留，缺省用途的存量工具显示为「数据查询」。
+用 `display_purpose` 控制文案和展示，用 `config.output_config.response_mode` 识别同步或异步，两种执行方式均可搭配任一种用途。
 
 ## 同步 JSON 与分页
 
-`POST /sample-tool/execute/` 使用已有的 `params.tool_variables`。广场主动查询传 `record_history: true`。分页保留上次提交的实际条件，只覆盖工具声明的分页变量并传 `record_history: false`。存量同步客户端可省略 `record_history`。
+`POST /sample-tool/execute/` 使用已有的 `params.tool_variables`。广场主动查询传 `record_history: true`。分页保留上次提交的范围和实际条件，只覆盖工具声明的分页变量并传 `record_history: false`。存量同步客户端可省略 `record_history`。
 
 ### 首次查询
 
@@ -57,7 +85,7 @@
 }
 ```
 
-首次查询与翻页沿用相同的结果形状。
+首次查询与翻页沿用相同的结果形状。纯 JSON 的直接响应沿用旧契约，历史 ID 从执行列表取得。正式同步纯 JSON 的历史保存状态和输入摘要，详情的 `result` 为 `null`，页面应直接渲染当次提交返回的结果。
 
 ```json
 {
@@ -85,13 +113,13 @@
 }
 ```
 
-同步文件结果返回 `execution_id` 和 `attachments`。纯文件可省略 `result`。混合结果同时提供结构化 `result`。即使分页请求省略个人历史，文件仍有对应的执行记录作为访问依据。
+同步文件结果返回 `execution_id` 和 `attachments`。纯文件的 `result` 示例为 `null`，混合结果同时提供结构化 `result`。分页设置 `record_history: false` 时不新增用户可见历史。若该页返回文件，仍为该次文件生成独立的父执行记录，通过该页响应返回的 ID 访问。
 
 ```json
 {
   "result": true, "code": 0,
   "data": {"tool_type": "api", "data": {
-    "execution_id": "1c283151-a634-4d0b-baa6-7b77c60c1902", "status_code": 200,
+    "execution_id": "1c283151-a634-4d0b-baa6-7b77c60c1902", "status_code": 200, "result": null,
     "attachments": [
       {"attachment_id": "90b2a746-a5cf-4cb0-8750-e801abdb0416", "filename": "report.md", "content_type": "text/markdown", "size_bytes": 128, "previewable": true}
     ]
@@ -115,15 +143,15 @@
 
 ## 异步广场执行
 
-`POST /sample-tool/execute/` 提交当前范围和实际表单值。工具保存的 `output_config.response_mode` 决定分支。异步任务总是保留执行记录。用户可分别打开多次独立提交的结果。
+`POST /sample-tool/execute/` 提交当前范围和实际表单值。工具保存的 `output_config.response_mode` 决定分支。异步任务总是保留执行记录。用户可分别打开多次独立提交的结果。页面恢复时可以立即读取一次详情，后续刷新建议结合工具配置的轮询节拍，避免持续以高于后台轮询频率的周期请求。工具使用者拿不到轮询配置时，可从每 10 秒刷新一次起试，终态即停止。
 
 ```json
 {
   "scope_type": "scene", "scope_id": "17",
   "params": {"tool_variables": [
     {"raw_name": "employee", "value": "alice"},
-    {"raw_name": "game_biz", "value": "590"},
-    {"raw_name": "game_openid", "value": "sample-openid"},
+    {"raw_name": "project", "value": "sample-project"},
+    {"raw_name": "account", "value": "sample-account"},
     {"raw_name": "analysis_period", "value": [1793462400000, 1794067200000]}
   ]}
 }
@@ -175,12 +203,12 @@
 }
 ```
 
-`GET /executions/{execution_id}/` 从记录本身确定访问权限。打开历史或刷新页面时，用本地 ID 恢复一次执行。可回填条件来自 `input_summary` 中 `refillable` 为 true 的可见值。隐藏条件显示「已隐藏」。
+`GET /executions/{execution_id}/` 从记录本身确定访问权限，详情和附件请求只需对应的 ID。历史按登录人、命名空间及对原范围的当前权限过滤。其他用户的记录、越界 ID 或已失去权限的记录在详情与附件入口按不可见处理。可回填条件来自 `input_summary` 中 `refillable` 为 true 的可见值。隐藏条件显示「已隐藏」，不含 `value`。
 
 | 状态 | 界面行为 |
 | --- | --- |
 | `submitting`、`processing` | 显示进度，继续刷新同一个 ID 的详情 |
-| `succeeded` | 展示已保存的 JSON、文件或混合产物 |
+| `succeeded` | 分别判断 `result` 和 `attachments`，展示已保存的内容 |
 | `failed` | 显示 `message` |
 | `timed_out` | 显示等待超时 |
 | `submit_unknown` | 显示提交结果未知，由用户决定是否重新提交 |
@@ -250,9 +278,27 @@
 
 ## 管理端调试
 
-三种调试共用 `POST /tool_execute_debug/`。草稿提供 `tool_type`、`config` 和 `params`。场景调试由顶层 `scope_type`、`scope_id` 决定范围，编辑已有工具可在顶层附 `uid`。新建平台工具允许省略 UID 和范围。
+三种调试共用 `POST /tool_execute_debug/`。草稿提供 `tool_type`、`config` 和 `params`。场景调试由顶层 `scope_type`、`scope_id` 决定范围。编辑已有工具时附顶层 `uid`，调试已有场景工具须传其实际绑定的场景。新建平台工具可以省略 UID 和范围。平台工具调试要求平台管理权限，场景管理员可在有管理权限的场景内调试。
 
-`params.debug_stage` 可取 `submit`、`poll`、`full`，默认 `full`。试调单独返回 `data.data.debug_stage`、上游 `http_status`、`result` 和 `attachments`。文件元信息用于判断响应格式，可下载的文件由完整调试取得。
+`params.debug_stage` 可取 `submit`、`poll`、`full`，默认 `full`。管理界面应显式传阶段。单步各发一次上游请求，返回 `data.data.debug_stage`、上游 `http_status`、`result` 和 `attachments`。单步附件仅有文件元信息。完整调试记录在 `source=debug` 的个人历史，供回读和采纳。
+
+```mermaid
+sequenceDiagram
+    participant UI as 管理界面
+    participant API as 审计 API
+    UI->>API: POST debug_stage=submit
+    API-->>UI: 提交样例，供配置受理字段
+    UI->>API: POST debug_stage=poll 携带 poll_params
+    API-->>UI: 查询样例或文件元信息
+    UI->>API: POST debug_stage=full 携带完整草稿和范围
+    API-->>UI: 完整调试的 execution_id
+    UI->>API: GET /executions/{execution_id}/
+    API-->>UI: 调试状态、结果和可访问附件
+    opt 完整调试成功并采纳
+        UI->>API: 保存工具，带 last_debug_execution_id 和样例范围
+        API-->>UI: 校验归属、范围及配置后保存
+    end
+```
 
 ### 试调提交
 
@@ -322,7 +368,7 @@
 
 ### 完整调试
 
-完整调试使用正式配置。轮询复用提交认证，URL 必须同源。轮询间隔为 10 至 3600 秒，默认十秒。等待上限为 1 至 10080 分钟。参数位置为 `path`、`query`、`body`。参数来源为 `task_id`、`submit_response` 或 `literal`。提交响应字段使用 `path`，固定值使用 `value`。GET 轮询使用路径和查询参数。
+完整调试使用正式配置。轮询复用提交认证，URL 必须同源。配置界面的轮询间隔最小 10 秒，最大 3600 秒，默认 10 秒。等待上限为 1 至 10080 分钟。参数位置为 `path`、`query`、`body`。参数来源为 `task_id`、`submit_response` 或 `literal`。提交响应字段使用 `path`，固定值使用 `value`。GET 轮询使用路径和查询参数。
 
 `poll_response.result_path` 指定成功时写入执行详情的 JSON 字段。省略时使用整个轮询 JSON，并去掉 `status_path` 对应字段。写入前去除匹配的任务 ID 和请求认证回显，并遮蔽已知凭据字段和值。业务字段如 `token_count`、`authorization_status` 及嵌套内容按原值返回。
 
@@ -341,8 +387,7 @@
           "parameters": [{"name": "task_id", "position": "path", "source": "task_id"}]
         },
         "poll_response": {
-          "status_path": "data.status", "success_values": ["SUCCESS"], "failure_values": [], "result_path": "data.result",
-          "retryable_errors": [{"http_status": 500, "error_code": "INTERNAL", "detail_code": "RESULT_UNAVAILABLE"}]
+          "status_path": "data.status", "success_values": ["SUCCESS"], "failure_values": ["FAILED"], "result_path": "data.result"
         }
       }
     }
@@ -361,29 +406,33 @@
 }
 ```
 
-完整调试返回执行 ID 后，用详情中的 `status` 和 `message` 判断是否成功。异步调试按原 ID 查询到终态。同步调试还返回当次结果，其中的 `status_code` 是上游 HTTP 状态。记录的 `source` 为 `debug`。完整调试成功后，编辑器设置 `output_config.result_schema.kind` 为 `json`、`files` 或 `mixed`。JSON 字段树继续保存到 `result_schema.tree_data`。保存工具时用 `output_config.last_debug_execution_id` 引用采纳的完整调试。存量客户端在未指定调试阶段、范围和工具 UID，且使用普通同步配置时，仍收到旧同步 JSON。管理端完整调试显式传 `debug_stage=full`，首次调试可以由实际 HTTP 响应识别文件，无需预填 `result_schema.kind`。
+完整调试返回执行 ID 后，用详情中的 `status` 和 `message` 判断是否成功。异步调试按原 ID 查询到终态。同步调试还返回当次结果，其中的 `status_code` 是上游 HTTP 状态。首次调试可由实际响应识别文件，`config.output_config.result_schema.kind` 可以先省略。采纳时使用实际结果类型 `json`、`files` 或 `mixed`，JSON 字段树保存到 `config.output_config.result_schema.tree_data`。存量调用在省略调试阶段、范围及工具 UID 且使用普通同步配置时，继续返回旧同步 JSON。
 
-平台管理员通过 `POST /platform/` 创建工具或通过 `PUT /platform/{uid}/` 编辑工具。采纳带范围的完整调试时，在保存请求体顶层传该次调试的 `scope_type` 和 `scope_id`。跨范围传 `scope_type` 即可，无范围时省略两项。服务端核对调试成功记录的创建人、命名空间、工具 UID、范围和执行配置。创建时使用未关联工具的草稿样例，编辑时使用该工具的调试样例。保存中的 `scope_*` 用于匹配调试样例，`visibility` 决定工具可见范围。样例采纳后保留原调试范围。
+保存工具时用 `config.output_config.last_debug_execution_id` 引用成功的完整调试。服务端核对创建人、命名空间、工具 UID、范围和执行配置。创建时使用未关联工具的草稿样例，采纳成功后记录会关联新工具。编辑时使用该工具自己的调试样例。执行配置变更后，需要重新完整调试以采纳新样例。
+
+平台工具通过 `POST /platform/` 或 `PUT /platform/{id}/` 保存。采纳带范围的完整调试时，保存请求体顶层传该次调试的 `scope_type` 和 `scope_id`。跨范围只传 `scope_type`，无范围省略两项。平台工具的 `visibility` 单独决定可见范围。场景工具通过 `/scene/` 对应操作保存，请求体顶层传 `scene_id`，采纳样例按工具自身场景核对。样例采纳后保留原调试范围。
 
 ## 共享数据源
 
-`GET /data_sources/?scope_type=scene&scope_id=17` 供管理表单读取授权数据源及依赖。API 工具配置的动态单选使用 `field_category: "dynamic_select"`。在 `data_source.uid` 保存数据源 UID，`data_source.param_bindings` 的键为依赖名，值为当前工具字段 `raw_name`。
+平台侧先登记启用的数据源，通过场景绑定授予使用范围。`GET /data_sources/?scope_type=scene&scope_id=17` 供管理表单读取已授权且启用的数据源及依赖，仅返回 `uid`、`name` 和 `parameter_schema`。`source.kind=builtin` 依赖匹配的内置字段类型，`source.kind=platform` 依赖绑定了指定数据源 UID 的动态单选字段。
 
-共享数据源使用场景授权。正式候选仅支持 `scene` 和 `cross_scene`。在系统或跨系统范围查询场景数据源会返回 404。没有动态字段的存量工具仍可沿用已授权的系统范围。平台管理员可以在管理草稿省略范围，候选仍须关联有效场景。配置 SQL 时，根据声明的依赖值和允许访问的数据范围约束返回行。正式执行按完整依赖关系核验每个动态字段的选中值。
+工具的动态单选定义使用 `field_category: "dynamic_select"`。`data_source.uid` 引用数据源 UID，`data_source.param_bindings` 的键为 `parameter_schema[].name`，值为工具配置内对应字段的 `raw_name`。候选请求的 `params` 使用依赖名作键，取绑定字段的当前表单值。正式执行和完整调试提交 `params.tool_variables`，由后端按绑定再次查询并校验所选值。
 
-平台工具创建、修改 API 执行配置或调整 `visibility` 时，工具、各动态字段引用的数据源及其依赖须至少共享一个启用场景。无有效交集时，保存失败并回滚本次改动。
+共享数据源使用场景授权。正式候选仅支持 `scene` 和 `cross_scene`。通过工具权限校验后，数据源在当前范围不可见时返回 404，系统或跨系统范围没有可用的场景数据源。没有动态字段的存量工具仍可沿用已授权的系统范围。平台管理员可以在管理草稿省略范围，候选仍须关联有效场景。
 
-平台 SQL 模板用 `column = {{ bind('rtx') }}` 绑定字符串，候选服务会生成带引号的 SQL 字面量。多值可用 `column IN ({{ bind_in('values') }})`。日期区间按 `split_config` 拆成毫秒起止值，拆分后的名字不得与其他 SQL 绑定重复。查询只接受一条只读 SQL。
+平台工具创建、修改 API 执行配置或调整 `visibility` 时，工具、各动态字段引用的数据源及其依赖须至少共享一个启用场景。无交集时保存失败并回滚本次改动。给工具和数据源分别授权到不同场景仍不能形成有效交集。
+
+候选数据包含 `value` 和 `label`。时间范围依赖以两个毫秒整数查询，目录中的 `split_config` 声明起止参数名。管理界面依照目录字段配置表单。
 
 ```json
 {
   "result": true, "code": 0,
   "data": [
     {
-      "uid": "350a143e-09fa-4b08-87b8-01e444024d91", "name": "示例游戏账号",
+      "uid": "350a143e-09fa-4b08-87b8-01e444024d91", "name": "示例项目账号",
       "parameter_schema": [
-        {"name": "rtx", "value_type": "string", "required": true, "source": {"kind": "builtin", "field_category": "person_select", "multiple": false}},
-        {"name": "cc_id", "value_type": "string", "required": true, "source": {"kind": "platform", "uid": "62fa0e20-650f-4069-b5e4-5056608cf0c6"}},
+        {"name": "operator", "value_type": "string", "required": true, "source": {"kind": "builtin", "field_category": "person_select", "multiple": false}},
+        {"name": "project_id", "value_type": "string", "required": true, "source": {"kind": "platform", "uid": "62fa0e20-650f-4069-b5e4-5056608cf0c6"}},
         {"name": "time_range", "value_type": "time_range", "required": true, "source": {"kind": "builtin", "field_category": "time_range_select"}, "split_config": {"start_field": "start_time", "end_field": "end_time"}}
       ]
     }
@@ -392,14 +441,33 @@
 }
 ```
 
-`POST /data_sources/query/` 有两种互斥的定位方式。管理草稿使用 `data_source_uid`，已保存工具使用 `uid` 和 `raw_name`。依赖值放在 `params`。前置条件发生变化时，重新查询受影响的下游字段。
+上例可将 `data_source.param_bindings` 配为 `{"operator": "employee", "project_id": "project", "time_range": "analysis_period"}`。
+
+`POST /data_sources/query/` 有两种互斥的定位方式。管理草稿使用 `data_source_uid`，包括编辑中的未上架工具。按已上架工具字段查询时使用 `uid`、`raw_name` 和当前范围。两种请求均把依赖值放在 `params`。
+
+```mermaid
+flowchart TD
+    A[人员、时间范围或上游选项变化] --> B[清空依赖这些值的下游选项]
+    B --> C{当前必填依赖齐全}
+    C -->|是| D[按当前表单值查询候选]
+    C -->|否| E[等待填写依赖]
+    E --> C
+    D --> F[仅使用对应当前条件的响应]
+    F --> G[选取候选，继续刷新依赖它的下游字段]
+    G --> H[提交整组表单值]
+    H --> I[后端按依赖顺序重查并校验已选值]
+    I -->|有效| J[执行或完整调试]
+    I -->|已失效| K[按错误字段清空并重新选择]
+```
+
+从历史回填条件时也走同样的依赖顺序。请求若并发返回，只使用当前依赖值对应的候选结果。后端校验会先检查上游选中的动态值，即使旧的下游值仍能查出，也不能继续使用已失效的父候选。
 
 ### 已保存工具
 
 ```json
 {
-  "uid": "sample-tool", "raw_name": "game_openid", "scope_type": "scene", "scope_id": "17",
-  "params": {"rtx": "alice", "cc_id": "590", "time_range": [1793462400000, 1794067200000]}
+  "uid": "sample-tool", "raw_name": "account", "scope_type": "scene", "scope_id": "17",
+  "params": {"operator": "alice", "project_id": "sample-project", "time_range": [1793462400000, 1794067200000]}
 }
 ```
 
@@ -408,7 +476,7 @@
 ```json
 {
   "data_source_uid": "350a143e-09fa-4b08-87b8-01e444024d91", "scope_type": "scene", "scope_id": "17",
-  "params": {"rtx": "alice", "cc_id": "590", "time_range": [1793462400000, 1794067200000]}
+  "params": {"operator": "alice", "project_id": "sample-project", "time_range": [1793462400000, 1794067200000]}
 }
 ```
 
@@ -417,7 +485,7 @@
 ```json
 {
   "result": true, "code": 0,
-  "data": {"items": [{"value": "sample-openid", "label": "示例账号"}]},
+  "data": {"items": [{"value": "sample-account", "label": "示例账号"}]},
   "message": null, "request_id": "sample-candidates", "trace_id": null
 }
 ```
@@ -460,7 +528,9 @@ Content-Disposition: inline; filename="report.md"
 | --- | --- |
 | 异步工具 | 使用配置中的候选依赖和时间范围提交；离开或刷新后通过原执行恢复；从结果打开报告并下载文件。 |
 | 旧同步查询 | 旧客户端的响应形状不变；主动查询写历史，分页不新增历史，历史可回填可见参数。 |
-| 管理端调试 | 提交试调、轮询试调均不写历史；完整调试只记一条，可从编辑态按工具及范围找回。 |
+| 管理端调试 | 提交试调、轮询试调均不写历史；完整调试只记一条，可按原范围回读。成功样例可在匹配范围采纳，换人、错范围或修改执行配置后采纳旧样例会失败。 |
+| 动态候选 | 依赖变化会清除下游值，候选只返回当前范围内的 `value` 和 `label`；后端拒绝已失效的父选项。 |
+| 展示用途 | `query` 和 `analysis` 均可搭配 `sync` 和 `async`。新建缺省 `query`，编辑省略用途保持原值，非法枚举返回 400。 |
 | 失败与权限 | 提交未知不自动重发；超时、失败不会展示为成功。其他用户及无当前权限的用户不可读取执行或附件。 |
 
 首次业务联调按工具实际配置核对上游调用权限、候选数据源及附件读取权限。
