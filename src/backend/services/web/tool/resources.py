@@ -79,6 +79,7 @@ from services.web.tool.async_execution import execute_debug_trial, submit_async
 from services.web.tool.constants import (
     ApiDebugStage,
     ApiToolConfig,
+    ApiToolDisplayPurpose,
     DataSearchConfigTypeEnum,
     SmartPageToolConfig,
     SQLDataSearchConfig,
@@ -931,6 +932,17 @@ class UpdateTool(ToolBase):
 
         return create_tool_with_config(new_tool_data)
 
+    @staticmethod
+    def _api_config_matches_except_display_purpose(previous_config, config):
+        """Compare valid API configs after applying the same defaults to both."""
+        try:
+            previous = ApiToolConfig.model_validate(previous_config)
+        except ValidationError:
+            return False
+        current = ApiToolConfig.model_validate(config)
+        exclude = {"output_config": {"display_purpose"}}
+        return previous.model_dump(mode="json", exclude=exclude) == current.model_dump(mode="json", exclude=exclude)
+
     @transaction.atomic
     def perform_request(self, validated_request_data: dict, *, scope=None):
         uid = validated_request_data["uid"]
@@ -957,7 +969,9 @@ class UpdateTool(ToolBase):
         # 如果配置有变更则创建新版本
         config = validated_request_data.get("config")
         if config and config != tool.config:
-            if tool.tool_type == ToolTypeEnum.API:
+            if tool.tool_type == ToolTypeEnum.API and not self._api_config_matches_except_display_purpose(
+                tool.config, config
+            ):
                 username = get_request_username()
                 if api_tool_has_dynamic_fields(config):
                     ToolDataSources(tool.namespace, username, scope).validate_config(config)
@@ -1251,13 +1265,25 @@ class ExecuteTool(ToolBase):
         if not default_value_overrides:
             return
 
+        tool_variables = params.get("tool_variables", [])
+        output = config.get("output_config") or {}
+        if tool.tool_type == ToolTypeEnum.API and output.get("enable_pagination"):
+            # Page controls are declared separately and validated by the API executor.
+            page_names = {
+                item[key]["raw_name"]
+                for item in output.get("pagination_config", [])
+                for key in ("page_param", "page_size_param")
+            }
+            page_names.difference_update(variable.get("raw_name") for variable in config.get("input_variable", []))
+            tool_variables = [variable for variable in tool_variables if variable.get("raw_name") not in page_names]
+
         # 获取用户有权限的场景和系统
         user_allowed_scene_ids, user_allowed_system_ids = self._get_user_allowed_scopes(username)
 
         validator = DefaultValueValidator()
         validator.validate_tool_default_values(
             tool_config=config,
-            tool_variables=params.get("tool_variables", []),
+            tool_variables=tool_variables,
             resource_type=ResourceVisibilityType.TOOL,
             resource_id=tool.uid,
             user_allowed_scene_ids=set(user_allowed_scene_ids),
@@ -1687,7 +1713,10 @@ class ListToolDataSources(_ToolExecutionContractResource):
         username = get_request_username()
         scope = tool_request_scope(validated_request_data)
         require_tool_management_scope(username, scope.scope_type if scope else None, scope.scope_id if scope else None)
-        return ToolDataSources(validated_request_data["namespace"], username, scope).list_sources()
+        sources = ToolDataSources(validated_request_data["namespace"], username, scope).list_sources()
+        return [
+            {"uid": source.uid, "name": source.name, "parameter_schema": source.parameter_schema} for source in sources
+        ]
 
 
 class QueryToolDataSource(_ToolExecutionContractResource):
@@ -1927,6 +1956,7 @@ class GetToolDetail(ToolBase):
             output_config = config.get("output_config")
             if output_config is not None:
                 output_config.setdefault("response_mode", ToolExecutionMode.SYNC)
+                output_config.setdefault("display_purpose", ApiToolDisplayPurpose.QUERY)
             if not is_tool_manager:
                 if "api_config" in config:
                     config["api_config"] = None

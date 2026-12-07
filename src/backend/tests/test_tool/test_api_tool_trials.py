@@ -1,8 +1,12 @@
 # -*- coding: utf-8 -*-
 from copy import deepcopy
+from types import SimpleNamespace
 from unittest.mock import patch
+from uuid import uuid4
 
 import pytest
+from django.urls import resolve
+from rest_framework.test import APIRequestFactory, force_authenticate
 
 from core.exceptions import ValidationError
 from services.web.tool import resources
@@ -53,6 +57,77 @@ def test_first_full_debug_discovers_and_saves_a_file_without_result_kind(file_to
     record.refresh_from_db()
     assert str(record.tool_uid) == str(saved["uid"])
     assert Tool.last_version_tool(saved["uid"]).config["output_config"]["last_debug_execution_id"] == str(record.uid)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("legacy", [False, True])
+def test_editing_display_purpose_preserves_an_adopted_sample_for_another_editor(file_tool, legacy):
+    tool, _ = file_tool
+    config = deepcopy(tool.config)
+    upstream = UpstreamResponse("application/json", b'{"count": 7}')
+    with patch("services.web.tool.executor.tool.requests.request", return_value=upstream):
+        record_id = _debug(config, "full")["data"]["execution_id"]
+    config["output_config"]["last_debug_execution_id"] = str(record_id)
+    saved = resources.CreatePlatformSceneTool().request(
+        {
+            "namespace": NAMESPACE,
+            "name": "Change presentation of an adopted sample",
+            "tool_type": "api",
+            "config": config,
+        }
+    )
+    uid = saved["uid"]
+    stored = Tool.last_version_tool(uid)
+    if legacy:
+        stored.config.pop("default_value_overrides")
+        for field in (
+            "display_purpose",
+            "response_mode",
+            "groups",
+            "enable_pagination",
+            "pagination_config",
+            "polling",
+        ):
+            stored.config["output_config"].pop(field)
+        stored.save(update_fields=["config"])
+
+    path = f"/api/v1/namespaces/{NAMESPACE}/tool/platform/{uid}/"
+    route = resolve(path)
+    editor = SimpleNamespace(username="another-editor", is_authenticated=True)
+
+    def edit(config):
+        request = APIRequestFactory().put(path, {"config": config}, format="json")
+        force_authenticate(request, user=editor)
+        return route.func(request, **route.kwargs)
+
+    updated = deepcopy(stored.config)
+    updated["output_config"]["display_purpose"] = "analysis"
+    with (
+        patch("services.web.tool.resources.get_request_username", return_value=editor.username),
+        patch("apps.permission.handlers.service.PermissionService.is_allowed", return_value=True),
+    ):
+        response = edit(updated)
+        assert response.status_code == 200, response.data
+
+        upstream_change = deepcopy(updated)
+        upstream_change["api_config"]["url"] = "https://another-origin.example/report"
+        sample_change = deepcopy(updated)
+        sample_change["output_config"]["last_debug_execution_id"] = str(uuid4())
+        for config in (upstream_change, sample_change):
+            rejected = edit(config)
+            assert rejected.status_code == 400, rejected.data
+            assert "调试样例不可用于当前工具或范围" in rejected.data["message"]
+
+        source_change = deepcopy(updated)
+        source_change["input_variable"][0].update(
+            field_category="dynamic_select", data_source={"uid": str(uuid4()), "param_bindings": {}}
+        )
+        rejected = edit(source_change)
+        assert rejected.status_code == 404, rejected.data
+
+    output = Tool.last_version_tool(uid).config["output_config"]
+    assert output["display_purpose"] == "analysis"
+    assert output["last_debug_execution_id"] == str(record_id)
 
 
 @pytest.mark.django_db

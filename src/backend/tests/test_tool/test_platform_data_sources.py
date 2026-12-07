@@ -115,6 +115,21 @@ def _query(tool, raw_name, scope_type="scene", scope_id=None, params=None):
 
 
 @pytest.mark.django_db
+def test_source_directory_returns_saved_fields_without_sql(candidate_permissions):
+    scene = Scene.objects.create(name="Candidate directory scope")
+    source, _ = _source("Shared business", scene)
+    disabled, _ = _source("Disabled business", scene)
+    disabled.is_enabled = False
+    disabled.save(update_fields=["is_enabled"])
+
+    result = resources.ListToolDataSources().request(
+        {"namespace": NAMESPACE, "scope_type": "scene", "scope_id": str(scene.scene_id)}
+    )
+
+    assert result == [{"uid": source.uid, "name": source.name, "parameter_schema": []}]
+
+
+@pytest.mark.django_db
 def test_shared_source_uses_latest_authorized_config(candidate_permissions):
     scene = Scene.objects.create(name="candidate shared scope")
     source, binding = _source("shared business", scene)

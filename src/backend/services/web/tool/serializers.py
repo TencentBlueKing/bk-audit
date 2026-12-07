@@ -233,6 +233,10 @@ class ToolUpdateRequestSerializer(serializers.Serializer):
                 validated_config = SQLDataSearchConfig.model_validate(config).model_dump()
             elif tool_type == ToolTypeEnum.API:
                 validated_config = validate_api_tool_config(config)
+                if "display_purpose" not in config["output_config"]:
+                    existing_output = tool.config.get("output_config") or {}
+                    if "display_purpose" in existing_output:
+                        validated_config["output_config"]["display_purpose"] = existing_output["display_purpose"]
             elif tool_type == ToolTypeEnum.SMART_PAGE:
                 # smart_page 仅提取 default_value_overrides 和 usage_limits，忽略 data_sources 等敏感字段
                 validated_config = SmartPageToolConfig.model_validate(config)
