@@ -239,7 +239,10 @@ class PluginEtlHandler:
                 ):
                     raise BKBaseResourceMappingError(message="Invalid BKLog metadata storage retention")
                 main_storage_params["expires"] = retention
-            replica_storage_params.pop("expires", None)
+            if replica_storage_params:
+                replica_storage_params.pop("expires", None)
+                if settings.LOG_DORIS_EXPIRES:
+                    replica_storage_params["expires"] = settings.LOG_DORIS_EXPIRES
         return main_storage_params, replica_storage_params
 
     @classmethod

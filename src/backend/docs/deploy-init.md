@@ -72,6 +72,8 @@ Doris 首装示例（`BKAPP_INIT_BKBASE_V4_CONFIG` 的片段）。`storage_refs.
 }
 ```
 
+普通日志插件的 BKBase V4 Doris 副本首次创建可通过 `BKAPP_LOG_DORIS_EXPIRES` 声明保留期，例如 `365d`。变量默认空值（未设置或显式为空）时，创建请求不发送 `expire`，由平台采用默认值；该配置只影响新建的普通日志 Doris 副本，不改写已有副本保留期，也不会在未配置 Doris 副本时创建副本。BKBase V3 与事件 Doris 沿用原有逻辑。
+
 ### BKBase V4 默认插件 DataID 临时续跑
 
 这两个变量只由支持此能力的 `deploy_init` 在 BKBase V4 finalize 阶段读取。旧镜像、V3 和 `init_system --strict` 不读取。它们用于绑定 BKLog 已同步的数据源，不会新建 DataSource 或 DataId。
