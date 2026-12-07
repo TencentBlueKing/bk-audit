@@ -1,4 +1,4 @@
-"""Parse API-tool HTTP payloads without buffering attachment bodies in memory."""
+"""逐段解析 API 工具响应，超出内存缓冲的附件写入临时文件。"""
 import json
 import re
 import time
@@ -79,6 +79,7 @@ def _chunks(response, deadline):
     total = 0
     try:
         for chunk in response.iter_content(chunk_size=_READ_SIZE):
+            # Socket 超时限制单次等待，单独检查流式读体时限以覆盖连续小块响应。
             if deadline is not None and time.monotonic() >= deadline:
                 raise ApiHttpPayloadError(gettext("读取上游结果超时"), retryable=True)
             if not chunk:
@@ -238,6 +239,7 @@ def parse_http_payload(response, *, on_file=None, deadline=None, legacy_sync_jso
     success = 200 <= response.status_code < 300
     multipart = success and media_type == "multipart/mixed" and disposition.lower() != "attachment"
     file_response = success and (disposition.lower() == "attachment" or media_type in _FILE_TYPES)
+    # 有些旧接口将 JSON 标为 text/plain，显式附件仍按文件处理。
     try_plain_json = legacy_sync_json and media_type == "text/plain" and disposition.lower() != "attachment"
     chunks = _chunks(response, deadline)
     slot = _FILE_SLOTS if multipart or file_response else nullcontext()

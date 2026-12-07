@@ -1,4 +1,4 @@
-"""Short async submission and polling from a protected execution snapshot."""
+"""选择 API 工具执行模式，处理异步受理及基于加密快照的轮询。"""
 import hashlib
 import hmac
 import json
@@ -34,6 +34,7 @@ from services.web.tool.constants import (
 from services.web.tool.executions import (
     PendingAttachments,
     create_execution,
+    execute_sync,
     finish_execution,
 )
 from services.web.tool.executor.auth import AuthHandlerFactory
@@ -153,6 +154,7 @@ def _poll_snapshot(config, payload, request, username):
         _request_parameter(outputs, position, name, value)
     if api_request_origin(outputs["url"]) != origin or "{" in outputs["url"] or "}" in outputs["url"]:
         raise ValueError("Invalid resolved origin")
+    # 固化回执、已解析参数和认证上下文，后续 Worker 继续查询本次受理的任务。
     return {
         "api_config": config.api_config.model_dump(mode="json"),
         "origin": origin,
@@ -194,10 +196,20 @@ def _upstream_error(result, request, snapshot=None):
     return message[: settings.API_TOOL_EXECUTE_DEFAULT_MAX_RETURN_CHAR]
 
 
+def execute_api_tool(executor, params, *, namespace, tool_uid, username, scope, source, record_history):
+    """根据调用方已校验的配置和范围执行 API 工具。"""
+    options = dict(namespace=namespace, tool_uid=tool_uid, username=username, scope=scope, source=source)
+    if executor.config.output_config.response_mode == ToolExecutionMode.ASYNC:
+        # 异步轮询依赖持久化执行记录，只有同步执行支持关闭历史。
+        return submit_async(executor, params, **options)
+    return execute_sync(executor, params, record_history=record_history, **options)
+
+
 def submit_async(executor, params, *, namespace, tool_uid, username, scope, source):
-    """Persist the local attempt, send once and record either acceptance or uncertainty."""
+    """先持久化本地尝试，受理请求只发送一次。"""
     request = executor.prepare_request(params)
     try:
+        # 轮询需要留存凭据和标识，发出请求前确认快照可加密。
         cipher = _poll_cipher()
         cipher.encrypt("{}")
     except Exception as error:
@@ -238,6 +250,7 @@ def submit_async(executor, params, *, namespace, tool_uid, username, scope, sour
         logger.warning(
             "API tool submit receipt unavailable: execution=%s error=%s", execution.uid, type(error).__name__
         )
+        # 读取回执失败时远端可能已受理，重发有创建第二个任务的风险。
         finish_execution(
             execution,
             ToolExecutionStatus.SUBMIT_UNKNOWN,
@@ -247,6 +260,7 @@ def submit_async(executor, params, *, namespace, tool_uid, username, scope, sour
         return _async_response(execution, ToolExecutionStatus.SUBMIT_UNKNOWN)
 
     accepted_at = timezone.now()
+    # 扫描若已收敛为提交未知，迟到的回执不能使记录重新进入轮询。
     ToolExecution.objects.filter(pk=execution.pk, status=ToolExecutionStatus.SUBMITTING).update(
         status=ToolExecutionStatus.PROCESSING,
         updated_at=accepted_at,
@@ -287,7 +301,7 @@ def _retry_poll(execution, snapshot, stage):
 
 
 def _public_poll_result(payload, rules, snapshot, request):
-    """Select the business result and remove known transport echoes before storage."""
+    """落库前去掉明确的传输回显和凭据，保留相似命名的业务字段。"""
 
     def resolved_path(path):
         value = payload
@@ -360,7 +374,7 @@ def _public_poll_result(payload, rules, snapshot, request):
 
 
 def poll_execution(execution_id):
-    """Run one due poll under the caller's per-execution lock."""
+    """单条执行锁减少重复请求，数据库决定此轮是否到期及可发布。"""
     now = timezone.now()
     execution = ToolExecution.objects.filter(
         pk=execution_id,
@@ -434,6 +448,7 @@ def poll_execution(execution_id):
             finish_execution(execution, ToolExecutionStatus.FAILED, message=str(error))
     finally:
         if not published:
+            # 未完整读取、结果发布失败或其他 Worker 已发布时，只删除本轮上传的对象。
             pending.discard()
 
 

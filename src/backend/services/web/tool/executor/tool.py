@@ -507,7 +507,7 @@ class ApiToolExecutor(BaseToolExecutor[ApiToolConfig, APIToolExecuteParams, ApiT
 
     @staticmethod
     def request_stream(request, *, timeout=None, allow_redirects=False):
-        # Rendered URL paths and queries can contain caller data or upstream task IDs.
+        # 渲染后的路径和查询参数可能含用户输入或上游任务 ID，跳过通用 HTTP 采集。
         with suppress_http_instrumentation():
             return requests.request(
                 **request,

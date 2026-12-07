@@ -78,7 +78,7 @@ from services.web.strategy_v2.serializers import (
     EnumMappingByCollectionWithCallerSerializer,
 )
 from services.web.tool import executions
-from services.web.tool.async_execution import execute_debug_trial, submit_async
+from services.web.tool.async_execution import execute_api_tool, execute_debug_trial
 from services.web.tool.constants import (
     ApiDebugStage,
     ApiToolConfig,
@@ -114,7 +114,6 @@ from services.web.tool.executions import (
     ToolExecutionAccess,
     adopted_debug_execution,
     attachment_response,
-    execute_sync,
     execution_detail,
 )
 from services.web.tool.executor.model import SmartPageExecuteParams
@@ -1472,22 +1471,23 @@ class WebExecuteTool(ExecuteTool):
 
     def _execute_tool(self, tool, params, request_data, username, scope):
         if scope is None:
+            # 旧同步和风险下钻沿用原入口及响应，扩展执行由已校验的范围进入。
             return super()._execute_tool(tool, params, request_data, username, scope)
         if api_tool_has_dynamic_fields(tool.config):
             ToolDataSources(tool.namespace, username, scope).validate_execution(
                 tool.config, params.get("tool_variables", []), tool_uid=tool.uid
             )
         executor = ToolExecutorFactory(sql_analyzer_cls=SqlQueryAnalysis).create_from_tool(tool)
-        options = {
-            "namespace": tool.namespace,
-            "tool_uid": tool.uid,
-            "username": username,
-            "scope": scope,
-            "source": ToolExecutionSource.SQUARE,
-        }
-        if executor.config.output_config.response_mode == ToolExecutionMode.ASYNC:
-            return submit_async(executor, params, **options)
-        return execute_sync(executor, params, record_history=bool(request_data.get("record_history")), **options)
+        return execute_api_tool(
+            executor,
+            params,
+            namespace=tool.namespace,
+            tool_uid=tool.uid,
+            username=username,
+            scope=scope,
+            source=ToolExecutionSource.SQUARE,
+            record_history=bool(request_data.get("record_history")),
+        )
 
 
 class MCPExecuteTool(ExecuteTool):
@@ -1654,17 +1654,16 @@ class ToolExecuteDebug(ToolBase):
         )
         if not extended:
             return {"data": executor.execute(params).model_dump(), "tool_type": tool_type}
-        options = {
-            "namespace": namespace,
-            "tool_uid": uid,
-            "username": username,
-            "scope": scope,
-            "source": ToolExecutionSource.DEBUG,
-        }
-        if executor.config.output_config.response_mode == ToolExecutionMode.ASYNC:
-            data = submit_async(executor, params, **options)
-        else:
-            data = execute_sync(executor, params, record_history=True, **options)
+        data = execute_api_tool(
+            executor,
+            params,
+            namespace=namespace,
+            tool_uid=uid,
+            username=username,
+            scope=scope,
+            source=ToolExecutionSource.DEBUG,
+            record_history=True,
+        )
         return {"data": data, "tool_type": tool_type}
 
 

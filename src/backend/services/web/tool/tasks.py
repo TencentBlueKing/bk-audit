@@ -184,13 +184,14 @@ def _should_update_bkvision_tool(tool: Tool, bkvision_meta: dict) -> bool:
 
 
 @periodic_task(run_every=timedelta(seconds=settings.API_TOOL_POLL_SCAN_INTERVAL), ignore_result=True)
-@lock("celery:scan_api_tool_executions", timeout=settings.DEFAULT_CACHE_LOCK_TIMEOUT)
+@lock("celery:scan_api_tool_executions", timeout=3 * settings.API_TOOL_POLL_SCAN_INTERVAL)
 def scan_api_tool_executions():
-    """Converge abandoned submits and dispatch individual processing records without consuming their due time."""
+    """三个扫描周期后可接管失联的扫描，并重新派发仍到期的记录。"""
     now = timezone.now()
     due = ToolExecution.objects.filter(
         task_type=ToolExecutionTaskType.API_TOOL, execution_mode=ToolExecutionMode.ASYNC, next_poll_at__lte=now
     )
+    # 提交进程失联时，上游可能已接收请求。收敛本地状态，避免创建重复的上游任务。
     due.filter(status=ToolExecutionStatus.SUBMITTING).update(
         status=ToolExecutionStatus.SUBMIT_UNKNOWN,
         message=gettext("没有取得可用于轮询的受理回执"),
@@ -203,6 +204,7 @@ def scan_api_tool_executions():
         .order_by("next_poll_at", "pk")
         .values_list("pk", flat=True)[: settings.API_TOOL_POLL_SCAN_BATCH]
     )
+    # 保留数据库的到期时间，沿用早 ACK 时也能从丢失投递或 Worker 退出中恢复。
     for execution_id in execution_ids:
         try:
             poll_api_tool_execution.apply_async(args=(execution_id,))
@@ -213,6 +215,7 @@ def scan_api_tool_executions():
 @celery_app.task(time_limit=settings.API_TOOL_POLL_TASK_TIME_LIMIT, ignore_result=True)
 @lock(
     load_lock_name=lambda execution_id: f"celery:poll_api_tool_execution:{execution_id}",
+    # 锁覆盖单轮 HTTP 和 BKRepo 写入预算，给 Worker 退出留出余量。
     timeout=settings.API_TOOL_POLL_TASK_TIME_LIMIT + 10,
 )
 def poll_api_tool_execution(execution_id):

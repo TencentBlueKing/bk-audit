@@ -1,4 +1,4 @@
-"""Store API-tool attachments in the private BKRepo used by log export."""
+"""复用日志导出的私有 BKRepo 存储 API 工具附件。"""
 import logging
 from contextlib import ExitStack
 from tempfile import SpooledTemporaryFile
@@ -31,14 +31,14 @@ class _BKRepoCurlFilter(logging.Filter):
 
 
 def _storage():
-    # Both uploads and deletes use the SDK response validator, which logs an authenticated curl at INFO.
+    # 上传和删除都经过 SDK 响应校验，过滤其中包含存储认证信息的 curl 日志。
     if not any(isinstance(log_filter, _BKRepoCurlFilter) for log_filter in _sdk_logger.filters):
         _sdk_logger.addFilter(_BKRepoCurlFilter())
     return LogExportStorage()
 
 
 def private_attachment_storage():
-    """Require an affirmative privacy check before preparing any physical object key."""
+    """仓库明确为私有后才允许上传，附件访问需经过执行记录鉴权。"""
     storage = _storage()
     try:
         metadata = storage.client.get_bucket_metadata()
@@ -50,16 +50,16 @@ def private_attachment_storage():
 
 
 def attachment_key(execution_id, attachment_id, *, storage):
-    """Resolve the physical key once so reading and cleanup do not reapply BKREPO_LOCATION."""
+    """保存含存储根路径的物理键，下载和清理时直接使用。"""
     return storage._full_path(f"{_PREFIX}/{execution_id}/{attachment_id}")
 
 
 def write_attachment(key, spool, *, storage):
     """Upload a bounded spool to the storage verified for this attachment group."""
     spool.seek(0)
-    # Django File is false without a name, so Requests would discard an in-memory spool.
+    # 无名的 Django File 会被 Requests 当作空对象，内存缓冲也需要文件名。
     content = File(spool, name="attachment")
-    # An empty bytes body emits Content-Length: 0 instead of using chunked transfer.
+    # 空文件用 bytes 传给 SDK，使请求携带 Content-Length: 0。
     storage.client.upload_fileobj(content if content.size else b"", key=key, allow_overwrite=False)
 
 
@@ -68,9 +68,9 @@ def delete_attachment(key):
 
 
 def open_attachment(storage_key, *, expected_size):
-    """Fetch and verify the object before the caller sends a successful file response."""
+    """先缓冲并校验长度，使下载中断或截断仍能返回平台 JSON 错误。"""
     client = _storage().client
-    # The SDK writes to the origin's generic endpoint even if endpoint_url contains a path.
+    # 对齐 SDK 上传使用的根路径，忽略 endpoint_url 上的额外前缀。
     path = f"/generic/{quote(client.project, safe='')}/{quote(client.bucket, safe='')}/{quote(storage_key, safe='/')}"
     url = urljoin(client.endpoint_url, path)
     try:

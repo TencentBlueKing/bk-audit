@@ -1,12 +1,15 @@
 # -*- coding: utf-8 -*-
 import json
 from datetime import timedelta
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import pytest
 import requests
+from django.core.cache.backends import base, locmem
 from django.utils import timezone
 
+from core.lock import CacheLock
 from services.web.tool.async_execution import _public_poll_result
 from services.web.tool.constants import ApiPollResponse
 from services.web.tool.models import ToolExecution
@@ -203,6 +206,110 @@ def _due(execution):
 
 
 @pytest.mark.django_db
+def test_abandoned_scan_lease_expires_and_redispatches_unconsumed_poll(async_tool, settings, monkeypatch):
+    from services.web.tool.tasks import (
+        poll_api_tool_execution,
+        scan_api_tool_executions,
+    )
+
+    settings.CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
+    clock = SimpleNamespace(time=Mock(return_value=1000))
+    monkeypatch.setattr(base, "time", clock)
+    monkeypatch.setattr(locmem, "time", clock)
+    tool, scene = async_tool
+    with patch(
+        "services.web.tool.executor.tool.requests.request", return_value=_response(202, {"data": {"id": "lost-poll"}})
+    ):
+        record = ToolExecution.objects.get(uid=_run(tool, scene, True)["data"]["execution_id"])
+    _due(record)
+    record.refresh_from_db()
+    original_due = record.next_poll_at
+
+    with (
+        patch.object(poll_api_tool_execution, "apply_async", side_effect=SystemExit) as interrupted,
+        patch.object(CacheLock, "release", autospec=True) as lost_release,
+        pytest.raises(SystemExit),
+    ):
+        # 模拟扫描进程在派发时被终止，来不及执行 finally 解锁。
+        scan_api_tool_executions.run()
+    interrupted.assert_called_once_with(args=(record.pk,))
+    old_lock = lost_release.call_args.args[0]
+
+    def deliver(args):
+        assert not old_lock.release()
+        assert CacheLock(old_lock.lock_name).locked
+        poll_api_tool_execution.run(*args)
+
+    with (
+        patch.object(poll_api_tool_execution, "apply_async", side_effect=deliver) as dispatch,
+        patch(
+            "services.web.tool.executor.tool.requests.request",
+            return_value=_response(200, {"data": {"status": "SUCCESS", "payload": {"count": 7}}}),
+        ) as upstream,
+    ):
+        clock.time.return_value += 3 * settings.API_TOOL_POLL_SCAN_INTERVAL - 1
+        scan_api_tool_executions.run()
+        dispatch.assert_not_called()
+        record.refresh_from_db()
+        assert record.status == "processing" and record.next_poll_at == original_due
+
+        clock.time.return_value += 1
+        scan_api_tool_executions.run()
+        poll_api_tool_execution.run(record.pk)
+
+    dispatch.assert_called_once_with(args=(record.pk,))
+    upstream.assert_called_once()
+    assert upstream.call_args.kwargs["url"] == "https://files.example.invalid/status/lost-poll"
+    record.refresh_from_db()
+    assert record.status == "succeeded" and record.output_data == {"count": 7} and record.next_poll_at is None
+
+
+@pytest.mark.django_db
+def test_overlapping_polls_publish_only_one_attachment_group(async_tool):
+    from services.web.tool.async_execution import poll_execution
+    from services.web.tool.tasks import poll_api_tool_execution
+
+    tool, scene = async_tool
+    with patch(
+        "services.web.tool.executor.tool.requests.request", return_value=_response(202, {"data": {"id": "same-id"}})
+    ) as submit:
+        record = ToolExecution.objects.get(uid=_run(tool, scene, True)["data"]["execution_id"])
+    _due(record)
+    submit.assert_called_once()
+    stored = {}
+
+    def write(key, file, *, storage):
+        stored[key] = file.read()
+        if stored[key] == b"older attempt":
+            # 让先进入的轮询停在上传之后，模拟租约到期后另一 Worker 已通过锁检查。
+            poll_execution(record.pk)
+
+    with (
+        patch(
+            "services.web.tool.executor.tool.requests.request",
+            side_effect=[
+                UpstreamResponse("application/pdf", b"older attempt", disposition='attachment; filename="old.pdf"'),
+                UpstreamResponse("application/pdf", b"published", disposition='attachment; filename="final.pdf"'),
+            ],
+        ) as upstream,
+        patch("services.web.tool.attachments.write_attachment", side_effect=write),
+        patch("services.web.tool.attachments.delete_attachment", side_effect=stored.pop),
+    ):
+        poll_api_tool_execution.run(record.pk)
+        poll_api_tool_execution.run(record.pk)
+
+    record.refresh_from_db()
+    assert (record.status, record.next_poll_at, record.context_data["result_kind"]) == ("succeeded", None, "files")
+    attachment = record.attachments.get()
+    assert attachment.filename == "final.pdf"
+    assert stored == {attachment.storage_key: b"published"}
+    assert [(call.kwargs["method"], call.kwargs["url"]) for call in upstream.call_args_list] == [
+        ("get", "https://files.example.invalid/status/same-id"),
+        ("get", "https://files.example.invalid/status/same-id"),
+    ]
+
+
+@pytest.mark.django_db
 def test_ambiguous_submission_is_never_resubmitted(async_tool):
     tool, scene = async_tool
     with patch("services.web.tool.executor.tool.requests.request", side_effect=requests.ReadTimeout) as upstream:
@@ -221,6 +328,31 @@ def test_ambiguous_submission_is_never_resubmitted(async_tool):
     assert record.finished_at is not None and record.next_poll_at is None
     upstream.assert_called_once()
     assert upstream.call_args.kwargs["method"] == "post"
+    dispatch.assert_not_called()
+
+
+@pytest.mark.django_db
+def test_scan_converges_abandoned_submission_without_polling_or_resubmitting(async_tool):
+    from services.web.tool.tasks import (
+        poll_api_tool_execution,
+        scan_api_tool_executions,
+    )
+
+    tool, scene = async_tool
+    with patch("services.web.tool.executor.tool.requests.request", side_effect=SystemExit) as upstream:
+        with pytest.raises(SystemExit):
+            _run(tool, scene, True)
+        record = ToolExecution.objects.get(tool_uid=tool.uid)
+        assert record.status == "submitting"
+        _due(record)
+
+        with patch.object(poll_api_tool_execution, "apply_async") as dispatch:
+            scan_api_tool_executions.run()
+            scan_api_tool_executions.run()
+
+    record.refresh_from_db()
+    assert record.status == "submit_unknown" and record.finished_at is not None and record.next_poll_at is None
+    upstream.assert_called_once()
     dispatch.assert_not_called()
 
 
@@ -341,9 +473,13 @@ def test_real_worker_reads_web_snapshot_from_default_queue(async_tool):
     import time
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+    from blueapps.core.celery import celery_app
     from django.conf import settings
 
-    from services.web.tool.tasks import scan_api_tool_executions
+    from services.web.tool.tasks import (
+        poll_api_tool_execution,
+        scan_api_tool_executions,
+    )
     from tests.test_ai_assistant.special.process_worker import (
         running_worker_process,
         using_test_broker,
@@ -384,23 +520,30 @@ def test_real_worker_reads_web_snapshot_from_default_queue(async_tool):
             record = ToolExecution.objects.get(uid=_run(tool, scene, True)["data"]["execution_id"])
             _due(record)
             queue = settings.CELERY_TEST_QUEUE_PREFIX + ":api-tool-poll"
-            with (
-                using_test_broker(queue_name=queue),
-                running_worker_process(
+            with using_test_broker(queue_name=queue):
+                scan_api_tool_executions.run()
+                with celery_app.connection_for_read() as broker, broker.channel() as channel:
+                    # 从 RabbitMQ 取走第一条消息，模拟早 ACK 后 Worker 在写入前退出。
+                    message = celery_app.amqp.queues[queue].bind(channel).get(no_ack=True)
+                    assert message is not None
+                    assert message.headers["task"] == poll_api_tool_execution.name
+                record.refresh_from_db()
+                assert record.status == "processing" and record.next_poll_at <= timezone.now()
+
+                with running_worker_process(
                     queue_name=queue,
                     include_modules=("services.web.tool.tasks",),
                     enable_special_handlers=False,
                     pool="gevent",
                     log_scene="api-tool-poll",
-                ),
-            ):
-                scan_api_tool_executions.run()
-                deadline = time.monotonic() + settings.CELERY_TEST_TASK_TIMEOUT
-                while time.monotonic() < deadline:
-                    record.refresh_from_db()
-                    if record.finished_at is not None:
-                        break
-                    time.sleep(0.05)
+                ):
+                    scan_api_tool_executions.run()
+                    deadline = time.monotonic() + settings.CELERY_TEST_TASK_TIMEOUT
+                    while time.monotonic() < deadline:
+                        record.refresh_from_db()
+                        if record.finished_at is not None:
+                            break
+                        time.sleep(0.05)
             assert record.status == "succeeded"
             assert record.output_data == {"count": 7}
             assert calls == [

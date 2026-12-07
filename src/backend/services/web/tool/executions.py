@@ -1,4 +1,4 @@
-"""History and attachment authorization based on the stored execution scope."""
+"""编排 API 工具执行与结果发布，按执行记录的范围授权回读。"""
 import hashlib
 import hmac
 import json
@@ -56,7 +56,7 @@ PREVIEW_CONTENT_TYPES = {
 
 
 class ToolExecutionAccess:
-    """Share the same ownership and live permission checks across history and files."""
+    """历史与附件共用记录归属和当前权限校验。"""
 
     def __init__(self, namespace, username):
         self.namespace = namespace
@@ -108,6 +108,7 @@ class ToolExecutionAccess:
         for name in ("source", "tool_uid", "execution_mode", "scope_type", "scope_id"):
             if name in filters:
                 queryset = queryset.filter(**{name: filters[name]})
+        # 先按唯一授权组合筛选，分页总数和页内容都只包含当前仍可访问的记录。
         authorization_fields = ("source", "tool_uid", "scope_type", "scope_id")
         visible = Q(pk__in=[])
         for authorization in queryset.order_by().values_list(*authorization_fields).distinct():
@@ -211,7 +212,7 @@ def attachment_response(attachment, disposition):
 
 
 class PendingAttachments:
-    """An unpublished attachment group; metadata is inserted only with the final result."""
+    """管理本轮上传的附件，完整响应发布前仅保留候选元数据。"""
 
     def __init__(self, ensure_execution):
         self.ensure_execution = ensure_execution
@@ -226,6 +227,7 @@ class PendingAttachments:
             execution = self.ensure_execution()
             key = attachments.attachment_key(execution.uid, uid, storage=self.storage)
             attachment = ToolExecutionAttachment(execution=execution, uid=uid, storage_key=key, **metadata)
+            # 上传报错时远端可能已写入，先记下键以便清理本轮所有对象。
             self.pending.append(attachment)
             attachments.write_attachment(key, spool, storage=self.storage)
         except attachments.AttachmentRepositoryUnverified:
@@ -328,7 +330,8 @@ def create_execution(*, namespace, tool_uid, username, scope, source, mode, conf
 def finish_execution(
     execution, status, *, message="", result=None, files=(), result_kind=None, expected=ToolExecutionStatus.PROCESSING
 ):
-    """Publish a complete result only while the active record still belongs to this attempt."""
+    """锁住仍处于预期状态的记录，原子发布终态及完整附件清单。"""
+    # 重复轮询可能已完成上传，只有赢得终态的轮询能写入结果和附件记录。
     record = ToolExecution.objects.select_for_update().filter(pk=execution.pk, status=expected).first()
     if not record:
         return False
@@ -370,11 +373,13 @@ def execute_sync(executor, params, *, namespace, tool_uid, username, scope, sour
     request = executor.prepare_request(params)
     if record_history:
         ensure_execution()
+    # 关闭历史时，仍为文件分配父记录以校验下载权限，纯 JSON 则沿用无历史执行。
     pending = PendingAttachments(ensure_execution)
     deadline = time.monotonic() + settings.API_TOOL_EXECUTE_DEFAULT_TIMEOUT
     status_code = 500
     published = False
     try:
+        # 旧同步接口允许重定向，并沿用 Requests 字符集及非 JSON 的响应契约。
         with executor.request_stream(request, allow_redirects=True) as response:
             status_code = response.status_code
             payload = parse_http_payload(response, on_file=pending.add, deadline=deadline, legacy_sync_json=True)
