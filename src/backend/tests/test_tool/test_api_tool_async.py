@@ -19,9 +19,14 @@ file_tool = _file_tool
 @pytest.mark.parametrize("result_path", [None, "data.report"])
 def test_poll_result_removes_matched_transport_fields_at_every_depth(result_path):
     rules = ApiPollResponse(status_path="data.status", success_values=["SUCCESS"], result_path=result_path)
-    snapshot = {"task_id_path": "data.id", "upstream_id": 42}
+    snapshot = {
+        "task_id_path": "data.id",
+        "upstream_id": 42,
+        "api_config": {"auth_config": {"config": {"bk_app_secret": "configured-secret"}}},
+    }
     request = {
         "headers": {
+            "Authorization": "Bearer credential",
             "X-Example-Auth": "private-auth",
             "X-Client-Certificate": "opaque-value",
             "X-Report-Type": "request-format",
@@ -41,8 +46,15 @@ def test_poll_result_removes_matched_transport_fields_at_every_depth(result_path
                 "id": 42,
                 "X-Client-Certificate": "opaque-value",
             },
-            {"task_id": 43, "X-Client-Certificate": "report-value", "password": "other-private"},
+            {
+                "task_id": 43,
+                "X-Client-Certificate": "report-value",
+                "password": "other-private",
+                "Authorization": "new-authorization",
+                "access_token": "new-token",
+            },
         ],
+        "echo": ["Bearer credential", "secret-value", "configured-secret", "report"],
     }
     payload = {"data": {"status": "SUCCESS", "id": 42, "report": report}}
     expected_report = {
@@ -50,8 +62,15 @@ def test_poll_result_removes_matched_transport_fields_at_every_depth(result_path
         "count": 42,
         "children": [
             {"count": 42, "id": 42},
-            {"task_id": 43, "X-Client-Certificate": "report-value", "password": "***"},
+            {
+                "task_id": 43,
+                "X-Client-Certificate": "report-value",
+                "password": "***",
+                "Authorization": "***",
+                "access_token": "***",
+            },
         ],
+        "echo": ["***", "***", "***", "report"],
     }
     expected = expected_report if result_path else {"data": {"report": expected_report}}
 
@@ -90,6 +109,55 @@ def test_result_path_hides_custom_identifier_echoes_and_sensitive_roots():
     assert _public_poll_result(payload, rules, snapshot, {}) == [{"count": 42}, {"job_id": 43}]
     rules.result_path = "data.password"
     assert _public_poll_result(payload, rules, snapshot, {}) == "***"
+
+
+@pytest.mark.parametrize("result_path", [None, "data.token_summary"])
+def test_poll_result_preserves_business_fields_and_deep_values(result_path):
+    rules = ApiPollResponse(status_path="data.status", success_values=["SUCCESS"], result_path=result_path)
+    snapshot = {"task_id_path": "data.id", "upstream_id": "opaque-task-id"}
+    request = {"params": {"token_count": 7, "authorization_status": "allowed"}}
+    report = {"token_count": 7, "authorization_status": "allowed", "value": "report"}
+    for _ in range(12):
+        report = {"details": [report]}
+    payload = {"data": {"id": "opaque-task-id", "status": "SUCCESS", "token_summary": report}}
+
+    expected = report if result_path else {"data": {"token_summary": report}}
+    assert _public_poll_result(payload, rules, snapshot, request) == expected
+
+
+def test_poll_result_masks_known_credentials_and_secret_text_without_matching_business_key_fragments():
+    rules = ApiPollResponse(status_path="data.status", success_values=["SUCCESS"], result_path="data.report")
+    snapshot = {"task_id_path": "data.id", "upstream_id": "opaque-task-id"}
+    registered = "fixture-registered-secret-value"
+    pem = "-----BEGIN PRIVATE KEY-----\nsynthetic-key\n-----END PRIVATE KEY-----"
+    report = {
+        "api_secret": "opaque-api-secret",
+        "client_secret": "unused-client-secret",
+        "id_token": "opaque-id-token",
+        "passwd": "opaque-passwd",
+        "refresh_token": "rotated-refresh-token",
+        "private_key": "opaque-private-key",
+        "client_secret_rotated": True,
+        "refresh_token_count": 4,
+        "private_key_status": "configured",
+        "note": f"before {registered} between {pem} after",
+    }
+
+    with patch("core.sensitive._sensitive_values", {registered}):
+        result = _public_poll_result({"data": {"report": report}}, rules, snapshot, {})
+
+    assert result == {
+        "api_secret": "***",
+        "client_secret": "***",
+        "id_token": "***",
+        "passwd": "***",
+        "refresh_token": "***",
+        "private_key": "***",
+        "client_secret_rotated": True,
+        "refresh_token_count": 4,
+        "private_key_status": "configured",
+        "note": "before *** between *** after",
+    }
 
 
 @pytest.fixture

@@ -66,6 +66,14 @@ def test_swagger_declares_api_display_purpose_with_query_default(schema):
     assert "display_purpose" not in output.get("required", [])
 
 
+@pytest.mark.parametrize(("suffix", "method"), [("/platform/", "post"), ("/platform/{id}/", "put")])
+def test_platform_save_schema_has_optional_debug_scope(schema, suffix, method):
+    operation = schema["paths"][f"{TOOL_PATH}{suffix}"][method]
+    body = _component(schema, operation["requestBody"]["content"]["application/json"]["schema"])
+    assert {"scope_type", "scope_id", "visibility"} <= set(body["properties"])
+    assert {"scope_type", "scope_id"}.isdisjoint(body.get("required", []))
+
+
 def test_history_schema_uses_actual_pagination_and_public_record_shape(schema):
     paths = schema["paths"]
     operations = [paths[f"{TOOL_PATH}/executions/"]["get"], paths[f"{TOOL_PATH}/executions/{{execution_id}}/"]["get"]]

@@ -9,6 +9,7 @@ from django.urls import resolve
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from core.exceptions import ValidationError
+from services.web.scene.models import Scene
 from services.web.tool import resources
 from services.web.tool.models import Tool, ToolExecution
 from tests.test_tool.test_api_tool_files import NAMESPACE, USER, UpstreamResponse
@@ -17,7 +18,7 @@ from tests.test_tool.test_api_tool_files import file_tool as _file_tool
 file_tool = _file_tool
 
 
-def _debug(config, stage, **params):
+def _debug(config, stage, *, context=None, **params):
     return resources.ToolExecuteDebug().request(
         {
             "namespace": NAMESPACE,
@@ -28,6 +29,7 @@ def _debug(config, stage, **params):
                 "tool_variables": [{"raw_name": "condition", "value": "example"}],
                 **params,
             },
+            **(context or {}),
         }
     )
 
@@ -57,6 +59,96 @@ def test_first_full_debug_discovers_and_saves_a_file_without_result_kind(file_to
     record.refresh_from_db()
     assert str(record.tool_uid) == str(saved["uid"])
     assert Tool.last_version_tool(saved["uid"]).config["output_config"]["last_debug_execution_id"] == str(record.uid)
+
+
+@pytest.mark.django_db
+def test_platform_save_adopts_full_debug_from_the_explicit_scope(file_tool):
+    template, scene = file_tool
+    visible_scene = Scene.objects.create(name="Different platform visibility")
+    scope = {"scope_type": "scene", "scope_id": str(scene.scene_id)}
+    config = deepcopy(template.config)
+    upstream = UpstreamResponse("application/json", b'{"count": 7}')
+    with patch("services.web.tool.executor.tool.requests.request", return_value=upstream):
+        sample_id = _debug(config, "full", context=scope)["data"]["execution_id"]
+    config["output_config"]["last_debug_execution_id"] = str(sample_id)
+    payload = {
+        "namespace": NAMESPACE,
+        "name": "Adopt a scoped debug sample",
+        "tool_type": "api",
+        "config": config,
+        "visibility": {"visibility_type": "specific_scenes", "scene_ids": [visible_scene.scene_id]},
+    }
+
+    for missing_or_wrong_scope in ({}, {**scope, "scope_id": str(visible_scene.scene_id)}):
+        with pytest.raises(ValidationError, match="调试样例不可用于当前工具或范围"):
+            resources.CreatePlatformSceneTool().request({**payload, **missing_or_wrong_scope})
+    saved = resources.CreatePlatformSceneTool().request({**payload, **scope})
+    record = ToolExecution.objects.get(uid=sample_id)
+    assert record.tool_uid == str(saved["uid"])
+    assert record.scope_type == "scene"
+    assert record.scope_id == str(scene.scene_id)
+
+    edited = deepcopy(config)
+    edited["api_config"]["url"] = "https://files.example.invalid/another-report"
+    with pytest.raises(ValidationError, match="工具配置已变更"):
+        resources.UpdatePlatformSceneTool().request(
+            {"uid": saved["uid"], "namespace": NAMESPACE, "config": edited, **scope}
+        )
+    with patch("services.web.tool.executor.tool.requests.request", return_value=upstream):
+        new_sample_id = _debug(edited, "full", context={**scope, "uid": saved["uid"]})["data"]["execution_id"]
+    edited["output_config"]["last_debug_execution_id"] = str(new_sample_id)
+    result = resources.UpdatePlatformSceneTool().request(
+        {"uid": saved["uid"], "namespace": NAMESPACE, "config": edited, **scope}
+    )
+    assert result["version"] == 2
+    tool = Tool.last_version_tool(saved["uid"])
+    assert tool.config["output_config"]["last_debug_execution_id"] == str(new_sample_id)
+
+
+@pytest.mark.django_db
+def test_platform_save_rejects_a_scoped_sample_from_another_namespace(file_tool):
+    tool, scene = file_tool
+    scope = {"scope_type": "scene", "scope_id": str(scene.scene_id)}
+    config = deepcopy(tool.config)
+    upstream = UpstreamResponse("application/json", b'{"count": 7}')
+    with patch("services.web.tool.executor.tool.requests.request", return_value=upstream):
+        sample_id = _debug(config, "full", context=scope)["data"]["execution_id"]
+    config["output_config"]["last_debug_execution_id"] = str(sample_id)
+    with pytest.raises(ValidationError, match="调试样例不可用于当前工具或范围"):
+        resources.CreatePlatformSceneTool().request(
+            {
+                "namespace": "other-namespace",
+                "tool_type": "api",
+                "name": "Debug sample from another namespace",
+                "config": config,
+                **scope,
+            }
+        )
+    record = ToolExecution.objects.get(uid=sample_id)
+    assert record.tool_uid == ""
+    assert not Tool.objects.filter(name="Debug sample from another namespace").exists()
+
+
+@pytest.mark.django_db
+def test_platform_edit_matches_new_sample_to_the_saved_namespace(file_tool):
+    tool, scene = file_tool
+    config = deepcopy(tool.config)
+    saved = resources.CreatePlatformSceneTool().request(
+        {"namespace": NAMESPACE, "tool_type": "api", "name": "Editable namespace", "config": config}
+    )
+    scope = {"scope_type": "scene", "scope_id": str(scene.scene_id)}
+    upstream = UpstreamResponse("application/json", b'{"count": 7}')
+    with patch("services.web.tool.executor.tool.requests.request", return_value=upstream):
+        sample_id = _debug(config, "full", context={**scope, "uid": saved["uid"]})["data"]["execution_id"]
+    config["output_config"]["last_debug_execution_id"] = str(sample_id)
+    update = {"uid": saved["uid"], "namespace": "other-namespace"}
+
+    with pytest.raises(ValidationError, match="调试样例不可用于当前工具或范围"):
+        resources.UpdatePlatformSceneTool().request({**update, "config": config, **scope})
+    assert Tool.last_version_tool(saved["uid"]).namespace == NAMESPACE
+
+    resources.UpdatePlatformSceneTool().request(update)
+    assert Tool.last_version_tool(saved["uid"]).namespace == "other-namespace"
 
 
 @pytest.mark.django_db

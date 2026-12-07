@@ -11,6 +11,8 @@ from uuid import uuid4
 
 import pytest
 from bkstorages.backends.bkrepo import BKRepoStorage
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.urls import resolve
 from django.utils import timezone
 from rest_framework.test import APIRequestFactory, force_authenticate
@@ -23,7 +25,7 @@ from services.web.scene.constants import (
     VisibilityScope,
 )
 from services.web.scene.models import ResourceBinding, ResourceBindingScene, Scene
-from services.web.tool import attachments
+from services.web.tool import attachments, executions
 from services.web.tool.models import Tool, ToolExecution, ToolExecutionAttachment
 
 NAMESPACE = "execution-history-test"
@@ -118,6 +120,57 @@ def test_explicit_blank_scope_only_selects_unscoped_debug_records(history_scope)
     assert response.data["total"] == 1
     assert [str(row["execution_id"]) for row in response.data["results"]] == [str(unscoped.uid)]
     assert _get("executions/", {"source": "debug"}).data["total"] == 2
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("scope_type", ["cross_scene", "cross_system"])
+@pytest.mark.parametrize(
+    "scope_query", [pytest.param({}, id="omitted-id"), pytest.param({"scope_id": "redundant"}, id="redundant-id")]
+)
+def test_execution_list_finds_cross_scope_history_with_or_without_scope_id(history_scope, scope_type, scope_query):
+    tool, first, _, _ = history_scope
+    cross_history = {
+        kind: _execution(tool, first, source="debug", scope_type=kind, scope_id="")
+        for kind in ("cross_scene", "cross_system")
+    }
+    _execution(tool, first, source="debug")
+
+    response = _get("executions/", {"source": "debug", "scope_type": scope_type, **scope_query})
+
+    assert response.status_code == 200, response.data
+    assert response.data["total"] == 1
+    assert [str(row["execution_id"]) for row in response.data["results"]] == [str(cross_history[scope_type].uid)]
+    assert response.data["results"][0]["scope_id"] == ""
+
+
+@pytest.mark.django_db
+def test_execution_list_fetches_and_formats_only_the_requested_page(history_scope):
+    tool, first, _, _ = history_scope
+    created_at = timezone.now()
+    records = [_execution(tool, first, created_at=created_at) for _ in range(5)]
+    expected = [records[2].uid, records[1].uid]
+
+    with (
+        CaptureQueriesContext(connection) as queries,
+        patch.object(executions, "execution_summary", wraps=executions.execution_summary) as summarize,
+    ):
+        response = _get("executions/", {"page": 2, "page_size": 2})
+
+    assert response.status_code == 200, response.data
+    assert {key: response.data[key] for key in ("page", "num_pages", "total")} == {
+        "page": 2,
+        "num_pages": 3,
+        "total": 5,
+    }
+    assert [str(row["execution_id"]) for row in response.data["results"]] == [str(uid) for uid in expected]
+    assert [call.args[0].uid for call in summarize.call_args_list] == expected
+    fetches = [
+        query["sql"]
+        for query in queries
+        if ToolExecution._meta.db_table in query["sql"] and "input_data" in query["sql"]
+    ]
+    assert len(fetches) == 1
+    assert "LIMIT 2 OFFSET 2" in fetches[0]
 
 
 @pytest.mark.django_db

@@ -303,6 +303,28 @@ def test_async_execution_returns_unavailable_before_calling_upstream(async_confi
     upstream.assert_not_called()
 
 
+@pytest.mark.django_db
+def test_explicit_pagination_execution_requires_scope_but_omission_keeps_legacy_sync(file_tool):
+    tool, _ = file_tool
+    payload = {"uid": tool.uid, "params": {"tool_variables": [{"raw_name": "condition", "value": "example"}]}}
+    upstream = MagicMock(status_code=200)
+    upstream.json.return_value = {"count": 7}
+    with patch("services.web.tool.executor.tool.requests.request", return_value=upstream) as execute:
+        with pytest.raises(BusinessValidationError, match="必须指定当前范围"):
+            resources.WebExecuteTool().request({**payload, "record_history": False})
+        execute.assert_not_called()
+
+        result = resources.WebExecuteTool().request(payload)
+    assert result["data"]["result"] == {"count": 7}
+
+
+@pytest.mark.parametrize("body", [QueryDict("uid=tool&params.example=value"), {"uid": "tool", "params": {}}])
+def test_web_execution_serializer_preserves_an_omitted_history_option(body):
+    serializer = serializers.WebExecuteToolRequestSerializer(data=body)
+    assert serializer.is_valid(), serializer.errors
+    assert "record_history" not in serializer.validated_data
+
+
 def test_legacy_debug_keeps_sync_result_shape_and_only_passes_input_values(api_config):
     response = MagicMock(status_code=200)
     response.json.return_value = {"items": [{"name": "sample"}]}

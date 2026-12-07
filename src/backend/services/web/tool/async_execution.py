@@ -17,7 +17,7 @@ from django.utils.translation import gettext
 
 from core.exceptions import ApiResultError
 from core.redacted_log import redact_free_text
-from core.sensitive import redact_secrets, scrub
+from core.sensitive import REDACTED, redact_secrets, scrub
 from services.web.tool.constants import (
     ApiConfig,
     ApiDebugStage,
@@ -43,6 +43,28 @@ from services.web.tool.executor.http_response import (
 )
 from services.web.tool.executor.tool import ApiToolExecutor
 from services.web.tool.models import ToolExecution
+
+_POLL_CREDENTIAL_FIELDS = {
+    "access_token",
+    "api_key",
+    "api_secret",
+    "app_secret",
+    "auth_token",
+    "authorization",
+    "bk_app_secret",
+    "client_secret",
+    "id_token",
+    "passwd",
+    "password",
+    "private_key",
+    "proxy-authorization",
+    "refresh_token",
+    "secret_key",
+    "signature",
+    "token",
+    "x-api-key",
+    "x-bkapi-authorization",
+}
 
 
 def _poll_cipher():
@@ -149,6 +171,11 @@ def _async_response(execution, fallback):
     return {"response_mode": ToolExecutionMode.ASYNC, "execution_id": execution.uid, "status": current or fallback}
 
 
+def _configured_credentials(snapshot):
+    config = snapshot.get("api_config", {}).get("auth_config", {}).get("config") or {}
+    return {config[key] for key in ("bk_app_secret", "app_secret", "secret_id", "secret_key") if config.get(key)}
+
+
 def _upstream_error(result, request, snapshot=None):
     error = result.get("error") if isinstance(result, dict) else None
     message = error.get("message") if isinstance(error, dict) else None
@@ -159,8 +186,7 @@ def _upstream_error(result, request, snapshot=None):
         credentials.extend(value for key, value in parameters.items() if "secret" in key.lower())
     if snapshot:
         credentials.append(str(snapshot["upstream_id"]))
-        config = snapshot["api_config"]["auth_config"].get("config") or {}
-        credentials.extend(value for key, value in config.items() if "secret" in key or "key" in key)
+        credentials.extend(sorted(_configured_credentials(snapshot), key=len, reverse=True))
     message = redact_free_text(scrub(message))
     for value in credentials:
         if isinstance(value, str) and value:
@@ -261,6 +287,8 @@ def _retry_poll(execution, snapshot, stage):
 
 
 def _public_poll_result(payload, rules, snapshot, request):
+    """Select the business result and remove known transport echoes before storage."""
+
     def resolved_path(path):
         value = payload
         parts = []
@@ -281,22 +309,32 @@ def _public_poll_result(payload, rules, snapshot, request):
         task_keys.add(id_key.lower())
 
     auth_fields = {}
+    credentials = _configured_credentials(snapshot)
     for location in ("headers", "params", "json"):
         for key, value in request.get(location, {}).items():
             name = key.lower()
-            if location == "headers" or any(marker in name for marker in ("auth", "secret", "token", "signature")):
+            if location == "headers" or name in _POLL_CREDENTIAL_FIELDS:
                 auth_fields.setdefault(name, []).append(value)
+            if name in _POLL_CREDENTIAL_FIELDS and isinstance(value, str) and value:
+                credentials.add(value)
 
-    def is_transport(path, value):
-        key = path[-1].lower() if isinstance(path[-1], str) else None
-        return (
-            path == status_path
+    omitted = object()
+
+    def public_value(path, value):
+        key = path[-1].lower() if path and isinstance(path[-1], str) else None
+        if (
+            (path and path == status_path)
             or ((path == id_path or key in task_keys) and type(value) in (str, int) and str(value) == upstream_id)
             or any(type(value) is type(secret) and value == secret for secret in auth_fields.get(key, []))
-        )
+        ):
+            return omitted
+        if key in _POLL_CREDENTIAL_FIELDS or (isinstance(value, str) and value in credentials):
+            return REDACTED
+        return scrub(value) if isinstance(value, str) else value
 
     selected = _path_value(payload, rules.result_path) if selected_path else payload
-    if selected_path and is_transport(selected_path, selected):
+    selected = public_value(selected_path, selected)
+    if selected is omitted:
         return None
     output = deepcopy(selected)
     pending = [(output, selected_path)]
@@ -305,21 +343,20 @@ def _public_poll_result(payload, rules, snapshot, request):
         if isinstance(value, dict):
             for key, item in list(value.items()):
                 field_path = (*path, key)
-                if is_transport(field_path, item):
+                item = public_value(field_path, item)
+                if item is omitted:
                     del value[key]
                 else:
+                    value[key] = item
                     pending.append((item, field_path))
         elif isinstance(value, list):
             for index, item in enumerate(value):
                 field_path = (*path, index)
-                if is_transport(field_path, item):
-                    value[index] = None
-                else:
+                item = public_value(field_path, item)
+                value[index] = None if item is omitted else item
+                if item is not omitted:
                     pending.append((item, field_path))
-    if selected_path:
-        selected_key = selected_path[-1]
-        return redact_secrets({selected_key: output})[selected_key]
-    return redact_secrets(output)
+    return output
 
 
 def poll_execution(execution_id):
