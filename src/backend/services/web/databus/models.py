@@ -318,6 +318,20 @@ class SnapshotCheckStatistic(models.Model):
         default=None,
         verbose_name="失败类型：None=成功，source=源系统拉取失败，storage=存储查询失败",
     )
+    error_reason = models.CharField(
+        max_length=32,
+        null=True,
+        blank=True,
+        default=None,
+        verbose_name="失败原因：timeout=超时，connection_error=连接失败，query_failed=查询返回失败，unknown=其他；成功为空",
+    )
+    failed_storage = models.CharField(
+        max_length=32,
+        null=True,
+        blank=True,
+        default=None,
+        verbose_name="查询失败的存储类型：doris/hdfs/all（两种都失败）；非存储查询失败为空",
+    )
 
     class Meta:
         unique_together = [["system_id", "resource_type_id", "join_data_type"]]
