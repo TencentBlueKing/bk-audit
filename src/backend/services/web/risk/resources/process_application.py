@@ -147,11 +147,10 @@ class ListAllProcessApplications(ProcessApplicationMeta):
             nodes = TicketNode.objects.filter(action="AutoProcess").filter(
                 risk_id__in=Risk.load_authed_risks(action=ActionEnum.LIST_RISK).values("risk_id")
             )
-            if nodes.filter(pa_id__isnull=True).exists():
-                pa_ids = {pa.id for pa in process_applications if nodes.filter(_pa_filter_q([pa.id])).exists()}
-            else:
-                # 清掉 TicketNode 默认的 -timestamp 排序，避免 DISTINCT 把 timestamp 带入去重维度
-                pa_ids = set(nodes.order_by().values_list("pa_id", flat=True).distinct())
+            # 清掉 TicketNode 默认的 -timestamp 排序，避免 DISTINCT 把 timestamp 带入去重维度
+            pa_ids = {
+                pa_id for pa_id in nodes.order_by().values_list("pa_id", flat=True).distinct() if pa_id is not None
+            }
             process_applications = (
                 process_applications.filter(id__in=pa_ids)
                 if has_execution_records
@@ -260,9 +259,7 @@ def _filter_execution_nodes_by_scope(nodes, pa_ids, scene_id, risk_id=""):
     pa_ids = list(pa_queryset.values_list("id", flat=True))
     if not pa_ids:
         return nodes.none()
-    # 历史无快照记录尚未回填 pa_id 时保留旧规则链路兜底；完成回填后只走 pa_id 索引。
-    if nodes.filter(pa_id__isnull=True).exists():
-        return nodes.filter(_pa_filter_q(pa_ids))
+    # pa_id 已回填，直接走 pa_id 索引；无法归属套餐的残留 NULL 不参与套餐筛选。
     return nodes.filter(pa_id__in=pa_ids)
 
 
