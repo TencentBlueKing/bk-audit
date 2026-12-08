@@ -586,7 +586,7 @@
 </script>
 <style lang="postcss">
   .access-model-resource-list.bk-theme-card {
-    padding: var(--bk-theme-space-6) var(--bk-theme-space-24);
+    padding: var(--bk-theme-space-16) var(--bk-theme-space-24);
     color: var(--bk-theme-text-strong);
     background-color: var(--bk-theme-surface-default);
 
