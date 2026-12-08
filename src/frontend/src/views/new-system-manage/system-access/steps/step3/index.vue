@@ -19,29 +19,33 @@
     class="step3"
     :class="{ 'with-sidebar': route.params?.isShowSideBar === 'true' }">
     <div :class="route.params?.isShowSideBar === 'true' ? 'step3-box-with-sidebar' :'step3-box'">
-      <div class="system-manage-detail-header">
-        <system-info
-          id="bk-audit"
-          ref="appRef" />
+      <div class="step3-icon-card bk-theme-card bk-theme-card--flush">
+        <system-info :data="systemDetail" />
       </div>
-      <data-report
-        ref="dataReportRef"
-        @data-enabled="handleGetDataEnabled" />
+      <div class="step3-report-card bk-theme-card bk-theme-card--flush">
+        <data-report
+          ref="dataReportRef"
+          @data-enabled="handleGetDataEnabled" />
+      </div>
     </div>
   </div>
 </template>
 <script setup lang="ts">
-  import { ref } from 'vue';
   import { useRoute } from 'vue-router';
+
+  import SystemModel from '@model/meta/system';
 
   import DataReport from '@views/system-manage/detail/components/data-report/index.vue';
   import SystemInfo from '@views/system-manage/detail/components/system-info/index.vue';
 
+  interface Props {
+    systemDetail: SystemModel;
+  }
   interface Emits {
     (e: 'isDataEnabled', value: boolean): void
   }
+  defineProps<Props>();
   const emit = defineEmits<Emits>();
-  const appRef = ref();
   const route = useRoute();
 
   const handleGetDataEnabled  = (val: boolean) => {
@@ -59,25 +63,40 @@
     &.with-sidebar {
       height: auto;
       overflow: visible;
-
-      .step3-box {
-        position: relative;
-        left: auto;
-        margin: var(--bk-theme-space-12) auto 0;
-        transform: none;
-      }
     }
 
+    .step3-box,
+    .step3-box-with-sidebar {
+      display: flex;
+      flex-direction: column;
+      gap: var(--bk-theme-page-gap);
+    }
+
+    /* 和第二步列表同一套外边距：整宽，左右 24，底栏不跟这张卡片的宽度走 */
     .step3-box {
-      position: absolute;
-      left: 50%;
-      width: 60%;
-      margin-top: var(--bk-theme-space-12);
-      transform: translateX(-50%);
+      position: relative;
+      padding: var(--bk-theme-space-16) var(--bk-theme-space-24);
+      margin-top: var(--bk-theme-space-32);
     }
 
     .step3-box-with-sidebar {
-      padding-bottom: var(--bk-theme-space-4);
+      margin-top: var(--bk-theme-space-32);
+      padding-bottom: var(--bk-theme-space-24);
+    }
+
+    /* 与系统详情预览的头像卡片同一套内边距，侧栏模式原来把这块内边距清成 0 */
+    .step3-icon-card :deep(.system-detail-box),
+    .step3-icon-card :deep(.system-detail-box.is-with-sidebar) {
+      padding: var(--bk-theme-space-24);
+    }
+
+    .step3-report-card {
+      overflow: hidden;
+    }
+
+    /* 和第二步操作卡片同一套内边距 */
+    .step3-report-card :deep(.log-report-list) {
+      padding: var(--bk-theme-space-16) var(--bk-theme-space-24);
     }
   }
 </style>

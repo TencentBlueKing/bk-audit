@@ -187,6 +187,7 @@
   --bk-theme-shadow-dropdown: 0 0 10px 0 rgb(0 0 0 / 10%);
   --bk-theme-shadow-popover: 0 0 20px 0 rgb(0 0 0 / 16%);
   --bk-theme-shadow-dialog: 0 4px 12px 0 rgb(0 0 0 / 20%);
+  --bk-theme-shadow-table-fixed: 0 0 4px 2px rgb(0 0 0 / 12%);
 
   /* ================================================================
      场景层。业务页、库主题、场景类只引用这一层或语义层。
@@ -246,6 +247,7 @@
 
   /* @scene table-frame | 表格外框 | doc: §3.3 圆角8 Table 外框（外部有白卡片时 0 圆角无外框） | class: - | detect: table | status: active */
   --bk-theme-table-frame-radius: var(--bk-theme-radius-8);
+  --bk-theme-table-fixed-shadow: var(--bk-theme-shadow-table-fixed);
   --bk-theme-table-frame-border: 1px solid var(--bk-theme-table-border);
   --bk-theme-table-row-height: 42px;
   --bk-theme-table-pagination-gap: 0;

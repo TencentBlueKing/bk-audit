@@ -461,10 +461,14 @@
       border-left: none !important;
     }
 
-    /* 表头行 */
+    /* 斑马纹表格表头用背景色，覆盖 tdesign 公共主题给 th 的灰底 */
     thead tr {
-      background-color: var(--bk-theme-surface-subtle) !important;
+      background-color: var(--bk-theme-surface-default) !important;
       border-bottom: 1px solid var(--bk-theme-border-default) !important;
+    }
+
+    thead th {
+      background-color: var(--bk-theme-surface-default) !important;
     }
 
     /* 内容行 */

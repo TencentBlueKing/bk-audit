@@ -320,6 +320,7 @@
     {
       label: () => t('操作'),
       width: 140,
+      fixed: 'right',
       render: ({ data }: {data: SyetemModel}) => (
           <bk-button
             theme="primary"

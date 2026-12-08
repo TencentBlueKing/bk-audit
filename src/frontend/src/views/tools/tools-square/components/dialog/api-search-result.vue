@@ -15,6 +15,7 @@
   to the current version of the project delivered to anyone in the future.
 -->
 <template>
+  <div class="api-search-result-root">
   <div v-if="!hasExecuteRequestError && toolExecuteData?.data?.status_code === 200 && groupData.length > 0">
     <!-- 使用动态组件，单分组用 div，多分组用 bk-card -->
     <component
@@ -151,7 +152,9 @@
                 :columns="tableField.columns"
                 :data="tableField.tableData"
                 location="left"
-                :max-height="tableMaxHeight">
+                :max-height="tableMaxHeight"
+                table-layout="fixed"
+                table-content-width="100%">
                 <template #empty>
                   <bk-exception
                     :description="t('暂无数据')"
@@ -230,6 +233,7 @@
         </span>
       </div>
     </bk-exception>
+  </div>
   </div>
 </template>
 
@@ -314,6 +318,7 @@
       path: string;
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       columns: any[];
+      tableContentWidth?: string;
       tableData: any[];
       pagination: {
         current: number;
@@ -361,10 +366,28 @@
   const { t } = useI18n();
 
   const groupData = ref<GroupTableConfig[]>([]);
+
+  const COLUMN_MIN_WIDTH = 200;
+
+  // 外层表格 100%。列只保留最小宽度，不把空态或列宽写成超出表格的具体宽度。
+  const fillResultColumnWidths = () => {
+    groupData.value.forEach((group) => {
+      group.table_fields.forEach((field) => {
+        field.tableContentWidth = '100%';
+        field.columns = field.columns.map((column: any) => {
+          const next = { ...column, minWidth: COLUMN_MIN_WIDTH };
+          delete next.width;
+          return next;
+        });
+      });
+    });
+  };
+
   const key = ref(0);
   // bk-table 渲染门闸：只有当 groupData 的 pagination.count 等数据全部填充完毕后才允许挂载，
   // 否则 bk-table 在 count=0/中间值时挂载，分页器会用初值快照，后续更新不再生效。
   const tableReady = ref(false);
+
 
   // 表格响应式高度：大屏600px / 小屏400px - 分页区域高度(约68px)
   const isLargeScreen = ref(window.innerWidth >= 1440);
@@ -788,7 +811,7 @@
                 {item.display_name || item.raw_name}
               </span>
             ),
-            minWidth: 200,
+            minWidth: COLUMN_MIN_WIDTH,
             ellipsis: true,
             cell: (_h: any, { row }: any) => {
               if (!row) {
@@ -1072,6 +1095,7 @@
     });
     tableReady.value = false;
     groupData.value = createGroupData(props.toolDetails);
+    fillResultColumnWidths();
 
     // 还原用户已调整的后端分页状态（优先级：pendingPageMap > previousPaginationState > 默认值）
     groupData.value.forEach((group, gIdx) => {
@@ -1318,6 +1342,12 @@
 .top-search-table {
   /* 防止父容器产生额外的滚动条，只保留表格自身的内部滚动 */
   overflow: hidden;
+
+  /* 固定表头默认 fit-content，列宽不够时表头会停在内容宽度，右侧露出白底 */
+  :deep(thead.t-table__header),
+  :deep(.t-table__header--fixed.t-table__header) {
+    width: 100%;
+  }
 
   :deep(.t-table) {
     overflow: clip;

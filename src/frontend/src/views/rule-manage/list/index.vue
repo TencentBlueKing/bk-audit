@@ -388,6 +388,7 @@
     {
       label: () => t('操作'),
       width: 170,
+      fixed: 'right',
       render: ({ data }: { data: RiskRuleManageModel }) => <p style='display: flex;align-items: center;height: 100%;'>
           <auth-button
             theme='primary'

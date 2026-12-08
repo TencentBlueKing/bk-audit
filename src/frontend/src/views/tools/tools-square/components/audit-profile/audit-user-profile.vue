@@ -1118,6 +1118,7 @@
       title: () => t('操作'),
       colKey: 'action',
       width: 100,
+      fixed: 'right',
       cell: (_h: any, { row }: { row: Record<string, any> }) => h(
         'span',
         {

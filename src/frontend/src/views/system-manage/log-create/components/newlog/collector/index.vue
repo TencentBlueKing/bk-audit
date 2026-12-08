@@ -208,6 +208,10 @@
       padding-left: 0;
     }
 
+    :deep(.bk-step:last-child)::after {
+      display: none;
+    }
+
     :deep(.current) {
       position: relative;
       overflow: visible;
