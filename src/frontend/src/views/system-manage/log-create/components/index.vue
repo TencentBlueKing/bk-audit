@@ -252,9 +252,12 @@
 
 <style scoped lang="postcss">
 .log-create-wrapper {
-  min-height: calc(100vh - 60px);
   padding: var(--bk-theme-space-16) var(--bk-theme-space-24);
+  margin-bottom: var(--bk-theme-space-24);
+  overflow: hidden;
   background: var(--bk-theme-surface-default);
+  border-radius: var(--bk-theme-card-radius);
+  box-shadow: var(--bk-theme-card-shadow);
 }
 
 .log-create-header {
@@ -319,15 +322,19 @@
 
     .guide-steps-wrapper {
       display: flex;
+      align-items: flex-start;
       margin-top: var(--bk-theme-space-12);
       gap: var(--bk-theme-space-16);
 
       .guide-steps-title {
-        display: inline-block;
-        width: 68px;
+        display: inline-flex;
+        flex-shrink: 0;
+        align-items: center;
+        height: 24px;
         font-size: 12px;
         line-height: 20px;
         color: var(--bk-theme-text-default);
+        white-space: nowrap;
 
         .guide-steps-title-text {
           margin-left: var(--bk-theme-space-8);
