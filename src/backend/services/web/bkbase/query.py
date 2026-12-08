@@ -6,8 +6,6 @@ Query协议不随BKBASE_API_VERSION切换，复用已有V3 Resource及可配置a
 from bk_resource import api
 from opentelemetry.instrumentation.utils import suppress_instrumentation
 
-from core.redacted_log import redact_bk_resource_exchange
-
 
 def _resource(debug=False, safe=False):
     service = api.bk_base
@@ -24,8 +22,8 @@ def query_sync(sql, *, prefer_storage=None, debug=False, safe=False, collect_dat
     resource = _resource(debug, safe)
     if collect_data:
         return resource(**params)
-    # 候选 SQL 和上游错误都可能含身份值，走 SDK request 并在本次调用内屏蔽采集、收敛日志。
-    with redact_bk_resource_exchange(), suppress_instrumentation():
+    # 候选 SQL 可能包含身份值，直接调用 SDK request 跳过框架的请求记录，并暂停链路采集。
+    with suppress_instrumentation():
         return resource.request(params)
 
 

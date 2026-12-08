@@ -171,7 +171,7 @@ def test_manage_tool_routes_do_not_log_polling_literal(
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("failed", [False, True])
-def test_bkbase_candidate_query_does_not_log_rendered_sql_or_rows(
+def test_bkbase_candidate_query_preserves_sdk_diagnostics_without_request_capture(
     tool_management_permission, captured_resource_logs, failed
 ):
     scene = Scene.objects.create(name="Logging candidate scope")
@@ -189,11 +189,12 @@ def test_bkbase_candidate_query_does_not_log_rendered_sql_or_rows(
         ],
     )
     sql_marker, row_marker = "test-only-candidate-input", "test-only-account-row"
+    diagnostic = "Candidate SDK diagnostic"
     upstream = requests.Response()
     upstream.status_code = 200
     upstream.request = requests.Request("POST", "https://bkbase.example.invalid/query_sync/").prepare()
     upstream._content = json.dumps(
-        {"result": False, "code": 42, "message": f"Failure for {sql_marker}: {row_marker}"}
+        {"result": False, "code": 42, "message": f"{diagnostic} token={SYNTHETIC_TOKEN}"}
         if failed
         else {"result": True, "data": {"list": [{"value": "590", "label": row_marker}]}}
     ).encode()
@@ -234,7 +235,12 @@ def test_bkbase_candidate_query_does_not_log_rendered_sql_or_rows(
     assert sql_marker in query.call_args_list[0].kwargs["json"]["sql"]
     if failed:
         assert response.status_code == 400, response.data
-        assert sql_marker not in response.data["message"] and row_marker not in response.data["message"]
+        assert diagnostic not in response.data["message"]
+        assert any(
+            diagnostic in record.getMessage() and getattr(record, "url", None) == upstream.request.url
+            for record in captured_resource_logs.records
+        )
+        assert SYNTHETIC_TOKEN not in captured_resource_logs.text
     else:
         assert response.status_code == 200, response.data
         assert response.data["items"] == [{"value": "590", "label": row_marker}]
