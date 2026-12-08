@@ -26,9 +26,11 @@ from celery.schedules import crontab
 from django.conf import settings
 from django.utils.encoding import force_str
 
+from apps.meta.models import GlobalMetaConfig
 from core.lock import lock
 from services.web.analyze.constants import FlowNodeStatusChoices
 from services.web.bkbase import flow as bkbase_flow
+from services.web.entry.constants import BKBASE_WEB_URL_KEY
 from services.web.strategy_v2.constants import (
     RuleAuditSourceType,
     StrategyStatusAnomalyReason,
@@ -52,6 +54,25 @@ EXPECTED_FLOW_STATUS = {
     StrategyStatusChoices.FAILED.value: FlowNodeStatusChoices.FAILED.value,
     StrategyStatusChoices.DELETE_FAILED.value: FlowNodeStatusChoices.FAILED.value,
 }
+
+
+def _build_flow_link(strategy: Strategy) -> tuple[str, str]:
+    """构建 strategy_exception 事件的 flow_id / flow_url，供告警跳转到 BKBase Flow。"""
+    backend = strategy.backend_data or {}
+    flow_id = backend.get("flow_id")
+    ref = (backend.get("bkbase_v4") or {}).get("flow") or {}
+    if flow_id:
+        project_id = settings.BKBASE_PROJECT_ID or ref.get("namespace") or ""
+        flow_key = str(flow_id)
+    elif ref:
+        project_id = ref.get("namespace") or ""
+        flow_key = ref.get("name") or ""
+    else:
+        return "", ""
+    bkbase_web_url = GlobalMetaConfig.get(BKBASE_WEB_URL_KEY, default="")
+    if not (bkbase_web_url and project_id and flow_key):
+        return flow_key, ""
+    return flow_key, f"{bkbase_web_url}#/dataflow?project_id={project_id}&flowId={flow_key}"
 
 
 class StrategyStatusChecker:
@@ -231,6 +252,7 @@ def check_strategy_status_anomalies():
             for mismatch in mismatches:
                 strategy = mismatch["strategy"]
                 reason = mismatch["reason"]
+                flow_id, flow_url = _build_flow_link(strategy)
 
                 event_data["data"].append(
                     {
@@ -247,6 +269,8 @@ def check_strategy_status_anomalies():
                             "strategy_status": str(strategy.status),
                             "flow_status": str(mismatch.get("flow_status", "unknown")),
                             "abnormal_reason": str(reason),
+                            "flow_id": flow_id,
+                            "flow_url": flow_url,
                         },
                         "timestamp": int(datetime.now().timestamp() * 1000),
                     }
