@@ -20,7 +20,7 @@
     v-model:isShow="showCreate"
     :show-footer="false"
     :title="isEditMode ? t('编辑联表') : t('新建联表')"
-    :width="1050">
+    :width="linkDrawerWidth">
     <smart-action
       class="create-link-data"
       :offset-target="getSmartActionOffsetTarget">
@@ -76,7 +76,8 @@
             property="links">
             <links
               ref="linksRef"
-              v-model:links="formData.config.links" />
+              v-model:links="formData.config.links"
+              @structure-open="structurePreviewOpen = $event" />
           </bk-form-item>
         </audit-form>
       </bk-loading>
@@ -100,7 +101,7 @@
 <script setup lang="ts">
   import { Message } from 'bkui-vue';
   import _ from 'lodash';
-  import { h, provide, ref, watch  } from 'vue';
+  import { computed, h, provide, ref, watch  } from 'vue';
   import { useI18n } from 'vue-i18n';
 
   import LinkDataManageService from '@service/link-data-manage';
@@ -167,6 +168,15 @@
   const { messageSuccess } = useMessage();
   const formRef = ref();
   const linksRef = ref();
+  const structurePreviewOpen = ref(false);
+  const LINK_DRAWER_WIDTH = 1050;
+  const STRUCTURE_PREVIEW_WIDTH = 960;
+  const STACKED_DRAWER_OFFSET = 200;
+  const linkDrawerWidth = computed(() => (
+    structurePreviewOpen.value
+      ? Math.max(LINK_DRAWER_WIDTH, STRUCTURE_PREVIEW_WIDTH + STACKED_DRAWER_OFFSET)
+      : LINK_DRAWER_WIDTH
+  ));
 
   const showCreate = ref(false);
   const isEditMode = ref(false);

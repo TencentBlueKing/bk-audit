@@ -381,6 +381,13 @@
   border-color: var(--bk-theme-control-border-color) !important;
 }
 
+/* 禁用灰底写在根节点上，根节点没有圆角，灰底会从内层圆角外露成直角 */
+.bk-user-selector.is-disabled {
+  overflow: hidden;
+  background-color: var(--input-disabled-bg) !important;
+  border-radius: var(--bk-theme-control-radius) !important;
+}
+
 .bk-user-selector .tags-container:hover:not(.focused) {
   border-color: var(--bk-theme-border-hover) !important;
 }

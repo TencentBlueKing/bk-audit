@@ -137,8 +137,7 @@
 }
 
 /* 空数据行不是数据行：不要行高、单元格内边距和行 hover。
-   横向超出时 tdesign 用 tableWidth 给空态定宽，首帧是 0，会先挤在左侧。
-   改成跟可见表格同宽。 */
+   空态跟着单元格（表格实际宽度）走，不另写宽度，避免把表横向撑开。 */
 .t-table tbody tr.t-table__empty-row > td {
   height: auto;
   padding: 0;
@@ -149,7 +148,8 @@
   container-type: inline-size;
 }
 
-.t-table__empty {
+/* 列表横向滚动时，空态贴在可见区域，宽度用列表容器而不是再写死像素。 */
+.audit-tdesign-list .t-table__empty {
   position: sticky;
   left: 0;
   width: 100cqi !important;

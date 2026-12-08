@@ -92,6 +92,7 @@
   <history-report-drawer
     ref="historyDrawerRef"
     v-model:isShow="showHistoryDrawer"
+    :cover-width="showReportDrawer ? 1100 : 0"
     @analyze-finished="handleAnalyzeFinished"
     @open-report="handleOpenReport"
     @view-risks="handleViewRisks" />

@@ -15,7 +15,7 @@
   to the current version of the project delivered to anyone in the future.
 -->
 <template>
-  <div class="access-model-resource-list">
+  <div class="access-model-resource-list bk-theme-card bk-theme-card--flush">
     <div class="resource-list-header">
       <h3 style="margin-bottom: 16px; line-height: 22px;">
         {{ t('资源') }}
@@ -585,7 +585,7 @@
   });
 </script>
 <style lang="postcss">
-  .access-model-resource-list {
+  .access-model-resource-list.bk-theme-card {
     padding: var(--bk-theme-space-6) var(--bk-theme-space-24);
     color: var(--bk-theme-text-strong);
     background-color: var(--bk-theme-surface-default);

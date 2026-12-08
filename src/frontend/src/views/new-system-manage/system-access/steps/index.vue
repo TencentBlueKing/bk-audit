@@ -398,14 +398,11 @@
   watch(() => route, () => {
     window.changeConfirm = true;
 
-    if (route.query.systemId) {
+    const rawSystemId = route.query.systemId || route.params.id;
+    const systemId = Array.isArray(rawSystemId) ? rawSystemId[0] : rawSystemId;
+    if (systemId && systemId !== 'true') {
       fetchSystemDetail({
-        id: route.query.systemId,
-      });
-    }
-    if (route.query.fromStep) {
-      fetchSystemDetail({
-        id: route.params.id,
+        id: systemId,
       });
     }
   }, {
@@ -524,7 +521,6 @@
       top: 50%;
       left: 50%;
       transform: translate(-50%, -50%);
-
     }
   }
 

@@ -443,6 +443,7 @@
     {
       label: () => t('操作'),
       width: 240,
+      fixed: 'right',
       render: ({ data }: { data: ProcessApplicationManageModel }) => <p style='display: flex;align-items: center;height: 100%;'>
       <auth-button
         theme='primary'
