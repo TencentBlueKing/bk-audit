@@ -183,8 +183,10 @@
 <style scoped lang="postcss">
 .log-create-collector {
   min-height: calc(100vh - 200px);
+  overflow: hidden;
   background: var(--bk-theme-surface-default);
   border: 1px solid var(--bk-theme-border-default);
+  border-radius: var(--bk-theme-card-radius);
   box-shadow: var(--bk-theme-card-shadow);
 }
 
@@ -200,6 +202,7 @@
   padding: var(--bk-theme-space-24);
   background-color: var(--bk-theme-table-header-bg);
   border-right: 1px solid var(--bk-theme-border-default);
+  border-radius: var(--bk-theme-card-radius) 0 0 var(--bk-theme-card-radius);
 
   .steps-vertical {
     max-height: 800px;
