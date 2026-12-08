@@ -185,6 +185,15 @@
   background-color: var(--bk-theme-table-row-hover);
 }
 
+/* tdesign-vue-next@1.21+ 给固定列 ::after 加了 width:24px，叠上 @blueking/tdesign-ui 外阴影会出现分段重阴影。
+   清掉伪元素宽度，保留库侧影，不依赖依赖版本是否漂移。 */
+.t-table__cell--fixed .t-table__cell--fixed-left-last::after,
+.t-table__cell--fixed .t-table__cell--fixed-right-first::after,
+.t-table--column-fixed .t-table__cell--fixed-left-last::after,
+.t-table--column-fixed .t-table__cell--fixed-right-first::after {
+  width: 0;
+}
+
 /* 筛选浮层挂在表头旁。库默认把投影和四边 inset 细线叠在一起，圆角处会被表头盖成断边。
    只保留卡片投影，画在内容盒上。 */
 .t-popup.t-table__filter-pop .t-popup__content {
