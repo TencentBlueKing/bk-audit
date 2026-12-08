@@ -63,7 +63,7 @@ from services.web.databus.tasks import (
 )
 
 API_BK_LOG = "services.web.databus.collector.check.log_flow_sampler.api.bk_log"
-API_BK_BASE = "services.web.databus.collector.check.log_flow_sampler.api.bk_base"
+API_BK_BASE = "services.web.bkbase.query.api.bk_base"
 REQUEST_LOG_HANDLER = "bk_resource.base.bk_resource_settings.REQUEST_LOG_HANDLER"
 SAMPLER_COLLECTOR_PLUGIN = "services.web.databus.collector.check.log_flow_sampler.CollectorPlugin"
 SAMPLER_LOGGER = "services.web.databus.collector.check.log_flow_sampler.logger"
@@ -275,12 +275,12 @@ class BuildStorageSqlTests(TestCase):
         collector = make_collector()
         sql = build_storage_sql(collector, RESULT_TABLE_ID)
         self.assertIsNotNone(sql)
-        self.assertIn("max(bk_receive_time) AS m", sql)
+        self.assertIn("MAX(`bk_receive_time`) `m`", sql)
         self.assertIn(RESULT_TABLE_ID, sql)
-        self.assertIn("collector_config_id = 2178", sql)
-        # thedate 用 Python 算出的整型字面量（含两端共 N 个分区日）
-        self.assertRegex(sql, r"thedate >= \d{8}")
-        self.assertRegex(sql, r"thedate <= \d{8}")
+        self.assertIn("`collector_config_id`=2178", sql)
+        # 分区边界为整型字面量，含两端
+        self.assertRegex(sql, r"`thedate`>=\d{8}")
+        self.assertRegex(sql, r"`thedate`<=\d{8}")
 
     def test_invalid_table_id_returns_none(self):
         self.assertIsNone(build_storage_sql(make_collector(), "bad;table"))
@@ -300,8 +300,8 @@ class BuildStorageSqlTests(TestCase):
         now = datetime.datetime(2026, 11, 27, 12, 0, 0)
         sql = build_storage_sql(make_collector(), RESULT_TABLE_ID, now=now)
         # 11/21~11/27 共 7 个分区日，两端都必须命中
-        self.assertIn("thedate >= 20261121", sql)
-        self.assertIn("thedate <= 20261127", sql)
+        self.assertIn("`thedate`>=20261121", sql)
+        self.assertIn("`thedate`<=20261127", sql)
 
     @override_settings(LOG_FLOW_STORAGE_LOOKBACK_DAYS=7, USE_TZ=True, TIME_ZONE="Asia/Shanghai")
     def test_aware_utc_clock_uses_project_timezone_partition_day(self):
@@ -309,15 +309,15 @@ class BuildStorageSqlTests(TestCase):
         now = datetime.datetime(2026, 11, 29, 18, 0, 0, tzinfo=datetime.timezone.utc)
         sql = build_storage_sql(make_collector(), RESULT_TABLE_ID, now=now)
         # 北京时间 11/30，含今天共 7 个分区日 -> 窗口 11/24~11/30
-        self.assertIn("thedate >= 20261124", sql)
-        self.assertIn("thedate <= 20261130", sql)
+        self.assertIn("`thedate`>=20261124", sql)
+        self.assertIn("`thedate`<=20261130", sql)
 
     @override_settings(LOG_FLOW_STORAGE_LOOKBACK_DAYS=1)
     def test_cutoff_single_partition_is_today(self):
         now = datetime.datetime(2026, 11, 27, 12, 0, 0)
         sql = build_storage_sql(make_collector(), RESULT_TABLE_ID, now=now)
-        self.assertIn("thedate >= 20261127", sql)
-        self.assertIn("thedate <= 20261127", sql)
+        self.assertIn("`thedate`>=20261127", sql)
+        self.assertIn("`thedate`<=20261127", sql)
 
     @override_settings(LOG_FLOW_STORAGE_LOOKBACK_DAYS=7)
     def test_sql_excludes_future_partition_with_synthetic_rows(self):
@@ -326,8 +326,8 @@ class BuildStorageSqlTests(TestCase):
         table_id = "synthetic_flow"
         sql = build_storage_sql(make_collector(), table_id, now=now)
         assert sql is not None
-        self.assertIn("thedate >= 20261121", sql)
-        self.assertIn("thedate <= 20261127", sql)
+        self.assertIn("`thedate`>=20261121", sql)
+        self.assertIn("`thedate`<=20261127", sql)
 
         conn = sqlite3.connect(":memory:")
         self.addCleanup(conn.close)
@@ -345,7 +345,7 @@ class BuildStorageSqlTests(TestCase):
 
         self.assertEqual(conn.execute(sql).fetchone()[0], 300)
         # 还原 review 中的旧 SQL（只有下界），未来分区会被取到，验证测试确实能捕获该回归
-        outdated_sql = sql.replace(" AND thedate <= 20261127", "")
+        outdated_sql = sql.replace(" AND `thedate`<=20261127", "")
         self.assertEqual(conn.execute(outdated_sql).fetchone()[0], 999)
 
 
@@ -532,6 +532,7 @@ class SampleStorageTests(TestCase):
             self.assertEqual(result["has_watermark"], 1)
             self.assertEqual(result["receive_time"], T2)
             mock_get_rt.assert_called_once_with(collector)
+            mock_qs.assert_called_once()
             call_kwargs = mock_qs.call_args.kwargs
             self.assertEqual(call_kwargs["prefer_storage"], "doris")
             self.assertEqual(call_kwargs["request_timeout"], 25)

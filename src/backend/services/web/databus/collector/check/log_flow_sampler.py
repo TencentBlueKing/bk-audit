@@ -25,8 +25,11 @@ from bk_resource import api
 from blueapps.utils.logger import logger
 from django.conf import settings
 from django.utils import timezone
+from pypika.functions import Max
 
 from api.bk_base.constants import StorageType
+from core.sql.builder.builder import BKBaseQueryBuilder, BkBaseTable
+from services.web.bkbase import query as bkbase_query
 from services.web.databus.constants import CustomTypeEnum
 from services.web.databus.models import CollectorConfig, CollectorPlugin
 
@@ -81,30 +84,26 @@ def build_storage_sql(
     table_id: Optional[str],
     now: Optional[datetime.datetime] = None,
 ) -> Optional[str]:
-    """拼 Doris 水位 SQL；结果表 ID 非法时返回 None（由调用方置 query_ok=0）。
-
-    Doris 与 Hive 的日期函数格式符不同: （``%Y%m%d`` vs ``yyyyMMdd``）
-    配置为 N 时窗口为「今天 - (N-1) 天」到今天（含两端，共 N 个分区日）。
-    必须同时限定上界：未来分区若存在脏数据，只有下界时会被 MAX 取到。
-    必须带 ``collector_config_id`` 过滤：多个采集项可能写同一张插件结果表，
-    否则整表最新会掩盖单采集项异常。
-    """
+    """构造 Doris 水位 SQL；结果表 ID 非法时返回 None。"""
     table_id = (table_id or "").strip()
     if not table_id or not _TABLE_ID_PATTERN.match(table_id):
         return None
-    # 容器常为 UTC，而 BKBase 的 thedate 分区日按项目时区（Asia/Shanghai）生成；
-    # 用本地时间算窗口两端，避免凌晨 0~8 点少算一天。now 为测试注入：naive 视为本地时间，aware 则换算。
+    # thedate 按项目时区生成；now 供测试注入。
     today = now or datetime.datetime.now(tz=timezone.get_current_timezone())
     if today.tzinfo is not None:
         today = today.astimezone(timezone.get_current_timezone())
     lookback_days = max(settings.LOG_FLOW_STORAGE_LOOKBACK_DAYS - 1, 0)
-    start_date = (today - datetime.timedelta(days=lookback_days)).strftime("%Y%m%d")
-    end_date = today.strftime("%Y%m%d")
-    return (
-        f"SELECT max(bk_receive_time) AS m FROM {table_id} "
-        f"WHERE collector_config_id = {int(collector.collector_config_id)} "
-        f"AND thedate >= {int(start_date)} "
-        f"AND thedate <= {int(end_date)}"
+    start_date = int((today - datetime.timedelta(days=lookback_days)).strftime("%Y%m%d"))
+    end_date = int(today.strftime("%Y%m%d"))
+    table = BkBaseTable(table_id)
+    # 共用结果表需按采集项过滤；上界挡住未来分区脏数据。
+    return str(
+        BKBaseQueryBuilder()
+        .from_(table)
+        .select(Max(table.bk_receive_time).as_("m"))
+        .where(table.collector_config_id == int(collector.collector_config_id))
+        .where(table.thedate >= start_date)
+        .where(table.thedate <= end_date)
     )
 
 
@@ -189,7 +188,7 @@ def sample_storage(collector: CollectorConfig, storage_type: str, timeout: Optio
     if timeout is not None:
         query_timeout = min(query_timeout, max(float(timeout), 0.001))
     try:
-        resp = api.bk_base.query_sync(
+        resp = bkbase_query.query_sync(
             sql=sql,
             prefer_storage=storage_type,
             request_timeout=query_timeout,
