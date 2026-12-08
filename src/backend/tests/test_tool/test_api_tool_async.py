@@ -13,7 +13,7 @@ from core.lock import CacheLock
 from services.web.tool.async_execution import _public_poll_result
 from services.web.tool.constants import ApiPollResponse
 from services.web.tool.models import ToolExecution
-from tests.test_tool.test_api_tool_files import UpstreamResponse, _run
+from tests.test_tool.test_api_tool_files import BOUNDARY, MIXED, UpstreamResponse, _run
 from tests.test_tool.test_api_tool_files import file_tool as _file_tool
 
 file_tool = _file_tool
@@ -68,9 +68,9 @@ def test_poll_result_removes_matched_transport_fields_at_every_depth(result_path
             {
                 "task_id": 43,
                 "X-Client-Certificate": "report-value",
-                "password": "***",
-                "Authorization": "***",
-                "access_token": "***",
+                "password": "other-private",
+                "Authorization": "new-authorization",
+                "access_token": "new-token",
             },
         ],
         "echo": ["***", "***", "***", "report"],
@@ -104,14 +104,14 @@ def test_poll_result_hides_array_identifier_by_index_without_shifting_business_i
     assert payload["data"]["items"][0] == 42
 
 
-def test_result_path_hides_custom_identifier_echoes_and_sensitive_roots():
+def test_result_path_hides_custom_identifier_echoes_and_preserves_business_roots():
     rules = ApiPollResponse(status_path="data.status", success_values=["SUCCESS"], result_path="data.report")
     snapshot = {"task_id_path": "data.job_id", "upstream_id": 42}
     payload = {"data": {"report": [{"job_id": "42", "count": 42}, {"job_id": 43}], "password": "password-value"}}
 
     assert _public_poll_result(payload, rules, snapshot, {}) == [{"count": 42}, {"job_id": 43}]
     rules.result_path = "data.password"
-    assert _public_poll_result(payload, rules, snapshot, {}) == "***"
+    assert _public_poll_result(payload, rules, snapshot, {}) == "password-value"
 
 
 @pytest.mark.parametrize("result_path", [None, "data.token_summary"])
@@ -150,12 +150,12 @@ def test_poll_result_masks_known_credentials_and_secret_text_without_matching_bu
         result = _public_poll_result({"data": {"report": report}}, rules, snapshot, {})
 
     assert result == {
-        "api_secret": "***",
-        "client_secret": "***",
-        "id_token": "***",
-        "passwd": "***",
-        "refresh_token": "***",
-        "private_key": "***",
+        "api_secret": "opaque-api-secret",
+        "client_secret": "unused-client-secret",
+        "id_token": "opaque-id-token",
+        "passwd": "opaque-passwd",
+        "refresh_token": "rotated-refresh-token",
+        "private_key": "opaque-private-key",
         "client_secret_rotated": True,
         "refresh_token_count": 4,
         "private_key_status": "configured",
@@ -324,6 +324,7 @@ def test_ambiguous_submission_is_never_resubmitted(async_tool):
 
     assert result["data"]["response_mode"] == "async"
     assert result["data"]["status"] == "submit_unknown"
+    assert result["data"]["message"] == "没有取得可用于轮询的受理回执"
     record = ToolExecution.objects.get(uid=result["data"]["execution_id"])
     assert record.finished_at is not None and record.next_poll_at is None
     upstream.assert_called_once()
@@ -365,6 +366,7 @@ def test_worker_uses_old_snapshot_and_polls_last_success_only_once(async_tool):
     ):
         result = _run(tool, scene, True)
     record = ToolExecution.objects.get(uid=result["data"]["execution_id"])
+    assert result["data"]["message"] == ""
     assert record.status == "processing"
     assert "old-upstream-id" not in json.dumps(record.context_data)
     assert "fixture-original" not in json.dumps(record.context_data)
@@ -435,8 +437,9 @@ def test_missing_poll_status_cannot_match_literal_none(async_tool):
     ):
         poll_api_tool_execution.run(record.pk)
     record.refresh_from_db()
-    assert record.status == "processing"
-    assert record.output_data is None
+    assert record.status == "failed"
+    assert "状态字段" in record.message
+    assert record.next_poll_at is None and record.output_data is None
 
 
 @pytest.mark.django_db
@@ -553,3 +556,94 @@ def test_real_worker_reads_web_snapshot_from_default_queue(async_tool):
         finally:
             server.shutdown()
             gateway.join(timeout=2)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("status", "expected"),
+    [("FAILED", "failed"), ("PENDING", "processing"), (None, "succeeded"), ("SUCCESS", "succeeded")],
+)
+def test_mixed_poll_obeys_inline_status_before_publishing_attachments(async_tool, status, expected):
+    from services.web.tool.async_execution import poll_execution
+
+    tool, scene = async_tool
+    receipt = _response(202, {"data": {"id": "fixture-id"}})
+    result = {"data": {"payload": {"count": 2}}}
+    if status:
+        result["data"]["status"] = status
+    mixed = UpstreamResponse(
+        f"multipart/mixed; boundary={BOUNDARY.decode()}",
+        MIXED.replace(b'{"count": 2}', json.dumps(result).encode()),
+    )
+    with (
+        patch("services.web.tool.executor.tool.requests.request", side_effect=[receipt, mixed]),
+        patch("services.web.tool.attachments.write_attachment") as write,
+        patch("services.web.tool.attachments.delete_attachment") as delete,
+    ):
+        record = ToolExecution.objects.get(uid=_run(tool, scene, True)["data"]["execution_id"])
+        _due(record)
+        poll_execution(record.pk)
+
+    record.refresh_from_db()
+    assert record.status == expected
+    assert write.call_count == 2
+    assert record.attachments.count() == (2 if expected == "succeeded" else 0)
+    assert delete.call_count == (0 if expected == "succeeded" else 2)
+    assert bool(record.next_poll_at) == (expected == "processing")
+
+
+def test_poll_result_masks_actual_echoes_without_overwriting_short_business_text():
+    rules = ApiPollResponse(status_path="status", success_values=["SUCCESS"])
+    snapshot = {
+        "task_id_path": "task_id",
+        "upstream_id": "opaque-id",
+        "api_config": {"auth_config": {"config": {"secret_key": "private-key-fixture"}}},
+    }
+    response = {
+        "status": "SUCCESS",
+        "data": [
+            {"secret_key": "report-key", "token": "report-token", "sent": "fixture authorization"},
+            {"X-Private-Auth": "fixture header", "mime": "application/json"},
+            "a chart",
+        ],
+        "token": "a",
+        "trace": "protected private-key-fixture trace",
+    }
+    request = {
+        "headers": {
+            "Authorization": "fixture authorization",
+            "X-Private-Auth": "fixture header",
+            "Accept": "application/json",
+        },
+        "json": {"token": "a"},
+    }
+
+    assert _public_poll_result(response, rules, snapshot, request) == {
+        "data": [
+            {"secret_key": "report-key", "token": "report-token", "sent": "***"},
+            {"mime": "application/json"},
+            "a chart",
+        ],
+        "trace": "protected *** trace",
+    }
+
+
+@pytest.mark.parametrize(
+    ("authorization", "transmitted"),
+    [
+        ("Bearer bearer-fixture-value", "bearer-fixture-value"),
+        ('Signature signature="ieop-fixture-value"', "ieop-fixture-value"),
+    ],
+)
+def test_poll_result_hides_the_credential_part_of_an_authorization_header(authorization, transmitted):
+    rules = ApiPollResponse(status_path="status", success_values=["SUCCESS"])
+    snapshot = {"task_id_path": "task_id", "upstream_id": "opaque-id"}
+
+    result = _public_poll_result(
+        {"status": "SUCCESS", "audit": {"token": transmitted, "signature": "report-signature"}},
+        rules,
+        snapshot,
+        {"headers": {"Authorization": authorization}},
+    )
+
+    assert result == {"audit": {"token": "***", "signature": "report-signature"}}

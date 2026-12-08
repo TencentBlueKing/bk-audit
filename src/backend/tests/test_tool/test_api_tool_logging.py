@@ -93,7 +93,10 @@ def test_debug_route_does_not_log_headers_hidden_values_or_upstream_result(
     params = {"debug_stage": stage, "tool_variables": [{"raw_name": "condition", "value": HIDDEN_VALUE}]}
     if stage == "poll":
         config["output_config"]["polling"] = _polling()
-        params["poll_params"] = {"task_id": TASK_ID, "key": POLL_LITERAL}
+        params["poll_params"] = [
+            {"position": "path", "name": "task_id", "value": TASK_ID},
+            {"position": "query", "name": "key", "value": POLL_LITERAL},
+        ]
     upstream = UpstreamResponse("application/json", json.dumps({"id": TASK_ID}).encode())
     with patch("services.web.tool.executor.tool.requests.request", return_value=upstream) as request:
         response = _call(

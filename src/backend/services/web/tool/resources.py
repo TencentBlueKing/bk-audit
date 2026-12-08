@@ -115,6 +115,7 @@ from services.web.tool.executions import (
     adopted_debug_execution,
     attachment_response,
     execution_detail,
+    validate_saved_debug_sample_scope,
 )
 from services.web.tool.executor.model import SmartPageExecuteParams
 from services.web.tool.executor.tool import (
@@ -125,6 +126,7 @@ from services.web.tool.models import Tool, ToolFavorite, ToolTag
 from services.web.tool.permissions import (
     require_debug_tool_scope,
     require_tool_management_scope,
+    validate_debug_sample_scope,
 )
 from services.web.tool.serializers import (
     ExecuteToolReqSerializer,
@@ -945,9 +947,7 @@ class UpdateTool(ToolBase):
         return previous.model_dump(mode="json") == config
 
     @transaction.atomic
-    def perform_request(
-        self, validated_request_data: dict, *, scope=None, platform_binding=False, visibility_changed=False
-    ):
+    def perform_request(self, validated_request_data: dict, *, scope=None, tool_binding=None, visibility_changed=False):
         uid = validated_request_data["uid"]
         tool = Tool.last_version_tool(uid)
         updated_time = validated_request_data.pop("updated_time", None)
@@ -979,10 +979,16 @@ class UpdateTool(ToolBase):
                 username = get_request_username()
                 effective_config = config or tool.config
                 if api_tool_has_dynamic_fields(effective_config):
-                    sources = ToolDataSources(namespace, username, None if platform_binding else scope)
-                    sources.validate_config(effective_config, tool_uid=uid if platform_binding else None)
+                    sources = ToolDataSources(namespace, username, None if tool_binding is not None else scope)
+                    sources.validate_config(effective_config, tool_binding=tool_binding)
                 if config_changed:
-                    adopted_debug_execution(config, namespace=namespace, username=username, scope=scope, tool_uid=uid)
+                    sample = adopted_debug_execution(
+                        config, namespace=namespace, username=username, scope=scope, tool_uid=uid
+                    )
+                    if sample is not None and tool_binding is not None:
+                        validate_debug_sample_scope(tool_binding, scope)
+                elif visibility_changed:
+                    validate_saved_debug_sample_scope(effective_config, tool_binding)
             if not config_changed:
                 validated_request_data.pop("config", None)
         # 如果配置有变更则创建新版本
@@ -1757,25 +1763,30 @@ class QueryToolDataSource(_ToolExecutionContractResource):
         username = get_request_username()
         scope = tool_request_scope(validated_request_data)
         namespace = validated_request_data["namespace"]
-        sources = ToolDataSources(namespace, username, scope)
         values = validated_request_data["params"]
         uid = validated_request_data.get("uid")
         if uid:
             tool = Tool.last_version_tool(uid)
-            if (
-                not tool
-                or tool.namespace != namespace
-                or tool.tool_type != ToolTypeEnum.API
-                or tool.status != PanelStatus.PUBLISHED
-            ):
+            if not tool or tool.namespace != namespace or tool.tool_type != ToolTypeEnum.API:
                 raise ToolDoesNotExist()
-            sources.permission.check_resource_permission(BindingResourceType.TOOL, uid, scope=scope)
-            items = sources.query_field(tool, validated_request_data["raw_name"], values)
+            raw_name = validated_request_data["raw_name"]
+            sources = ToolDataSources(namespace, username, scope)
+            if tool.status == PanelStatus.PUBLISHED and sources.permission.check_resource_permission(
+                BindingResourceType.TOOL, uid, scope=scope, raise_exception=False
+            ):
+                items = sources.query_field(tool, raw_name, values)
+            else:
+                require_debug_tool_scope(
+                    username, tool, scope.scope_type if scope else None, scope.scope_id if scope else None
+                )
+                items = ToolDataSources(namespace, username, scope).query_field(tool, raw_name, values, management=True)
         else:
             require_tool_management_scope(
                 username, scope.scope_type if scope else None, scope.scope_id if scope else None
             )
-            items = sources.query_draft(validated_request_data["data_source_uid"], values)
+            items = ToolDataSources(namespace, username, scope).query_draft(
+                validated_request_data["data_source_uid"], values
+            )
         return {"items": items}
 
 
@@ -2372,10 +2383,13 @@ class CreatePlatformSceneTool(CreateTool):
         for sys_id in visibility_data.get("system_ids", []):
             ResourceBindingSystem.objects.create(binding=binding, system_id=sys_id)
         self._ensure_binding_integrity_or_raise(binding)
-        if tool.tool_type == ToolTypeEnum.API and api_tool_has_dynamic_fields(tool.config):
-            ToolDataSources(tool.namespace, get_request_username(), None).validate_config(
-                tool.config, tool_uid=tool.uid
-            )
+        if tool.tool_type == ToolTypeEnum.API:
+            if api_tool_has_dynamic_fields(tool.config):
+                ToolDataSources(tool.namespace, get_request_username(), None).validate_config(
+                    tool.config, tool_binding=binding
+                )
+            if tool.config.get("output_config", {}).get("last_debug_execution_id"):
+                validate_debug_sample_scope(binding, scope)
 
         return tool
 
@@ -2428,7 +2442,7 @@ class UpdatePlatformSceneTool(UpdateTool):
 
         # 动态候选在新可见范围落库后核验，失败时工具和绑定一起回滚。
         return super().perform_request(
-            validated_request_data, scope=scope, platform_binding=True, visibility_changed=visibility_changed
+            validated_request_data, scope=scope, tool_binding=binding, visibility_changed=visibility_changed
         )
 
 

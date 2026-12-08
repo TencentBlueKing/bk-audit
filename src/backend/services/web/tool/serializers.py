@@ -41,6 +41,7 @@ from services.web.tool.constants import (
     ApiToolConfig,
     ApiToolRequestConfig,
     ApiToolTrialConfig,
+    ApiVariablePosition,
     BkVisionConfig,
     DataSearchConfigTypeEnum,
     FieldCategory,
@@ -727,6 +728,7 @@ class ToolAsyncExecutionResultSerializer(serializers.Serializer):
     response_mode = serializers.ChoiceField(choices=[ToolExecutionMode.ASYNC])
     execution_id = serializers.UUIDField()
     status = serializers.ChoiceField(choices=ToolExecutionStatus.choices)
+    message = serializers.CharField(allow_blank=True, help_text=gettext_lazy("即时失败说明。提交中或处理中为空。"))
 
 
 class ToolApiTrialResultSerializer(serializers.Serializer):
@@ -809,10 +811,18 @@ class UserQueryTableAuthCheckRespSerializer(serializers.Serializer):
     has_auth = serializers.BooleanField()
 
 
+class ApiToolPollTrialParamSerializer(serializers.Serializer):
+    position = serializers.ChoiceField(choices=ApiVariablePosition.choices)
+    name = serializers.CharField(min_length=1)
+    value = serializers.JSONField()
+
+
 class ApiToolDebugParamsSerializer(serializers.Serializer):
     tool_variables = ToolVariable.drf_serializer(many=True, required=False)
     debug_stage = serializers.ChoiceField(choices=ApiDebugStage.choices, default=ApiDebugStage.FULL)
-    poll_params = serializers.DictField(required=False, help_text=gettext_lazy("仅 poll 阶段使用。键为轮询参数名，值本次手填。"))
+    poll_params = ApiToolPollTrialParamSerializer(
+        many=True, required=False, help_text=gettext_lazy("仅 poll 阶段使用。每个位置和参数名须恰好提供一个本次试调值。")
+    )
 
 
 @extend_schema_field(
@@ -873,7 +883,9 @@ class ToolExecuteDebugSerializer(OptionalScopeQuerySerializer):
             if stage == ApiDebugStage.SUBMIT:
                 ApiToolRequestConfig.model_validate(config)
             else:
-                self._validate_poll_trial(config, trial_params.validated_data.get("poll_params"))
+                poll_params = trial_params.validated_data.get("poll_params")
+                self._validate_poll_trial(config, poll_params)
+                params["poll_params"] = poll_params
         except ValueError as exc:
             raise serializers.ValidationError({"config": "提交或轮询试调配置无效。"}) from exc
         return attrs
@@ -887,9 +899,10 @@ class ToolExecuteDebugSerializer(OptionalScopeQuerySerializer):
         poll_request = polling.poll_request
         if api_request_origin(trial.api_config.url) != api_request_origin(poll_request.url):
             raise ValueError("轮询 URL 必须与提交 URL 同源。")
-        expected_params = {param.name for param in poll_request.parameters}
-        if poll_params is None or set(poll_params) != expected_params:
-            raise serializers.ValidationError({"params": "请为所有轮询请求参数填写本次试调值。"})
+        expected_params = {(param.position, param.name) for param in poll_request.parameters}
+        provided = [(item["position"], item["name"]) for item in poll_params or ()]
+        if poll_params is None or len(provided) != len(set(provided)) or set(provided) != expected_params:
+            raise serializers.ValidationError({"params": "请为每个轮询参数的位置和名称填写且仅填写一个本次试调值。"})
 
 
 class ToolExecutionListRequestSerializer(OptionalScopeQuerySerializer):
@@ -1025,11 +1038,25 @@ class ToolDataSourceParameterSerializer(serializers.Serializer):
         list_serializer_class = ToolDataSourceParameterListSerializer
 
     def validate(self, attrs):
-        if attrs["value_type"] == "time_range":
-            if attrs["source"].get("field_category") != FieldCategory.TIME_RANGE_SELECT or "split_config" not in attrs:
-                raise serializers.ValidationError("时间区间需要时间范围来源及起止参数名。")
+        source = attrs["source"]
+        if source["kind"] == "platform" and attrs["value_type"] != "string":
+            raise serializers.ValidationError("平台数据源参数只支持单选标量声明。")
+        category = source.get("field_category")
+        if category == FieldCategory.TIME_RANGE_SELECT or attrs["value_type"] == "time_range":
+            if (
+                category != FieldCategory.TIME_RANGE_SELECT
+                or attrs["value_type"] != "time_range"
+                or "split_config" not in attrs
+                or "multiple" in source
+            ):
+                raise serializers.ValidationError("时间区间需要时间范围来源及起止参数名，不能声明多选。")
         elif "split_config" in attrs:
             raise serializers.ValidationError("只有时间区间可以声明起止参数名。")
+        elif attrs["value_type"] == "string_list":
+            if category not in {FieldCategory.PERSON_SELECT, FieldCategory.MULTISELECT} or not source.get("multiple"):
+                raise serializers.ValidationError("字符串列表仅支持声明为多选的人员选择器或下拉选择器。")
+        elif source.get("multiple") or category == FieldCategory.MULTISELECT:
+            raise serializers.ValidationError("字符串参数需要单选字段。")
         return attrs
 
 
@@ -1061,8 +1088,13 @@ class ToolDataSourceQueryRequestSerializer(OptionalScopeQuerySerializer):
         return attrs
 
 
+@extend_schema_field({"oneOf": [{"type": "string"}, {"type": "number"}, {"type": "boolean"}]})
+class ToolDataSourceCandidateValueField(serializers.JSONField):
+    """保留候选值的原始 JSON 标量类型，供依赖查询和正式执行回传。"""
+
+
 class ToolDataSourceCandidateSerializer(serializers.Serializer):
-    value = serializers.CharField()
+    value = ToolDataSourceCandidateValueField()
     label = serializers.CharField()
 
 

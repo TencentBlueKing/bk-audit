@@ -410,3 +410,38 @@ def test_bkrepo_does_not_upload_or_delete_unless_repository_is_verified_private(
         pending.discard()
     client.upload_fileobj.assert_not_called()
     client.delete_file.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("media_type", "filename"),
+    [
+        ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "report.xlsx"),
+        ("application/vnd.openxmlformats-officedocument.wordprocessingml.document", "report.docx"),
+        ("application/vnd.openxmlformats-officedocument.presentationml.presentation", "report.pptx"),
+        ("application/vnd.ms-excel", "report.xls"),
+        ("application/msword", "report.doc"),
+    ],
+)
+def test_office_type_without_attachment_disposition_is_a_file(media_type, filename):
+    from services.web.tool.executor.http_response import parse_http_payload
+
+    parsed = parse_http_payload(UpstreamResponse(media_type, b"fixture office file"))
+
+    assert parsed.kind == "files"
+    assert parsed.attachments[0]["filename"] == filename
+
+
+@pytest.mark.parametrize(
+    ("value", "segment"), [("fixture17", "fixture17"), ("x/y ?#中文", "x%2Fy%20%3F%23%E4%B8%AD%E6%96%87")]
+)
+@pytest.mark.django_db
+def test_submit_path_parameter_is_one_encoded_segment(file_tool, value, segment):
+    from services.web.tool.executor.tool import ApiToolExecutor
+
+    tool, _ = file_tool
+    tool.config["api_config"]["url"] += "/{filter}"
+    tool.config["input_variable"][0]["position"] = "path"
+
+    request = ApiToolExecutor(tool).prepare_request({"tool_variables": [{"raw_name": "condition", "value": value}]})
+
+    assert request["url"] == f"https://files.example.invalid/report/{segment}"

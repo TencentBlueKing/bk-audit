@@ -57,6 +57,12 @@ def test_frontend_swagger_explains_how_to_follow_an_async_execution(schema):
         assert "框架阶段" not in operation["responses"]["501"]["description"]
 
 
+def test_candidate_schema_preserves_json_scalar_types(schema):
+    properties = schema["components"]["schemas"]["ToolDataSourceCandidate"]["properties"]
+    assert {variant["type"] for variant in properties["value"]["oneOf"]} == {"string", "number", "boolean"}
+    assert properties["label"]["type"] == "string"
+
+
 @pytest.mark.parametrize(
     ("suffix", "method"),
     [
@@ -155,6 +161,20 @@ def test_execution_and_debug_success_remain_200_and_keep_legacy_response(schema)
     assert {"uid", "scope_type", "scope_id", "params", "config"} <= set(debug_request["properties"])
     draft = _component(schema, debug_request["properties"]["config"])
     assert "ApiToolTrialConfigRequest" in {item["$ref"].rsplit("/", 1)[-1] for item in draft["anyOf"]}
+
+
+def test_trial_poll_request_and_async_submit_message_have_explicit_schema(schema):
+    components = schema["components"]["schemas"]
+    trial = components["ApiToolDebugParamsRequest"]["properties"]["poll_params"]
+    assert trial["type"] == "array"
+    item = _component(schema, trial["items"])
+    assert set(item["required"]) == {"position", "name", "value"}
+    assert set(_component(schema, item["properties"]["position"])["enum"]) == {"path", "query", "body"}
+    assert item["properties"]["name"]["minLength"] == 1
+    assert not item["properties"]["value"].get("nullable", False)
+    response = components["ToolAsyncExecutionResult"]
+    assert "message" in response["required"]
+    assert response["properties"]["message"]["type"] == "string"
 
 
 def test_candidate_and_attachment_have_distinct_content_contracts(schema):

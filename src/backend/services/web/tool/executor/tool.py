@@ -46,6 +46,7 @@ from services.web.tool.constants import (
     SQLDataSearchConfig,
     SQLDataSearchInputVariable,
     ToolTypeEnum,
+    encode_api_path_parameter,
 )
 from services.web.tool.exceptions import (
     ApiToolExecuteError,
@@ -469,7 +470,7 @@ class ApiToolExecutor(BaseToolExecutor[ApiToolConfig, APIToolExecuteParams, ApiT
 
         for param in request_params:
             if param.position == ApiVariablePosition.PATH:
-                path_params[param.name] = param.value
+                path_params[param.name] = encode_api_path_parameter(param.value)
             elif param.position == ApiVariablePosition.QUERY:
                 query_params[param.name] = param.value
             elif param.position == ApiVariablePosition.BODY:

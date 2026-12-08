@@ -140,10 +140,8 @@ class ApiVariableParser(BaseVariableParser):
     def __init__(self, variable: ApiInputVariableUnion):
         super().__init__(variable.field_category)
 
-    def _format_dynamic_select(self, value: Any) -> str:
-        """A dynamic selection carries the scalar value returned by its candidate source."""
-        if not isinstance(value, str) or not value:
-            raise InvalidVariableFormatError(var_type=self.field_type, value=value)
+    def _format_dynamic_select(self, value: Any) -> Any:
+        """选值已按当前范围和依赖查验，保留原类型以便写入上游 JSON。"""
         return value
 
     def _format_person_select(self, value: Any) -> str:

@@ -18,7 +18,7 @@ to the current version of the project delivered to anyone in the future.
 import abc
 from string import Formatter
 from typing import Annotated, Any, Dict, List, Literal, Optional, Union
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from uuid import UUID
 
 from django.utils.translation import gettext, gettext_lazy
@@ -774,6 +774,11 @@ class ApiPollingParameter(BaseModel):
         if self.source == ApiPollingParameterSource.TASK_ID and not self.path and not has_value:
             return self
         raise ValueError(gettext("轮询参数来源必须与 path 或 value 对应"))
+
+
+def encode_api_path_parameter(value: Any) -> str:
+    """把单个参数编码为 URL 路径段，提交和轮询签名使用同一规则。"""
+    return quote(str(value), safe="")
 
 
 def api_request_origin(url: str) -> tuple:

@@ -62,11 +62,11 @@ class ToolExecutionAutoSchema(BKResourceAutoSchema):
     _OPERATION_GUIDES = {
         "WebExecuteTool": (
             "执行工具（同步或异步）",
-            "同步保留原结果。异步返回审计侧 execution_id 和业务状态；HTTP 200 不表示任务完成。" "用原 ID 查询执行详情，不因提交结果未知而自动重发。",
+            "同步保留原结果。异步返回审计侧 execution_id、业务状态和即时失败说明 message。" "HTTP 200 不表示任务完成。用原 ID 查询执行详情，不因提交结果未知而自动重发。",
         ),
         "ToolExecuteDebug": (
             "调试 API 工具",
-            "提交试调、轮询试调各发一次请求且不记历史；完整调试复用执行协议并记录结果。",
+            "提交试调、轮询试调各发一次请求且不记历史。轮询试调用 poll_params 数组按 position 和 name 各填写一次。" "完整调试复用执行协议并记录结果。",
         ),
         "ListToolExecutions": (
             "查询执行历史",
@@ -81,7 +81,11 @@ class ToolExecutionAutoSchema(BKResourceAutoSchema):
             "按执行归属和当前权限校验。成功返回文件字节，缺省为下载；错误仍为 JSON。",
         ),
         "ListToolDataSources": ("列出可用共享数据源", "返回当前管理范围有权使用的数据源及依赖声明。"),
-        "QueryToolDataSource": ("按表单依赖查询候选", "传当前表单的依赖值，返回统一的 items 候选列表。"),
+        "QueryToolDataSource": (
+            "按表单依赖查询候选",
+            "传当前表单的依赖值，返回 items 候选列表。后续查询依赖与执行均回传 value 的原始 JSON 标量。"
+            "未上架工具可由范围管理员按已保存的 uid 和 raw_name 查询，工具和数据源均须在范围内可用。",
+        ),
     }
 
     def get_response_serializers(self):

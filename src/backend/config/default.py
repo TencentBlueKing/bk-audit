@@ -863,14 +863,19 @@ API_TOOL_EXECUTE_DEFAULT_TIMEOUT = int(os.getenv("BKAPP_API_TOOL_EXECUTE_DEFAULT
 API_TOOL_EXECUTE_DEFAULT_MAX_RETURN_CHAR = int(os.getenv("BKAPP_API_TOOL_EXECUTE_DEFAULT_MAX_RETURN_CHAR", 1000))
 # 普通 JSON 或单个 Multipart JSON 部分的上限，单位字节，限制解析时的内存占用。
 API_TOOL_HTTP_MAX_JSON_BYTES = int(os.getenv("BKAPP_API_TOOL_HTTP_MAX_JSON_BYTES", 4 * 1024 * 1024))
-# 单附件的读取上限，单位字节。
-API_TOOL_ATTACHMENT_MAX_FILE_BYTES = int(os.getenv("BKAPP_API_TOOL_ATTACHMENT_MAX_FILE_BYTES", 32 * 1024 * 1024))
-# 流式响应体总量上限，单位字节，包含 Multipart 边界、头和所有分片。
+# 单附件的读取上限，默认 500 MiB。大文件分片读入临时文件。
+API_TOOL_ATTACHMENT_MAX_FILE_BYTES = int(os.getenv("BKAPP_API_TOOL_ATTACHMENT_MAX_FILE_BYTES", 500 * 1024 * 1024))
+# 单个 Multipart 响应最多包含 20 个附件，另可携带一个 JSON 分片。
+API_TOOL_ATTACHMENT_MAX_FILES = int(os.getenv("BKAPP_API_TOOL_ATTACHMENT_MAX_FILES", 20))
+# 流式响应体总量上限，单位字节。默认容纳所有附件和 JSON，并为 Multipart 头与边界预留 4 MiB。
 API_TOOL_ATTACHMENT_MAX_RESPONSE_BYTES = int(
-    os.getenv("BKAPP_API_TOOL_ATTACHMENT_MAX_RESPONSE_BYTES", 64 * 1024 * 1024)
+    os.getenv(
+        "BKAPP_API_TOOL_ATTACHMENT_MAX_RESPONSE_BYTES",
+        API_TOOL_ATTACHMENT_MAX_FILE_BYTES * API_TOOL_ATTACHMENT_MAX_FILES
+        + API_TOOL_HTTP_MAX_JSON_BYTES
+        + 4 * 1024 * 1024,
+    )
 )
-# 单个 Multipart 响应的附件数量上限。
-API_TOOL_ATTACHMENT_MAX_FILES = int(os.getenv("BKAPP_API_TOOL_ATTACHMENT_MAX_FILES", 10))
 # 单进程并行处理的文件类响应数量，限制临时文件和存储并发。
 API_TOOL_ATTACHMENT_CONCURRENCY = int(os.getenv("BKAPP_API_TOOL_ATTACHMENT_CONCURRENCY", 4))
 # 异步受理和单步试调的 HTTP 请求及流式读体时限，单位秒。

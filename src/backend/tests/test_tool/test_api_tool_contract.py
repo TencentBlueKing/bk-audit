@@ -362,12 +362,20 @@ def test_debug_stages_read_hand_entered_poll_values_without_a_response_mapping(a
     del config["output_config"]["polling"]["poll_response"]
     payload = {"tool_type": "api", "config": config, "uid": "tool-17", "scope_type": "scene", "scope_id": "17"}
     serializer = serializers.ToolExecuteDebugSerializer(
-        data={**payload, "params": {"debug_stage": "poll", "poll_params": {"task_id": "sample-upstream"}}}
+        data={
+            **payload,
+            "params": {
+                "debug_stage": "poll",
+                "poll_params": [{"position": "path", "name": "task_id", "value": "sample-upstream"}],
+            },
+        }
     )
     assert serializer.is_valid(), serializer.errors
     assert serializer.validated_data["uid"] == "tool-17"
     assert serializer.validated_data["scope_id"] == "17"
-    assert serializer.validated_data["params"]["poll_params"] == {"task_id": "sample-upstream"}
+    assert serializer.validated_data["params"]["poll_params"] == [
+        {"position": "path", "name": "task_id", "value": "sample-upstream"}
+    ]
 
     missing = serializers.ToolExecuteDebugSerializer(data={**payload, "params": {"debug_stage": "poll"}})
     assert not missing.is_valid()

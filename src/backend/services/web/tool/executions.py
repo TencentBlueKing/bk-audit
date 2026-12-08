@@ -45,6 +45,7 @@ from services.web.tool.observability import (
 from services.web.tool.permissions import (
     require_debug_tool_scope,
     require_tool_management_scope,
+    validate_debug_sample_scope,
 )
 
 PREVIEW_CONTENT_TYPES = {
@@ -62,7 +63,10 @@ PREVIEW_CONTENT_TYPES = {
 
 
 class ToolExecutionAccess:
-    """历史与附件共用记录归属和当前权限校验。"""
+    """历史、详情和附件同时校验记录归属及其原范围的当前权限。
+
+    执行记录用于确定权限检查对象，离开原场景或丧失管理权限后也会失去历史产物的访问权。
+    """
 
     def __init__(self, namespace, username):
         self.namespace = namespace
@@ -71,6 +75,7 @@ class ToolExecutionAccess:
         self._tools = {}
 
     def _records(self):
+        # SoftDeleteModel 的默认查询器排除已删除父记录，附件继承这条边界。
         if not self.username:
             return ToolExecution.objects.none()
         return ToolExecution.objects.filter(
@@ -79,6 +84,7 @@ class ToolExecutionAccess:
 
     def _can_access(self, source, tool_uid, scope_type, scope_id):
         try:
+            # 工具可能已经迁移命名空间，使用当前版本核验，记录仍以执行时的范围为准。
             if tool_uid not in self._tools:
                 self._tools[tool_uid] = Tool.last_version_tool(tool_uid) if tool_uid else None
             tool = self._tools[tool_uid]
@@ -95,6 +101,7 @@ class ToolExecutionAccess:
                 )
             if source != ToolExecutionSource.DEBUG:
                 return False
+            # 调试草稿可以没有工具 UID，此时继续检查原范围对应的工具管理权限。
             if tool:
                 require_debug_tool_scope(self.username, tool, scope_type, scope_id)
             else:
@@ -104,6 +111,7 @@ class ToolExecutionAccess:
             return False
 
     def _assert_can_access(self, execution):
+        # 用同一响应处理无权限与未知 ID，避免详情和附件暴露记录存在性。
         if not self._can_access(execution.source, execution.tool_uid, execution.scope_type, execution.scope_id):
             raise NotFound()
 
@@ -141,6 +149,7 @@ class ToolExecutionAccess:
         return execution
 
     def get_attachment(self, public_id):
+        """通过可见父记录定位附件，校验通过后才能读取存储。"""
         attachment = (
             ToolExecutionAttachment.objects.select_related("execution")
             .filter(uid=public_id, execution__in=self._records())
@@ -194,7 +203,7 @@ def attachment_metadata(attachment):
 
 
 def attachment_response(attachment, disposition):
-    """Serve the verified file for an already authorized record."""
+    """读取已授权文件，仅允许指定媒体类型内联预览。"""
     file = open_attachment(attachment.storage_key, expected_size=attachment.size_bytes)
     content_type = _content_type(attachment)
     as_attachment = disposition != "inline" or content_type not in PREVIEW_CONTENT_TYPES
@@ -244,6 +253,7 @@ class PendingAttachments:
             raise ApiHttpPayloadError(gettext("文件转存失败"), retryable=True) from None
 
     def publish(self, *, using):
+        """与终态同事务登记附件，提交后解除本批对象的清理。"""
         if self.pending:
             ToolExecutionAttachment.objects.bulk_create(self.pending)
             # 先解除本轮的清理，再运行可能阻塞在监控投递上的提交回调。
@@ -325,6 +335,20 @@ def adopted_debug_execution(config, *, namespace, username, scope, tool_uid=None
         raise ValidationError(gettext("调试样例的结果类型与保存配置不一致"))
     result_schema["kind"] = actual_kind
     return sample
+
+
+def validate_saved_debug_sample_scope(config, binding):
+    """可见范围变更时重看已采纳样例的范围，保留原调试人和配置指纹。"""
+    sample_id = config.get("output_config", {}).get("last_debug_execution_id")
+    if not sample_id:
+        return
+    sample_scope = (
+        ToolExecution.objects.filter(uid=sample_id, tool_uid=binding.resource_id, source=ToolExecutionSource.DEBUG)
+        .values_list("scope_type", "scope_id")
+        .first()
+    )
+    if sample_scope and sample_scope[0]:
+        validate_debug_sample_scope(binding, ScopeContext(*sample_scope))
 
 
 def create_execution(*, namespace, tool_uid, username, scope, source, mode, config, params, **schedule):

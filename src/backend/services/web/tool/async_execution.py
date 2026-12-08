@@ -5,7 +5,6 @@ import json
 import time
 from copy import deepcopy
 from datetime import timedelta
-from urllib.parse import quote
 
 import requests
 from bkcrypto.constants import SymmetricCipherType, SymmetricMode
@@ -14,15 +13,18 @@ from blueapps.utils.logger import logger
 from django.conf import settings
 from django.utils import timezone
 from django.utils.translation import gettext
+from werkzeug.http import parse_dict_header
 
 from core.exceptions import ApiResultError
 from core.redacted_log import redact_free_text
 from core.sensitive import REDACTED, redact_secrets, scrub
 from services.web.tool.constants import (
+    ApiAuthMethod,
     ApiConfig,
     ApiDebugStage,
     ApiPollingParameterSource,
     ApiPollResponse,
+    ApiResultKind,
     ApiToolTrialConfig,
     ApiVariablePosition,
     IEOPAuthItem,
@@ -30,6 +32,7 @@ from services.web.tool.constants import (
     ToolExecutionStatus,
     ToolExecutionTaskType,
     api_request_origin,
+    encode_api_path_parameter,
 )
 from services.web.tool.executions import (
     PendingAttachments,
@@ -69,6 +72,7 @@ _POLL_CREDENTIAL_FIELDS = {
 
 
 def _poll_cipher():
+    """复用应用密钥，使用用途标签派生快照专用密钥。"""
     if not settings.SECRET_KEY:
         raise ValueError("Missing application key")
     key = hmac.new(settings.SECRET_KEY.encode("utf-8"), b"bk-audit/api-tool/poll-snapshot/v1", hashlib.sha256).digest()[
@@ -96,26 +100,35 @@ def _request_parameter(values, position, name, value):
             raise ValueError("Invalid path parameter")
         if "{" + name + "}" not in values["url"]:
             raise ValueError("Unknown path parameter")
-        values["url"] = values["url"].replace("{" + name + "}", quote(str(value), safe=""))
+        values["url"] = values["url"].replace("{" + name + "}", encode_api_path_parameter(value))
     else:
         values["params" if position == ApiVariablePosition.QUERY else "json"][name] = value
 
 
-def build_poll_request(api_config, poll_request, parameters, *, origin, operator):
-    """Apply saved path, query and body values within the submit origin."""
+def _poll_request_parameters(poll_request, parameters, origin):
+    """试调和正式轮询从同一组位置与名称构造请求，认证只发往提交接口的来源。"""
+    if api_request_origin(poll_request.url) != tuple(origin):
+        raise ValueError("Invalid polling origin")
     outputs = {"url": poll_request.url, "params": {}, "json": {}}
     for parameter in poll_request.parameters:
-        if parameter.name not in parameters:
+        key = (parameter.position, parameter.name)
+        if key not in parameters or parameters[key] is None:
             raise ValueError("Missing poll parameter")
-        _request_parameter(outputs, parameter.position, parameter.name, parameters[parameter.name])
+        _request_parameter(outputs, *key, parameters[key])
     if "{" in outputs["url"] or "}" in outputs["url"] or api_request_origin(outputs["url"]) != tuple(origin):
         raise ValueError("Invalid polling origin")
+    return outputs
+
+
+def build_poll_request(api_config, poll_request, parameters, *, origin, operator):
+    outputs = _poll_request_parameters(poll_request, parameters, origin)
     return _authenticate_poll(api_config, poll_request.method, outputs, operator)
 
 
 def _authenticate_poll(api_config, method, outputs, operator):
     auth_config = api_config.auth_config
     if isinstance(auth_config, IEOPAuthItem) and not auth_config.config.operator:
+        # Worker 无 Web 请求上下文，未显式配置 operator 时用提交人的身份重新签名。
         auth_config = auth_config.model_copy(
             update={"config": auth_config.config.model_copy(update={"operator": operator})}
         )
@@ -130,6 +143,7 @@ def _authenticate_poll(api_config, method, outputs, operator):
 
 
 def _poll_snapshot(config, payload, request, username):
+    """受理时提取轮询所需字段，后续按本次快照查询原任务。"""
     polling = config.output_config.polling
     upstream_id = _path_value(payload, polling.task_id_path) if polling else None
     if type(upstream_id) not in (str, int) or not str(upstream_id).strip():
@@ -142,18 +156,10 @@ def _poll_snapshot(config, payload, request, username):
             value = parameter.value
         else:
             value = _path_value(payload, parameter.path)
-        if value is None:
-            raise ValueError("Missing value from submit response")
         values[(parameter.position, parameter.name)] = value
 
     origin = api_request_origin(request["url"])
-    if api_request_origin(polling.poll_request.url) != origin:
-        raise ValueError("Invalid polling origin")
-    outputs = {"url": polling.poll_request.url, "params": {}, "json": {}}
-    for (position, name), value in values.items():
-        _request_parameter(outputs, position, name, value)
-    if api_request_origin(outputs["url"]) != origin or "{" in outputs["url"] or "}" in outputs["url"]:
-        raise ValueError("Invalid resolved origin")
+    outputs = _poll_request_parameters(polling.poll_request, values, origin)
     # 固化回执、已解析参数和认证上下文，后续 Worker 继续查询本次受理的任务。
     return {
         "api_config": config.api_config.model_dump(mode="json"),
@@ -169,26 +175,72 @@ def _poll_snapshot(config, payload, request, username):
 
 
 def _async_response(execution, fallback):
-    current = ToolExecution.objects.filter(pk=execution.pk).values_list("status", flat=True).first()
-    return {"response_mode": ToolExecutionMode.ASYNC, "execution_id": execution.uid, "status": current or fallback}
+    # 提交线程与到期扫描可能同时写入，回包读数据库已经确认的状态。
+    status, message = ToolExecution.objects.filter(pk=execution.pk).values_list("status", "message").first() or (
+        fallback,
+        "",
+    )
+    if status in (ToolExecutionStatus.SUBMITTING, ToolExecutionStatus.PROCESSING):
+        message = ""
+    return {
+        "response_mode": ToolExecutionMode.ASYNC,
+        "execution_id": execution.uid,
+        "status": status,
+        "message": message,
+    }
 
 
-def _configured_credentials(snapshot):
-    config = snapshot.get("api_config", {}).get("auth_config", {}).get("config") or {}
+def _configured_credentials(auth_config):
+    config = auth_config.get("config") or {}
     return {config[key] for key in ("bk_app_secret", "app_secret", "secret_id", "secret_key") if config.get(key)}
 
 
-def _upstream_error(result, request, snapshot=None):
+def _request_credentials(request, auth_config):
+    """只记录实际发送的认证字段和值，避免按报告的业务字段名打码。"""
+    fields = {}
+    credentials = _configured_credentials(auth_config)
+    ieop_fields = {"app_code", "operator"} if auth_config.get("method") == ApiAuthMethod.IEOP_AUTH else set()
+    for location in ("headers", "params", "json"):
+        for key, value in request.get(location, {}).items():
+            name = key.lower()
+            if location == "headers" or name in _POLL_CREDENTIAL_FIELDS or name in ieop_fields:
+                fields.setdefault(name, []).append(value)
+            if name in _POLL_CREDENTIAL_FIELDS and isinstance(value, str) and value:
+                credentials.add(value)
+                if location == "headers" and name == "authorization":
+                    scheme, _, parameters = value.partition(" ")
+                    if scheme.lower() in {"basic", "bearer"} and parameters:
+                        credentials.add(parameters)
+                    elif scheme.lower() == "signature":
+                        signature = parse_dict_header(parameters).get("signature")
+                        if signature:
+                            credentials.add(signature)
+    return fields, sorted(credentials, key=len, reverse=True)
+
+
+def _matches_request_field(fields, key, value):
+    return any(type(value) is type(sent) and value == sent for sent in fields.get(key, ()))
+
+
+def _redact_credential_text(value, credentials):
+    if value in credentials:
+        return REDACTED
+    # 额外值的子串替换有长度下限，短凭据仍可按完整值识别。
+    return scrub(value, extra_values=credentials)
+
+
+def _upstream_error(result, request, auth_config, upstream_id=None):
+    """返回有长度限制的业务错误提示，移除本次请求中的敏感回显。"""
     error = result.get("error") if isinstance(result, dict) else None
     message = error.get("message") if isinstance(error, dict) else None
     if not isinstance(message, str) or not message.strip():
         return gettext("上游接口返回失败")
-    credentials = list(request.get("headers", {}).values())
+    _, credentials = _request_credentials(request, auth_config)
+    credentials.extend(request.get("headers", {}).values())
     for parameters in (request.get("params", {}), request.get("json", {})):
         credentials.extend(value for key, value in parameters.items() if "secret" in key.lower())
-    if snapshot:
-        credentials.append(str(snapshot["upstream_id"]))
-        credentials.extend(sorted(_configured_credentials(snapshot), key=len, reverse=True))
+    if upstream_id is not None:
+        credentials.append(str(upstream_id))
     message = redact_free_text(scrub(message))
     for value in credentials:
         if isinstance(value, str) and value:
@@ -218,6 +270,7 @@ def submit_async(executor, params, *, namespace, tool_uid, username, scope, sour
     now = timezone.now()
     timeout = settings.API_TOOL_SUBMIT_HTTP_TIMEOUT
     deadline_at = now + timedelta(minutes=executor.config.output_config.polling.timeout_minutes)
+    # 提交进程失联时，扫描以提交预算加一个扫描周期为界，将记录收敛为提交未知。
     execution = create_execution(
         namespace=namespace,
         tool_uid=tool_uid,
@@ -240,7 +293,7 @@ def submit_async(executor, params, *, namespace, tool_uid, username, scope, sour
             finish_execution(
                 execution,
                 ToolExecutionStatus.FAILED,
-                message=_upstream_error(payload.result, request),
+                message=_upstream_error(payload.result, request, executor.config.api_config.auth_config.model_dump()),
                 expected=ToolExecutionStatus.SUBMITTING,
             )
             return _async_response(execution, ToolExecutionStatus.SUBMIT_UNKNOWN)
@@ -272,6 +325,7 @@ def submit_async(executor, params, *, namespace, tool_uid, username, scope, sour
 
 
 def _retryable_http(http_status, result, rules):
+    """只将上游契约明确声明的错误视为任务仍可查询。"""
     error = result.get("error") if isinstance(result, dict) else None
     if not isinstance(error, dict):
         return False
@@ -296,6 +350,7 @@ def _finish_poll_timeout(execution):
 
 
 def _retry_poll(execution, snapshot, stage):
+    """暂时不可用时只更新下次到期时间，由下一轮扫描查询同一个任务。"""
     now = timezone.now()
     if now >= execution.deadline_at:
         _finish_poll_timeout(execution)
@@ -326,7 +381,7 @@ def _public_poll_result(payload, rules, snapshot, request):
 
     selected_path = resolved_path(rules.result_path) if rules.result_path else ()
     id_path = resolved_path(snapshot["task_id_path"])
-    status_path = () if selected_path else resolved_path(rules.status_path)
+    status_path = resolved_path(rules.status_path)
     upstream_id = str(snapshot["upstream_id"])
     task_keys = {"task_id", "upstream_id"}
     id_key = id_path[-1]
@@ -334,15 +389,7 @@ def _public_poll_result(payload, rules, snapshot, request):
     if isinstance(id_key, str) and id_key.lower() not in {"id", "uid"} and not id_key.isdecimal():
         task_keys.add(id_key.lower())
 
-    auth_fields = {}
-    credentials = _configured_credentials(snapshot)
-    for location in ("headers", "params", "json"):
-        for key, value in request.get(location, {}).items():
-            name = key.lower()
-            if location == "headers" or name in _POLL_CREDENTIAL_FIELDS:
-                auth_fields.setdefault(name, []).append(value)
-            if name in _POLL_CREDENTIAL_FIELDS and isinstance(value, str) and value:
-                credentials.add(value)
+    auth_fields, credentials = _request_credentials(request, snapshot.get("api_config", {}).get("auth_config", {}))
 
     omitted = object()
 
@@ -351,12 +398,10 @@ def _public_poll_result(payload, rules, snapshot, request):
         if (
             (path and path == status_path)
             or ((path == id_path or key in task_keys) and type(value) in (str, int) and str(value) == upstream_id)
-            or any(type(value) is type(secret) and value == secret for secret in auth_fields.get(key, []))
+            or _matches_request_field(auth_fields, key, value)
         ):
             return omitted
-        if key in _POLL_CREDENTIAL_FIELDS or (isinstance(value, str) and value in credentials):
-            return REDACTED
-        return scrub(value) if isinstance(value, str) else value
+        return _redact_credential_text(value, credentials) if isinstance(value, str) else value
 
     selected = _path_value(payload, rules.result_path) if selected_path else payload
     selected = public_value(selected_path, selected)
@@ -427,6 +472,7 @@ def poll_execution(execution_id):
         _finish_poll_timeout(execution)
         return
     try:
+        # HTTP 读体预算不能超过本地任务剩余寿命，读完后仍需复核截止时间再发布。
         timeout = min(remaining, settings.API_TOOL_POLL_HTTP_TIMEOUT)
         body_deadline = time.monotonic() + timeout
         with ApiToolExecutor.request_stream(request, timeout=timeout) as response:
@@ -435,25 +481,37 @@ def poll_execution(execution_id):
         if timezone.now() >= execution.deadline_at:
             _finish_poll_timeout(execution)
             return
+        auth_config = snapshot["api_config"]["auth_config"]
         if not 200 <= http_status < 300:
             if _retryable_http(http_status, payload.result, rules):
                 _retry_poll(execution, snapshot, "retryable_upstream_error")
             else:
                 finish_execution(
-                    execution, ToolExecutionStatus.FAILED, message=_upstream_error(payload.result, request, snapshot)
+                    execution,
+                    ToolExecutionStatus.FAILED,
+                    message=_upstream_error(payload.result, request, auth_config, snapshot["upstream_id"]),
                 )
             return
         value = _path_value(payload.result, rules.status_path)
         upstream_status = str(value) if value is not None else None
-        if pending.pending or upstream_status in rules.success_values:
+        # 明确的上游状态优先。文件可以独立表示完成，混合结果只有缺状态时才沿用文件语义。
+        if upstream_status in rules.failure_values or payload.kind is None:
+            finish_execution(
+                execution,
+                ToolExecutionStatus.FAILED,
+                message=_upstream_error(payload.result, request, auth_config, snapshot["upstream_id"]),
+            )
+        elif (
+            upstream_status in rules.success_values
+            or payload.kind == ApiResultKind.FILES
+            or (payload.kind == ApiResultKind.MIXED and upstream_status is None)
+        ):
             result = _public_poll_result(payload.result, rules, snapshot, request)
             published = finish_execution(
                 execution, ToolExecutionStatus.SUCCEEDED, result=result, pending_files=pending, result_kind=payload.kind
             )
-        elif upstream_status in rules.failure_values or payload.kind is None:
-            finish_execution(
-                execution, ToolExecutionStatus.FAILED, message=_upstream_error(payload.result, request, snapshot)
-            )
+        elif upstream_status is None:
+            finish_execution(execution, ToolExecutionStatus.FAILED, message=gettext("上游 JSON 响应缺少配置的状态字段"))
         else:
             _retry_poll(execution, snapshot, "processing")
     except requests.RequestException:
@@ -470,19 +528,22 @@ def poll_execution(execution_id):
 
 
 def execute_debug_trial(config, params, stage, username):
-    """Run one draft probe and return only result samples and file metadata."""
+    """单步试调只采样响应字段和文件元数据，完整调试负责持久化产物。"""
     if stage == ApiDebugStage.SUBMIT:
-        # A submitted draft can lack output and pagination configuration.
+        # 此时编辑器正在采样提交回包，尚未生成完整的输出及分页配置。
         executor = ApiToolExecutor({**config, "output_config": {"enable_grouping": False}})
         request = executor.prepare_request(params)
+        api_config = executor.config.api_config
     else:
         trial = ApiToolTrialConfig.model_validate(config)
+        api_config = trial.api_config
+        values = {(item["position"], item["name"]): item["value"] for item in params["poll_params"]}
         try:
             request = build_poll_request(
-                trial.api_config,
+                api_config,
                 trial.output_config.polling.poll_request,
-                params["poll_params"],
-                origin=api_request_origin(trial.api_config.url),
+                values,
+                origin=api_request_origin(api_config.url),
                 operator=username,
             )
         except (ValueError, KeyError):
@@ -497,9 +558,23 @@ def execute_debug_trial(config, params, stage, username):
         raise ApiResultError(gettext("无法读取试调响应")) from None
     except ApiHttpPayloadError as error:
         raise ApiResultError(str(error)) from None
+    auth_fields, credentials = _request_credentials(request, api_config.auth_config.model_dump())
+
+    def redact_trial_value(value):
+        if isinstance(value, str):
+            return _redact_credential_text(value, credentials)
+        if isinstance(value, dict):
+            return {
+                key: REDACTED if _matches_request_field(auth_fields, key.lower(), item) else redact_trial_value(item)
+                for key, item in value.items()
+            }
+        if isinstance(value, list):
+            return [redact_trial_value(item) for item in value]
+        return value
+
     return {
         "debug_stage": stage,
         "http_status": status_code,
-        "result": redact_secrets(payload.result),
+        "result": redact_trial_value(redact_secrets(payload.result)),
         "attachments": payload.attachments,
     }

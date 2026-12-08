@@ -62,7 +62,7 @@ sequenceDiagram
 
 平台和场景的工具创建、编辑接口都在请求体顶层接收 `display_purpose`。`query` 对应「数据查询」，
 `analysis` 对应「数据分析」。新建缺省为 `query`，编辑时省略会保留当前用途，提交其他值返回 HTTP 400。
-工具列表和详情都在顶层返回有效用途。存量 API 工具此前显式配置的合法用途会保留，缺省用途的存量工具显示为「数据查询」。
+工具列表和详情都在顶层返回有效用途。存量记录的新字段为空时显示为「数据查询」，用途可在工具编辑时显式设置。
 用 `display_purpose` 控制文案和展示，用 `config.output_config.response_mode` 识别同步或异步，两种执行方式均可搭配任一种用途。
 
 ## 同步 JSON 与分页
@@ -163,23 +163,26 @@ sequenceDiagram
 {
   "result": true, "code": 0,
   "data": {"tool_type": "api", "data": {
-    "response_mode": "async", "execution_id": "a021f4e2-470b-4569-b9cb-6449490f2ffa", "status": "processing"
+    "response_mode": "async", "execution_id": "a021f4e2-470b-4569-b9cb-6449490f2ffa", "status": "processing", "message": ""
   }},
   "message": null, "request_id": "sample-accepted", "trace_id": null
 }
 ```
 
-提交结果未知时也返回本地 ID。已记录的受理失败使用同形状与状态 `failed`。
+异步提交返回本地 ID 和当前状态。`submitting` 或 `processing` 的 `data.data.message` 为空字符串。即时进入 `failed` 或 `submit_unknown` 时，可以直接展示该字段中的脱敏说明。
 
 ```json
 {
   "result": true, "code": 0,
   "data": {"tool_type": "api", "data": {
-    "response_mode": "async", "execution_id": "9e4b4ba3-0bc4-44c3-ba74-7e774881849c", "status": "submit_unknown"
+    "response_mode": "async", "execution_id": "9e4b4ba3-0bc4-44c3-ba74-7e774881849c", "status": "submit_unknown",
+    "message": "没有取得可用于轮询的受理回执"
   }},
   "message": null, "request_id": "sample-submit-unknown", "trace_id": null
 }
 ```
+
+轮询按上游状态优先处理。混合响应显式失败时结束任务并清理本轮文件，仍在处理中时保留原任务 ID 继续查询。纯文件和未带状态的混合响应视为完成。纯 JSON 缺少配置的状态字段时以协议错误结束任务。常见 Word、Excel 和 PowerPoint 报告可直接按媒体类型识别。HTML 须明确声明为附件。
 
 ## 历史与详情
 
@@ -327,7 +330,7 @@ sequenceDiagram
 
 ### 试调轮询
 
-在 `params.poll_params` 手填此次需要的全部轮询参数，以配置里的 `name` 为键。可先省略任务 ID 提取、状态和结果映射。正式轮询按位置分别取值，轮询试调对不同位置的同名参数使用同一个试调值。
+`params.poll_params` 是对象数组。每项必填 `position`、`name` 和非空 `value`。`position` 可取 `path`、`query` 或 `body`。按 `poll_request.parameters` 的位置和名称组合各填一项。不同位置的同名参数可填不同值。缺项、多项、重复组合或 `null` 值返回 400。没有轮询参数时传空数组。可先省略任务 ID 提取、状态和结果映射。
 
 ```json
 {
@@ -340,7 +343,9 @@ sequenceDiagram
       "parameters": [{"name": "task_id", "position": "path", "source": "task_id"}]
     }}}
   },
-  "params": {"debug_stage": "poll", "poll_params": {"task_id": "sample-upstream-task"}}
+  "params": {"debug_stage": "poll", "poll_params": [
+    {"position": "path", "name": "task_id", "value": "sample-upstream-task"}
+  ]}
 }
 ```
 
@@ -400,29 +405,29 @@ sequenceDiagram
 {
   "result": true, "code": 0,
   "data": {"tool_type": "api", "data": {
-    "response_mode": "async", "execution_id": "32d74c6a-3efc-4905-a52c-ff47897ea5b9", "status": "processing"
+    "response_mode": "async", "execution_id": "32d74c6a-3efc-4905-a52c-ff47897ea5b9", "status": "processing", "message": ""
   }},
   "message": null, "request_id": "sample-debug-full", "trace_id": null
 }
 ```
 
-完整调试返回执行 ID 后，用详情中的 `status` 和 `message` 判断是否成功。异步调试按原 ID 查询到终态。同步调试还返回当次结果，其中的 `status_code` 是上游 HTTP 状态。首次调试可由实际响应识别文件，`config.output_config.result_schema.kind` 可以先省略。采纳时使用实际结果类型 `json`、`files` 或 `mixed`，JSON 字段树保存到 `config.output_config.result_schema.tree_data`。存量调用在省略调试阶段、范围及工具 UID 且使用普通同步配置时，继续返回旧同步 JSON。
+完整调试用提交响应中的 `status` 和 `message` 处理即时终态，进行中则按原 ID 查询详情。同步调试还返回当次结果，其中的 `status_code` 是上游 HTTP 状态。首次调试可由实际响应识别文件，`config.output_config.result_schema.kind` 可以先省略。采纳时使用实际结果类型 `json`、`files` 或 `mixed`，JSON 字段树保存到 `config.output_config.result_schema.tree_data`。存量调用在省略调试阶段、范围及工具 UID 且使用普通同步配置时，继续返回旧同步 JSON。
 
 保存工具时用 `config.output_config.last_debug_execution_id` 引用成功的完整调试。服务端核对创建人、命名空间、工具 UID、范围和执行配置。创建时使用未关联工具的草稿样例，采纳成功后记录会关联新工具。编辑时使用该工具自己的调试样例。执行配置变更后，需要重新完整调试以采纳新样例。
 
-平台工具通过 `POST /platform/` 或 `PUT /platform/{id}/` 保存。采纳带范围的完整调试时，保存请求体顶层传该次调试的 `scope_type` 和 `scope_id`。跨范围只传 `scope_type`，无范围省略两项。平台工具的 `visibility` 单独决定可见范围。场景工具通过 `/scene/` 对应操作保存，请求体顶层传 `scene_id`，采纳样例按工具自身场景核对。样例采纳后保留原调试范围。
+平台工具通过 `POST /platform/` 或 `PUT /platform/{id}/` 保存。采纳带范围的完整调试时，保存请求体顶层传该次调试的 `scope_type` 和 `scope_id`。跨范围只传 `scope_type`，无范围省略两项。具体场景须启用，具体系统须已接入审计。带范围的调试样例须与工具保存后的可见范围共享有效的场景或系统。变更可见范围也会核对已采纳样例的范围。无范围的平台样例可以直接采纳。场景工具通过 `/scene/` 对应操作保存，请求体顶层传 `scene_id`，采纳样例按工具自身场景核对。样例采纳后保留原调试范围。
 
 ## 共享数据源
 
-平台侧先登记启用的数据源，通过场景绑定授予使用范围。`GET /data_sources/?scope_type=scene&scope_id=17` 供管理表单读取已授权且启用的数据源及依赖，仅返回 `uid`、`name` 和 `parameter_schema`。`source.kind=builtin` 依赖匹配的内置字段类型，`source.kind=platform` 依赖绑定了指定数据源 UID 的动态单选字段。
+平台侧先登记启用的数据源，通过场景绑定授予使用范围。`GET /data_sources/?scope_type=scene&scope_id=17` 供管理表单读取已授权且启用的数据源及依赖，仅返回 `uid`、`name` 和 `parameter_schema`。`source.kind=builtin` 依赖匹配的内置字段类型，输入遵循 `value_type`。`source.kind=platform` 依赖绑定了指定数据源 UID 的动态单选字段，直接提交父候选的 `value` 原值，即使目录仍沿用 `value_type: "string"`。
 
 工具的动态单选定义使用 `field_category: "dynamic_select"`。`data_source.uid` 引用数据源 UID，`data_source.param_bindings` 的键为 `parameter_schema[].name`，值为工具配置内对应字段的 `raw_name`。候选请求的 `params` 使用依赖名作键，取绑定字段的当前表单值。正式执行和完整调试提交 `params.tool_variables`，由后端按绑定再次查询并校验所选值。
 
 共享数据源使用场景授权。正式候选仅支持 `scene` 和 `cross_scene`。通过工具权限校验后，数据源在当前范围不可见时返回 404，系统或跨系统范围没有可用的场景数据源。没有动态字段的存量工具仍可沿用已授权的系统范围。平台管理员可以在管理草稿省略范围，候选仍须关联有效场景。
 
-平台工具创建、修改 API 执行配置或调整 `visibility` 时，工具、各动态字段引用的数据源及其依赖须至少共享一个启用场景。无交集时保存失败并回滚本次改动。给工具和数据源分别授权到不同场景仍不能形成有效交集。
+带动态单选字段的平台工具仅支持 `all_scenes` 或 `specific_scenes`。创建、修改 API 执行配置或调整 `visibility` 时，工具、各动态字段引用的数据源及其依赖须至少共享一个启用场景。范围类型不符返回 400。无交集时保存失败并回滚本次改动。
 
-候选数据包含 `value` 和 `label`。时间范围依赖以两个毫秒整数查询，目录中的 `split_config` 声明起止参数名。管理界面依照目录字段配置表单。
+候选数据包含 `value` 和 `label`。内置时间范围使用 `time_range`，提交两个毫秒整数，由 `split_config` 指定起止参数名。`string_list` 仅适用于声明 `multiple: true` 的人员选择器或多选下拉。人员单选的 `string` 依赖可接收单个字符串或一个元素的列表，人员多选依赖提交字符串列表。正式执行也兼容存量页面提交的逗号分隔人员值。管理表单应按目录声明约束选择数量。
 
 ```json
 {
@@ -464,6 +469,8 @@ flowchart TD
 
 ### 已保存工具
 
+通过 `uid + raw_name` 按工具实际绑定查询。已上架工具优先校验消费权限。未上架工具和无消费权限的编辑者需要该工具范围的管理权限，工具和数据源仍须在所选范围内共享一个启用场景。
+
 ```json
 {
   "uid": "sample-tool", "raw_name": "account", "scope_type": "scene", "scope_id": "17",
@@ -480,12 +487,12 @@ flowchart TD
 }
 ```
 
-两类请求使用同一个结果结构。没有匹配候选时 `items` 为空数组。
+两类请求使用同一个结果结构。没有匹配候选时 `items` 为空数组。`label` 用于展示，`value` 由数据源给出，可以是字符串、数字或布尔值。查询下游候选和提交执行时都回传 `value` 原值，例如数字 `590` 直接传 `590`。后端按当前授权范围和依赖重查候选。通过后，JSON 请求体保留该值的原类型，路径和查询参数按 HTTP 规则编码。
 
 ```json
 {
   "result": true, "code": 0,
-  "data": {"items": [{"value": "sample-account", "label": "示例账号"}]},
+  "data": {"items": [{"value": "sample-account", "label": "示例账号"}, {"value": 590, "label": "示例数字账号"}]},
   "message": null, "request_id": "sample-candidates", "trace_id": null
 }
 ```

@@ -1,7 +1,5 @@
 # -*- coding: utf-8 -*-
-from types import SimpleNamespace
 from unittest.mock import patch
-from uuid import uuid4
 
 import pytest
 
@@ -15,10 +13,9 @@ from services.web.scene.constants import (
 )
 from services.web.scene.models import ResourceBinding, ResourceBindingScene, Scene
 from services.web.tool import resources
-from services.web.tool.constants import ApiToolConfig
 from services.web.tool.exceptions import ToolDataSourceDoesNotExist
-from services.web.tool.executor.parser import ApiVariableParser
 from services.web.tool.models import Tool, ToolDataSource
+from tests.test_tool.test_api_tool_files import UpstreamResponse
 
 NAMESPACE = "platform-candidate-test"
 ACCOUNT_PARAMS = {
@@ -148,14 +145,14 @@ def test_shared_source_uses_latest_authorized_config(candidate_permissions):
     with patch("services.web.bkbase.query.query_sync", side_effect=fake_query) as query:
         for tool in tools:
             assert _query(tool, "game_biz", scope_id=scene.scene_id) == {
-                "items": [{"value": "590", "label": "Sandbox business"}]
+                "items": [{"value": 590, "label": "Sandbox business"}]
             }
 
         source.sql_template = "SELECT '591' AS value, 'Updated business' AS label"
         source.save(update_fields=["sql_template"])
         for tool in tools:
             assert _query(tool, "game_biz", scope_id=scene.scene_id) == {
-                "items": [{"value": "591", "label": "Updated business"}]
+                "items": [{"value": 591, "label": "Updated business"}]
             }
 
         query.reset_mock()
@@ -266,20 +263,55 @@ def test_account_candidate_rejects_forged_or_missing_dependency(account_tool, na
     assert all("Example User" not in call.args[0] for call in query.call_args_list)
 
 
-def test_api_parser_passes_dynamic_selection_to_the_declared_parameter():
-    source = SimpleNamespace(uid=uuid4())
-    config = ApiToolConfig.model_validate(_config(_dynamic_field("game_biz", source)))
-    variable = config.input_variable[0]
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("selected", "sql_value"), [("590", "'590'"), (590, "590"), (59.5, "59.5"), (0, "0"), (True, "TRUE")]
+)
+def test_dynamic_candidates_keep_the_selected_type_through_execution(account_tool, selected, sql_value):
+    tool, scene = account_tool
 
-    parsed = ApiVariableParser(variable).parse("590")
+    def fake_query(sql, **kwargs):
+        if "WHERE" not in sql:
+            return {"list": [{"value": selected, "label": "Business"}]}
+        assert f"biz = {sql_value} AND" in sql
+        return {"list": [{"value": "openid-1", "label": "Account"}]}
 
-    assert [param.model_dump() for param in variable.to_request_params(parsed)] == [
-        {"name": "game_biz", "value": "590", "position": "body"}
-    ]
+    with (
+        patch("services.web.bkbase.query.query_sync", side_effect=fake_query),
+        patch(
+            "services.web.tool.executor.tool.requests.request",
+            return_value=UpstreamResponse("application/json", b'{"ok":true}'),
+        ) as upstream,
+    ):
+        [business] = _query(tool, "game_biz", scope_id=scene.scene_id)["items"]
+        assert business == {"value": selected, "label": "Business"}
+        assert type(business["value"]) is type(selected)
+        assert _query(tool, "account", scope_id=scene.scene_id, params={**ACCOUNT_PARAMS, "cc_id": selected}) == {
+            "items": [{"value": "openid-1", "label": "Account"}]
+        }
+        assert resources.WebExecuteTool().request(
+            {
+                "namespace": NAMESPACE,
+                "uid": tool.uid,
+                "scope_type": "scene",
+                "scope_id": str(scene.scene_id),
+                "params": {
+                    "tool_variables": [
+                        {"raw_name": "employee", "value": ["alice"]},
+                        {"raw_name": "period", "value": ACCOUNT_PARAMS["time_range"]},
+                        {"raw_name": "game_biz", "value": selected},
+                        {"raw_name": "account", "value": "openid-1"},
+                    ]
+                },
+            }
+        )["data"]["result"] == {"ok": True}
+    assert type(upstream.call_args.kwargs["json"]["game_biz"]) is type(selected)
+    assert upstream.call_args.kwargs["json"]["game_biz"] == selected
 
 
 @pytest.mark.django_db
-def test_execution_checks_dynamic_dependencies_before_querying_dependent_field(account_tool):
+@pytest.mark.parametrize("unlisted", ["1", True, 2])
+def test_execution_checks_dynamic_dependencies_before_querying_dependent_field(account_tool, unlisted):
     from services.web.tool.data_sources import ToolDataSources
 
     tool, scene = account_tool
@@ -287,14 +319,12 @@ def test_execution_checks_dynamic_dependencies_before_querying_dependent_field(a
         {"raw_name": "account", "value": "openid-1"},
         {"raw_name": "employee", "value": ["alice"]},
         {"raw_name": "period", "value": [1793462400000, 1794067200000]},
-        {"raw_name": "game_biz", "value": "unlisted"},
+        {"raw_name": "game_biz", "value": unlisted},
     ]
     # Put the dependent field first to catch validation in config order.
     tool.config["input_variable"].reverse()
     sources = ToolDataSources(NAMESPACE, "sample-operator", ScopeContext("scene", str(scene.scene_id)))
-    with patch(
-        "services.web.bkbase.query.query_sync", return_value={"list": [{"value": "590", "label": "Game"}]}
-    ) as query:
+    with patch("services.web.bkbase.query.query_sync", return_value={"list": [{"value": 1, "label": "Game"}]}) as query:
         with pytest.raises(ValidationError, match="game_biz"):
             sources.validate_execution(tool.config, variables, tool_uid=tool.uid)
     assert len(query.call_args_list) == 1
@@ -501,3 +531,117 @@ def test_data_source_parameter_schema_rejects_colliding_sql_bind_names(colliding
     serializer = ToolDataSourceParameterSerializer(data=[first_period, colliding_parameter], many=True)
 
     assert not serializer.is_valid()
+
+
+@pytest.mark.parametrize(
+    ("value_type", "origin", "split"),
+    [
+        ("string", {"kind": "builtin", "field_category": "person_select", "multiple": True}, None),
+        ("string_list", {"kind": "builtin", "field_category": "person_select", "multiple": False}, None),
+        ("string_list", {"kind": "builtin", "field_category": "input", "multiple": True}, None),
+        ("string", {"kind": "builtin", "field_category": "time_range_select"}, None),
+        (
+            "time_range",
+            {"kind": "builtin", "field_category": "time_range_select", "multiple": False},
+            {"start_field": "start", "end_field": "end"},
+        ),
+        ("string_list", {"kind": "platform", "uid": "c28fa9de-af1f-4a27-8d1e-aa0ef7e82f91"}, None),
+    ],
+)
+def test_source_parameter_schema_rejects_incompatible_declarations(value_type, origin, split):
+    from services.web.tool.serializers import ToolDataSourceParameterSerializer
+
+    field = {"name": "selection", "value_type": value_type, "required": True, "source": origin}
+    if split:
+        field["split_config"] = split
+
+    assert not ToolDataSourceParameterSerializer(data=field).is_valid()
+
+
+@pytest.mark.django_db
+def test_dynamic_platform_tool_cannot_be_saved_with_system_visibility(candidate_permissions):
+    scene = Scene.objects.create(name="Candidate only visible in a scene")
+    source, _ = _source("Scene only source", scene)
+    payload = {
+        "namespace": NAMESPACE,
+        "tool_type": "api",
+        "name": "New tool with scene-only candidates",
+        "config": _config(_dynamic_field("business", source)),
+    }
+
+    with pytest.raises(ValidationError, match="仅支持配置场景可见范围"):
+        resources.CreatePlatformSceneTool().request(payload)
+    assert not Tool.objects.filter(name=payload["name"]).exists()
+
+    saved = resources.CreatePlatformSceneTool().request({**payload, "visibility": {"visibility_type": "all_scenes"}})
+    with pytest.raises(ValidationError, match="仅支持配置场景可见范围"):
+        resources.UpdatePlatformSceneTool().request(
+            {"uid": saved["uid"], "namespace": NAMESPACE, "visibility": {"visibility_type": "all_systems"}}
+        )
+    assert (
+        ResourceBinding.objects.get(resource_type=ResourceVisibilityType.TOOL, resource_id=saved["uid"]).visibility_type
+        == "all_scenes"
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("status", [PanelStatus.UNPUBLISHED, PanelStatus.PUBLISHED])
+def test_management_candidate_query_uses_the_saved_binding_without_view_permission(candidate_permissions, status):
+    from rest_framework.exceptions import PermissionDenied
+
+    scene = Scene.objects.create(name="Managed candidate scope")
+    other_scene = Scene.objects.create(name="Outside managed candidate scope")
+    source, _ = _source("Managed source", scene)
+    tool = _tool("Managed candidate tool", scene, fields=[_dynamic_field("business", source)])
+    tool.status = status
+    tool.save(update_fields=["status"])
+    candidate_permissions.is_allowed.return_value = False
+
+    with patch("services.web.bkbase.query.query_sync", return_value={"list": [{"value": 590, "label": "Managed"}]}):
+        assert _query(tool, "business", scope_id=scene.scene_id) == {"items": [{"value": 590, "label": "Managed"}]}
+        with pytest.raises(ToolDataSourceDoesNotExist):
+            _query(tool, "business", scope_id=other_scene.scene_id)
+        candidate_permissions.has_action_any_permission.return_value = False
+        with pytest.raises(PermissionDenied):
+            _query(tool, "business", scope_id=scene.scene_id)
+        if status == PanelStatus.PUBLISHED:
+            candidate_permissions.is_allowed.return_value = True
+            assert _query(tool, "business", scope_id=scene.scene_id) == {"items": [{"value": 590, "label": "Managed"}]}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("selected", [["alice", "bob"], "alice,bob"])
+def test_multi_person_dependency_renders_the_same_sql_for_list_and_legacy_execution(candidate_permissions, selected):
+    from services.web.tool.data_sources import ToolDataSources
+
+    scene = Scene.objects.create(name="Multi-person dependency scope")
+    source, _ = _source(
+        "Multi-person dependency",
+        scene,
+        sql_template="SELECT 'a' AS value, 'A' AS label WHERE 'alice' IN ({{ bind_in('users') }})",
+        schema=[
+            {
+                "name": "users",
+                "value_type": "string_list",
+                "required": True,
+                "source": {"kind": "builtin", "field_category": "person_select", "multiple": True},
+            }
+        ],
+    )
+    tool = _tool(
+        "Multi-person candidate tool",
+        scene,
+        fields=[_field("people", "person_select"), _dynamic_field("business", source, {"users": "people"})],
+    )
+    variables = [{"raw_name": "people", "value": selected}, {"raw_name": "business", "value": "a"}]
+    with patch("services.web.bkbase.query.query_sync", return_value={"list": [{"value": "a", "label": "A"}]}) as query:
+        assert _query(tool, "business", scope_id=scene.scene_id, params={"users": ["alice", "bob"]}) == {
+            "items": [{"value": "a", "label": "A"}]
+        }
+        ToolDataSources(NAMESPACE, "sample-operator", ScopeContext("scene", scene.scene_id)).validate_execution(
+            tool.config, variables, tool_uid=tool.uid
+        )
+
+    assert [call.args[0] for call in query.call_args_list] == [
+        "SELECT 'a' AS value, 'A' AS label WHERE 'alice' IN ('alice', 'bob')"
+    ] * 2

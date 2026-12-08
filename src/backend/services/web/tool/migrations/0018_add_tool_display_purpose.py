@@ -7,7 +7,7 @@ class Migration(migrations.Migration):
     dependencies = [("tool", "0017_tool_execution_and_data_source")]
 
     operations = [
-        # 旧 Web ORM 省略该列时仍能写入，既有行先保留 NULL 供下一步回填。
+        # 旧 Web ORM 可继续省略该列，已有行读取时使用默认用途。
         migrations.AddField(
             model_name="tool",
             name="display_purpose",

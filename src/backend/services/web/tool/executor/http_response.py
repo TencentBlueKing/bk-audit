@@ -28,31 +28,28 @@ from services.web.tool.constants import ApiResultKind
 
 _READ_SIZE = 64 * 1024
 _SPOOL_SIZE = 1024 * 1024
-_FILE_TYPES = {
-    "application/octet-stream",
-    "application/pdf",
-    "application/x-zip-compressed",
-    "application/zip",
-    "image/gif",
-    "image/jpeg",
-    "image/png",
-    "image/webp",
-    "text/csv",
-    "text/markdown",
-    "text/plain",
+_STANDALONE_FILES = {
+    "application/msword": "report.doc",
+    "application/octet-stream": "report.bin",
+    "application/pdf": "report.pdf",
+    "application/vnd.ms-excel": "report.xls",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation": "report.pptx",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "report.xlsx",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "report.docx",
+    "application/x-zip-compressed": "report.bin",
+    "application/zip": "report.zip",
+    "image/gif": "report.bin",
+    "image/jpeg": "report.bin",
+    "image/png": "report.bin",
+    "image/webp": "report.bin",
+    "text/csv": "report.csv",
+    "text/markdown": "report.md",
+    "text/plain": "report.txt",
 }
 _MIME_BOUNDARY = re.compile(r"[0-9A-Za-z'()+_,./:=? -]{1,70}")
 _MEDIA_TYPE = re.compile(r"[a-zA-Z0-9!#$%&'*+.^_`|~-]+/[a-zA-Z0-9!#$%&'*+.^_`|~-]+")
 _FILE_SLOTS = BoundedSemaphore(settings.API_TOOL_ATTACHMENT_CONCURRENCY)
-_DEFAULT_FILENAMES = {
-    "application/json": "result.json",
-    "application/pdf": "report.pdf",
-    "application/zip": "report.zip",
-    "text/csv": "report.csv",
-    "text/html": "report.html",
-    "text/markdown": "report.md",
-    "text/plain": "report.txt",
-}
+_DEFAULT_FILENAMES = {**_STANDALONE_FILES, "application/json": "result.json", "text/html": "report.html"}
 
 
 class ApiHttpPayloadError(Exception):
@@ -161,6 +158,7 @@ def _read_sync_json(raw, encoding):
 
 
 def _decode_events(chunks, boundary):
+    # 各个分片的文件内容写入临时文件，内存只缓存解码器正在处理的边界与头部。
     decoder = MultipartDecoder(
         boundary, max_form_memory_size=_READ_SIZE * 2, max_parts=settings.API_TOOL_ATTACHMENT_MAX_FILES + 1
     )
@@ -231,14 +229,14 @@ def _parse_multipart(chunks, boundary, on_file):
 
 
 def parse_http_payload(response, *, on_file=None, deadline=None, legacy_sync_json=False):
-    """Parse a response by status and headers, calling on_file with one seekable spool at a time."""
+    """根据 HTTP 状态和头部识别结果类型，逐个文件交给回调并释放临时文件。"""
     content_type = response.headers.get("Content-Type", "")
     media_type, options = parse_options_header(content_type)
     media_type = media_type.lower()
     disposition, _ = parse_options_header(response.headers.get("Content-Disposition", ""))
     success = 200 <= response.status_code < 300
     multipart = success and media_type == "multipart/mixed" and disposition.lower() != "attachment"
-    file_response = success and (disposition.lower() == "attachment" or media_type in _FILE_TYPES)
+    file_response = success and (disposition.lower() == "attachment" or media_type in _STANDALONE_FILES)
     # 有些旧接口将 JSON 标为 text/plain，显式附件仍按文件处理。
     try_plain_json = legacy_sync_json and media_type == "text/plain" and disposition.lower() != "attachment"
     chunks = _chunks(response, deadline)
