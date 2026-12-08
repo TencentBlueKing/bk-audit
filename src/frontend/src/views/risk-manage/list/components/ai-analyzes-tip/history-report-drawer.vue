@@ -19,7 +19,7 @@
     v-model:isShow="show"
     :show-footer="false"
     :title="t('历史分析报告')"
-    :width="drawerWidth">
+    :width="resolvedDrawerWidth">
     <div
       v-if="show"
       class="history-report-drawer-content">
@@ -92,6 +92,8 @@
 
   interface Props {
     isShow: boolean;
+    // 上层抽屉宽度。有值时本层至少比它宽 200px，露出左缘
+    coverWidth?: number;
   }
 
   interface Emits {
@@ -116,6 +118,13 @@
 
   const drawerWidth = ref('1200');
   const titleColumnMinWidth = ref(240);
+  const STACKED_DRAWER_OFFSET = 200;
+  const resolvedDrawerWidth = computed(() => {
+    const base = Number(drawerWidth.value);
+    if (!props.coverWidth) return base;
+    const stacked = Math.min(window.innerWidth - 16, props.coverWidth + STACKED_DRAWER_OFFSET);
+    return Math.max(base, stacked);
+  });
 
   const updateDrawerLayout = () => {
     const viewportWidth = window.innerWidth;

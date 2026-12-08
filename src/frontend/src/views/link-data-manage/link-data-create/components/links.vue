@@ -283,6 +283,12 @@
   let isInit = false;
 
   const showStructure = ref(false);
+  const emitStructureOpen = defineEmits<{
+    (event: 'structure-open', open: boolean): void;
+  }>();
+  watch(showStructure, (open) => {
+    emitStructureOpen('structure-open', open);
+  });
   const currentViewRtId = ref('');
 
   const linkTableTableTypeList = ref<Array<{
