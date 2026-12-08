@@ -149,9 +149,9 @@ class PreviewTicket(TicketResourceMeta):
     """
     预览工单（按 BKSEC 配置 + 指定样例风险单渲染，不实际发送）
 
-    配置来源二选一（用于支持保存前预览）：
-    - 传 bksec_config：用前端当前表单配置（未保存也可预览）；
-    - 传 strategy_id：反查该策略已保存的 bksec_config。
+    配置来源二选一：
+    - 传 bksec_config：用前端当前表单配置（策略页保存前预览）；
+    - 不传：按风险所属策略反查已保存的 bksec_config（手动发单列表预览）。
     """
 
     name = gettext_lazy("预览工单")
@@ -160,8 +160,16 @@ class PreviewTicket(TicketResourceMeta):
     ResponseSerializer = PreviewTicketResponseSerializer
 
     def perform_request(self, validated_request_data):
-        config = parse_bksec_config(validated_request_data["bksec_config"])
         risk = get_object_or_404(Risk, risk_id=validated_request_data["risk_id"])
+        bksec_config = validated_request_data.get("bksec_config")
+        if bksec_config:
+            config = parse_bksec_config(bksec_config)
+        else:
+            from services.web.risk.bksec.rules import load_bksec_config
+
+            config = load_bksec_config(getattr(risk, "strategy", None))
+            if config is None or not config.enabled:
+                raise serializers.ValidationError(gettext_lazy("该风险所属策略未开启 BKSEC 安全工单"))
         return build_ticket_preview(config, risk)
 
 
@@ -365,13 +373,12 @@ class GetTaskStatus(TicketResourceMeta):
 
 class ReportBkSecTicketSent(BkSecResourceMeta):
     """
-    上报 BKSEC 推送成功（发单插件在 BKSEC 推单返回 2xx 那一刻调用）
+    上报 BKSEC 推送/办结状态（发单插件调用）
 
-    SOPS 侧拿不到「工单真正发出」这一事实：发单发生在长驻的「回调 / 轮询」节点内部，
-    这两个节点始终 RUNNING，任务级与节点级 finish_time 都不存在，
-    SOPS 只能证明「套餐跑了」，不能证明「工单发了」。故由插件在成功那一刻主动上报。
+    - stage=sent（默认）：推单返回 2xx 时置「推送成功」、记录 event/trace，并重置办结标记；
+    - stage=finished：WeSec 工单办结回调时置「已办结」，并校验 trace 属于当前推送记录。
 
-    上报只是把风险单的推送状态置为「推送成功」：只记当前状态，不发单时刻、不留历史。
+    SOPS 侧拿不到「工单真正发出/办结」这些事实，因此由插件主动上报。
     「推送失败」由套餐任务终态失败时置位，不由插件上报。
     """
 
@@ -384,26 +391,116 @@ class ReportBkSecTicketSent(BkSecResourceMeta):
         risk_id = validated_request_data["risk_id"]
         event_id = (validated_request_data.get("event_id") or "").strip() or None
         trace_id = validated_request_data.get("trace_id") or ""
+        stage = validated_request_data.get("stage") or "sent"
         risk = Risk.objects.filter(risk_id=risk_id).first()
         if risk is None:
             # 风险单不存在（已清理或 risk_id 有误）时只告警，不影响插件发单主流程
             logger.warning("[ReportBkSecTicketSent] risk not found, risk_id=%s trace_id=%s", risk_id, trace_id)
             raise serializers.ValidationError(gettext_lazy("风险单不存在 => %s") % risk_id)
-        updated = risk.bksec_push_status != BkSecPushStatus.SUCCESS or (
-            event_id is not None and risk.bksec_push_event_id != event_id
+
+        if stage == "unfinished":
+            # 插件发现旧 Callback 未办结时主动上报，只收敛办结标记/trace，不推断最近一次推送结果。
+            if risk.bksec_ticket_finished is True:
+                logger.warning(
+                    "[ReportBkSecTicketSent] ignore unfinished after finished, risk_id=%s trace_id=%s",
+                    risk_id,
+                    trace_id,
+                )
+                return {
+                    "risk_id": risk_id,
+                    "push_status": risk.bksec_push_status,
+                    "ticket_finished": True,
+                    "updated": False,
+                }
+            updated = risk.bksec_ticket_finished is not False or (trace_id and risk.bksec_push_trace_id != trace_id)
+            if updated:
+                if trace_id:
+                    risk.bksec_push_trace_id = trace_id
+                risk.bksec_ticket_finished = False
+                risk.save(update_fields=["bksec_push_trace_id", "bksec_ticket_finished"])
+            logger.info(
+                "[ReportBkSecTicketSent] risk_id=%s trace_id=%s stage=unfinished updated=%s",
+                risk_id,
+                trace_id,
+                updated,
+            )
+            return {
+                "risk_id": risk_id,
+                "push_status": risk.bksec_push_status,
+                "ticket_finished": False,
+                "updated": updated,
+            }
+
+        if stage == "finished":
+            # 存量数据没有 trace，无法证明是当前工单；保持未知态，不接收任意 trace 的办结上报。
+            if not risk.bksec_push_trace_id:
+                logger.warning(
+                    "[ReportBkSecTicketSent] legacy finished without trace, risk_id=%s trace_id=%s",
+                    risk_id,
+                    trace_id,
+                )
+                return {
+                    "risk_id": risk_id,
+                    "push_status": risk.bksec_push_status,
+                    "ticket_finished": risk.bksec_ticket_finished,
+                    "updated": False,
+                }
+            if trace_id != risk.bksec_push_trace_id:
+                raise serializers.ValidationError(gettext_lazy("trace_id 与当前 BKSEC 工单不匹配"))
+            updated = risk.bksec_ticket_finished is not True
+            if updated:
+                risk.bksec_ticket_finished = True
+                risk.save(update_fields=["bksec_ticket_finished"])
+            logger.info(
+                "[ReportBkSecTicketSent] risk_id=%s trace_id=%s stage=finished updated=%s",
+                risk_id,
+                trace_id,
+                updated,
+            )
+            return {
+                "risk_id": risk_id,
+                "push_status": risk.bksec_push_status,
+                "ticket_finished": True,
+                "updated": updated,
+            }
+
+        # 同一 trace 的重复 sent（已完成工单）不重置办结标记；新 trace 视为新工单。
+        same_finished_ticket = (
+            risk.bksec_ticket_finished is True and risk.bksec_push_trace_id and trace_id == risk.bksec_push_trace_id
+        )
+        updated = (
+            risk.bksec_push_status != BkSecPushStatus.SUCCESS
+            or (event_id is not None and risk.bksec_push_event_id != event_id)
+            or (trace_id and risk.bksec_push_trace_id != trace_id)
+            or (not same_finished_ticket and risk.bksec_ticket_finished is not False)
         )
         if updated:
             risk.bksec_push_status = BkSecPushStatus.SUCCESS
             risk.bksec_push_event_id = event_id
-            risk.save(update_fields=["bksec_push_status", "bksec_push_event_id"])
+            if not same_finished_ticket:
+                risk.bksec_push_trace_id = trace_id or risk.bksec_push_trace_id
+                risk.bksec_ticket_finished = False
+            risk.save(
+                update_fields=[
+                    "bksec_push_status",
+                    "bksec_push_event_id",
+                    "bksec_push_trace_id",
+                    "bksec_ticket_finished",
+                ]
+            )
         logger.info(
-            "[ReportBkSecTicketSent] risk_id=%s trace_id=%s event_id=%s updated=%s",
+            "[ReportBkSecTicketSent] risk_id=%s trace_id=%s event_id=%s stage=sent updated=%s",
             risk_id,
             trace_id,
             event_id,
             updated,
         )
-        return {"risk_id": risk_id, "push_status": risk.bksec_push_status, "updated": updated}
+        return {
+            "risk_id": risk_id,
+            "push_status": risk.bksec_push_status,
+            "ticket_finished": risk.bksec_ticket_finished,
+            "updated": updated,
+        }
 
 
 def _extract_risk_access_fields(item: dict) -> list:
