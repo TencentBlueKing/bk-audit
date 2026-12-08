@@ -906,6 +906,67 @@ class CheckJoinDataTests(TestCase):
         self.assertEqual(stat.error_type, "source")
         self.assertEqual(stat.error_reason, CheckErrorReason.QUERY_FAILED.value)
 
+    def test_source_success_without_count_is_failure(self):
+        """返回成功但没带数量：记为源端失败，不能记成“成功、数量 0”。"""
+        stat = self._run_check({"result": True, "data": {}}, [{"list": [{"count": 98}]}, {"list": [{"count": 99}]}])
+
+        self.assertFalse(stat.result)
+        self.assertEqual(stat.error_type, "source")
+        self.assertEqual(stat.error_reason, CheckErrorReason.QUERY_FAILED.value)
+        self.assertEqual(stat.http_pull_count, 0)
+
+    def test_source_success_with_zero_count_is_success(self):
+        stat = self._run_check(
+            {"result": True, "data": {"count": 0}}, [{"list": [{"count": 0}]}, {"list": [{"count": 0}]}]
+        )
+
+        self.assertTrue(stat.result)
+        self.assertIsNone(stat.error_type)
+        self.assertEqual(stat.http_pull_count, 0)
+
+    def test_source_data_none_is_query_failed(self):
+        stat = self._run_check({"result": True, "data": None}, [{"list": [{"count": 98}]}, {"list": [{"count": 99}]}])
+
+        self.assertFalse(stat.result)
+        self.assertEqual(stat.error_type, "source")
+        self.assertEqual(stat.error_reason, CheckErrorReason.QUERY_FAILED.value)
+
+    def test_missing_system_skips_only_that_asset(self):
+        """某个资产的系统已不存在：跳过它并继续检查后面的资产，任务不中断。"""
+        Snapshot.objects.create(
+            system_id="test_system_gone",
+            resource_type_id="rt_gone",
+            status=SnapshotRunningStatus.RUNNING.value,
+            join_data_type=JoinDataType.ASSET.value,
+            bkbase_table_id="result_table_gone",
+        )
+        pull_handler = mock.Mock(url="http://source.example.com/api", authorization="auth")
+        source_resp = mock.Mock()
+        source_resp.raise_for_status.return_value = None
+        source_resp.json.return_value = {"result": True, "data": {"count": 100}}
+
+        def get_system(system_id):
+            if system_id == "test_system_gone":
+                raise System.DoesNotExist
+            return mock.Mock()
+
+        with mock.patch("services.web.databus.tasks.System.objects") as system_objects_mock, mock.patch(
+            "services.web.databus.tasks.ResourceType.objects"
+        ), mock.patch("services.web.databus.tasks.HttpPullHandler", return_value=pull_handler), mock.patch(
+            "services.web.databus.tasks.requests.session"
+        ) as session_mock, mock.patch(
+            "services.web.databus.tasks.bkbase_query.query_sync", return_value={"list": [{"count": 100}]}
+        ) as query_sync_mock:
+            system_objects_mock.get.side_effect = get_system
+            session_mock.return_value.post.return_value = source_resp
+
+            check_join_data()
+
+        # 只有系统存在的那个资产发起了源端请求和存储查询
+        self.assertEqual(query_sync_mock.call_count, 2)
+        self.assertFalse(SnapshotCheckStatistic.objects.filter(system_id="test_system_gone").exists())
+        self.assertTrue(SnapshotCheckStatistic.objects.filter(system_id="test_system").exists())
+
     def test_source_http_error(self):
         stat = self._run_check(
             requests.exceptions.HTTPError("500"), [{"list": [{"count": 98}]}, {"list": [{"count": 99}]}]
