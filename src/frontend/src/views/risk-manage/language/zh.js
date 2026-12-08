@@ -411,6 +411,7 @@ export default {
     套餐执行记录: '套餐执行记录',
     BKSEC发单: 'BKSEC发单',
     BKSEC工单信息: 'BKSEC工单信息',
+    '共 {count} 张工单，每条风险单生成一张': '共 {count} 张工单，每条风险单生成一张',
     BKSEC发单成功: 'BKSEC发单成功',
     BKSEC发单失败: 'BKSEC发单失败',
     '部分风险 BKSEC 发单成功': '部分风险 BKSEC 发单成功',

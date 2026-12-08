@@ -412,6 +412,7 @@ export default {
     套餐执行记录: 'Package execution records',
     BKSEC发单: 'BKSEC dispatch',
     BKSEC工单信息: 'BKSEC ticket info',
+    '共 {count} 张工单，每条风险单生成一张': 'Total {count} tickets. One ticket is generated for each risk ticket.',
     BKSEC发单成功: 'BKSEC ticket dispatched',
     BKSEC发单失败: 'BKSEC dispatch failed',
     '部分风险 BKSEC 发单成功': 'BKSEC dispatch succeeded for some risks',
