@@ -27,13 +27,11 @@ class ScopeQueryField(models.TextChoices):
 
 
 class BindingResourceType(models.TextChoices):
-    """需要通过 ResourceBinding + visibility 管控可见性的资源类型
-
-    仅报表和工具走 scope 权限组件鉴权，其他资源类型不走此链路。
-    """
+    """通过 ResourceBinding 管控 scope 可见性的资源类型。"""
 
     PANEL = ResourceVisibilityType.PANEL.value, ResourceVisibilityType.PANEL.label
     TOOL = ResourceVisibilityType.TOOL.value, ResourceVisibilityType.TOOL.label
+    TOOL_DATA_SOURCE = ResourceVisibilityType.TOOL_DATA_SOURCE.value, ResourceVisibilityType.TOOL_DATA_SOURCE.label
 
 
 # ---------------------------------------------------------------------------

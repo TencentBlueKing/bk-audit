@@ -1,0 +1,320 @@
+# -*- coding: utf-8 -*-
+from datetime import timedelta
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+import requests
+from django.db import OperationalError, transaction
+from django.utils import timezone
+from gevent import Timeout
+
+from core.monitor import Event, report_event_to_bk_monitor, report_metric_to_bk_monitor
+from services.web.tool.constants import (
+    ToolExecutionMode,
+    ToolExecutionSource,
+    ToolExecutionStatus,
+)
+from services.web.tool.executions import finish_execution
+from services.web.tool.models import ToolExecution, ToolExecutionAttachment
+from services.web.tool.tasks import poll_api_tool_execution, scan_api_tool_executions
+from tests.test_tool.test_api_tool_async import _due, _response
+from tests.test_tool.test_api_tool_async import async_tool as _async_tool
+from tests.test_tool.test_api_tool_files import UpstreamResponse, _run
+from tests.test_tool.test_api_tool_files import file_tool as _file_tool
+
+async_tool = _async_tool
+file_tool = _file_tool
+pytestmark = pytest.mark.django_db
+
+
+@pytest.fixture
+def monitor(settings, monkeypatch):
+    settings.CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
+    settings.LOG_EXPORT_STATUS_DATA_ID = 123
+    settings.LOG_EXPORT_STATUS_ACCESS_TOKEN = "fixture"
+    monkeypatch.setattr(Event, "data_id", 456)
+    monkeypatch.setattr(Event, "access_token", "fixture")
+    with (
+        patch.object(report_metric_to_bk_monitor, "delay") as metric,
+        patch.object(report_event_to_bk_monitor, "delay") as event,
+    ):
+        yield SimpleNamespace(metric=metric, event=event)
+
+
+def _execution(status, *, due=None, source=ToolExecutionSource.SQUARE, mode=ToolExecutionMode.ASYNC):
+    return ToolExecution.objects.create(
+        namespace="apitool-observability-private-namespace",
+        created_by="fixture-private-actor",
+        status=status,
+        execution_mode=mode,
+        source=source,
+        next_poll_at=due,
+        message="fixture-private-message",
+        context_data={"poll_snapshot": "fixture-private-credential"},
+    )
+
+
+def _metric_records(monitor):
+    return [record for call in monitor.metric.call_args_list for record in call.args[0]["data"]]
+
+
+def _scan_record(monitor, *, status, dispatched=0, dispatch_failed=0, oldest_due_ms=0):
+    records = _metric_records(monitor)
+    [record] = [item for item in records if "api_tool_scan_heartbeat" in item["metrics"]]
+    dimensions = {key: value for key, value in record["dimension"].items() if key != "job"}
+    assert dimensions == {"status": status}
+    assert record["metrics"] == {
+        "api_tool_scan_heartbeat": 1,
+        "api_tool_scan_duration_ms": record["metrics"]["api_tool_scan_duration_ms"],
+        "api_tool_scan_dispatched_count": dispatched,
+        "api_tool_scan_dispatch_failed_count": dispatch_failed,
+        "api_tool_scan_oldest_due_ms": oldest_due_ms,
+    }
+    assert record["metrics"]["api_tool_scan_duration_ms"] >= 0
+
+
+def _terminal_records(monitor):
+    return [item for item in _metric_records(monitor) if "api_tool_execution_terminal_count" in item["metrics"]]
+
+
+def _assert_terminal(record, *, source, mode, status, count=1, duration_ms=None):
+    dimensions = {key: value for key, value in record["dimension"].items() if key != "job"}
+    assert dimensions == {"source": source, "execution_mode": mode, "status": status}
+    duration = record["metrics"]["api_tool_execution_total_duration_ms"]
+    assert record["metrics"] == {
+        "api_tool_execution_terminal_count": count,
+        "api_tool_execution_total_duration_ms": duration,
+    }
+    assert duration >= 0
+    if duration_ms is not None:
+        assert duration == duration_ms
+    assert record["target"] == "bk_audit"
+
+
+def test_empty_scan_reports_one_heartbeat(monitor):
+    with patch.object(poll_api_tool_execution, "apply_async") as dispatch:
+        scan_api_tool_executions.run()
+    dispatch.assert_not_called()
+    monitor.metric.assert_called_once()
+    monitor.event.assert_not_called()
+    _scan_record(monitor, status="success")
+
+
+def test_scan_reports_counts_and_oldest_due_from_ordered_dispatch_batch(monitor, settings):
+    now = timezone.now()
+    settings.API_TOOL_POLL_SCAN_BATCH = 2
+    later = _execution(ToolExecutionStatus.PROCESSING, due=now - timedelta(seconds=1))
+    oldest = _execution(ToolExecutionStatus.PROCESSING, due=now - timedelta(milliseconds=2500))
+    outside_batch = _execution(ToolExecutionStatus.PROCESSING, due=now)
+    with (
+        patch("services.web.tool.tasks.timezone.now", return_value=now),
+        patch.object(
+            poll_api_tool_execution, "apply_async", side_effect=[RuntimeError("fixture-private"), None]
+        ) as dispatch,
+    ):
+        scan_api_tool_executions.run()
+
+    assert [call.kwargs["args"] for call in dispatch.call_args_list] == [(oldest.pk,), (later.pk,)]
+    for record in (later, oldest, outside_batch):
+        expected_due = record.next_poll_at
+        record.refresh_from_db()
+        assert record.status == "processing" and record.next_poll_at == expected_due
+    monitor.metric.assert_called_once()
+    monitor.event.assert_not_called()
+    _scan_record(monitor, status="success", dispatched=1, dispatch_failed=1, oldest_due_ms=2500)
+
+
+def test_database_failure_reports_safe_event_and_preserves_original_exception(monitor):
+    database_error = OperationalError("fixture-private SQL with credential")
+    with (
+        patch.object(ToolExecution.objects, "filter", side_effect=database_error),
+        patch.object(poll_api_tool_execution, "apply_async") as dispatch,
+        pytest.raises(OperationalError) as raised,
+    ):
+        scan_api_tool_executions.run()
+
+    assert raised.value is database_error
+    dispatch.assert_not_called()
+    _scan_record(monitor, status="failed")
+    monitor.metric.assert_called_once()
+    monitor.event.assert_called_once()
+    [event] = monitor.event.call_args.args[0]["data"]
+    assert event["event_name"] == "api_tool_scan_failed"
+    assert event["target"] == ""
+    assert {key: value for key, value in event["dimension"].items() if key != "job"} == {"error_code": "database_error"}
+    assert "fixture-private" not in str(event)
+
+    monitor.metric.side_effect = monitor.event.side_effect = RuntimeError("fixture monitor broker error")
+    with patch.object(ToolExecution.objects, "filter", side_effect=database_error), pytest.raises(
+        OperationalError
+    ) as raised:
+        scan_api_tool_executions.run()
+    assert raised.value is database_error
+
+
+def test_scan_abandonment_aggregates_every_committed_terminal_even_beyond_dispatch_limit(
+    monitor, settings, django_capture_on_commit_callbacks
+):
+    settings.API_TOOL_POLL_SCAN_BATCH = 1
+    now = timezone.now()
+    due = now - timedelta(seconds=1)
+    first = _execution(ToolExecutionStatus.SUBMITTING, due=due)
+    second = _execution(ToolExecutionStatus.SUBMITTING, due=due)
+    debug = _execution(ToolExecutionStatus.SUBMITTING, due=due, source=ToolExecutionSource.DEBUG)
+    future = _execution(ToolExecutionStatus.SUBMITTING, due=now + timedelta(seconds=1))
+    ToolExecution.objects.filter(pk__in=(first.pk, second.pk, debug.pk)).update(created_at=now - timedelta(seconds=3))
+    with (
+        patch("services.web.tool.tasks.timezone.now", return_value=now),
+        patch.object(poll_api_tool_execution, "apply_async") as dispatch,
+        django_capture_on_commit_callbacks(execute=True),
+    ):
+        scan_api_tool_executions.run()
+        scan_api_tool_executions.run()
+        assert not _terminal_records(monitor)
+        assert not finish_execution(first, ToolExecutionStatus.FAILED, expected=ToolExecutionStatus.SUBMITTING)
+    dispatch.assert_not_called()
+    for record in (first, second, debug):
+        record.refresh_from_db()
+        assert record.status == "submit_unknown" and record.next_poll_at is None and record.finished_at == now
+    future.refresh_from_db()
+    assert future.status == "submitting"
+    by_source = {record["dimension"]["source"]: record for record in _terminal_records(monitor)}
+    assert len(_terminal_records(monitor)) == len(by_source) == 2
+    _assert_terminal(
+        by_source["square"], source="square", mode="async", status="submit_unknown", count=2, duration_ms=6000
+    )
+    _assert_terminal(by_source["debug"], source="debug", mode="async", status="submit_unknown", duration_ms=3000)
+    assert monitor.metric.call_count == 3  # 两轮扫描心跳和一条共同提交的终态批次
+    monitor.event.assert_not_called()
+
+
+def test_terminal_rollbacks_nonterminal_writes_and_stale_publishers_have_no_sample(
+    monitor, django_capture_on_commit_callbacks
+):
+    execution = _execution(
+        ToolExecutionStatus.PROCESSING, source=ToolExecutionSource.DEBUG, mode=ToolExecutionMode.SYNC
+    )
+    with django_capture_on_commit_callbacks(execute=True):
+        with transaction.atomic():
+            assert finish_execution(execution, ToolExecutionStatus.FAILED)
+            transaction.set_rollback(True)
+        execution.refresh_from_db()
+        assert execution.status == "processing" and execution.finished_at is None
+        assert finish_execution(execution, ToolExecutionStatus.PROCESSING)
+        assert finish_execution(execution, ToolExecutionStatus.SUCCEEDED)
+        assert not finish_execution(execution, ToolExecutionStatus.FAILED)
+        monitor.metric.assert_not_called()
+
+    [terminal] = _terminal_records(monitor)
+    _assert_terminal(terminal, source="debug", mode="sync", status="succeeded")
+    monitor.metric.assert_called_once()
+    monitor.event.assert_not_called()
+
+
+def test_web_incomplete_and_poll_terminal_reports(async_tool, monitor, django_capture_on_commit_callbacks):
+    tool, scene = async_tool
+    with (
+        django_capture_on_commit_callbacks(execute=True),
+        patch(
+            "services.web.tool.executor.tool.requests.request",
+            side_effect=[
+                requests.ReadTimeout("fixture-private-receipt"),
+                _response(202, {"data": {"id": "fixture-upstream-id"}}),
+                _response(200, {"data": {"status": "SUCCESS", "payload": {"count": 7}}}),
+            ],
+        ) as upstream,
+    ):
+        abandoned = _run(tool, scene, True)["data"]
+        accepted = _run(tool, scene, True)["data"]
+        assert abandoned["status"] == "submit_unknown" and accepted["status"] == "processing"
+        execution = ToolExecution.objects.get(uid=accepted["execution_id"])
+        _due(execution)
+        poll_api_tool_execution.run(execution.pk)
+        poll_api_tool_execution.run(execution.pk)
+        monitor.metric.assert_not_called()
+    assert upstream.call_count == 3
+    abandoned_metric, succeeded_metric = _terminal_records(monitor)
+    _assert_terminal(abandoned_metric, source="square", mode="async", status="submit_unknown")
+    _assert_terminal(succeeded_metric, source="square", mode="async", status="succeeded")
+    monitor.event.assert_not_called()
+
+
+def test_sync_observes_only_persisted_execution_and_ignores_monitor_delivery_failure(
+    file_tool, monitor, django_capture_on_commit_callbacks
+):
+    tool, scene = file_tool
+    monitor.metric.side_effect = RuntimeError("fixture monitor broker error")
+    with (
+        django_capture_on_commit_callbacks(execute=True),
+        patch(
+            "services.web.tool.executor.tool.requests.request",
+            side_effect=[_response(200, {"count": 7}), _response(200, {"count": 8})],
+        ),
+    ):
+        unrecorded = _run(tool, scene, False)["data"]
+        recorded = _run(tool, scene, True)["data"]
+        monitor.metric.assert_not_called()
+    assert unrecorded["result"] == {"count": 7} and recorded["result"] == {"count": 8}
+    assert ToolExecution.objects.get(tool_uid=tool.uid).status == "succeeded"
+    monitor.metric.assert_called_once()
+    [terminal] = _terminal_records(monitor)
+    _assert_terminal(terminal, source="square", mode="sync", status="succeeded")
+    monitor.event.assert_not_called()
+
+
+@pytest.mark.django_db(transaction=True, available_apps=["services.web.scene", "services.web.tool"])
+@pytest.mark.parametrize("tool_fixture", ["file_tool", "async_tool"])
+@pytest.mark.parametrize("committed", [False, True], ids=["during-write", "during-report"])
+def test_attachment_cleanup_respects_commit_when_interrupted(tool_fixture, committed, request, monitor, monkeypatch):
+    tool, scene = request.getfixturevalue(tool_fixture)
+    stored = {}
+    interruption = Timeout()
+    response = UpstreamResponse("application/pdf", b"fixture file", disposition='attachment; filename="report.pdf"')
+    assert transaction.get_autocommit()
+
+    def write(key, file, *, storage):
+        stored[key] = file.read()
+
+    if committed:
+        monitor.metric.side_effect = interruption
+    else:
+        bulk_create = ToolExecutionAttachment.objects.bulk_create
+
+        def interrupted_write(*args, **kwargs):
+            bulk_create(*args, **kwargs)
+            raise interruption
+
+        monkeypatch.setattr(ToolExecutionAttachment.objects, "bulk_create", interrupted_write)
+
+    with (
+        patch("services.web.tool.executor.tool.requests.request") as upstream,
+        patch("services.web.tool.attachments.write_attachment", side_effect=write),
+        patch("services.web.tool.attachments.delete_attachment", side_effect=stored.pop) as delete,
+    ):
+        if tool_fixture == "async_tool":
+            upstream.return_value = _response(202, {"data": {"id": "fixture-upstream-id"}})
+            accepted = _run(tool, scene, True)["data"]
+            execution = ToolExecution.objects.get(uid=accepted["execution_id"])
+            _due(execution)
+        upstream.return_value = response
+        with pytest.raises(Timeout) as raised:
+            if tool_fixture == "async_tool":
+                poll_api_tool_execution.run(execution.pk)
+            else:
+                _run(tool, scene, True)
+
+    assert raised.value is interruption
+    execution = ToolExecution.objects.get(tool_uid=tool.uid)
+    if committed:
+        monitor.metric.assert_called_once()
+        assert execution.status == ToolExecutionStatus.SUCCEEDED
+        attachment = execution.attachments.get()
+        assert stored == {attachment.storage_key: b"fixture file"}
+        delete.assert_not_called()
+    else:
+        monitor.metric.assert_not_called()
+        assert execution.status == ToolExecutionStatus.PROCESSING
+        assert not execution.attachments.exists()
+        assert not stored
+        delete.assert_called_once()
