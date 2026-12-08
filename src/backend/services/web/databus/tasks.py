@@ -546,7 +546,12 @@ def check_join_data():
         join_data_type = snapshot.join_data_type
 
         # 获取系统和资源类型信息
-        system = System.objects.get(system_id=system_id)
+        try:
+            system = System.objects.get(system_id=system_id)
+        except System.DoesNotExist:
+            # 只跳过这一个资产。整个任务若在这里中断，排在后面的资产会沿用前一天的统计被上报
+            logger.error("[JoinDataCheckFailed] System Not Found => %s/%s", system_id, resource_type_id)
+            continue
         try:
             resource_type = ResourceType.objects.get(system_id=system_id, resource_type_id=resource_type_id)
         except ResourceType.DoesNotExist:
@@ -577,7 +582,11 @@ def check_join_data():
             resp.raise_for_status()  # 检查请求是否成功
             content = resp.json()
             result = content.get("result", True)
-            http_pull_count = content.get("data", {}).get("count", 0)
+            http_pull_count = (content.get("data") or {}).get("count")
+            if not isinstance(http_pull_count, int):
+                # 返回成功却没有带数量时，不能记成“源端数量为 0”：那样该资产的差异率是 0，真实缺口会被掩盖
+                http_pull_count = 0
+                result = False
             if not result:
                 error_type = CheckErrorType.SOURCE.value
                 error_reason = CheckErrorReason.QUERY_FAILED.value
