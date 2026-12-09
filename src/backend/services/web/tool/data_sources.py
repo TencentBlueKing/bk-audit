@@ -53,14 +53,22 @@ class ToolDataSources:
     缓存仅在一次请求内有效。后续请求会重新读取配置、授权和候选，以感知管理端变更。
     """
 
-    def __init__(self, namespace, username, scope, *, management=False):
+    def __init__(self, namespace, scene_ids):
         self.namespace = namespace
-        self.permission = ScopePermission(username)
-        self.scope = scope
-        self.management = management
+        self._scene_ids = set(scene_ids)
         self._sources = {}
         self._schemas = {}
         self._candidates = {}
+
+    @classmethod
+    def for_management(cls, namespace, scope):
+        """管理入口完成鉴权后，按实际启用的范围与来源绑定求交。"""
+        return cls(namespace, active_tool_scope_scenes(scope).values_list("scene_id", flat=True))
+
+    @classmethod
+    def for_consumer(cls, namespace, scope, permission: ScopePermission):
+        """正式查询和执行只在当前用户可查看的场景内使用候选。"""
+        return cls(namespace, permission.get_scene_ids(scope, ActionEnum.VIEW_SCENE))
 
     def _get_source(self, uid):
         if uid not in self._sources:
@@ -78,15 +86,9 @@ class ToolDataSources:
             self._schemas[source.uid] = {parameter["name"]: parameter for parameter in schema.validated_data}
         return self._schemas[source.uid]
 
-    def _visible_scenes(self):
-        if self.scope is not None and not self.management:
-            return set(self.permission.get_scene_ids(self.scope, ActionEnum.VIEW_SCENE))
-        # 已验证管理权的入口按实际启用范围预览，仍需与来源和工具绑定求交。
-        return set(active_tool_scope_scenes(self.scope).values_list("scene_id", flat=True))
-
     def _authorize_sources(self, source_uids, tool_uid=None, *, tool_binding=None):
         """逐层缩小场景交集，工具和每个依赖各自可见仍须落在同一启用场景。"""
-        scene_ids = self._visible_scenes()
+        scene_ids = self._scene_ids
         if tool_binding is not None:
             scene_ids = get_binding_visible_scenes(tool_binding, scene_ids)
         elif tool_uid is not None:

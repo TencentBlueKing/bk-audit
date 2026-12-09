@@ -3,8 +3,9 @@ from unittest.mock import patch
 
 import pytest
 
-from core.exceptions import ValidationError
-from services.web.common.scope_permission import ScopeContext
+from apps.permission.handlers.actions import ActionEnum
+from core.exceptions import PermissionException, ValidationError
+from services.web.common.scope_permission import ScopeContext, ScopePermission
 from services.web.scene.constants import (
     BindingType,
     PanelStatus,
@@ -323,7 +324,9 @@ def test_execution_checks_dynamic_dependencies_before_querying_dependent_field(a
     ]
     # Put the dependent field first to catch validation in config order.
     tool.config["input_variable"].reverse()
-    sources = ToolDataSources(NAMESPACE, "sample-operator", ScopeContext("scene", str(scene.scene_id)))
+    sources = ToolDataSources.for_consumer(
+        NAMESPACE, ScopeContext("scene", scene.scene_id), ScopePermission("sample-operator")
+    )
     with patch("services.web.bkbase.query.query_sync", return_value={"list": [{"value": 1, "label": "Game"}]}) as query:
         with pytest.raises(ValidationError, match="game_biz"):
             sources.validate_execution(tool.config, variables, tool_uid=tool.uid)
@@ -589,8 +592,6 @@ def test_dynamic_platform_tool_cannot_be_saved_with_system_visibility(candidate_
 def test_management_candidate_query_uses_the_saved_binding_without_view_permission(candidate_permissions, status):
     from rest_framework.exceptions import PermissionDenied
 
-    from apps.permission.handlers.actions import ActionEnum
-
     scene = Scene.objects.create(name="Managed candidate scope")
     other_scene = Scene.objects.create(name="Outside managed candidate scope")
     source, _ = _source("Managed source", scene)
@@ -623,6 +624,68 @@ def test_management_candidate_query_uses_the_saved_binding_without_view_permissi
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("role", ["scene", "platform"])
+def test_dynamic_tool_management_without_scene_view_permission(candidate_permissions, role):
+    scene = Scene.objects.create(name="Managed tool scope")
+    source, _ = _source("Managed candidate", scene)
+    scope = {"scope_type": "scene", "scope_id": str(scene.scene_id)}
+    context = {"namespace": NAMESPACE, **scope}
+    config = _config(_dynamic_field("business", source))
+    candidate_permissions.is_allowed.side_effect = lambda action, *args, **kwargs: (
+        role == "scene" and action == ActionEnum.MANAGE_SCENE
+    )
+    candidate_permissions.has_action_any_permission.side_effect = lambda action: (
+        role == "platform" and action == ActionEnum.MANAGE_PLATFORM
+    )
+
+    assert [item["uid"] for item in resources.ListToolDataSources().request(context)] == [source.uid]
+    items = [{"value": "590", "label": "Sandbox business"}]
+    with (
+        patch("services.web.bkbase.query.query_sync", return_value={"list": items}),
+        patch(
+            "services.web.tool.executor.tool.requests.request",
+            return_value=UpstreamResponse("application/json", b'{"ready": true}'),
+        ) as upstream,
+    ):
+        draft = {**context, "data_source_uid": source.uid, "params": {}}
+        assert resources.QueryToolDataSource().request(draft) == {"items": items}
+        debug = resources.ToolExecuteDebug().request(
+            {
+                **context,
+                "tool_type": "api",
+                "config": config,
+                "params": {
+                    "debug_stage": "full",
+                    "tool_variables": [{"raw_name": "business", "value": "590"}],
+                },
+            }
+        )
+        assert debug["data"]["result"] == {"ready": True}
+        assert debug["data"]["execution_id"]
+        assert upstream.call_args.kwargs["json"] == {"business": "590"}
+
+    if role == "scene":
+        create, update = resources.CreateSceneScopeTool(), resources.UpdateSceneScopeTool()
+        create_scope = update_scope = {"scene_id": scene.scene_id}
+    else:
+        create, update = resources.CreatePlatformSceneTool(), resources.UpdatePlatformSceneTool()
+        create_scope = {**scope, "visibility": {"visibility_type": "specific_scenes", "scene_ids": [scene.scene_id]}}
+        update_scope = scope
+    saved = create.request(
+        {"namespace": NAMESPACE, "name": "Managed dynamic tool", "tool_type": "api", "config": config, **create_scope}
+    )
+    config["api_config"]["url"] += "-updated"
+    changed = update.request({"namespace": NAMESPACE, "uid": saved["uid"], "config": config, **update_scope})
+    assert changed["version"] == 2
+
+    tool = Tool.last_version_tool(saved["uid"])
+    tool.status = PanelStatus.PUBLISHED
+    tool.save(update_fields=["status"])
+    with pytest.raises(PermissionException):
+        resources.WebExecuteTool().request({**context, "uid": tool.uid, "params": {"tool_variables": []}})
+
+
+@pytest.mark.django_db
 @pytest.mark.parametrize("selected", [["alice", "bob"], "alice,bob"])
 def test_multi_person_dependency_renders_the_same_sql_for_list_and_legacy_execution(candidate_permissions, selected):
     from services.web.tool.data_sources import ToolDataSources
@@ -651,9 +714,10 @@ def test_multi_person_dependency_renders_the_same_sql_for_list_and_legacy_execut
         assert _query(tool, "business", scope_id=scene.scene_id, params={"users": ["alice", "bob"]}) == {
             "items": [{"value": "a", "label": "A"}]
         }
-        ToolDataSources(NAMESPACE, "sample-operator", ScopeContext("scene", scene.scene_id)).validate_execution(
-            tool.config, variables, tool_uid=tool.uid
+        sources = ToolDataSources.for_consumer(
+            NAMESPACE, ScopeContext("scene", scene.scene_id), ScopePermission("sample-operator")
         )
+        sources.validate_execution(tool.config, variables, tool_uid=tool.uid)
 
     assert [call.args[0] for call in query.call_args_list] == [
         "SELECT 'a' AS value, 'A' AS label WHERE 'alice' IN ('alice', 'bob')"
