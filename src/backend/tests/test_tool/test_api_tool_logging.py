@@ -15,6 +15,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from rest_framework.test import APIRequestFactory, force_authenticate
 
+from api.bk_base.default import DebugQuerySyncResource
 from core.observability import BKResourceAPIInstrumentor
 from services.web.bkbase import query as bkbase_query
 from services.web.scene.models import Scene
@@ -215,6 +216,7 @@ def test_bkbase_candidate_query_preserves_sdk_diagnostics_without_request_captur
     try:
         with (
             patch("services.web.tool.resources.get_request_username", return_value=USER),
+            patch.object(DebugQuerySyncResource, "base_url", "https://bkbase-debug.example.invalid"),
             patch("requests.Session.request", side_effect=[upstream, ordinary_response]) as query,
             patch("core.observability.trace.get_tracer", return_value=tracer),
         ):
@@ -228,14 +230,16 @@ def test_bkbase_candidate_query_preserves_sdk_diagnostics_without_request_captur
                     "params": {"identity": sql_marker},
                 },
             )
-            assert not any(span.name.endswith(".QuerySyncResource") for span in exporter.get_finished_spans())
+            assert not any(span.name.endswith("QuerySyncResource") for span in exporter.get_finished_spans())
             with pytest.raises(APIRequestError):
                 bkbase_query.query_sync("SELECT 1")
     finally:
         instrumentor.uninstrument()
         provider.shutdown()
 
-    assert sql_marker in query.call_args_list[0].kwargs["json"]["sql"]
+    candidate_request = query.call_args_list[0].kwargs
+    assert candidate_request["url"].startswith("https://bkbase-debug.example.invalid/")
+    assert sql_marker in candidate_request["json"]["sql"]
     if failed:
         assert response.status_code == 400, response.data
         assert diagnostic not in response.data["message"]

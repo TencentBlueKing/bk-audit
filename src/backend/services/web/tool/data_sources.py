@@ -297,7 +297,8 @@ class ToolDataSources:
         if statements[0].find(exp.DML, exp.DDL, exp.Command, exp.Into):
             raise _field_error(field, gettext("候选数据源仅支持只读查询"))
         try:
-            result = bkbase_query.query_sync(sql, collect_data=False)
+            # 沿用用户画像的 Debug Query 地址，候选 SQL 继续跳过请求采集。
+            result = bkbase_query.query_sync(sql, debug=True, collect_data=False)
         except APIRequestError:
             raise _field_error(field, gettext("候选查询失败，请稍后重试")) from None
 
