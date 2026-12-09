@@ -330,7 +330,7 @@ sequenceDiagram
 
 ### 试调轮询
 
-`params.poll_params` 是对象数组。每项必填 `position`、`name` 和非空 `value`。`position` 可取 `path`、`query` 或 `body`。按 `poll_request.parameters` 的位置和名称组合各填一项。不同位置的同名参数可填不同值。缺项、多项、重复组合或 `null` 值返回 400。没有轮询参数时传空数组。可先省略任务 ID 提取、状态和结果映射。
+`params.poll_params` 是对象数组。每项必填 `position`、`name` 和非 `null` 的 `value`。`position` 可取 `path`、`query` 或 `body`。路径值须是非空字符串或整数，且不能为 `.` 或 `..`。Query 和 Body 值仍按各自位置接收 JSON 值。按 `poll_request.parameters` 的位置和名称组合各填一项。不同位置的同名参数可填不同值。缺项、多项、重复组合或非法值均返回 400。没有轮询参数时传空数组。可先省略任务 ID 提取、状态和结果映射。
 
 ```json
 {

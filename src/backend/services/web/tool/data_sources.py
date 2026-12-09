@@ -53,10 +53,11 @@ class ToolDataSources:
     缓存仅在一次请求内有效。后续请求会重新读取配置、授权和候选，以感知管理端变更。
     """
 
-    def __init__(self, namespace, username, scope):
+    def __init__(self, namespace, username, scope, *, management=False):
         self.namespace = namespace
         self.permission = ScopePermission(username)
         self.scope = scope
+        self.management = management
         self._sources = {}
         self._schemas = {}
         self._candidates = {}
@@ -77,15 +78,15 @@ class ToolDataSources:
             self._schemas[source.uid] = {parameter["name"]: parameter for parameter in schema.validated_data}
         return self._schemas[source.uid]
 
-    def _visible_scenes(self, *, management=False):
-        if self.scope is not None and not management:
+    def _visible_scenes(self):
+        if self.scope is not None and not self.management:
             return set(self.permission.get_scene_ids(self.scope, ActionEnum.VIEW_SCENE))
         # 已验证管理权的入口按实际启用范围预览，仍需与来源和工具绑定求交。
         return set(active_tool_scope_scenes(self.scope).values_list("scene_id", flat=True))
 
-    def _authorize_sources(self, source_uids, tool_uid=None, *, management=False, tool_binding=None):
+    def _authorize_sources(self, source_uids, tool_uid=None, *, tool_binding=None):
         """逐层缩小场景交集，工具和每个依赖各自可见仍须落在同一启用场景。"""
-        scene_ids = self._visible_scenes(management=management)
+        scene_ids = self._visible_scenes()
         if tool_binding is not None:
             scene_ids = get_binding_visible_scenes(tool_binding, scene_ids)
         elif tool_uid is not None:
@@ -125,13 +126,13 @@ class ToolDataSources:
         source = self._get_source(source_uid)
         return self._query(source, values, source.name)
 
-    def query_field(self, tool, raw_name, values, *, management=False):
+    def query_field(self, tool, raw_name, values):
         """用已保存工具的字段定位数据源，调用方只提供当前依赖值。"""
         fields = self._fields(tool.config)
         field = fields.get(raw_name)
         if not isinstance(field, ApiDynamicSelectInputVariable):
             raise ToolDataSourceDoesNotExist()
-        self._authorize_sources([field.data_source.uid], tool_uid=tool.uid, management=management)
+        self._authorize_sources([field.data_source.uid], tool_uid=tool.uid)
         self._check_field(field, fields, set(), {})
         return self._query(self._get_source(field.data_source.uid), values, field.raw_name)
 

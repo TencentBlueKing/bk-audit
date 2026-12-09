@@ -53,6 +53,7 @@ from services.web.tool.constants import (
     ToolExecutionStatus,
     ToolTypeEnum,
     api_request_origin,
+    validate_poll_path_value,
 )
 from services.web.tool.executor.model import (
     APIToolExecuteParams,
@@ -814,7 +815,15 @@ class UserQueryTableAuthCheckRespSerializer(serializers.Serializer):
 class ApiToolPollTrialParamSerializer(serializers.Serializer):
     position = serializers.ChoiceField(choices=ApiVariablePosition.choices)
     name = serializers.CharField(min_length=1)
-    value = serializers.JSONField()
+    value = serializers.JSONField(help_text=gettext_lazy("非 null 的 JSON 值。路径参数只接受非空字符串或整数，且不能为 . 或 ..。"))
+
+    def validate(self, attrs):
+        if attrs["position"] == ApiVariablePosition.PATH:
+            try:
+                validate_poll_path_value(attrs["value"])
+            except ValueError as error:
+                raise serializers.ValidationError({"value": str(error)}) from None
+        return attrs
 
 
 class ApiToolDebugParamsSerializer(serializers.Serializer):

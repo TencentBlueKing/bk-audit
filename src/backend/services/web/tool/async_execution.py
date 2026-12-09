@@ -3,7 +3,6 @@ import hashlib
 import hmac
 import json
 import time
-from copy import deepcopy
 from datetime import timedelta
 
 import requests
@@ -17,7 +16,7 @@ from werkzeug.http import parse_dict_header
 
 from core.exceptions import ApiResultError
 from core.redacted_log import redact_free_text
-from core.sensitive import REDACTED, redact_secrets, scrub
+from core.sensitive import REDACTED, scrub
 from services.web.tool.constants import (
     ApiAuthMethod,
     ApiConfig,
@@ -33,6 +32,7 @@ from services.web.tool.constants import (
     ToolExecutionTaskType,
     api_request_origin,
     encode_api_path_parameter,
+    validate_poll_path_value,
 )
 from services.web.tool.executions import (
     PendingAttachments,
@@ -48,7 +48,7 @@ from services.web.tool.executor.http_response import (
 from services.web.tool.executor.tool import ApiToolExecutor
 from services.web.tool.models import ToolExecution
 
-_POLL_CREDENTIAL_FIELDS = {
+_CREDENTIAL_FIELDS = {
     "access_token",
     "api_key",
     "api_secret",
@@ -69,6 +69,19 @@ _POLL_CREDENTIAL_FIELDS = {
     "x-api-key",
     "x-bkapi-authorization",
 }
+_CREDENTIAL_HEADER_SUFFIXES = (
+    "-access",
+    "-api-key",
+    "-auth",
+    "-authorization",
+    "-token",
+    "-secret",
+    "-secret-key",
+    "-credential",
+    "-certificate",
+    "-signature",
+)
+_OMIT_RESPONSE_VALUE = object()
 
 
 def _poll_cipher():
@@ -96,8 +109,7 @@ def _path_value(value, path):
 
 def _request_parameter(values, position, name, value):
     if position == ApiVariablePosition.PATH:
-        if type(value) not in (str, int) or not str(value) or str(value) in {".", ".."}:
-            raise ValueError("Invalid path parameter")
+        validate_poll_path_value(value)
         if "{" + name + "}" not in values["url"]:
             raise ValueError("Unknown path parameter")
         values["url"] = values["url"].replace("{" + name + "}", encode_api_path_parameter(value))
@@ -198,14 +210,20 @@ def _configured_credentials(auth_config):
 def _request_credentials(request, auth_config):
     """只记录实际发送的认证字段和值，避免按报告的业务字段名打码。"""
     fields = {}
-    credentials = _configured_credentials(auth_config)
+    configured = _configured_credentials(auth_config)
+    credentials = set(configured)
     ieop_fields = {"app_code", "operator"} if auth_config.get("method") == ApiAuthMethod.IEOP_AUTH else set()
     for location in ("headers", "params", "json"):
         for key, value in request.get(location, {}).items():
             name = key.lower()
-            if location == "headers" or name in _POLL_CREDENTIAL_FIELDS or name in ieop_fields:
+            # 识别常用的自定义认证头，以及直接使用已知密钥的头。
+            credential_field = name in _CREDENTIAL_FIELDS or (
+                location == "headers"
+                and (name.endswith(_CREDENTIAL_HEADER_SUFFIXES) or (isinstance(value, str) and value in configured))
+            )
+            if credential_field or name in ieop_fields:
                 fields.setdefault(name, []).append(value)
-            if name in _POLL_CREDENTIAL_FIELDS and isinstance(value, str) and value:
+            if credential_field and isinstance(value, str) and value:
                 credentials.add(value)
                 if location == "headers" and name == "authorization":
                     scheme, _, parameters = value.partition(" ")
@@ -229,6 +247,41 @@ def _redact_credential_text(value, credentials):
     return scrub(value, extra_values=credentials)
 
 
+def _public_result(payload, request, auth_config, *, path=(), omit_transport=None):
+    """统一保护响应中的请求凭据。试调保留字段形状，正式结果可省略传输字段。"""
+    auth_fields, credentials = _request_credentials(request, auth_config)
+    pending = []
+
+    def project(value, path):
+        if omit_transport is not None and omit_transport(path, value):
+            return _OMIT_RESPONSE_VALUE
+        key = path[-1].lower() if path and isinstance(path[-1], str) else None
+        if _matches_request_field(auth_fields, key, value):
+            return REDACTED if omit_transport is None else _OMIT_RESPONSE_VALUE
+        if isinstance(value, str):
+            return _redact_credential_text(value, credentials)
+        if not isinstance(value, (dict, list)):
+            return value
+        projected = {} if isinstance(value, dict) else []
+        pending.append((value, projected, path))
+        return projected
+
+    result = project(payload, path)
+    # 用栈复制业务树，数组中被省略的位置保留 null，避免改变业务元素索引。
+    while pending:
+        value, projected, path = pending.pop()
+        if isinstance(value, dict):
+            for key, item in value.items():
+                child = project(item, (*path, key))
+                if child is not _OMIT_RESPONSE_VALUE:
+                    projected[key] = child
+        else:
+            for index, item in enumerate(value):
+                child = project(item, (*path, index))
+                projected.append(None if child is _OMIT_RESPONSE_VALUE else child)
+    return None if result is _OMIT_RESPONSE_VALUE else result
+
+
 def _upstream_error(result, request, auth_config, upstream_id=None):
     """返回有长度限制的业务错误提示，移除本次请求中的敏感回显。"""
     error = result.get("error") if isinstance(result, dict) else None
@@ -236,15 +289,9 @@ def _upstream_error(result, request, auth_config, upstream_id=None):
     if not isinstance(message, str) or not message.strip():
         return gettext("上游接口返回失败")
     _, credentials = _request_credentials(request, auth_config)
-    credentials.extend(request.get("headers", {}).values())
-    for parameters in (request.get("params", {}), request.get("json", {})):
-        credentials.extend(value for key, value in parameters.items() if "secret" in key.lower())
     if upstream_id is not None:
         credentials.append(str(upstream_id))
-    message = redact_free_text(scrub(message))
-    for value in credentials:
-        if isinstance(value, str) and value:
-            message = message.replace(value, "***")
+    message = redact_free_text(_redact_credential_text(message, credentials))
     return message[: settings.API_TOOL_EXECUTE_DEFAULT_MAX_RETURN_CHAR]
 
 
@@ -389,45 +436,20 @@ def _public_poll_result(payload, rules, snapshot, request):
     if isinstance(id_key, str) and id_key.lower() not in {"id", "uid"} and not id_key.isdecimal():
         task_keys.add(id_key.lower())
 
-    auth_fields, credentials = _request_credentials(request, snapshot.get("api_config", {}).get("auth_config", {}))
-
-    omitted = object()
-
-    def public_value(path, value):
+    def omit_transport(path, value):
         key = path[-1].lower() if path and isinstance(path[-1], str) else None
-        if (
-            (path and path == status_path)
-            or ((path == id_path or key in task_keys) and type(value) in (str, int) and str(value) == upstream_id)
-            or _matches_request_field(auth_fields, key, value)
-        ):
-            return omitted
-        return _redact_credential_text(value, credentials) if isinstance(value, str) else value
+        return path == status_path or (
+            (path == id_path or key in task_keys) and type(value) in (str, int) and str(value) == upstream_id
+        )
 
     selected = _path_value(payload, rules.result_path) if selected_path else payload
-    selected = public_value(selected_path, selected)
-    if selected is omitted:
-        return None
-    output = deepcopy(selected)
-    pending = [(output, selected_path)]
-    while pending:
-        value, path = pending.pop()
-        if isinstance(value, dict):
-            for key, item in list(value.items()):
-                field_path = (*path, key)
-                item = public_value(field_path, item)
-                if item is omitted:
-                    del value[key]
-                else:
-                    value[key] = item
-                    pending.append((item, field_path))
-        elif isinstance(value, list):
-            for index, item in enumerate(value):
-                field_path = (*path, index)
-                item = public_value(field_path, item)
-                value[index] = None if item is omitted else item
-                if item is not omitted:
-                    pending.append((item, field_path))
-    return output
+    return _public_result(
+        selected,
+        request,
+        snapshot.get("api_config", {}).get("auth_config", {}),
+        path=selected_path,
+        omit_transport=omit_transport,
+    )
 
 
 def poll_execution(execution_id):
@@ -558,23 +580,9 @@ def execute_debug_trial(config, params, stage, username):
         raise ApiResultError(gettext("无法读取试调响应")) from None
     except ApiHttpPayloadError as error:
         raise ApiResultError(str(error)) from None
-    auth_fields, credentials = _request_credentials(request, api_config.auth_config.model_dump())
-
-    def redact_trial_value(value):
-        if isinstance(value, str):
-            return _redact_credential_text(value, credentials)
-        if isinstance(value, dict):
-            return {
-                key: REDACTED if _matches_request_field(auth_fields, key.lower(), item) else redact_trial_value(item)
-                for key, item in value.items()
-            }
-        if isinstance(value, list):
-            return [redact_trial_value(item) for item in value]
-        return value
-
     return {
         "debug_stage": stage,
         "http_status": status_code,
-        "result": redact_trial_value(redact_secrets(payload.result)),
+        "result": _public_result(payload.result, request, api_config.auth_config.model_dump()),
         "attachments": payload.attachments,
     }
