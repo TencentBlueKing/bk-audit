@@ -818,7 +818,7 @@ LOG_EXPORT_STATUS_DATA_ID = int(os.getenv("BKAPP_LOG_EXPORT_STATUS_DATA_ID", 0))
 LOG_EXPORT_STATUS_ACCESS_TOKEN = get_secret("BKAPP_LOG_EXPORT_STATUS_ACCESS_TOKEN", "")
 
 # 审计数据全链路监控 BK Log -> Doris 水位
-LOG_FLOW_PERIOD_MINUTES = max(int(os.getenv("BKAPP_LOG_FLOW_PERIOD_MINUTES", 60)), 1)
+LOG_FLOW_PERIOD_MINUTES = max(int(os.getenv("BKAPP_LOG_FLOW_PERIOD_MINUTES", 10)), 1)
 # 存储侧只看最近 N 个 thedate 分区日（含今天）；窗口内无记录即「没有近期水位」
 LOG_FLOW_STORAGE_LOOKBACK_DAYS = int(os.getenv("BKAPP_LOG_FLOW_STORAGE_LOOKBACK_DAYS", 7))
 # 单次 Doris query_sync 的 HTTP 预算（秒）。QuerySyncResource 默认 TIMEOUT 为 300s。
