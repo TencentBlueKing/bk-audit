@@ -22,6 +22,7 @@ import logging
 from bk_resource import api
 from bk_resource.base import Resource
 from django.conf import settings
+from django.db import transaction
 from django.http import Http404
 from django.shortcuts import get_object_or_404
 from django.utils.translation import gettext, gettext_lazy
@@ -392,52 +393,111 @@ class ReportBkSecTicketSent(BkSecResourceMeta):
         event_id = (validated_request_data.get("event_id") or "").strip() or None
         trace_id = validated_request_data.get("trace_id") or ""
         stage = validated_request_data.get("stage") or "sent"
-        risk = Risk.objects.filter(risk_id=risk_id).first()
-        if risk is None:
-            # 风险单不存在（已清理或 risk_id 有误）时只告警，不影响插件发单主流程
-            logger.warning("[ReportBkSecTicketSent] risk not found, risk_id=%s trace_id=%s", risk_id, trace_id)
-            raise serializers.ValidationError(gettext_lazy("风险单不存在 => %s") % risk_id)
+        with transaction.atomic():
+            risk = Risk.objects.select_for_update().filter(risk_id=risk_id).first()
+            if risk is None:
+                # 风险单不存在（已清理或 risk_id 有误）时只告警，不影响插件发单主流程
+                logger.warning("[ReportBkSecTicketSent] risk not found, risk_id=%s trace_id=%s", risk_id, trace_id)
+                raise serializers.ValidationError(gettext_lazy("风险单不存在 => %s") % risk_id)
 
-        if stage == "unfinished":
-            # 插件发现旧 Callback 未办结时主动上报，只收敛办结标记/trace，不推断最近一次推送结果。
-            if risk.bksec_ticket_finished is True:
-                logger.warning(
-                    "[ReportBkSecTicketSent] ignore unfinished after finished, risk_id=%s trace_id=%s",
+            if stage == "unfinished":
+                # 插件发现旧 Callback 未办结时主动上报，只收敛办结标记/trace，不推断最近一次推送结果。
+                if risk.bksec_ticket_finished is True:
+                    logger.warning(
+                        "[ReportBkSecTicketSent] ignore unfinished after finished, risk_id=%s trace_id=%s",
+                        risk_id,
+                        trace_id,
+                    )
+                    return {
+                        "risk_id": risk_id,
+                        "push_status": risk.bksec_push_status,
+                        "ticket_finished": True,
+                        "updated": False,
+                    }
+                # 不同 trace 的 unfinished 不能改写当前工单，否则旧工单会把新工单状态收敛回未办结。
+                if trace_id and risk.bksec_push_trace_id and trace_id != risk.bksec_push_trace_id:
+                    logger.warning(
+                        "[ReportBkSecTicketSent] ignore stale unfinished, risk_id=%s old_trace=%s current_trace=%s",
+                        risk_id,
+                        trace_id,
+                        risk.bksec_push_trace_id,
+                    )
+                    return {
+                        "risk_id": risk_id,
+                        "push_status": risk.bksec_push_status,
+                        "ticket_finished": risk.bksec_ticket_finished,
+                        "updated": False,
+                    }
+                updated = risk.bksec_ticket_finished is not False or (trace_id and risk.bksec_push_trace_id != trace_id)
+                if updated:
+                    if trace_id:
+                        risk.bksec_push_trace_id = trace_id
+                    risk.bksec_ticket_finished = False
+                    risk.save(update_fields=["bksec_push_trace_id", "bksec_ticket_finished"])
+                logger.info(
+                    "[ReportBkSecTicketSent] risk_id=%s trace_id=%s stage=unfinished updated=%s",
                     risk_id,
                     trace_id,
+                    updated,
+                )
+                return {
+                    "risk_id": risk_id,
+                    "push_status": risk.bksec_push_status,
+                    "ticket_finished": False,
+                    "updated": updated,
+                }
+
+            if stage == "finished":
+                # 存量数据没有 trace，无法证明是当前工单；保持未知态，不接收任意 trace 的办结上报。
+                if not risk.bksec_push_trace_id:
+                    logger.warning(
+                        "[ReportBkSecTicketSent] legacy finished without trace, risk_id=%s trace_id=%s",
+                        risk_id,
+                        trace_id,
+                    )
+                    return {
+                        "risk_id": risk_id,
+                        "push_status": risk.bksec_push_status,
+                        "ticket_finished": risk.bksec_ticket_finished,
+                        "updated": False,
+                    }
+                if trace_id != risk.bksec_push_trace_id:
+                    # 旧工单的迟到 finished 只记日志并确认收到，避免插件重试到死信、阻塞后续上报。
+                    logger.warning(
+                        "[ReportBkSecTicketSent] ignore stale finished, risk_id=%s old_trace=%s current_trace=%s",
+                        risk_id,
+                        trace_id,
+                        risk.bksec_push_trace_id,
+                    )
+                    return {
+                        "risk_id": risk_id,
+                        "push_status": risk.bksec_push_status,
+                        "ticket_finished": risk.bksec_ticket_finished,
+                        "updated": False,
+                    }
+                updated = risk.bksec_ticket_finished is not True
+                if updated:
+                    risk.bksec_ticket_finished = True
+                    risk.save(update_fields=["bksec_ticket_finished"])
+                logger.info(
+                    "[ReportBkSecTicketSent] risk_id=%s trace_id=%s stage=finished updated=%s",
+                    risk_id,
+                    trace_id,
+                    updated,
                 )
                 return {
                     "risk_id": risk_id,
                     "push_status": risk.bksec_push_status,
                     "ticket_finished": True,
-                    "updated": False,
+                    "updated": updated,
                 }
-            updated = risk.bksec_ticket_finished is not False or (trace_id and risk.bksec_push_trace_id != trace_id)
-            if updated:
-                if trace_id:
-                    risk.bksec_push_trace_id = trace_id
-                risk.bksec_ticket_finished = False
-                risk.save(update_fields=["bksec_push_trace_id", "bksec_ticket_finished"])
-            logger.info(
-                "[ReportBkSecTicketSent] risk_id=%s trace_id=%s stage=unfinished updated=%s",
-                risk_id,
-                trace_id,
-                updated,
-            )
-            return {
-                "risk_id": risk_id,
-                "push_status": risk.bksec_push_status,
-                "ticket_finished": False,
-                "updated": updated,
-            }
 
-        if stage == "finished":
-            # 存量数据没有 trace，无法证明是当前工单；保持未知态，不接收任意 trace 的办结上报。
-            if not risk.bksec_push_trace_id:
+            # 当前工单已有 trace 时，空 trace 的 sent 无法确认归属，视为陈旧上报。
+            if risk.bksec_push_trace_id and not trace_id:
                 logger.warning(
-                    "[ReportBkSecTicketSent] legacy finished without trace, risk_id=%s trace_id=%s",
+                    "[ReportBkSecTicketSent] ignore stale sent without trace, risk_id=%s current_trace=%s",
                     risk_id,
-                    trace_id,
+                    risk.bksec_push_trace_id,
                 )
                 return {
                     "risk_id": risk_id,
@@ -445,62 +505,60 @@ class ReportBkSecTicketSent(BkSecResourceMeta):
                     "ticket_finished": risk.bksec_ticket_finished,
                     "updated": False,
                 }
-            if trace_id != risk.bksec_push_trace_id:
-                raise serializers.ValidationError(gettext_lazy("trace_id 与当前 BKSEC 工单不匹配"))
-            updated = risk.bksec_ticket_finished is not True
+
+            # 不同 trace 的 sent 只有在上一工单已办结时才允许接管，避免旧 sent 覆盖当前工单。
+            if trace_id and risk.bksec_push_trace_id and trace_id != risk.bksec_push_trace_id:
+                if risk.bksec_ticket_finished is not True:
+                    logger.warning(
+                        "[ReportBkSecTicketSent] ignore stale sent, risk_id=%s old_trace=%s current_trace=%s",
+                        risk_id,
+                        trace_id,
+                        risk.bksec_push_trace_id,
+                    )
+                    return {
+                        "risk_id": risk_id,
+                        "push_status": risk.bksec_push_status,
+                        "ticket_finished": risk.bksec_ticket_finished,
+                        "updated": False,
+                    }
+
+            # 同一 trace 的重复 sent（已完成工单）不重置办结标记；新 trace 视为新工单。
+            same_finished_ticket = (
+                risk.bksec_ticket_finished is True and risk.bksec_push_trace_id and trace_id == risk.bksec_push_trace_id
+            )
+            updated = (
+                risk.bksec_push_status != BkSecPushStatus.SUCCESS
+                or (event_id is not None and risk.bksec_push_event_id != event_id)
+                or (trace_id and risk.bksec_push_trace_id != trace_id)
+                or (not same_finished_ticket and risk.bksec_ticket_finished is not False)
+            )
             if updated:
-                risk.bksec_ticket_finished = True
-                risk.save(update_fields=["bksec_ticket_finished"])
+                risk.bksec_push_status = BkSecPushStatus.SUCCESS
+                risk.bksec_push_event_id = event_id
+                if not same_finished_ticket:
+                    risk.bksec_push_trace_id = trace_id or risk.bksec_push_trace_id
+                    risk.bksec_ticket_finished = False
+                risk.save(
+                    update_fields=[
+                        "bksec_push_status",
+                        "bksec_push_event_id",
+                        "bksec_push_trace_id",
+                        "bksec_ticket_finished",
+                    ]
+                )
             logger.info(
-                "[ReportBkSecTicketSent] risk_id=%s trace_id=%s stage=finished updated=%s",
+                "[ReportBkSecTicketSent] risk_id=%s trace_id=%s event_id=%s stage=sent updated=%s",
                 risk_id,
                 trace_id,
+                event_id,
                 updated,
             )
             return {
                 "risk_id": risk_id,
                 "push_status": risk.bksec_push_status,
-                "ticket_finished": True,
+                "ticket_finished": risk.bksec_ticket_finished,
                 "updated": updated,
             }
-
-        # 同一 trace 的重复 sent（已完成工单）不重置办结标记；新 trace 视为新工单。
-        same_finished_ticket = (
-            risk.bksec_ticket_finished is True and risk.bksec_push_trace_id and trace_id == risk.bksec_push_trace_id
-        )
-        updated = (
-            risk.bksec_push_status != BkSecPushStatus.SUCCESS
-            or (event_id is not None and risk.bksec_push_event_id != event_id)
-            or (trace_id and risk.bksec_push_trace_id != trace_id)
-            or (not same_finished_ticket and risk.bksec_ticket_finished is not False)
-        )
-        if updated:
-            risk.bksec_push_status = BkSecPushStatus.SUCCESS
-            risk.bksec_push_event_id = event_id
-            if not same_finished_ticket:
-                risk.bksec_push_trace_id = trace_id or risk.bksec_push_trace_id
-                risk.bksec_ticket_finished = False
-            risk.save(
-                update_fields=[
-                    "bksec_push_status",
-                    "bksec_push_event_id",
-                    "bksec_push_trace_id",
-                    "bksec_ticket_finished",
-                ]
-            )
-        logger.info(
-            "[ReportBkSecTicketSent] risk_id=%s trace_id=%s event_id=%s stage=sent updated=%s",
-            risk_id,
-            trace_id,
-            event_id,
-            updated,
-        )
-        return {
-            "risk_id": risk_id,
-            "push_status": risk.bksec_push_status,
-            "ticket_finished": risk.bksec_ticket_finished,
-            "updated": updated,
-        }
 
 
 def _extract_risk_access_fields(item: dict) -> list:

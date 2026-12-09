@@ -1789,6 +1789,47 @@ class TestBkSecPushStatus:
             )
             assert second["updated"] is False
 
+    def test_stale_sent_does_not_overwrite_current_ticket(self):
+        """A 已办结后 B 已发单，A 的旧 sent/空 trace sent 不能覆盖 B。"""
+        from services.web.risk.constants import BkSecPushStatus
+
+        with RiskContext() as risk:
+            risk.bksec_push_status = BkSecPushStatus.SUCCESS
+            risk.bksec_push_trace_id = "trace-a"
+            risk.bksec_ticket_finished = True
+            risk.save(update_fields=["bksec_push_status", "bksec_push_trace_id", "bksec_ticket_finished"])
+
+            b_sent = resource.risk.report_bk_sec_ticket_sent.perform_request(
+                {"risk_id": risk.risk_id, "event_id": "evt-b", "trace_id": "trace-b"}
+            )
+            assert b_sent["updated"] is True
+            risk.refresh_from_db()
+            assert risk.bksec_push_trace_id == "trace-b"
+            assert risk.bksec_ticket_finished is False
+
+            stale_a = resource.risk.report_bk_sec_ticket_sent.perform_request(
+                {"risk_id": risk.risk_id, "event_id": "evt-a", "trace_id": "trace-a"}
+            )
+            assert stale_a["updated"] is False
+            risk.refresh_from_db()
+            assert risk.bksec_push_trace_id == "trace-b"
+            assert risk.bksec_ticket_finished is False
+
+            empty_trace = resource.risk.report_bk_sec_ticket_sent.perform_request(
+                {"risk_id": risk.risk_id, "event_id": "evt-empty", "trace_id": ""}
+            )
+            assert empty_trace["updated"] is False
+            risk.refresh_from_db()
+            assert risk.bksec_push_trace_id == "trace-b"
+            assert risk.bksec_ticket_finished is False
+
+            b_finished = resource.risk.report_bk_sec_ticket_sent.perform_request(
+                {"risk_id": risk.risk_id, "trace_id": "trace-b", "stage": "finished"}
+            )
+            assert b_finished["updated"] is True
+            risk.refresh_from_db()
+            assert risk.bksec_ticket_finished is True
+
     def test_push_failure_only_for_builtin_pa_and_keeps_success(self):
         """只有内置发单套餐失败才记推送失败，已成功不被其他套餐失败盖掉。"""
         from apps.sops.constants import SOPSTaskStatus
