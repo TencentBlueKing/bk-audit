@@ -17,21 +17,19 @@ to the current version of the project delivered to anyone in the future.
 """
 
 import datetime
-import re
 import time
 from typing import Any, Dict, List, Optional
 
-from bk_resource import api
+from bk_resource import api, resource
 from blueapps.utils.logger import logger
 from django.conf import settings
 from django.utils import timezone
-from pypika.functions import Max
 
 from api.bk_base.constants import StorageType
-from core.sql.builder.builder import BKBaseQueryBuilder, BkBaseTable
-from services.web.bkbase import query as bkbase_query
+from apps.meta.utils.fields import COLLECTOR_CONFIG_ID, REPORT_TIME
 from services.web.databus.constants import CustomTypeEnum
-from services.web.databus.models import CollectorConfig, CollectorPlugin
+from services.web.databus.models import CollectorConfig
+from services.web.query.utils.search_config import QueryConditionOperator
 
 # 采样对象：普通采集器 + API Push；BKBase 直连待确认上报时间口径后再纳入。
 SAMPLE_CUSTOM_TYPES = (CustomTypeEnum.LOG.value, CustomTypeEnum.OTLP_LOG.value)
@@ -39,17 +37,12 @@ SAMPLE_CUSTOM_TYPES = (CustomTypeEnum.LOG.value, CustomTypeEnum.OTLP_LOG.value)
 # 首轮只落 Doris；storage_type 维度仍保留，后续扩展存储不改任务结构。
 STORAGE_TYPES = (StorageType.DORIS.value,)
 
-# 结果表 ID 白名单：项目内 CollectorPlugin 结果表为单段（<biz>_<name>）或两段（<db>.<table>）。
-_TABLE_ID_PATTERN = re.compile(r"^[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)?$")
-
 # 13 位毫秒阈值：>1e12 视为毫秒，毫秒有12个0，共13个数，秒有9个，共10个数
 _MILLISECOND_THRESHOLD = 10**12
 
 
 def _to_seconds(value: Any) -> Optional[int]:
-    """统一成 10 位 unix 秒。
-    BKBase 的 max() 结果可能是 int / float / str 全部容错；个别环境给出 13 位毫秒时降级为秒。
-    """
+    """统一成 10 位 unix 秒；13 位毫秒降级为秒。"""
     if value is None or value == "":
         return None
     try:
@@ -63,48 +56,37 @@ def _now_seconds() -> int:
     return int(time.time())
 
 
-def get_result_table_id(collector: CollectorConfig) -> Optional[str]:
-    """由采集插件读取已保存的结果表 ID；插件缺失或结果表为空即无法查存储。"""
-    plugin = CollectorPlugin.objects.filter(collector_plugin_id=collector.collector_plugin_id).first()
-    if plugin is None:
-        return None
-    # 全量 V4 环境下结果表 ID 保存在插件的 bkbase_table_id
-    table_id = plugin.bkbase_table_id
-    if not table_id:
-        logger.warning(
-            "[LogFlowStorageMissingTableID] CollectorConfigID => %s; CollectorPluginID => %s",
-            collector.collector_config_id,
-            collector.collector_plugin_id,
-        )
-    return table_id
-
-
-def build_storage_sql(
-    collector: CollectorConfig,
-    table_id: Optional[str],
-    now: Optional[datetime.datetime] = None,
-) -> Optional[str]:
-    """构造 Doris 水位 SQL；结果表 ID 非法时返回 None。"""
-    table_id = (table_id or "").strip()
-    if not table_id or not _TABLE_ID_PATTERN.match(table_id):
-        return None
-    # thedate 按项目时区生成；now 供测试注入。
+def build_storage_query_params(collector: CollectorConfig, now: Optional[datetime.datetime] = None) -> Dict[str, Any]:
+    """按采集项和时间窗口组装日志检索请求参数。"""
+    # 分区日按项目时区生成；now 供测试注入，naive 视为本地时间。
     today = now or datetime.datetime.now(tz=timezone.get_current_timezone())
-    if today.tzinfo is not None:
-        today = today.astimezone(timezone.get_current_timezone())
-    lookback_days = max(settings.LOG_FLOW_STORAGE_LOOKBACK_DAYS - 1, 0)
-    start_date = int((today - datetime.timedelta(days=lookback_days)).strftime("%Y%m%d"))
-    end_date = int(today.strftime("%Y%m%d"))
-    table = BkBaseTable(table_id)
-    # 共用结果表需按采集项过滤；上界挡住未来分区脏数据。
-    return str(
-        BKBaseQueryBuilder()
-        .from_(table)
-        .select(Max(table.bk_receive_time).as_("m"))
-        .where(table.collector_config_id == int(collector.collector_config_id))
-        .where(table.thedate >= start_date)
-        .where(table.thedate <= end_date)
+    today = (
+        today.astimezone(timezone.get_current_timezone())
+        if today.tzinfo is not None
+        else timezone.make_aware(today, timezone.get_current_timezone())
     )
+    lookback_days = max(settings.LOG_FLOW_STORAGE_LOOKBACK_DAYS - 1, 0)
+    start = (today - datetime.timedelta(days=lookback_days)).replace(hour=0, minute=0, second=0, microsecond=0)
+    end = today.replace(hour=23, minute=59, second=59, microsecond=0)
+    return {
+        "namespace": settings.DEFAULT_NAMESPACE,
+        "start_time": start.isoformat(),
+        "end_time": end.isoformat(),
+        "conditions": [
+            {
+                "field": {
+                    "raw_name": COLLECTOR_CONFIG_ID.field_name,
+                    "field_type": COLLECTOR_CONFIG_ID.field_type,
+                    "keys": [],
+                },
+                "operator": QueryConditionOperator.EQ.value,
+                "filters": [int(collector.collector_config_id)],
+            }
+        ],
+        "page": 1,
+        "page_size": 1,
+        "bind_system_info": False,
+    }
 
 
 def sample_source(collector: CollectorConfig, timeout: Optional[float] = None) -> Dict[str, Any]:
@@ -161,7 +143,7 @@ def sample_source(collector: CollectorConfig, timeout: Optional[float] = None) -
 
 
 def sample_storage(collector: CollectorConfig, storage_type: str, timeout: Optional[float] = None) -> Dict[str, Any]:
-    """存储端：首轮只查 Doris 的 ``max(bk_receive_time)``。
+    """存储端：复用日志检索链路，取窗口内最新一条日志的 ``bk_receive_time``。
 
     返回 ``{"query_ok": 0|1, "has_watermark": 0|1, "receive_time": int|None}``。
     ``query_ok`` 只表示查询结果：查询成功但无水位时保留 1，缺失水位/延迟留空。
@@ -173,26 +155,14 @@ def sample_storage(collector: CollectorConfig, storage_type: str, timeout: Optio
     if timeout is not None and timeout <= 0:
         return {"query_ok": 0, "has_watermark": 0, "receive_time": None}
 
-    table_id = get_result_table_id(collector)
-    sql = build_storage_sql(collector, table_id)
-    if sql is None:
-        logger.warning(
-            "[LogFlowStorageInvalidTable] CollectorConfigID => %s; CollectorPluginID => %s; TableID => %s",
-            collector.collector_config_id,
-            collector.collector_plugin_id,
-            table_id,
-        )
-        return {"query_ok": 0, "has_watermark": 0, "receive_time": None}
-
     query_timeout = float(settings.LOG_FLOW_STORAGE_QUERY_TIMEOUT)
     if timeout is not None:
         query_timeout = min(query_timeout, max(float(timeout), 0.001))
+    params = build_storage_query_params(collector)
+    params["query_timeout"] = query_timeout
     try:
-        resp = bkbase_query.query_sync(
-            sql=sql,
-            prefer_storage=storage_type,
-            request_timeout=query_timeout,
-        )
+        # .request() 避免 ResourceRequestLog 记录审计日志正文。
+        resp = resource.query.collector_search_all.request(**params)
     except Exception:  # NOCC:broad-except(单采集项失败不能中断整轮)
         logger.exception(
             "[LogFlowStorageFailed] CollectorConfigID => %s; StorageType => %s",
@@ -201,11 +171,9 @@ def sample_storage(collector: CollectorConfig, storage_type: str, timeout: Optio
         )
         return {"query_ok": 0, "has_watermark": 0, "receive_time": None}
 
-    # query_sync 的响应形如 {"list": [{"m": ...}]}
-    rows = (resp or {}).get("list") or []
-    receive_time = _to_seconds(rows[0].get("m")) if rows and isinstance(rows[0], dict) else None
+    rows = (resp or {}).get("results") or []
+    receive_time = _to_seconds(rows[0].get(REPORT_TIME.field_name)) if rows and isinstance(rows[0], dict) else None
     if receive_time is None or receive_time <= 0:
-        # 查询成功但窗口内无有效水位（含 max 返回 0/负值）：保留成功状态，不编延迟。
-        # 若把 0 当水位，lag 会变成「源端时间戳 - 0」的数十年级假告警。
+        # 0 当水位会让 lag 变成数十年级假告警。
         return {"query_ok": 1, "has_watermark": 0, "receive_time": None}
     return {"query_ok": 1, "has_watermark": 1, "receive_time": receive_time}

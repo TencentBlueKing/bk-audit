@@ -28,6 +28,7 @@ from apps.meta.utils.fields import (
     ACCESS_USER_AGENT,
     ACTION_ID,
     BK_APP_CODE,
+    COLLECTOR_CONFIG_ID,
     EVENT_CONTENT,
     EVENT_ID,
     EXTEND_DATA,
@@ -208,6 +209,7 @@ COLLECT_SEARCH_CONFIG = CollectorSearchConfig(
         FieldSearchConfig(field=SCOPE_TYPE, allow_operators=[QueryConditionOperator.LIKE]),
         FieldSearchConfig(field=SCOPE_ID, allow_operators=[QueryConditionOperator.LIKE]),
         FieldSearchConfig(field=SNAPSHOT_INSTANCE_NAME, allow_operators=[QueryConditionOperator.LIKE]),
+        FieldSearchConfig(field=COLLECTOR_CONFIG_ID, allow_operators=NUMERIC_FIELD_OPERATORS),
     ]
 )
 

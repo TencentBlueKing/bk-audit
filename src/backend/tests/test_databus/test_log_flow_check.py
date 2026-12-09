@@ -17,7 +17,6 @@ to the current version of the project delivered to anyone in the future.
 """
 
 import datetime
-import sqlite3
 import uuid
 from types import SimpleNamespace
 from unittest import mock
@@ -44,8 +43,7 @@ from services.web.databus.collector.check.log_flow_sampler import (
     SAMPLE_CUSTOM_TYPES,
     STORAGE_TYPES,
     _to_seconds,
-    build_storage_sql,
-    get_result_table_id,
+    build_storage_query_params,
     sample_source,
     sample_storage,
 )
@@ -61,25 +59,19 @@ from services.web.databus.tasks import (
     _set_flow_cursor,
     collector_log_flow_check,
 )
+from services.web.query.serializers import CollectorSearchAllReqSerializer
 
 API_BK_LOG = "services.web.databus.collector.check.log_flow_sampler.api.bk_log"
-API_BK_BASE = "services.web.bkbase.query.api.bk_base"
 REQUEST_LOG_HANDLER = "bk_resource.base.bk_resource_settings.REQUEST_LOG_HANDLER"
-SAMPLER_COLLECTOR_PLUGIN = "services.web.databus.collector.check.log_flow_sampler.CollectorPlugin"
 SAMPLER_LOGGER = "services.web.databus.collector.check.log_flow_sampler.logger"
 SAMPLER_NOW_SECONDS = "services.web.databus.collector.check.log_flow_sampler._now_seconds"
-GET_RESULT_TABLE_ID = "services.web.databus.collector.check.log_flow_sampler.get_result_table_id"
+QUERY_ALL_REQUEST = "services.web.databus.collector.check.log_flow_sampler.resource.query.collector_search_all.request"
 TASK_COLLECTOR_CONFIG = "services.web.databus.tasks.CollectorConfig"
 TASK_FLOW_CLOCK = "services.web.databus.tasks._flow_clock"
 TASK_LOGGER = "services.web.databus.tasks.logger"
 TASK_METRIC = "services.web.databus.tasks.Metric"
 TASK_SAMPLE_SOURCE = "services.web.databus.tasks.sample_source"
 TASK_SAMPLE_STORAGE = "services.web.databus.tasks.sample_storage"
-
-RESULT_TABLE_ID = "2_bklog_app_audit_log"
-LEGACY_RESULT_TABLE_ID = "2_bklog_legacy"
-DERIVED_RESULT_TABLE_ID = "2_bklog_derived"
-V4_BOUND_RESULT_TABLE_ID = "100_bklog_v4_bound"
 
 METRIC_CONFIGURED = {
     "LOG_EXPORT_STATUS_DATA_ID": 1,
@@ -130,7 +122,7 @@ def make_collector(
     custom_type="log",
     source_platform="bk_log",
 ):
-    """构造一个轻量采集项桩，仅暴露采样/SQL/维度用到的属性。"""
+    """构造一个轻量采集项桩，仅暴露采样/维度用到的属性。"""
     return SimpleNamespace(
         collector_config_id=collector_config_id,
         collector_plugin_id=collector_plugin_id,
@@ -138,18 +130,6 @@ def make_collector(
         bk_data_id=bk_data_id,
         custom_type=custom_type,
         source_platform=source_platform,
-    )
-
-
-def make_plugin(
-    bkbase_table_id=LEGACY_RESULT_TABLE_ID,
-    result_table_id=DERIVED_RESULT_TABLE_ID,
-    bkbase_v4_resources=None,
-):
-    return SimpleNamespace(
-        bkbase_table_id=bkbase_table_id,
-        result_table_id=result_table_id,
-        bkbase_v4_resources=bkbase_v4_resources or {},
     )
 
 
@@ -215,138 +195,59 @@ class ToSecondsTests(TestCase):
         self.assertIsNone(_to_seconds("abc"))
 
 
-class GetResultTableIdTests(TestCase):
-    @override_settings(BKBASE_API_VERSION="v3")
-    @mock.patch(SAMPLER_COLLECTOR_PLUGIN)
-    def test_v3_uses_bkbase_table_id(self, mock_plugin):
-        mock_plugin.objects.filter.return_value.first.return_value = make_plugin()
-        collector = make_collector(collector_plugin_id=321)
-
-        self.assertEqual(get_result_table_id(collector), LEGACY_RESULT_TABLE_ID)
-        mock_plugin.objects.filter.assert_called_once_with(collector_plugin_id=321)
-
-    @override_settings(BKBASE_API_VERSION="v4")
-    @mock.patch(SAMPLER_COLLECTOR_PLUGIN)
-    def test_v4_uses_saved_table_not_v4_binding(self, mock_plugin):
-        """全量 V4 直接读插件保存的表 ID"""
-        plugin = make_plugin(bkbase_v4_resources={"result_table_id": V4_BOUND_RESULT_TABLE_ID, "ready": True})
-        mock_plugin.objects.filter.return_value.first.return_value = plugin
-        collector = make_collector(collector_plugin_id=321)
-
-        self.assertEqual(get_result_table_id(collector), LEGACY_RESULT_TABLE_ID)
-        self.assertNotEqual(get_result_table_id(collector), V4_BOUND_RESULT_TABLE_ID)
-        self.assertNotEqual(get_result_table_id(collector), DERIVED_RESULT_TABLE_ID)
-        mock_plugin.objects.filter.assert_called_with(collector_plugin_id=321)
-
-    @override_settings(BKBASE_API_VERSION="v4")
-    @mock.patch(SAMPLER_COLLECTOR_PLUGIN)
-    def test_unready_v4_binding_still_returns_saved_table(self, mock_plugin):
-        plugin = make_plugin(bkbase_v4_resources={"result_table_id": V4_BOUND_RESULT_TABLE_ID, "ready": False})
-        mock_plugin.objects.filter.return_value.first.return_value = plugin
-
-        self.assertEqual(get_result_table_id(make_collector()), LEGACY_RESULT_TABLE_ID)
-
-    @override_settings(BKBASE_API_VERSION="v4")
-    @mock.patch(SAMPLER_COLLECTOR_PLUGIN)
-    def test_empty_v4_binding_still_returns_saved_table(self, mock_plugin):
-        mock_plugin.objects.filter.return_value.first.return_value = make_plugin(bkbase_v4_resources={})
-
-        self.assertEqual(get_result_table_id(make_collector()), LEGACY_RESULT_TABLE_ID)
-
-    @override_settings(BKBASE_API_VERSION="v4")
-    @mock.patch(SAMPLER_COLLECTOR_PLUGIN)
-    @mock.patch(SAMPLER_LOGGER)
-    def test_missing_saved_table_returns_none_and_warns(self, mock_logger, mock_plugin):
-        mock_plugin.objects.filter.return_value.first.return_value = make_plugin(bkbase_table_id=None)
-
-        self.assertIsNone(get_result_table_id(make_collector()))
-        mock_logger.warning.assert_called_once()
-        self.assertIn("[LogFlowStorageMissingTableID]", mock_logger.warning.call_args.args[0])
-
-    @mock.patch(SAMPLER_COLLECTOR_PLUGIN)
-    def test_missing_plugin_returns_none(self, mock_plugin):
-        mock_plugin.objects.filter.return_value.first.return_value = None
-
-        self.assertIsNone(get_result_table_id(make_collector()))
-
-
-class BuildStorageSqlTests(TestCase):
-    def test_normal_sql(self):
-        collector = make_collector()
-        sql = build_storage_sql(collector, RESULT_TABLE_ID)
-        self.assertIsNotNone(sql)
-        self.assertIn("MAX(`bk_receive_time`) `m`", sql)
-        self.assertIn(RESULT_TABLE_ID, sql)
-        self.assertIn("`collector_config_id`=2178", sql)
-        # 分区边界为整型字面量，含两端
-        self.assertRegex(sql, r"`thedate`>=\d{8}")
-        self.assertRegex(sql, r"`thedate`<=\d{8}")
-
-    def test_invalid_table_id_returns_none(self):
-        self.assertIsNone(build_storage_sql(make_collector(), "bad;table"))
-        self.assertIsNone(build_storage_sql(make_collector(), ""))
-
-    def test_multi_segment_table_id_is_rejected(self):
-        """多段标识符裸拼进 FROM 的 SQL 语义未经验证，应走 InvalidTable 日志而非静默放行。"""
-        self.assertIsNone(build_storage_sql(make_collector(), "tenant.ns.2_bklog_app_audit_log"))
-        self.assertIsNone(build_storage_sql(make_collector(), "2-bklog.app"))
-
-    def test_sql_metacharacters_still_rejected(self):
-        for table_id in ("bad;table", "bad table", "bad--table", "bad.table;drop", "bad'table"):
-            self.assertIsNone(build_storage_sql(make_collector(), table_id))
-
-    @override_settings(LOG_FLOW_STORAGE_LOOKBACK_DAYS=7)
-    def test_cutoff_is_7_partition_days_including_today(self):
+class BuildStorageQueryParamsTests(TestCase):
+    @override_settings(DEFAULT_NAMESPACE="default", LOG_FLOW_STORAGE_LOOKBACK_DAYS=7)
+    def test_only_conditions_are_scenario_specific(self):
         now = datetime.datetime(2026, 11, 27, 12, 0, 0)
-        sql = build_storage_sql(make_collector(), RESULT_TABLE_ID, now=now)
-        # 11/21~11/27 共 7 个分区日，两端都必须命中
-        self.assertIn("`thedate`>=20261121", sql)
-        self.assertIn("`thedate`<=20261127", sql)
+        params = build_storage_query_params(make_collector(), now=now)
 
-    @override_settings(LOG_FLOW_STORAGE_LOOKBACK_DAYS=7, USE_TZ=True, TIME_ZONE="Asia/Shanghai")
-    def test_aware_utc_clock_uses_project_timezone_partition_day(self):
-        """UTC 18:00 对应北京时间次日凌晨，窗口两端必须按项目时区而非容器时区计算。"""
-        now = datetime.datetime(2026, 11, 29, 18, 0, 0, tzinfo=datetime.timezone.utc)
-        sql = build_storage_sql(make_collector(), RESULT_TABLE_ID, now=now)
-        # 北京时间 11/30，含今天共 7 个分区日 -> 窗口 11/24~11/30
-        self.assertIn("`thedate`>=20261124", sql)
-        self.assertIn("`thedate`<=20261130", sql)
-
-    @override_settings(LOG_FLOW_STORAGE_LOOKBACK_DAYS=1)
-    def test_cutoff_single_partition_is_today(self):
-        now = datetime.datetime(2026, 11, 27, 12, 0, 0)
-        sql = build_storage_sql(make_collector(), RESULT_TABLE_ID, now=now)
-        self.assertIn("`thedate`>=20261127", sql)
-        self.assertIn("`thedate`<=20261127", sql)
-
-    @override_settings(LOG_FLOW_STORAGE_LOOKBACK_DAYS=7)
-    def test_sql_excludes_future_partition_with_synthetic_rows(self):
-        """用合成数据真正执行 SQL，确认未来分区不会污染 MAX。"""
-        now = datetime.datetime(2026, 11, 27, 12, 0, 0)
-        table_id = "synthetic_flow"
-        sql = build_storage_sql(make_collector(), table_id, now=now)
-        assert sql is not None
-        self.assertIn("`thedate`>=20261121", sql)
-        self.assertIn("`thedate`<=20261127", sql)
-
-        conn = sqlite3.connect(":memory:")
-        self.addCleanup(conn.close)
-        conn.execute(f"CREATE TABLE {table_id} (collector_config_id INTEGER, thedate INTEGER, bk_receive_time INTEGER)")
-        conn.executemany(
-            f"INSERT INTO {table_id} VALUES (?, ?, ?)",
+        self.assertEqual(params["namespace"], "default")
+        self.assertEqual(params["start_time"], "2026-11-21T00:00:00+08:00")
+        self.assertEqual(params["end_time"], "2026-11-27T23:59:59+08:00")
+        self.assertEqual(params["page"], 1)
+        self.assertEqual(params["page_size"], 1)
+        self.assertFalse(params["bind_system_info"])
+        self.assertEqual(
+            params["conditions"],
             [
-                (2178, 20261120, 999),  # 窗口外：过旧
-                (2178, 20261121, 100),  # 下界
-                (2178, 20261127, 300),  # 上界
-                (2178, 20261128, 999),  # 未来分区
-                (2179, 20261127, 888),  # 其他采集项
+                {
+                    "field": {"raw_name": "collector_config_id", "field_type": "int", "keys": []},
+                    "operator": "eq",
+                    "filters": [2178],
+                }
             ],
         )
 
-        self.assertEqual(conn.execute(sql).fetchone()[0], 300)
-        # 还原 review 中的旧 SQL（只有下界），未来分区会被取到，验证测试确实能捕获该回归
-        outdated_sql = sql.replace(" AND `thedate`<=20261127", "")
-        self.assertEqual(conn.execute(outdated_sql).fetchone()[0], 999)
+    @override_settings(LOG_FLOW_STORAGE_LOOKBACK_DAYS=7, USE_TZ=True, TIME_ZONE="Asia/Shanghai")
+    def test_aware_utc_clock_uses_project_timezone_partition_day(self):
+        now = datetime.datetime(2026, 11, 29, 18, 0, 0, tzinfo=datetime.timezone.utc)
+        params = build_storage_query_params(make_collector(), now=now)
+        self.assertEqual(params["start_time"], "2026-11-24T00:00:00+08:00")
+        self.assertEqual(params["end_time"], "2026-11-30T23:59:59+08:00")
+
+    @override_settings(LOG_FLOW_STORAGE_LOOKBACK_DAYS=1)
+    def test_cutoff_single_partition_is_today(self):
+        params = build_storage_query_params(make_collector(), now=datetime.datetime(2026, 11, 27, 12, 0, 0))
+        self.assertEqual(params["start_time"], "2026-11-27T00:00:00+08:00")
+        self.assertEqual(params["end_time"], "2026-11-27T23:59:59+08:00")
+
+    @override_settings(LOG_FLOW_STORAGE_LOOKBACK_DAYS=7)
+    def test_query_link_injects_two_sided_partition_conditions(self):
+        """分区边界与字段白名单都由现有检索链路校验，采样不再拼 SQL。"""
+        params = build_storage_query_params(make_collector(), now=datetime.datetime(2026, 11, 27, 12, 0, 0))
+        params["query_timeout"] = 25
+        serializer = CollectorSearchAllReqSerializer(data=params)
+
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        date_conditions = [
+            item for item in serializer.validated_data["conditions"] if item["field"]["raw_name"] == "thedate"
+        ]
+        self.assertEqual([item["operator"] for item in date_conditions], ["gte", "lte"])
+        self.assertEqual([item["filters"] for item in date_conditions], [["20261121"], ["20261127"]])
+        ts_conditions = [
+            item for item in serializer.validated_data["conditions"] if item["field"]["raw_name"] == "dtEventTimeStamp"
+        ]
+        self.assertEqual([item["operator"] for item in ts_conditions], ["gte", "lte"])
 
 
 class SampleSourceTests(TestCase):
@@ -518,104 +419,67 @@ class SampleSourceRequestLogTests(TestCase):
 
 class SampleStorageTests(TestCase):
     @override_settings(LOG_FLOW_STORAGE_QUERY_TIMEOUT=25)
-    def test_storage_ok_with_lag(self):
+    def test_storage_ok_with_latest_log(self):
         T2 = 1794556310
-        with (
-            mock.patch(GET_RESULT_TABLE_ID, return_value=RESULT_TABLE_ID) as mock_get_rt,
-            mock.patch(f"{API_BK_BASE}.query_sync") as mock_qs,
-        ):
-            mock_qs.return_value = {"list": [{"m": T2}]}
-            collector = make_collector()
-            result = sample_storage(collector, "doris")
+        with mock.patch(QUERY_ALL_REQUEST) as mock_query:
+            mock_query.return_value = {"results": [{"bk_receive_time": T2}]}
+            result = sample_storage(make_collector(), "doris")
 
-            self.assertEqual(result["query_ok"], 1)
-            self.assertEqual(result["has_watermark"], 1)
-            self.assertEqual(result["receive_time"], T2)
-            mock_get_rt.assert_called_once_with(collector)
-            mock_qs.assert_called_once()
-            call_kwargs = mock_qs.call_args.kwargs
-            self.assertEqual(call_kwargs["prefer_storage"], "doris")
-            self.assertEqual(call_kwargs["request_timeout"], 25)
-            self.assertIn(RESULT_TABLE_ID, call_kwargs["sql"])
+            self.assertEqual(result, {"query_ok": 1, "has_watermark": 1, "receive_time": T2})
+            mock_query.assert_called_once()
+            call_kwargs = mock_query.call_args.kwargs
+            self.assertEqual(call_kwargs["query_timeout"], 25)
+            self.assertEqual(call_kwargs["conditions"][0]["filters"], [2178])
+            self.assertEqual(call_kwargs["bind_system_info"], False)
+            self.assertEqual(call_kwargs["page_size"], 1)
 
     @override_settings(LOG_FLOW_STORAGE_QUERY_TIMEOUT=25)
     def test_storage_timeout_is_bounded_by_round_budget(self):
-        """Doris 预算取固定上限与剩余时间的较小值。"""
-        with (
-            mock.patch(GET_RESULT_TABLE_ID, return_value=RESULT_TABLE_ID),
-            mock.patch(f"{API_BK_BASE}.query_sync", return_value={"list": [{"m": 1794556310}]}) as mock_qs,
-        ):
+        """预算取固定上限与剩余时间的较小值。"""
+        with mock.patch(QUERY_ALL_REQUEST, return_value={"results": [{"bk_receive_time": 1794556310}]}) as mock_query:
             sample_storage(make_collector(), "doris", timeout=2)
-            self.assertEqual(mock_qs.call_args.kwargs["request_timeout"], 2.0)
+            self.assertEqual(mock_query.call_args.kwargs["query_timeout"], 2.0)
             sample_storage(make_collector(), "doris", timeout=60)
-            self.assertEqual(mock_qs.call_args.kwargs["request_timeout"], 25.0)
-            mock_qs.reset_mock()
+            self.assertEqual(mock_query.call_args.kwargs["query_timeout"], 25.0)
+            mock_query.reset_mock()
             result = sample_storage(make_collector(), "doris", timeout=0)
             self.assertEqual(result["query_ok"], 0)
-            mock_qs.assert_not_called()
+            mock_query.assert_not_called()
 
     def test_storage_no_watermark(self):
-        with (
-            mock.patch(GET_RESULT_TABLE_ID, return_value=RESULT_TABLE_ID),
-            mock.patch(f"{API_BK_BASE}.query_sync") as mock_qs,
-        ):
-            mock_qs.return_value = {"list": [{"m": None}]}
-            result = sample_storage(make_collector(), "doris")
-            self.assertEqual(result["query_ok"], 1)
-            self.assertEqual(result["has_watermark"], 0)
-            self.assertIsNone(result["receive_time"])
-
-    def test_zero_or_negative_watermark_is_treated_as_missing(self):
-        """max(bk_receive_time)=0 不是有效水位，否则 lag 会变成数十年级假告警。"""
-        for value in (0, -1):
-            with (
-                mock.patch(GET_RESULT_TABLE_ID, return_value=RESULT_TABLE_ID),
-                mock.patch(f"{API_BK_BASE}.query_sync") as mock_qs,
-            ):
-                mock_qs.return_value = {"list": [{"m": value}]}
+        for results in ([], [{"bk_receive_time": None}]):
+            with mock.patch(QUERY_ALL_REQUEST, return_value={"results": results}):
                 result = sample_storage(make_collector(), "doris")
                 self.assertEqual(result["query_ok"], 1)
                 self.assertEqual(result["has_watermark"], 0)
                 self.assertIsNone(result["receive_time"])
 
+    def test_zero_or_negative_watermark_is_treated_as_missing(self):
+        """0 不是有效水位，否则 lag 会变成数十年级假告警。"""
+        for value in (0, -1):
+            with mock.patch(QUERY_ALL_REQUEST, return_value={"results": [{"bk_receive_time": value}]}):
+                result = sample_storage(make_collector(), "doris")
+                self.assertEqual(result["query_ok"], 1)
+                self.assertEqual(result["has_watermark"], 0)
+                self.assertIsNone(result["receive_time"])
+
+    def test_millisecond_watermark_is_normalized(self):
+        with mock.patch(QUERY_ALL_REQUEST, return_value={"results": [{"bk_receive_time": 1794556310000}]}):
+            self.assertEqual(sample_storage(make_collector(), "doris")["receive_time"], 1794556310)
+
     def test_storage_raises(self):
-        with (
-            mock.patch(GET_RESULT_TABLE_ID, return_value=RESULT_TABLE_ID),
-            mock.patch(f"{API_BK_BASE}.query_sync") as mock_qs,
-        ):
-            mock_qs.side_effect = RuntimeError("boom")
+        with mock.patch(QUERY_ALL_REQUEST, side_effect=RuntimeError("boom")):
             result = sample_storage(make_collector(), "doris")
             self.assertEqual(result["query_ok"], 0)
             self.assertEqual(result["has_watermark"], 0)
             self.assertIsNone(result["receive_time"])
 
-    def test_invalid_table_no_query_called(self):
-        with (
-            mock.patch(GET_RESULT_TABLE_ID, return_value="bad table"),
-            mock.patch(f"{API_BK_BASE}.query_sync") as mock_qs,
-        ):
-            result = sample_storage(make_collector(), "doris")
-            self.assertEqual(result["query_ok"], 0)
-            mock_qs.assert_not_called()
-
-    def test_missing_plugin_no_query_called(self):
-        with (
-            mock.patch(GET_RESULT_TABLE_ID, return_value=None),
-            mock.patch(f"{API_BK_BASE}.query_sync") as mock_qs,
-        ):
-            result = sample_storage(make_collector(), "doris")
-            self.assertEqual(result["query_ok"], 0)
-            mock_qs.assert_not_called()
-
     def test_unsupported_storage_type_no_query_called(self):
-        with (
-            mock.patch(GET_RESULT_TABLE_ID, return_value=RESULT_TABLE_ID),
-            mock.patch(f"{API_BK_BASE}.query_sync") as mock_qs,
-        ):
+        with mock.patch(QUERY_ALL_REQUEST) as mock_query:
             result = sample_storage(make_collector(), "hdfs")
             self.assertEqual(result["query_ok"], 0)
             self.assertEqual(result["has_watermark"], 0)
-            mock_qs.assert_not_called()
+            mock_query.assert_not_called()
 
 
 class BuildFlowRecordsTests(TestCase):
