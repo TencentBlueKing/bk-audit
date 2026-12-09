@@ -6,6 +6,7 @@ import time
 from datetime import timedelta
 
 import requests
+from billiard.exceptions import SoftTimeLimitExceeded
 from bkcrypto.constants import SymmetricCipherType, SymmetricMode
 from bkcrypto.contrib.django.ciphers import get_symmetric_cipher
 from blueapps.utils.logger import logger
@@ -29,7 +30,6 @@ from services.web.tool.constants import (
     IEOPAuthItem,
     ToolExecutionMode,
     ToolExecutionStatus,
-    ToolExecutionTaskType,
     ToolTypeEnum,
     api_request_origin,
     encode_api_path_parameter,
@@ -37,6 +37,7 @@ from services.web.tool.constants import (
 )
 from services.web.tool.execution_state import (
     accept_submission,
+    dispatched_poll,
     finish_execution,
     reschedule_poll,
 )
@@ -450,13 +451,7 @@ def _public_poll_result(payload, rules, snapshot, request):
 def poll_execution(execution_id):
     """单条执行锁减少重复请求，数据库决定此轮是否到期及可发布。"""
     now = timezone.now()
-    execution = ToolExecution.objects.filter(
-        pk=execution_id,
-        task_type=ToolExecutionTaskType.API_TOOL,
-        execution_mode=ToolExecutionMode.ASYNC,
-        status=ToolExecutionStatus.PROCESSING,
-        next_poll_at__lte=now,
-    ).first()
+    execution = dispatched_poll(execution_id, now)
     if execution is None:
         return
     if execution.deadline_at is None or now >= execution.deadline_at:
@@ -470,6 +465,8 @@ def poll_execution(execution_id):
             raise ValueError("Invalid polling origin")
         request = _authenticate_poll(api_config, snapshot["method"], outputs, snapshot["operator"])
         rules = ApiPollResponse.model_validate(snapshot["poll_response"])
+    except SoftTimeLimitExceeded:
+        raise
     except Exception as error:
         logger.warning(
             "Protected API poll snapshot unavailable",
@@ -531,6 +528,8 @@ def poll_execution(execution_id):
             finish_execution(execution, ToolExecutionStatus.FAILED, message=gettext("上游 JSON 响应缺少配置的状态字段"))
         else:
             _retry_poll(execution, snapshot, "processing")
+    except SoftTimeLimitExceeded:
+        _retry_poll(execution, snapshot, "task_soft_timeout")
     except requests.RequestException:
         _retry_poll(execution, snapshot, "transport_interrupted")
     except ApiHttpPayloadError as error:

@@ -350,7 +350,7 @@ def test_attachment_download_uses_sdk_root_path(attachment_repository, caplog, s
         assert response["Content-Disposition"] == 'inline; filename="report.png"'
         assert response["Content-Length"] == str(size)
         if size > TEST_SPOOL_MEMORY:
-            assert response.file_to_stream._rolled
+            assert response.file_to_stream.file._rolled
         assert b"".join(response.streaming_content) == payload
         assert requests == [("PUT", path), ("GET", path)]
     finally:

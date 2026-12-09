@@ -5,9 +5,11 @@ from unittest.mock import patch
 
 import pytest
 import requests
+from django.core.cache import cache
 from django.db import OperationalError, transaction
 from django.utils import timezone
 from gevent import Timeout
+from redis.exceptions import RedisError
 
 from core.monitor import Event, report_event_to_bk_monitor, report_metric_to_bk_monitor
 from services.web.tool.constants import (
@@ -29,8 +31,10 @@ pytestmark = pytest.mark.django_db
 
 
 @pytest.fixture
-def monitor(settings, monkeypatch):
-    settings.CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
+def monitor(settings, monkeypatch, request):
+    settings.CACHES = {
+        "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": request.node.name}
+    }
     settings.LOG_EXPORT_STATUS_DATA_ID = 123
     settings.LOG_EXPORT_STATUS_ACCESS_TOKEN = "fixture"
     monkeypatch.setattr(Event, "data_id", 456)
@@ -42,7 +46,7 @@ def monitor(settings, monkeypatch):
         yield SimpleNamespace(metric=metric, event=event)
 
 
-def _execution(status, *, due=None, source=ToolExecutionSource.SQUARE, mode=ToolExecutionMode.ASYNC):
+def _execution(status, *, due=None, deadline=None, source=ToolExecutionSource.SQUARE, mode=ToolExecutionMode.ASYNC):
     return ToolExecution.objects.create(
         namespace="apitool-observability-private-namespace",
         created_by="fixture-private-actor",
@@ -50,6 +54,7 @@ def _execution(status, *, due=None, source=ToolExecutionSource.SQUARE, mode=Tool
         execution_mode=mode,
         source=source,
         next_poll_at=due,
+        deadline_at=deadline or (due + timedelta(minutes=5) if due else None),
         message="fixture-private-message",
         context_data={"poll_snapshot": "fixture-private-credential"},
     )
@@ -109,6 +114,7 @@ def test_scan_reports_counts_and_oldest_due_from_ordered_dispatch_batch(monitor,
     outside_batch = _execution(ToolExecutionStatus.PROCESSING, due=now)
     with (
         patch("services.web.tool.tasks.timezone.now", return_value=now),
+        patch("services.web.tool.tasks.cache.add", return_value=True),
         patch.object(
             poll_api_tool_execution, "apply_async", side_effect=[RuntimeError("fixture-private"), None]
         ) as dispatch,
@@ -116,13 +122,76 @@ def test_scan_reports_counts_and_oldest_due_from_ordered_dispatch_batch(monitor,
         scan_api_tool_executions.run()
 
     assert [call.kwargs["args"] for call in dispatch.call_args_list] == [(oldest.pk,), (later.pk,)]
-    for record in (later, oldest, outside_batch):
-        expected_due = record.next_poll_at
-        record.refresh_from_db()
-        assert record.status == "processing" and record.next_poll_at == expected_due
+    later.refresh_from_db()
+    oldest.refresh_from_db()
+    outside_batch.refresh_from_db()
+    assert later.next_poll_at > now
+    assert oldest.next_poll_at == now - timedelta(milliseconds=2500)
+    assert outside_batch.next_poll_at == now
     monitor.metric.assert_called_once()
     monitor.event.assert_not_called()
     _scan_record(monitor, status="success", dispatched=1, dispatch_failed=1, oldest_due_ms=2500)
+
+
+def test_redis_outage_still_converges_deadlines_and_dispatches_across_batches(monitor, settings):
+    settings.API_TOOL_POLL_SCAN_BATCH = 1
+    now = timezone.now()
+    due = now - timedelta(seconds=1)
+    first = _execution(ToolExecutionStatus.PROCESSING, due=due)
+    second = _execution(ToolExecutionStatus.PROCESSING, due=due)
+    expired = _execution(ToolExecutionStatus.PROCESSING, due=now + timedelta(seconds=1), deadline=now)
+    with (
+        patch("services.web.tool.tasks.timezone.now", return_value=now),
+        patch("services.web.tool.tasks.cache.add", side_effect=RedisError("test cache unavailable")),
+        patch.object(poll_api_tool_execution, "apply_async") as dispatch,
+    ):
+        for _ in range(3):
+            scan_api_tool_executions.run()
+
+    assert [call.kwargs["args"] for call in dispatch.call_args_list] == [(first.pk,), (second.pk,)]
+    expired.refresh_from_db()
+    assert expired.status == "timed_out" and expired.next_poll_at is None and expired.finished_at == now
+
+
+def test_failed_send_cannot_restore_due_after_early_worker_reschedules(monitor):
+    now = timezone.now()
+    record = _execution(ToolExecutionStatus.PROCESSING, due=now)
+    new_due = now + timedelta(seconds=11)
+
+    def send(args):
+        assert args == (record.pk,)
+        ToolExecution.objects.filter(pk=record.pk).update(next_poll_at=new_due)
+        raise RuntimeError("broker acknowledgement lost")
+
+    with (
+        patch("services.web.tool.tasks.timezone.now", return_value=now),
+        patch("services.web.tool.tasks.cache.add", return_value=True),
+        patch.object(poll_api_tool_execution, "apply_async", side_effect=send),
+    ):
+        scan_api_tool_executions.run()
+    record.refresh_from_db()
+    assert record.next_poll_at == new_due
+
+
+def test_two_scans_with_same_due_snapshot_publish_one_message(monitor):
+    from services.web.tool.execution_state import claim_poll_dispatch
+
+    now = timezone.now()
+    record = _execution(ToolExecutionStatus.PROCESSING, due=now)
+
+    def overlapping_claim(pk, due_at, claimed_at):
+        with patch("services.web.tool.tasks.claim_poll_dispatch", wraps=claim_poll_dispatch):
+            scan_api_tool_executions.run()
+        return claim_poll_dispatch(pk, due_at, claimed_at)
+
+    with (
+        patch("services.web.tool.tasks.timezone.now", return_value=now),
+        patch("services.web.tool.tasks.cache.add", return_value=True),
+        patch("services.web.tool.tasks.claim_poll_dispatch", side_effect=overlapping_claim),
+        patch.object(poll_api_tool_execution, "apply_async") as dispatch,
+    ):
+        scan_api_tool_executions.run()
+    dispatch.assert_called_once_with(args=(record.pk,))
 
 
 def test_database_failure_reports_safe_event_and_preserves_original_exception(monitor):
@@ -146,9 +215,11 @@ def test_database_failure_reports_safe_event_and_preserves_original_exception(mo
     assert "fixture-private" not in str(event)
 
     monitor.metric.side_effect = monitor.event.side_effect = RuntimeError("fixture monitor broker error")
-    with patch.object(ToolExecution.objects, "filter", side_effect=database_error), pytest.raises(
-        OperationalError
-    ) as raised:
+    with (
+        patch.object(ToolExecution.objects, "filter", side_effect=database_error),
+        patch.object(cache, "add", return_value=True),
+        pytest.raises(OperationalError) as raised,
+    ):
         scan_api_tool_executions.run()
     assert raised.value is database_error
 
@@ -179,13 +250,11 @@ def test_scan_abandonment_aggregates_every_committed_terminal_even_beyond_dispat
         assert record.status == "submit_unknown" and record.next_poll_at is None and record.finished_at == now
     future.refresh_from_db()
     assert future.status == "submitting"
-    by_source = {record["dimension"]["source"]: record for record in _terminal_records(monitor)}
-    assert len(_terminal_records(monitor)) == len(by_source) == 2
-    _assert_terminal(
-        by_source["square"], source="square", mode="async", status="submit_unknown", count=2, duration_ms=6000
-    )
-    _assert_terminal(by_source["debug"], source="debug", mode="async", status="submit_unknown", duration_ms=3000)
-    assert monitor.metric.call_count == 3  # 两轮扫描心跳和一条共同提交的终态批次
+    terminal_records = _terminal_records(monitor)
+    assert len(terminal_records) == 3
+    for record, source in zip(terminal_records, ("square", "square", "debug")):
+        _assert_terminal(record, source=source, mode="async", status="submit_unknown", duration_ms=3000)
+    assert monitor.metric.call_count == 4  # 三批各自提交，一个扫描拿到短锁
     monitor.event.assert_not_called()
 
 
@@ -266,6 +335,27 @@ def test_sync_observes_only_persisted_execution_and_ignores_monitor_delivery_fai
     [terminal] = _terminal_records(monitor)
     _assert_terminal(terminal, source="square", mode="sync", status="succeeded")
     monitor.event.assert_not_called()
+
+
+@pytest.mark.django_db(transaction=True, available_apps=["services.web.scene", "services.web.tool"])
+def test_commit_interruption_before_callback_keeps_published_object(file_tool, monitor):
+    from billiard.exceptions import SoftTimeLimitExceeded
+
+    from services.web.tool.executions import PendingAttachments
+
+    tool, scene = file_tool
+    response = UpstreamResponse("application/pdf", b"fixture file")
+    with (
+        patch.object(PendingAttachments, "_mark_committed", side_effect=SoftTimeLimitExceeded()),
+        patch("services.web.tool.executor.tool.requests.request", return_value=response),
+        patch("services.web.tool.attachments.write_attachment") as write,
+        patch("services.web.tool.attachments.delete_attachment") as delete,
+        pytest.raises(SoftTimeLimitExceeded),
+    ):
+        _run(tool, scene, True)
+    record = ToolExecution.objects.get(tool_uid=tool.uid)
+    assert record.status == "succeeded" and record.attachments.get().storage_key == write.call_args.args[0]
+    delete.assert_not_called()
 
 
 @pytest.mark.django_db(transaction=True, available_apps=["services.web.scene", "services.web.tool"])

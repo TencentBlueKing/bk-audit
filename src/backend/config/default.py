@@ -24,6 +24,7 @@ from blueapps.conf.default_settings import *  # noqa
 from blueapps.conf.log import get_logging_config_dict
 from client_throttler import ThrottlerConfig, setup
 from client_throttler.constants import TimeDurationUnit
+from django.core.exceptions import ImproperlyConfigured
 from django.utils.translation import gettext_lazy
 from redis.client import Redis
 
@@ -878,16 +879,33 @@ API_TOOL_ATTACHMENT_MAX_RESPONSE_BYTES = int(
 )
 # 单进程并行处理的文件类响应数量，限制临时文件和存储并发。
 API_TOOL_ATTACHMENT_CONCURRENCY = int(os.getenv("BKAPP_API_TOOL_ATTACHMENT_CONCURRENCY", 4))
+if API_TOOL_ATTACHMENT_CONCURRENCY <= 0:
+    raise ImproperlyConfigured("API tool attachment concurrency must be positive")
 # 异步受理和单步试调的 HTTP 请求及流式读体时限，单位秒。
 API_TOOL_SUBMIT_HTTP_TIMEOUT = int(os.getenv("BKAPP_API_TOOL_SUBMIT_HTTP_TIMEOUT", 10))
 # Beat 的扫描周期，单位秒。每条记录的轮询时刻还取决于任务配置和队列等待。
 API_TOOL_POLL_SCAN_INTERVAL = int(os.getenv("BKAPP_API_TOOL_POLL_SCAN_INTERVAL", 10))
 # 一轮最多派发的到期 processing 记录数。
 API_TOOL_POLL_SCAN_BATCH = int(os.getenv("BKAPP_API_TOOL_POLL_SCAN_BATCH", 100))
+if min(API_TOOL_POLL_SCAN_INTERVAL, API_TOOL_POLL_SCAN_BATCH) <= 0:
+    raise ImproperlyConfigured("API tool poll scan interval and batch size must be positive")
 # 单轮上游 HTTP 的时限上限，单位秒，实际值受任务剩余时间约束。
 API_TOOL_POLL_HTTP_TIMEOUT = int(os.getenv("BKAPP_API_TOOL_POLL_HTTP_TIMEOUT", 30))
 # 单次 Celery 轮询的执行预算，单位秒，涵盖 HTTP、附件转存和结果发布。
 API_TOOL_POLL_TASK_TIME_LIMIT = int(os.getenv("BKAPP_API_TOOL_POLL_TASK_TIME_LIMIT", 120))
+# 软时限为本轮未发布附件腾出清理窗口。缩短旧硬时限时，默认值也随之缩短。
+API_TOOL_POLL_TASK_SOFT_TIME_LIMIT = int(
+    os.getenv("BKAPP_API_TOOL_POLL_TASK_SOFT_TIME_LIMIT", max(1, API_TOOL_POLL_TASK_TIME_LIMIT - 20))
+)
+if not 0 < API_TOOL_POLL_TASK_SOFT_TIME_LIMIT < API_TOOL_POLL_TASK_TIME_LIMIT:
+    raise ImproperlyConfigured("API tool poll task time limits must satisfy 0 < soft < hard")
+if not 0 < API_TOOL_POLL_HTTP_TIMEOUT < API_TOOL_POLL_TASK_TIME_LIMIT:
+    raise ImproperlyConfigured("API tool poll time limits must satisfy 0 < HTTP < task hard limit")
+
+# 下载已发布附件从请求存储到校验完读体的时间预算，单位秒。
+API_TOOL_ATTACHMENT_DOWNLOAD_TIMEOUT = int(os.getenv("BKAPP_API_TOOL_ATTACHMENT_DOWNLOAD_TIMEOUT", 120))
+if API_TOOL_ATTACHMENT_DOWNLOAD_TIMEOUT <= 0:
+    raise ImproperlyConfigured("API tool attachment download timeout must be positive")
 
 
 # SDK 配置

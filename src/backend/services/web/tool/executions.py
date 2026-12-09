@@ -7,9 +7,10 @@ import time
 from uuid import uuid4
 
 import requests
+from billiard.exceptions import SoftTimeLimitExceeded
 from blueapps.utils.logger import logger
 from django.conf import settings
-from django.db import transaction
+from django.db import DatabaseError, transaction
 from django.utils.translation import gettext
 
 from core.exceptions import ValidationError
@@ -50,6 +51,7 @@ class PendingAttachments:
         self.storage = None
         self.pending = []
         self._committed = False
+        self._publish_database = None
 
     def add(self, spool, metadata):
         uid = uuid4()
@@ -64,6 +66,8 @@ class PendingAttachments:
             attachments.write_attachment(key, spool, storage=self.storage)
         except attachments.AttachmentRepositoryUnverified:
             raise ApiHttpPayloadError(gettext("附件仓库未确认私有，请联系管理员")) from None
+        except SoftTimeLimitExceeded:
+            raise
         except Exception as error:
             logger.warning("API tool attachment storage failed: %s", type(error).__name__)
             raise ApiHttpPayloadError(gettext("文件转存失败"), retryable=True) from None
@@ -71,6 +75,7 @@ class PendingAttachments:
     def publish(self, *, using):
         """与终态同事务登记附件，提交后解除本批对象的清理。"""
         if self.pending:
+            self._publish_database = using
             ToolExecutionAttachment.objects.db_manager(using).bulk_create(self.pending)
             # 先解除本轮的清理，再运行可能阻塞在监控投递上的提交回调。
             transaction.on_commit(self._mark_committed, using=using)
@@ -81,9 +86,25 @@ class PendingAttachments:
     def discard(self):
         if self._committed:
             return
+        published = set()
+        if self._publish_database is not None:
+            # 软时限可落在数据库提交与 on_commit 回调之间。仅清理数据库确认未登记的键。
+            try:
+                published = set(
+                    ToolExecutionAttachment.objects.using(self._publish_database)
+                    .filter(uid__in=[attachment.uid for attachment in self.pending])
+                    .values_list("uid", flat=True)
+                )
+            except DatabaseError:
+                logger.warning("Could not verify API tool attachment publication before cleanup")
+                return
         for attachment in self.pending:
+            if attachment.uid in published:
+                continue
             try:
                 attachments.delete_attachment(attachment.storage_key)
+            except SoftTimeLimitExceeded:
+                raise
             except Exception as error:
                 logger.warning(
                     "Could not clean unpublished API tool attachment %s: %s", attachment.uid, type(error).__name__

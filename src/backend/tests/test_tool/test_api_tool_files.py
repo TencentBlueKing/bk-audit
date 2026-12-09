@@ -1,16 +1,21 @@
 # -*- coding: utf-8 -*-
-from unittest.mock import patch
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+from uuid import uuid4
 
 import pytest
 import requests
 
+from core.exceptions import ApiResultError
 from services.web.scene.constants import (
     BindingType,
     PanelStatus,
     ResourceVisibilityType,
 )
 from services.web.scene.models import ResourceBinding, ResourceBindingScene, Scene
-from services.web.tool import resources
+from services.web.tool import attachments as attachment_storage
+from services.web.tool import execution_history, resources
 from services.web.tool.models import Tool, ToolExecution, ToolExecutionAttachment
 
 BOUNDARY = b"report-boundary"
@@ -37,6 +42,90 @@ MIXED = b"\r\n".join(
 )
 NAMESPACE = "api-tool-file-test"
 USER = "api-file-tester"
+
+
+def test_download_keeps_single_spool_slot_until_file_response_closes(monkeypatch):
+    from threading import BoundedSemaphore
+
+    monkeypatch.setattr(attachment_storage, "_DOWNLOAD_SLOTS", BoundedSemaphore(1), raising=False)
+    client = Mock(project="fixture", bucket="reports", endpoint_url="http://localhost:1")
+    endpoint = client.get_client.return_value.get
+    first, second = (UpstreamResponse("application/pdf", b"report") for _ in range(2))
+    endpoint.side_effect = [first, second]
+    attachment = SimpleNamespace(
+        storage_key="fixture/report", size_bytes=6, content_type="application/pdf", filename="report.pdf"
+    )
+    with patch.object(attachment_storage, "_storage", return_value=SimpleNamespace(client=client)):
+        response = execution_history.attachment_response(attachment, "attachment")
+        try:
+            assert first.closed
+            with pytest.raises(ApiResultError):
+                execution_history.attachment_response(attachment, "attachment")
+            assert endpoint.call_count == 1
+        finally:
+            response.close()
+        response = execution_history.attachment_response(attachment, "attachment")
+        try:
+            assert b"".join(response.streaming_content) == b"report"
+        finally:
+            response.close()
+
+
+def test_download_deadline_is_checked_when_body_stalls_before_eof(settings, monkeypatch):
+    from threading import BoundedSemaphore
+
+    settings.API_TOOL_ATTACHMENT_DOWNLOAD_TIMEOUT = 2
+    monkeypatch.setattr(attachment_storage, "_DOWNLOAD_SLOTS", BoundedSemaphore(1), raising=False)
+    clock = Mock(return_value=100)
+
+    class LateEOF(UpstreamResponse):
+        def iter_content(self, chunk_size=1024):
+            yield b"report"
+            clock.return_value = 103
+
+    upstream = LateEOF("application/pdf", b"report")
+    client = Mock(project="fixture", bucket="reports", endpoint_url="http://localhost:1")
+    client.get_client.return_value.get.return_value = upstream
+    with (
+        patch.object(attachment_storage, "_storage", return_value=SimpleNamespace(client=client)),
+        patch("time.monotonic", clock),
+        pytest.raises(ApiResultError),
+    ):
+        attachment_storage.open_attachment("fixture/report", expected_size=6)
+    assert upstream.closed
+    assert attachment_storage._DOWNLOAD_SLOTS.acquire(blocking=False)
+
+
+@pytest.mark.django_db
+def test_orphan_report_limits_scope_and_protects_published_and_deleted_active_executions():
+    active = ToolExecution.objects.create(
+        namespace=NAMESPACE, status="processing", execution_mode="async", source="square", is_deleted=True
+    )
+    parent, free, retained, fresh, missing = [str(uuid4()) for _ in range(5)]
+    prefix = "api_tool_attachments"
+    joined = f"{prefix}/{parent}"
+    storage = Mock()
+    storage._full_path.side_effect = lambda key: f"fixture-root/{key}"
+    ToolExecutionAttachment.objects.create(
+        storage_key=f"fixture-root/{joined}/{retained}",
+        filename="report.pdf",
+        content_type="application/pdf",
+        size_bytes=4,
+    )
+    storage.listdir.side_effect = lambda path: {
+        prefix: ([str(active.uid), "../outside", parent], [free]),
+        joined: (["nested"], [retained, "..", free, fresh, missing]),
+    }[path]
+    storage.client.get_file_metadata.side_effect = lambda key: {
+        f"fixture-root/{joined}/{free}": {"Last-Modified": "Wed, 01 Jan 2025 00:00:00 GMT", "Content-Length": "4"},
+        f"fixture-root/{joined}/{fresh}": {"last-modified": "Wed, 31 Dec 2030 00:00:00 GMT", "content-length": "8"},
+        f"fixture-root/{joined}/{missing}": {"Content-Length": "9"},
+    }[key]
+    with patch.object(attachment_storage, "private_attachment_storage", return_value=storage):
+        report = list(attachment_storage.reconcile_attachment_orphans(older_than=datetime(2026, 1, 1, tzinfo=UTC)))
+
+    assert [(item.storage_key, item.size_bytes) for item in report] == [(f"fixture-root/{joined}/{free}", 4)]
+    storage.client.delete_file.assert_not_called()
 
 
 class UpstreamResponse(requests.Response):

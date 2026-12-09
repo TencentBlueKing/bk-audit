@@ -2,9 +2,11 @@
 from collections import Counter
 from datetime import timedelta
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
 from django.conf import settings
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 from django.utils.translation import gettext
 
@@ -25,6 +27,7 @@ if TYPE_CHECKING:
     from services.web.tool.executions import PendingAttachments
 
 
+_POLL_DISPATCH = "poll_dispatch"
 _TERMINAL_TRANSITIONS = {
     ToolExecutionStatus.SUBMITTING: {ToolExecutionStatus.FAILED, ToolExecutionStatus.SUBMIT_UNKNOWN},
     ToolExecutionStatus.PROCESSING: {
@@ -57,13 +60,58 @@ def accept_submission(execution, *, encrypted_snapshot, interval):
 
 
 def reschedule_poll(execution, *, now, interval, stage):
+    context = {**execution.context_data, "last_poll": stage}
+    context.pop(_POLL_DISPATCH, None)
     return bool(
         _active_execution(execution, ToolExecutionStatus.PROCESSING).update(
-            context_data={**execution.context_data, "last_poll": stage},
+            context_data=context,
             next_poll_at=_next_poll_at(execution, now, interval),
             updated_at=now,
         )
     )
+
+
+def processing_polls():
+    return ToolExecution.objects.filter(
+        task_type=ToolExecutionTaskType.API_TOOL,
+        execution_mode=ToolExecutionMode.ASYNC,
+        status=ToolExecutionStatus.PROCESSING,
+    )
+
+
+def dispatched_poll(execution_id, now):
+    # 新租约允许 Worker 在到期前接单。滚动升级中的旧 Beat 消息仍可从原到期时间进入。
+    execution = processing_polls().filter(pk=execution_id).first()
+    if execution is not None and execution.next_poll_at is not None:
+        dispatch = execution.context_data.get(_POLL_DISPATCH, {})
+        if execution.next_poll_at <= now or dispatch.get("until") == execution.next_poll_at.isoformat():
+            return execution
+    return None
+
+
+def claim_poll_dispatch(execution_id, due_at, now):
+    active = processing_polls().filter(pk=execution_id, next_poll_at=due_at, deadline_at__gt=now)
+    record = active.values("context_data", "deadline_at").first()
+    if record is None:
+        return None
+    # 保持消息仅携带执行 ID，独立的 token 用于识别投递失败时仍属于这次派发的租约。
+    token = uuid4().hex
+    lease_end = min(record["deadline_at"], now + timedelta(seconds=3 * settings.API_TOOL_POLL_SCAN_INTERVAL))
+    context = {**record["context_data"], _POLL_DISPATCH: {"token": token, "until": lease_end.isoformat()}}
+    if active.update(next_poll_at=lease_end, context_data=context):
+        return lease_end, token
+    return None
+
+
+def restore_poll_dispatch(execution_id, due_at, lease):
+    lease_end, token = lease
+    active = processing_polls().filter(
+        pk=execution_id, next_poll_at=lease_end, **{f"context_data__{_POLL_DISPATCH}__token": token}
+    )
+    context = active.values_list("context_data", flat=True).first()
+    if context is not None:
+        context.pop(_POLL_DISPATCH)
+        active.update(next_poll_at=due_at, context_data=context)
 
 
 def _terminal_fields(status, *, now, message=""):
@@ -117,27 +165,43 @@ def finish_execution(
     return True
 
 
-def converge_abandoned_submissions(due, now):
-    """收敛全部到期回执，只有赢得数据库写入的扫描记录终态。"""
-    submitting = due.filter(status=ToolExecutionStatus.SUBMITTING)
-    candidates = submitting.select_for_update().order_by("next_poll_at", "pk").values_list("pk", "source", "created_at")
+def converge_abandoned_submissions(now):
+    """收敛未取得回执的提交，不触发重发。"""
+    submitting = ToolExecution.objects.filter(
+        task_type=ToolExecutionTaskType.API_TOOL,
+        execution_mode=ToolExecutionMode.ASYNC,
+        status=ToolExecutionStatus.SUBMITTING,
+        next_poll_at__lte=now,
+    )
+    _converge_in_batches(submitting, ToolExecutionStatus.SUBMIT_UNKNOWN, now)
+
+
+def converge_expired_polls(now):
+    # 截止时刻由数据库收敛，积压中的过期任务无需继续占用队列。
+    expired = Q(deadline_at__lte=now) | Q(deadline_at__isnull=True, next_poll_at__lte=now)
+    _converge_in_batches(processing_polls().filter(expired), ToolExecutionStatus.TIMED_OUT, now)
+
+
+def _converge_in_batches(active, status, now):
+    candidates = active.select_for_update().order_by("next_poll_at", "pk").values_list("pk", "source", "created_at")
     database = candidates.db
-    submitting = submitting.using(database)
+    active = active.using(database)
     candidates = candidates.using(database)
-    counts: Counter[str] = Counter()
-    durations: Counter[str] = Counter()
     batch_size = max(1, settings.API_TOOL_POLL_SCAN_BATCH)
-    status = ToolExecutionStatus.SUBMIT_UNKNOWN
-    values = _terminal_fields(status, now=now)
-    with transaction.atomic(using=database):
-        # 逐批锁定并更新明确的 PK，避免 READ COMMITTED 下把未读到的并发记录计入本批。
-        # 派发上限只限制每条 SQL 的规模。所有回执仍在同一事务收敛，迟到的回执不能恢复轮询。
-        while candidates_batch := list(candidates[:batch_size]):
-            submitting.filter(pk__in=[pk for pk, _, _ in candidates_batch]).update(**values)
+    message = gettext("等待上游任务超时") if status == ToolExecutionStatus.TIMED_OUT else ""
+    values = _terminal_fields(status, now=now, message=message)
+    while True:
+        with transaction.atomic(using=database):
+            # 每批只锁定即将更新的记录，提交后释放行锁并上报这批终态。
+            candidates_batch = list(candidates[:batch_size])
+            if not candidates_batch:
+                return
+            active.filter(pk__in=[pk for pk, _, _ in candidates_batch]).update(**values)
+            counts: Counter[str] = Counter()
+            durations: Counter[str] = Counter()
             for _, source, created_at in candidates_batch:
                 counts[source] += 1
                 durations[source] += duration_ms(created_at, now)
-        if counts:
             snapshots = (
                 ExecutionTerminalSnapshot(
                     source=source,

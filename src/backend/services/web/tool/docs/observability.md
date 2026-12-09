@@ -6,17 +6,41 @@ MySQL 保存执行状态和下一次到期时间。Celery Beat 定期派发扫�
 
 | 配置 | 默认值 | 作用 |
 | --- | --- | --- |
-| `BKAPP_API_TOOL_POLL_SCAN_INTERVAL` | 10 秒 | Beat 扫描周期。扫描锁有效期为三个周期，默认 30 秒。 |
-| `BKAPP_API_TOOL_POLL_SCAN_BATCH` | 100 条 | 单轮最多派发的到期 `processing` 记录数。到期 `submitting` 回执按批收敛，派发上限不限制该轮收敛总数。 |
+| `BKAPP_API_TOOL_POLL_SCAN_INTERVAL` | 10 秒 | Beat 扫描周期。Redis 降重键默认保留 9 秒，数据库派发租约最长 30 秒。 |
+| `BKAPP_API_TOOL_POLL_SCAN_BATCH` | 100 条 | 单轮派发的候选上限，也是遗留回执与到期执行单次事务的条数上限。 |
 | `BKAPP_API_TOOL_SUBMIT_HTTP_TIMEOUT` | 10 秒 | 异步提交和单步试调请求与读体预算。 |
-| `BKAPP_API_TOOL_POLL_HTTP_TIMEOUT` | 30 秒 | 单轮上游 HTTP 时限上限，实际取配置值与任务剩余时间的较小值。 |
+| `BKAPP_API_TOOL_POLL_HTTP_TIMEOUT` | 30 秒 | 单轮上游 HTTP 时限上限，须小于轮询硬时限，实际取配置值与任务剩余时间的较小值。 |
 | `BKAPP_API_TOOL_POLL_TASK_TIME_LIMIT` | 120 秒 | 单条 Celery 轮询的硬时限配置。执行锁为硬时限加 10 秒，默认 130 秒，覆盖 HTTP、附件转存和终态发布。 |
+| `BKAPP_API_TOOL_POLL_TASK_SOFT_TIME_LIMIT` | 100 秒 | 单条轮询进入清理前的预算，默认比硬时限少 20 秒，最少 1 秒。配置须满足 `0 < soft < hard`。 |
+| `BKAPP_API_TOOL_ATTACHMENT_DOWNLOAD_TIMEOUT` | 120 秒 | 已授权附件从 BKRepo 请求到完整缓冲的读取时限。 |
+| `BKAPP_API_TOOL_ATTACHMENT_CONCURRENCY` | 4 | 各进程分别允许同时处理的上游文件响应和已授权下载数。 |
 
 单附件默认最多 500 MiB，单个 Multipart 响应默认最多 20 个附件，可另带一个 JSON 分片。响应整体上限默认按单附件上限乘以附件数量，加 JSON 上限和 4 MiB 的 Multipart 开销计算，也可通过 `BKAPP_API_TOOL_ATTACHMENT_MAX_RESPONSE_BYTES` 单独调整。大文件逐个转存到 BKRepo，超过内存缓冲的部分使用本地临时文件。大文件是否能在一次轮询内完成还取决于上游传输、临时盘、BKRepo 和任务时限。
 
-扫描锁保护一轮数据库扫描和派发，单执行锁保护一次指定执行。进程异常退出后，新扫描可在短扫描锁到期后接管。若旧 Worker 恰在执行轮询，恢复同一条轮询还受单执行锁、下一次扫描及队列等待影响。Beat 节拍也独立于工具配置的轮询间隔，实际执行时刻取决于到期时间和 Worker 调度。
+Redis 降重键到期后自动释放。缓存故障时扫描仍使用 MySQL 原到期时间和状态领取租约。异常投递只回退仍匹配当前租约的记录。Worker 收到仅含执行主键的消息后可立即认领新租约，旧 Worker 在滚动升级中可能跳过提前到达的消息，租约失效后可重派。单执行锁仍限制同一条轮询的并发。
 
-扫描和单条轮询沿用 Celery 默认早 ACK 与共享默认队列。常规 Worker 消费 `celery,default`，与其他常规任务共用容量。扫描本身和指标投递也可能在默认队列等待。扫描投递成功后保留数据库到期时间。投递失败、早 ACK 后 Worker 中断或重复消息出现时，后续扫描仍可重新派发到期记录。执行锁和数据库状态检查避免重复任务再次发布结果或计入终态。到期仍未取得有效回执的提交收敛为 `submit_unknown`，不补发上游提交。
+扫描和单条轮询沿用 Celery 默认早 ACK 与共享默认队列。常规 Worker 消费 `celery,default`，扫描本身和指标投递也可能排队。遗留提交在到期后按批收敛为 `submit_unknown`。达到总截止时间仍在处理的记录收敛为 `timed_out`，排队消息由 Worker 检查状态后退出。每次重派仍查询第一次提交返回的上游任务 ID。
+
+## 附件缓冲与对账
+
+轮询在软时限触发时停止本轮操作并清理未登记对象。prefork 使用 Celery 软时限，gevent Worker 使用协作式定时器。gevent 的读体定时器可以打断等待凑满分块的网络读取。线程模式在 HTTP 块返回及 EOF 时检查绝对截止时间，并由 Requests 的 socket 空闲超时约束单次等待。持续滴流可能在线程模式晚于截止时间才交出一个块。
+
+每个上游文件响应逐个转存附件，同一时间保留一个分片缓冲。已授权下载先完整校验长度，再生成 HTTP 文件响应，响应关闭才释放该下载名额。按默认单文件上限估算，同一进程同时用满双向名额时，临时盘应为文件缓冲预留约 4 GiB，再按实际 Web 与 Worker 进程数折算。容量估算仍需在目标环境核对并发、临时盘、BKRepo 吞吐和 120 秒硬时限。
+
+每组上传在首次写入前重新确认 BKRepo 仓库为私有，对账开始前也重新确认一次。这样仓库权限变化能在下一组上传或对账时生效。
+
+从 Django shell 调用以下只读对账入口。选择早于当前在途操作的时间阈值，报告仅包括专用前缀下可确认最后修改时间和大小的未登记对象。已登记附件与仍在途执行的对象会保留，包括软删执行和执行关联为空的附件行。
+
+```python
+from datetime import timedelta
+
+from django.utils import timezone
+
+from services.web.tool.attachments import reconcile_attachment_orphans
+
+for orphan in reconcile_attachment_orphans(older_than=timezone.now() - timedelta(days=1)):
+    print(orphan.storage_key, orphan.last_modified, orphan.size_bytes)
+```
 
 ## BKM 指标和事件
 

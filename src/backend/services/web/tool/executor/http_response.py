@@ -13,6 +13,7 @@ from threading import BoundedSemaphore
 import requests
 from django.conf import settings
 from django.utils.translation import gettext
+from gevent import Timeout, monkey
 from werkzeug.exceptions import RequestEntityTooLarge
 from werkzeug.http import parse_options_header
 from werkzeug.sansio.multipart import (
@@ -96,15 +97,29 @@ def _file_limits(scope):
     return settings.API_TOOL_ATTACHMENT_MAX_FILE_BYTES if scope == "file" else settings.API_TOOL_HTTP_MAX_JSON_BYTES
 
 
+def iter_http_body(response, *, deadline, timeout_error):
+    """在读体前、读体后及 EOF 校验绝对时限，协作式网络读取还可被截止时间打断。"""
+    chunks = iter(response.iter_content(chunk_size=_READ_SIZE))
+    cooperative_socket = deadline is not None and monkey.is_module_patched("socket")
+    while True:
+        remaining = None if deadline is None else deadline - time.monotonic()
+        if remaining is not None and remaining <= 0:
+            raise timeout_error
+        with Timeout(remaining, timeout_error) if cooperative_socket else nullcontext():
+            chunk = next(chunks, None)
+        if deadline is not None and time.monotonic() >= deadline:
+            raise timeout_error
+        if chunk is None:
+            return
+        if chunk:
+            yield chunk
+
+
 def _chunks(response, deadline):
     total = 0
     try:
-        for chunk in response.iter_content(chunk_size=_READ_SIZE):
-            # Socket 超时限制单次等待，单独检查流式读体时限以覆盖连续小块响应。
-            if deadline is not None and time.monotonic() >= deadline:
-                raise ApiHttpPayloadError(gettext("读取上游结果超时"), retryable=True)
-            if not chunk:
-                continue
+        timeout_error = ApiHttpPayloadError(gettext("读取上游结果超时"), retryable=True)
+        for chunk in iter_http_body(response, deadline=deadline, timeout_error=timeout_error):
             total += len(chunk)
             if total > settings.API_TOOL_ATTACHMENT_MAX_RESPONSE_BYTES:
                 raise ApiHttpPayloadError(gettext("上游结果总大小超出限制"))

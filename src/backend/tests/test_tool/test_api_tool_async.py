@@ -6,10 +6,11 @@ from unittest.mock import Mock, patch
 
 import pytest
 import requests
+from billiard.exceptions import SoftTimeLimitExceeded
+from django.core.cache import cache
 from django.core.cache.backends import base, locmem
 from django.utils import timezone
 
-from core.lock import CacheLock
 from services.web.tool.async_execution import _public_poll_result, _upstream_error
 from services.web.tool.constants import ApiPollResponse
 from services.web.tool.models import ToolExecution
@@ -183,7 +184,9 @@ def test_poll_result_masks_known_credentials_and_secret_text_without_matching_bu
 
 
 @pytest.fixture
-def async_tool(file_tool):
+def async_tool(file_tool, monkeypatch, request):
+    scan_key = f"celery:test:scan_api_tool_executions:{request.node.name}"
+    monkeypatch.setattr("services.web.tool.tasks._POLL_SCAN_CACHE_KEY", scan_key)
     tool, scene = file_tool
     config = tool.config
     config["api_config"]["headers"] = [{"key": "X-Example-Auth", "value": "fixture-original"}]
@@ -211,7 +214,10 @@ def async_tool(file_tool):
         }
     )
     tool.save(update_fields=["config"])
-    return tool, scene
+    try:
+        yield tool, scene
+    finally:
+        cache.delete(scan_key)
 
 
 def _response(status, payload):
@@ -232,9 +238,12 @@ def test_abandoned_scan_lease_expires_and_redispatches_unconsumed_poll(async_too
     )
 
     settings.CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
+    now = timezone.now()
     clock = SimpleNamespace(time=Mock(return_value=1000))
+    scan_clock = Mock(return_value=now)
     monkeypatch.setattr(base, "time", clock)
     monkeypatch.setattr(locmem, "time", clock)
+    monkeypatch.setattr("services.web.tool.tasks.timezone.now", scan_clock)
     tool, scene = async_tool
     with patch(
         "services.web.tool.executor.tool.requests.request", return_value=_response(202, {"data": {"id": "lost-poll"}})
@@ -246,33 +255,33 @@ def test_abandoned_scan_lease_expires_and_redispatches_unconsumed_poll(async_too
 
     with (
         patch.object(poll_api_tool_execution, "apply_async", side_effect=SystemExit) as interrupted,
-        patch.object(CacheLock, "release", autospec=True) as lost_release,
         pytest.raises(SystemExit),
     ):
         # 模拟扫描进程在派发时被终止，来不及执行 finally 解锁。
         scan_api_tool_executions.run()
     interrupted.assert_called_once_with(args=(record.pk,))
-    old_lock = lost_release.call_args.args[0]
-
-    def deliver(args):
-        assert not old_lock.release()
-        assert CacheLock(old_lock.lock_name).locked
-        poll_api_tool_execution.run(*args)
+    record.refresh_from_db()
+    lease_end = record.next_poll_at
+    assert lease_end > original_due
 
     with (
-        patch.object(poll_api_tool_execution, "apply_async", side_effect=deliver) as dispatch,
+        patch.object(
+            poll_api_tool_execution, "apply_async", side_effect=lambda args: poll_api_tool_execution.run(*args)
+        ) as dispatch,
         patch(
             "services.web.tool.executor.tool.requests.request",
             return_value=_response(200, {"data": {"status": "SUCCESS", "payload": {"count": 7}}}),
         ) as upstream,
     ):
-        clock.time.return_value += 3 * settings.API_TOOL_POLL_SCAN_INTERVAL - 1
+        clock.time.return_value += (lease_end - now).total_seconds() - 1
+        scan_clock.return_value = lease_end - timedelta(seconds=1)
         scan_api_tool_executions.run()
         dispatch.assert_not_called()
         record.refresh_from_db()
-        assert record.status == "processing" and record.next_poll_at == original_due
+        assert record.status == "processing" and record.next_poll_at == lease_end
 
-        clock.time.return_value += 1
+        clock.time.return_value += settings.API_TOOL_POLL_SCAN_INTERVAL
+        scan_clock.return_value = lease_end
         scan_api_tool_executions.run()
         poll_api_tool_execution.run(record.pk)
 
@@ -326,6 +335,47 @@ def test_overlapping_polls_publish_only_one_attachment_group(async_tool):
         ("get", "https://files.example.invalid/status/same-id"),
         ("get", "https://files.example.invalid/status/same-id"),
     ]
+
+
+@pytest.mark.django_db
+def test_soft_limit_during_upload_cleans_unpublished_objects_and_keeps_original_id(async_tool):
+    from services.web.tool.tasks import poll_api_tool_execution
+
+    tool, scene = async_tool
+    stored = {}
+
+    def write(key, file, *, storage):
+        stored[key] = file.read()
+        if len(stored) == 2:
+            raise SoftTimeLimitExceeded()
+
+    with (
+        patch(
+            "services.web.tool.executor.tool.requests.request",
+            side_effect=[
+                _response(202, {"data": {"id": "original-id"}}),
+                UpstreamResponse(f"multipart/mixed; boundary={BOUNDARY.decode()}", MIXED),
+                _response(200, {"data": {"status": "SUCCESS", "payload": {"count": 7}}}),
+            ],
+        ) as upstream,
+        patch("services.web.tool.attachments.write_attachment", side_effect=write),
+        patch("services.web.tool.attachments.delete_attachment", side_effect=stored.pop),
+    ):
+        record = ToolExecution.objects.get(uid=_run(tool, scene, True)["data"]["execution_id"])
+        _due(record)
+        poll_api_tool_execution.run(record.pk)
+        record.refresh_from_db()
+        assert record.status == "processing" and record.context_data["last_poll"] == "task_soft_timeout"
+        assert not stored and not record.attachments.exists()
+        _due(record)
+        poll_api_tool_execution.run(record.pk)
+
+    record.refresh_from_db()
+    assert record.status == "succeeded" and record.output_data == {"count": 7}
+    assert [call.kwargs["method"] for call in upstream.call_args_list] == ["post", "get", "get"]
+    assert {call.kwargs["url"] for call in upstream.call_args_list[1:]} == {
+        "https://files.example.invalid/status/original-id"
+    }
 
 
 @pytest.mark.django_db
@@ -519,7 +569,12 @@ def test_default_poll_result_hides_transport_metadata_without_removing_business_
 
 @pytest.mark.special
 @pytest.mark.django_db(transaction=True, available_apps=["services.web.scene", "services.web.tool"])
-def test_real_worker_reads_web_snapshot_from_default_queue(async_tool):
+@pytest.mark.parametrize(
+    "interruption",
+    [None, "task_soft_timeout", "result_interrupted"],
+    ids=["lost-delivery", "gevent-soft-timeout", "gevent-body-deadline"],
+)
+def test_real_worker_reads_web_snapshot_from_default_queue(async_tool, interruption):
     import threading
     import time
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -554,11 +609,39 @@ def test_real_worker_reads_web_snapshot_from_default_queue(async_tool):
 
         def do_GET(self):
             calls.append(("GET", self.path, self.headers.get("X-Example-Auth")))
+            if interruption and len(calls) == 2:
+                # 每次都有数据，socket idle timeout 不会中断，也没有积攒够 64 KiB。
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", "65536")
+                self.end_headers()
+                try:
+                    for _ in range(30):
+                        self.wfile.write(b" ")
+                        self.wfile.flush()
+                        time.sleep(0.2)
+                except OSError:
+                    pass
+                return
             self._write_json(200, {"data": {"status": "SUCCESS", "payload": {"count": 7}}})
 
         def log_message(self, *args):
             pass
 
+    def wait_for_record(record, ready):
+        deadline = time.monotonic() + settings.CELERY_TEST_TASK_TIMEOUT
+        while time.monotonic() < deadline:
+            record.refresh_from_db()
+            if ready(record):
+                return
+            time.sleep(0.05)
+        pytest.fail(f"Worker did not reach expected execution state: {record.status}")
+
+    worker_env = {
+        "BKAPP_API_TOOL_POLL_HTTP_TIMEOUT": "2" if interruption == "result_interrupted" else "12",
+        "BKAPP_API_TOOL_POLL_TASK_SOFT_TIME_LIMIT": "2" if interruption == "task_soft_timeout" else "8",
+        "BKAPP_API_TOOL_POLL_TASK_TIME_LIMIT": "15",
+    }
     tool, scene = async_tool
     with ThreadingHTTPServer(("127.0.0.1", 0), FixtureGateway) as server:
         gateway = threading.Thread(target=server.serve_forever, daemon=True)
@@ -572,35 +655,47 @@ def test_real_worker_reads_web_snapshot_from_default_queue(async_tool):
             _due(record)
             queue = settings.CELERY_TEST_QUEUE_PREFIX + ":api-tool-poll"
             with using_test_broker(queue_name=queue):
-                scan_api_tool_executions.run()
-                with celery_app.connection_for_read() as broker, broker.channel() as channel:
-                    # 从 RabbitMQ 取走第一条消息，模拟早 ACK 后 Worker 在写入前退出。
-                    message = celery_app.amqp.queues[queue].bind(channel).get(no_ack=True)
-                    assert message is not None
-                    assert message.headers["task"] == poll_api_tool_execution.name
-                record.refresh_from_db()
-                assert record.status == "processing" and record.next_poll_at <= timezone.now()
+                if interruption is None:
+                    scan_api_tool_executions.run()
+                    with celery_app.connection_for_read() as broker, broker.channel() as channel:
+                        # 从 RabbitMQ 取走第一条消息，模拟早 ACK 后 Worker 在写入前退出。
+                        message = celery_app.amqp.queues[queue].bind(channel).get(no_ack=True)
+                        assert message is not None
+                        assert message.headers["task"] == poll_api_tool_execution.name
+                    record.refresh_from_db()
+                    assert record.status == "processing" and record.next_poll_at > timezone.now()
+                    # 模拟度过短租约，不等待默认三个扫描周期。
+                    _due(record)
 
                 with running_worker_process(
                     queue_name=queue,
                     include_modules=("services.web.tool.tasks",),
+                    extra_env=worker_env,
                     enable_special_handlers=False,
                     pool="gevent",
                     log_scene="api-tool-poll",
                 ):
-                    scan_api_tool_executions.run()
-                    deadline = time.monotonic() + settings.CELERY_TEST_TASK_TIMEOUT
-                    while time.monotonic() < deadline:
-                        record.refresh_from_db()
-                        if record.finished_at is not None:
-                            break
-                        time.sleep(0.05)
+                    with patch("services.web.tool.tasks.cache.add", return_value=True):
+                        scan_api_tool_executions.run()
+                    if interruption:
+                        started = time.monotonic()
+                        worker_lock = f"celery:poll_api_tool_execution:{record.pk}"
+                        wait_for_record(
+                            record,
+                            lambda execution: execution.context_data.get("last_poll") == interruption
+                            and cache.get(worker_lock) is None,
+                        )
+                        assert time.monotonic() - started < 6
+                        assert record.status == "processing" and not record.attachments.exists()
+                        _due(record)
+                        with patch("services.web.tool.tasks.cache.add", return_value=True):
+                            scan_api_tool_executions.run()
+                    wait_for_record(record, lambda execution: execution.finished_at is not None)
             assert record.status == "succeeded"
             assert record.output_data == {"count": 7}
-            assert calls == [
-                ("POST", "/report", "fixture-original"),
-                ("GET", "/status/worker-id", "fixture-original"),
-            ]
+            assert calls == [("POST", "/report", "fixture-original")] + [
+                ("GET", "/status/worker-id", "fixture-original")
+            ] * (2 if interruption else 1)
         finally:
             server.shutdown()
             gateway.join(timeout=2)

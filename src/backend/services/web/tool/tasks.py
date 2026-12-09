@@ -19,31 +19,39 @@ import json
 import time
 from datetime import timedelta
 
+from billiard.exceptions import SoftTimeLimitExceeded
 from bk_resource import api
 from bk_resource.utils.logger import logger
 from blueapps.contrib.celery_tools.periodic import periodic_task
 from blueapps.core.celery import celery_app
 from celery.schedules import crontab
 from django.conf import settings
+from django.core.cache import cache
 from django.db import DatabaseError
 from django.utils import timezone
+from django_redis.exceptions import ConnectionInterrupted
+from gevent import Timeout, monkey
+from redis.exceptions import RedisError
 
 from core.lock import lock
 from services.web.tool.async_execution import poll_execution
-from services.web.tool.constants import (
-    ToolExecutionMode,
-    ToolExecutionStatus,
-    ToolExecutionTaskType,
-    ToolTypeEnum,
+from services.web.tool.constants import ToolTypeEnum
+from services.web.tool.execution_state import (
+    claim_poll_dispatch,
+    converge_abandoned_submissions,
+    converge_expired_polls,
+    processing_polls,
+    restore_poll_dispatch,
 )
-from services.web.tool.execution_state import converge_abandoned_submissions
-from services.web.tool.models import Tool, ToolExecution
+from services.web.tool.models import Tool
 from services.web.tool.observability import (
     ScanMetricSnapshot,
     duration_ms,
     report_scan_database_error,
     report_scan_finished,
 )
+
+_POLL_SCAN_CACHE_KEY = "celery:scan_api_tool_executions"
 
 
 @periodic_task(run_every=crontab(minute=settings.BKVISION_UPDATE_CRON_MINUTE))
@@ -191,33 +199,45 @@ def _should_update_bkvision_tool(tool: Tool, bkvision_meta: dict) -> bool:
     return False
 
 
+def _try_start_poll_scan():
+    # 与 AI 助手巡检一致，缓存只降低重复扫描。TTL 自动释放，数据库负责并发正确性。
+    try:
+        return cache.add(_POLL_SCAN_CACHE_KEY, 1, timeout=max(1, settings.API_TOOL_POLL_SCAN_INTERVAL - 1))
+    except (RedisError, ConnectionInterrupted) as error:
+        logger.warning("API tool scan cache unavailable", extra={"error_type": type(error).__name__})
+        return True
+
+
 @periodic_task(run_every=timedelta(seconds=settings.API_TOOL_POLL_SCAN_INTERVAL), ignore_result=True)
-@lock("celery:scan_api_tool_executions", timeout=3 * settings.API_TOOL_POLL_SCAN_INTERVAL)
 def scan_api_tool_executions():
-    """三个扫描周期后可接管失联的扫描，并重新派发仍到期的记录。"""
+    """领取到期的异步查询并在租约失联时重新派发。"""
+    if not _try_start_poll_scan():
+        return
     started = time.monotonic()
     dispatched = dispatch_failed = oldest_due_ms = 0
     status = "failed"
     database_failed = False
     try:
         now = timezone.now()
-        due = ToolExecution.objects.filter(
-            task_type=ToolExecutionTaskType.API_TOOL, execution_mode=ToolExecutionMode.ASYNC, next_poll_at__lte=now
-        )
-        converge_abandoned_submissions(due, now)
+        converge_abandoned_submissions(now)
+        converge_expired_polls(now)
         candidates = list(
-            due.filter(status=ToolExecutionStatus.PROCESSING)
+            processing_polls()
+            .filter(next_poll_at__lte=now, deadline_at__gt=now)
             .order_by("next_poll_at", "pk")
             .values_list("pk", "next_poll_at")[: settings.API_TOOL_POLL_SCAN_BATCH]
         )
         if candidates:
             oldest_due_ms = duration_ms(candidates[0][1], now)
-        # 保留数据库的到期时间，沿用早 ACK 时也能从丢失投递或 Worker 退出中恢复。
-        for execution_id, _ in candidates:
+        for execution_id, due_at in candidates:
+            lease = claim_poll_dispatch(execution_id, due_at, timezone.now())
+            if lease is None:
+                continue
             try:
                 poll_api_tool_execution.apply_async(args=(execution_id,))
                 dispatched += 1
             except Exception as error:
+                restore_poll_dispatch(execution_id, due_at, lease)
                 dispatch_failed += 1
                 logger.warning(
                     "API tool poll dispatch failed",
@@ -245,11 +265,20 @@ def scan_api_tool_executions():
             report_scan_database_error()
 
 
-@celery_app.task(time_limit=settings.API_TOOL_POLL_TASK_TIME_LIMIT, ignore_result=True)
+@celery_app.task(
+    soft_time_limit=settings.API_TOOL_POLL_TASK_SOFT_TIME_LIMIT,
+    time_limit=settings.API_TOOL_POLL_TASK_TIME_LIMIT,
+    ignore_result=True,
+)
 @lock(
     load_lock_name=lambda execution_id: f"celery:poll_api_tool_execution:{execution_id}",
     # 锁覆盖单轮 HTTP 和 BKRepo 写入预算，给 Worker 退出留出余量。
     timeout=settings.API_TOOL_POLL_TASK_TIME_LIMIT + 10,
 )
 def poll_api_tool_execution(execution_id):
-    poll_execution(execution_id)
+    # prefork 由 Celery 发出软超时，gevent 池用协作式定时器给清理留出相同余量。
+    if monkey.is_module_patched("socket"):
+        with Timeout(settings.API_TOOL_POLL_TASK_SOFT_TIME_LIMIT, SoftTimeLimitExceeded()):
+            poll_execution(execution_id)
+    else:
+        poll_execution(execution_id)
