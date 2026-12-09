@@ -16,6 +16,7 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
+from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from django.test import SimpleTestCase
 
@@ -24,7 +25,16 @@ from core.log_flow_config import resolve_log_flow_budget
 
 class ResolveLogFlowBudgetTests(SimpleTestCase):
     def test_default_budget_is_valid(self):
-        self.assertEqual(resolve_log_flow_budget(10, 450, 450), (450, 450))
+        self.assertEqual(
+            (settings.LOG_FLOW_PERIOD_MINUTES, settings.LOG_FLOW_TIME_LIMIT, settings.LOG_FLOW_LOCK_TIMEOUT),
+            (60, 2700, 2700),
+        )
+        self.assertEqual(
+            resolve_log_flow_budget(
+                settings.LOG_FLOW_PERIOD_MINUTES, settings.LOG_FLOW_TIME_LIMIT, settings.LOG_FLOW_LOCK_TIMEOUT
+            ),
+            (settings.LOG_FLOW_TIME_LIMIT, settings.LOG_FLOW_LOCK_TIMEOUT),
+        )
 
     def test_time_limit_equal_to_lock_ttl_is_allowed(self):
         self.assertEqual(resolve_log_flow_budget(1, 59, 59), (59, 59))

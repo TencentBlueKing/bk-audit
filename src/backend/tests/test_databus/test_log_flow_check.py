@@ -22,6 +22,7 @@ import uuid
 from types import SimpleNamespace
 from unittest import mock
 
+from bk_resource.utils import thread_backend
 from django.core.cache.backends.locmem import LocMemCache
 from django.test import TestCase, override_settings
 from django.utils import timezone
@@ -33,19 +34,15 @@ from api.bk_log.serializers import (
     GetCollectorTailLogResponseSerializer,
 )
 from api.bk_monitor.constants import BKMONITOR_METRIC_MAX_BATCH_SIZE
-from api.bk_monitor.default import ReportMetric
-from api.bk_monitor.serializers import (
-    REPORT_REQUEST_TIMEOUT_MAX,
-    ReportMetricSerializer,
-)
 from core import lock as lock_module
 from services.web.databus.collector.check.log_flow_sampler import (
     SAMPLE_CUSTOM_TYPES,
     STORAGE_TYPES,
     _to_seconds,
-    build_storage_query_params,
+    build_storage_sample,
+    build_storage_window_params,
     sample_source,
-    sample_storage,
+    sample_storage_watermarks,
 )
 from services.web.databus.constants import SourcePlatformChoices
 from services.web.databus.tasks import (
@@ -57,17 +54,22 @@ from services.web.databus.tasks import (
     collector_log_flow_check,
 )
 from services.web.query.serializers import CollectorSearchAllReqSerializer
+from services.web.query.utils.doris import DorisWatermarkSQLBuilder
 
 API_BK_LOG = "services.web.databus.collector.check.log_flow_sampler.api.bk_log"
 REQUEST_LOG_HANDLER = "bk_resource.base.bk_resource_settings.REQUEST_LOG_HANDLER"
 SAMPLER_LOGGER = "services.web.databus.collector.check.log_flow_sampler.logger"
 SAMPLER_NOW_SECONDS = "services.web.databus.collector.check.log_flow_sampler._now_seconds"
-QUERY_ALL_REQUEST = "services.web.databus.collector.check.log_flow_sampler.resource.query.collector_search_all.request"
+SAMPLER_QUERY_SYNC = "services.web.databus.collector.check.log_flow_sampler.bkbase_query.query_sync"
+SAMPLER_RESULT_TABLE_ID = "services.web.databus.collector.check.log_flow_sampler._result_table_id"
+SAMPLER_BUILD_SQL = "services.web.query.utils.doris.DorisWatermarkSQLBuilder.build_watermark_sql"
+SAMPLER_MONOTONIC = "services.web.databus.collector.check.log_flow_sampler.time.monotonic"
 TASK_COLLECTOR_CONFIG = "services.web.databus.tasks.CollectorConfig"
 TASK_LOGGER = "services.web.databus.tasks.logger"
 TASK_METRIC = "services.web.databus.tasks.Metric"
 TASK_SAMPLE_SOURCE = "services.web.databus.tasks.sample_source"
-TASK_SAMPLE_STORAGE = "services.web.databus.tasks.sample_storage"
+TASK_STORAGE_WATERMARKS = "services.web.databus.tasks.sample_storage_watermarks"
+TASK_BUILD_STORAGE_SAMPLE = "services.web.databus.tasks.build_storage_sample"
 TASK_THREAD_POOL = "services.web.databus.tasks.ThreadPool"
 
 METRIC_CONFIGURED = {
@@ -79,7 +81,17 @@ METRIC_UNCONFIGURED = {
     "LOG_EXPORT_STATUS_ACCESS_TOKEN": "",
 }
 SOURCE_OK = {"query_ok": 1, "receive_time": 1794556370, "age_seconds": 30}
-DORIS_OK = {"query_ok": 1, "has_watermark": 1, "receive_time": 1794556310}
+DORIS_SAMPLE_OK = {"query_ok": 1, "has_watermark": 1, "receive_time": 1794556310}
+
+
+def storage_snapshot(collectors, query_ok=1):
+    """整轮聚合结果桩：每个采集项一个水位。"""
+    ids = {c.collector_config_id for c in collectors}
+    return {
+        "query_ok": query_ok,
+        "watermarks": {i: 1794556310 for i in ids} if query_ok else {},
+        "failed_ids": set() if query_ok else ids,
+    }
 
 
 class FlowRequestLogHandler:
@@ -207,11 +219,11 @@ class ToSecondsTests(TestCase):
         self.assertIsNone(_to_seconds("abc"))
 
 
-class BuildStorageQueryParamsTests(TestCase):
+class BuildStorageWindowParamsTests(TestCase):
     @override_settings(DEFAULT_NAMESPACE="default", LOG_FLOW_STORAGE_LOOKBACK_DAYS=7)
-    def test_only_conditions_are_scenario_specific(self):
+    def test_window_params_are_independent_of_collectors(self):
         now = datetime.datetime(2026, 11, 27, 12, 0, 0)
-        params = build_storage_query_params(make_collector(), now=now)
+        params = build_storage_window_params(now=now)
 
         self.assertEqual(params["namespace"], "default")
         self.assertEqual(params["start_time"], "2026-11-21T00:00:00+08:00")
@@ -219,47 +231,65 @@ class BuildStorageQueryParamsTests(TestCase):
         self.assertEqual(params["page"], 1)
         self.assertEqual(params["page_size"], 1)
         self.assertFalse(params["bind_system_info"])
-        self.assertEqual(
-            params["conditions"],
-            [
-                {
-                    "field": {"raw_name": "collector_config_id", "field_type": "int", "keys": []},
-                    "operator": "eq",
-                    "filters": [2178],
-                }
-            ],
-        )
+        self.assertEqual(params["conditions"], [])
 
     @override_settings(LOG_FLOW_STORAGE_LOOKBACK_DAYS=7, USE_TZ=True, TIME_ZONE="Asia/Shanghai")
     def test_aware_utc_clock_uses_project_timezone_partition_day(self):
         now = datetime.datetime(2026, 11, 29, 18, 0, 0, tzinfo=datetime.timezone.utc)
-        params = build_storage_query_params(make_collector(), now=now)
+        params = build_storage_window_params(now=now)
         self.assertEqual(params["start_time"], "2026-11-24T00:00:00+08:00")
         self.assertEqual(params["end_time"], "2026-11-30T23:59:59+08:00")
 
     @override_settings(LOG_FLOW_STORAGE_LOOKBACK_DAYS=1)
     def test_cutoff_single_partition_is_today(self):
-        params = build_storage_query_params(make_collector(), now=datetime.datetime(2026, 11, 27, 12, 0, 0))
+        params = build_storage_window_params(now=datetime.datetime(2026, 11, 27, 12, 0, 0))
         self.assertEqual(params["start_time"], "2026-11-27T00:00:00+08:00")
         self.assertEqual(params["end_time"], "2026-11-27T23:59:59+08:00")
 
     @override_settings(LOG_FLOW_STORAGE_LOOKBACK_DAYS=7)
-    def test_query_link_injects_two_sided_partition_conditions(self):
-        """分区边界与字段白名单都由现有检索链路校验，采样不再拼 SQL。"""
-        params = build_storage_query_params(make_collector(), now=datetime.datetime(2026, 11, 27, 12, 0, 0))
-        params["query_timeout"] = 25
+    def test_serializer_injects_two_sided_partition_conditions(self):
+        """聚合 SQL 复用现有检索链路的分区边界与字段白名单。"""
+        params = build_storage_window_params(now=datetime.datetime(2026, 11, 27, 12, 0, 0))
         serializer = CollectorSearchAllReqSerializer(data=params)
 
         self.assertTrue(serializer.is_valid(), serializer.errors)
-        date_conditions = [
-            item for item in serializer.validated_data["conditions"] if item["field"]["raw_name"] == "thedate"
-        ]
+        conditions = serializer.validated_data["conditions"]
+        date_conditions = [item for item in conditions if item["field"]["raw_name"] == "thedate"]
         self.assertEqual([item["operator"] for item in date_conditions], ["gte", "lte"])
         self.assertEqual([item["filters"] for item in date_conditions], [["20261121"], ["20261127"]])
-        ts_conditions = [
-            item for item in serializer.validated_data["conditions"] if item["field"]["raw_name"] == "dtEventTimeStamp"
-        ]
+        ts_conditions = [item for item in conditions if item["field"]["raw_name"] == "dtEventTimeStamp"]
         self.assertEqual([item["operator"] for item in ts_conditions], ["gte", "lte"])
+
+
+class DorisWatermarkSQLBuilderTests(TestCase):
+    @override_settings(DEFAULT_NAMESPACE="default", LOG_FLOW_STORAGE_LOOKBACK_DAYS=7)
+    def test_group_by_with_partition_conditions_and_id_scope(self):
+        params = build_storage_window_params(now=datetime.datetime(2026, 11, 27, 12, 0, 0))
+        serializer = CollectorSearchAllReqSerializer(data=params)
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        builder = DorisWatermarkSQLBuilder(
+            table="test_result_table",
+            conditions=serializer.validated_data["conditions"],
+            sort_list=[],
+            page=1,
+            page_size=1,
+        )
+        sql = builder.build_watermark_sql([2178, 2179])
+
+        self.assertIn("MAX(", sql)
+        self.assertIn("bk_receive_time", sql)
+        self.assertIn("GROUP BY", sql)
+        self.assertIn("thedate", sql)
+        self.assertIn("dtEventTimeStamp", sql)
+        self.assertIn("2178", sql)
+        self.assertIn("2179", sql)
+        self.assertNotIn("SELECT *", sql)
+
+    def test_empty_scope_skips_in_condition(self):
+        builder = DorisWatermarkSQLBuilder(table="test_result_table", conditions=[], sort_list=[], page=1, page_size=1)
+        sql = builder.build_watermark_sql([])
+        self.assertNotIn(" IN ", sql)
+        self.assertIn("GROUP BY", sql)
 
 
 class SampleSourceTests(TestCase):
@@ -429,69 +459,149 @@ class SampleSourceRequestLogTests(TestCase):
         self.assertEqual(result["receive_time"], 1794556284)
 
 
-class SampleStorageTests(TestCase):
-    @override_settings(LOG_FLOW_STORAGE_QUERY_TIMEOUT=25)
-    def test_storage_ok_with_latest_log(self):
-        T2 = 1794556310
-        with mock.patch(QUERY_ALL_REQUEST) as mock_query:
-            mock_query.return_value = {"results": [{"bk_receive_time": T2}]}
-            result = sample_storage(make_collector(), "doris")
+class SampleStorageWatermarksTests(TestCase):
+    @override_settings(DEFAULT_NAMESPACE="default", LOG_FLOW_STORAGE_AGGREGATE_TIMEOUT=120)
+    def test_one_query_returns_all_watermarks(self):
+        rows = [
+            {"collector_config_id": 2178, "receive_time": 1794556310},
+            {"collector_config_id": 2179, "receive_time": 1794556310000},
+        ]
+        with (
+            mock.patch(SAMPLER_RESULT_TABLE_ID, return_value="test_result_table"),
+            mock.patch(SAMPLER_QUERY_SYNC, return_value={"list": rows}) as mock_query,
+        ):
+            result = sample_storage_watermarks([2178, 2179])
 
-            self.assertEqual(result, {"query_ok": 1, "has_watermark": 1, "receive_time": T2})
-            mock_query.assert_called_once()
-            call_kwargs = mock_query.call_args.kwargs
-            self.assertEqual(call_kwargs["query_timeout"], 25)
-            self.assertEqual(call_kwargs["conditions"][0]["filters"], [2178])
-            self.assertEqual(call_kwargs["bind_system_info"], False)
-            self.assertEqual(call_kwargs["page_size"], 1)
+        self.assertEqual(
+            result, {"query_ok": 1, "watermarks": {2178: 1794556310, 2179: 1794556310}, "failed_ids": set()}
+        )
+        mock_query.assert_called_once()
+        self.assertEqual(mock_query.call_args.kwargs["prefer_storage"], "doris")
+        self.assertEqual(mock_query.call_args.kwargs["request_timeout"], 120.0)
+        sql = mock_query.call_args.args[0]
+        self.assertIn("GROUP BY", sql)
+        self.assertIn("thedate", sql)
+        self.assertIn("2178", sql)
 
-    @override_settings(LOG_FLOW_STORAGE_QUERY_TIMEOUT=25)
-    def test_storage_timeout_is_bounded_by_round_budget(self):
-        """预算取固定上限与剩余时间的较小值。"""
-        with mock.patch(QUERY_ALL_REQUEST, return_value={"results": [{"bk_receive_time": 1794556310}]}) as mock_query:
-            sample_storage(make_collector(), "doris", timeout=2)
-            self.assertEqual(mock_query.call_args.kwargs["query_timeout"], 2.0)
-            sample_storage(make_collector(), "doris", timeout=60)
-            self.assertEqual(mock_query.call_args.kwargs["query_timeout"], 25.0)
-            mock_query.reset_mock()
-            result = sample_storage(make_collector(), "doris", timeout=0)
-            self.assertEqual(result["query_ok"], 0)
+    @override_settings(LOG_FLOW_STORAGE_AGGREGATE_ID_BATCH=2)
+    def test_large_id_set_is_batched_and_merged(self):
+        """按批收窄 IN 与分组规模，合并后仍是整轮一份快照。"""
+        responses = [
+            {"list": [{"collector_config_id": 1, "receive_time": 1794556310}]},
+            {"list": [{"collector_config_id": 3, "receive_time": 1794556300}]},
+        ]
+        with (
+            mock.patch(SAMPLER_RESULT_TABLE_ID, return_value="test_result_table"),
+            mock.patch(SAMPLER_QUERY_SYNC, side_effect=responses) as mock_query,
+        ):
+            result = sample_storage_watermarks([1, 2, 3])
+
+        self.assertEqual(mock_query.call_count, 2)
+        self.assertEqual(result, {"query_ok": 1, "watermarks": {1: 1794556310, 3: 1794556300}, "failed_ids": set()})
+
+    @override_settings(LOG_FLOW_STORAGE_AGGREGATE_ID_BATCH=1)
+    def test_batch_failure_keeps_successful_batches(self):
+        with (
+            mock.patch(SAMPLER_RESULT_TABLE_ID, return_value="test_result_table"),
+            mock.patch(
+                SAMPLER_QUERY_SYNC,
+                side_effect=[{"list": [{"collector_config_id": 1, "receive_time": 1794556310}]}, RuntimeError("boom")],
+            ),
+        ):
+            result = sample_storage_watermarks([1, 2])
+
+        self.assertEqual(result, {"query_ok": 0, "watermarks": {1: 1794556310}, "failed_ids": {2}})
+
+    @override_settings(LOG_FLOW_STORAGE_AGGREGATE_ID_BATCH=1)
+    def test_batch_sql_failure_is_attributed_to_ids(self):
+        """SQL 构造异常不冒泡，只把该批记失败。"""
+        with (
+            mock.patch(SAMPLER_RESULT_TABLE_ID, return_value="test_result_table"),
+            mock.patch(SAMPLER_BUILD_SQL, side_effect=["SELECT 1", RuntimeError("build boom")]),
+            mock.patch(
+                SAMPLER_QUERY_SYNC, return_value={"list": [{"collector_config_id": 1, "receive_time": 1794556310}]}
+            ),
+        ):
+            result = sample_storage_watermarks([1, 2])
+
+        self.assertEqual(result, {"query_ok": 0, "watermarks": {1: 1794556310}, "failed_ids": {2}})
+
+    @override_settings(
+        LOG_FLOW_STORAGE_AGGREGATE_ID_BATCH=1, LOG_FLOW_STORAGE_AGGREGATE_TIMEOUT=1, LOG_FLOW_TIME_LIMIT=1
+    )
+    def test_aggregate_deadline_marks_remaining_batches_failed(self):
+        with (
+            mock.patch(SAMPLER_RESULT_TABLE_ID, return_value="test_result_table"),
+            mock.patch(SAMPLER_MONOTONIC, side_effect=[0, 100, 100, 100]),
+            mock.patch(SAMPLER_QUERY_SYNC) as mock_query,
+        ):
+            result = sample_storage_watermarks([1, 2])
+
+        mock_query.assert_not_called()
+        self.assertEqual(result, {"query_ok": 0, "watermarks": {}, "failed_ids": {1, 2}})
+
+    def test_empty_scope_does_not_query(self):
+        with mock.patch(SAMPLER_QUERY_SYNC) as mock_query:
+            self.assertEqual(sample_storage_watermarks([]), {"query_ok": 1, "watermarks": {}, "failed_ids": set()})
             mock_query.assert_not_called()
 
-    def test_storage_no_watermark(self):
-        for results in ([], [{"bk_receive_time": None}]):
-            with mock.patch(QUERY_ALL_REQUEST, return_value={"results": results}):
-                result = sample_storage(make_collector(), "doris")
-                self.assertEqual(result["query_ok"], 1)
-                self.assertEqual(result["has_watermark"], 0)
-                self.assertIsNone(result["receive_time"])
+    @override_settings(LOG_FLOW_STORAGE_AGGREGATE_TIMEOUT=120)
+    def test_invalid_rows_are_skipped(self):
+        rows = [
+            {"collector_config_id": 2178, "receive_time": 1794556310},
+            {"collector_config_id": 2179, "receive_time": 0},
+            {"collector_config_id": "bad", "receive_time": 1794556310},
+            {"receive_time": 1794556310},
+            "not-a-dict",
+        ]
+        with (
+            mock.patch(SAMPLER_RESULT_TABLE_ID, return_value="test_result_table"),
+            mock.patch(SAMPLER_QUERY_SYNC, return_value={"list": rows}),
+        ):
+            self.assertEqual(
+                sample_storage_watermarks([2178]),
+                {"query_ok": 1, "watermarks": {2178: 1794556310}, "failed_ids": set()},
+            )
 
-    def test_zero_or_negative_watermark_is_treated_as_missing(self):
-        """0 不是有效水位，否则 lag 会变成数十年级假告警。"""
-        for value in (0, -1):
-            with mock.patch(QUERY_ALL_REQUEST, return_value={"results": [{"bk_receive_time": value}]}):
-                result = sample_storage(make_collector(), "doris")
-                self.assertEqual(result["query_ok"], 1)
-                self.assertEqual(result["has_watermark"], 0)
-                self.assertIsNone(result["receive_time"])
+    @override_settings(LOG_FLOW_STORAGE_AGGREGATE_TIMEOUT=120)
+    def test_query_failure_returns_round_level_failure(self):
+        with (
+            mock.patch(SAMPLER_RESULT_TABLE_ID, return_value="test_result_table"),
+            mock.patch(SAMPLER_QUERY_SYNC, side_effect=RuntimeError("boom")),
+        ):
+            self.assertEqual(sample_storage_watermarks([2178]), {"query_ok": 0, "watermarks": {}, "failed_ids": {2178}})
 
-    def test_millisecond_watermark_is_normalized(self):
-        with mock.patch(QUERY_ALL_REQUEST, return_value={"results": [{"bk_receive_time": 1794556310000}]}):
-            self.assertEqual(sample_storage(make_collector(), "doris")["receive_time"], 1794556310)
+    @override_settings(LOG_FLOW_STORAGE_AGGREGATE_TIMEOUT=120)
+    def test_sql_build_failure_returns_round_level_failure(self):
+        with mock.patch(SAMPLER_RESULT_TABLE_ID, side_effect=RuntimeError("no table")):
+            self.assertEqual(sample_storage_watermarks([2178]), {"query_ok": 0, "watermarks": {}, "failed_ids": {2178}})
 
-    def test_storage_raises(self):
-        with mock.patch(QUERY_ALL_REQUEST, side_effect=RuntimeError("boom")):
-            result = sample_storage(make_collector(), "doris")
-            self.assertEqual(result["query_ok"], 0)
-            self.assertEqual(result["has_watermark"], 0)
-            self.assertIsNone(result["receive_time"])
 
-    def test_unsupported_storage_type_no_query_called(self):
-        with mock.patch(QUERY_ALL_REQUEST) as mock_query:
-            result = sample_storage(make_collector(), "hdfs")
-            self.assertEqual(result["query_ok"], 0)
-            self.assertEqual(result["has_watermark"], 0)
-            mock_query.assert_not_called()
+class BuildStorageSampleTests(TestCase):
+    def test_snapshot_watermark_is_used(self):
+        snapshot = {"query_ok": 1, "watermarks": {2178: 1794556310}, "failed_ids": set()}
+        self.assertEqual(build_storage_sample(snapshot, make_collector(), "doris"), DORIS_SAMPLE_OK)
+
+    def test_missing_watermark_keeps_query_ok(self):
+        snapshot = {"query_ok": 1, "watermarks": {}, "failed_ids": set()}
+        self.assertEqual(
+            build_storage_sample(snapshot, make_collector(), "doris"),
+            {"query_ok": 1, "has_watermark": 0, "receive_time": None},
+        )
+
+    def test_failed_batch_ids_are_marked_query_failed(self):
+        snapshot = {"query_ok": 0, "watermarks": {2179: 1794556310}, "failed_ids": {2178}}
+        self.assertEqual(
+            build_storage_sample(snapshot, make_collector(), "doris"),
+            {"query_ok": 0, "has_watermark": 0, "receive_time": None},
+        )
+        self.assertEqual(
+            build_storage_sample(snapshot, make_collector(collector_config_id=2179), "doris"), DORIS_SAMPLE_OK
+        )
+
+    def test_unsupported_storage_type(self):
+        snapshot = {"query_ok": 1, "watermarks": {2178: 1794556310}, "failed_ids": set()}
+        self.assertEqual(build_storage_sample(snapshot, make_collector(), "hdfs")["query_ok"], 0)
 
 
 class BuildFlowRecordsTests(TestCase):
@@ -549,22 +659,19 @@ class CollectorLogFlowCheckTests(FlowCacheIsolationMixin, TestCase):
         self,
         collectors,
         source=None,
-        storage=None,
+        snapshot=None,
         source_side_effect=None,
-        storage_side_effect=None,
         report_fails=False,
     ):
         source_kwargs = (
             {"side_effect": source_side_effect} if source_side_effect else {"return_value": source or SOURCE_OK}
         )
-        storage_kwargs = (
-            {"side_effect": storage_side_effect} if storage_side_effect else {"return_value": storage or DORIS_OK}
-        )
+        snapshot_kwargs = {"return_value": snapshot if snapshot is not None else storage_snapshot(collectors)}
         mock_pool = self._use_sync_pool()
         patches = [
             mock.patch(TASK_COLLECTOR_CONFIG),
             mock.patch(TASK_SAMPLE_SOURCE, **source_kwargs),
-            mock.patch(TASK_SAMPLE_STORAGE, **storage_kwargs),
+            mock.patch(TASK_STORAGE_WATERMARKS, **snapshot_kwargs),
             mock.patch(TASK_METRIC),
         ]
         mocks = [p.start() for p in patches]
@@ -589,7 +696,8 @@ class CollectorLogFlowCheckTests(FlowCacheIsolationMixin, TestCase):
     def test_full_round_reports_all_records_and_heartbeat_in_one_batch(self):
         _, _, mock_src, mock_st, mock_metric = self._round([make_collector()])
         self.assertEqual(mock_src.call_count, 1)
-        self.assertEqual(mock_st.call_count, len(STORAGE_TYPES))
+        self.assertEqual(mock_st.call_count, 1)
+        self.assertEqual(mock_st.call_args.args[0], [2178])
         self.assertEqual(mock_metric.call_count, 1)
         records = reported_records(mock_metric)
         self.assertEqual(len(records), 3)
@@ -610,49 +718,58 @@ class CollectorLogFlowCheckTests(FlowCacheIsolationMixin, TestCase):
         self.assertEqual(heartbeat["metrics"]["log_collect_collector_total"], 1)
         self.assertEqual(heartbeat["metrics"]["log_collect_collector_failed"], 0)
         self.assertEqual(heartbeat["metrics"]["log_collect_check_heartbeat"], 1)
+        self.assertEqual(heartbeat["metrics"]["log_collect_storage_round_query_ok"], 1)
 
     @override_settings(**METRIC_CONFIGURED)
     def test_two_collectors_are_sampled_and_reported_in_one_batch(self):
         collectors = [make_collector(collector_config_id=2178 + i) for i in range(2)]
         _, _, mock_src, mock_st, mock_metric = self._round(collectors)
         self.assertEqual(mock_src.call_count, 2)
-        self.assertEqual(mock_st.call_count, 2 * len(STORAGE_TYPES))
+        self.assertEqual(mock_st.call_count, 1)
+        self.assertEqual(mock_st.call_args.args[0], [2178, 2179])
         self.assertEqual(mock_metric.call_count, 1)
         self.assertEqual(len(reported_records(mock_metric)), 5)
 
-    @override_settings(**METRIC_CONFIGURED, LOG_FLOW_SOURCE_QUERY_TIMEOUT=60, LOG_FLOW_STORAGE_QUERY_TIMEOUT=25)
-    def test_single_request_timeouts_are_passed(self):
+    @override_settings(**METRIC_CONFIGURED, LOG_FLOW_SOURCE_QUERY_TIMEOUT=60)
+    def test_source_timeout_is_passed_and_watermark_scope_matches(self):
         _, _, mock_src, mock_st, _ = self._round([make_collector()])
         self.assertEqual(mock_src.call_args.kwargs["timeout"], 60)
-        self.assertEqual(mock_st.call_args.kwargs["timeout"], 25)
+        self.assertEqual(mock_st.call_args.args[0], [2178])
 
     @override_settings(**METRIC_CONFIGURED)
-    def test_source_failure_does_not_skip_doris_query(self):
+    def test_source_failure_keeps_storage_watermark_record(self):
         _, _, _, mock_st, mock_metric = self._round([make_collector()], source_side_effect=RuntimeError("tail boom"))
-        self.assertEqual(mock_st.call_count, len(STORAGE_TYPES))
+        self.assertEqual(mock_st.call_count, 1)
         records = reported_records(mock_metric)
         source_record = next(r for r in records if "log_collect_source_query_ok" in r["metrics"])
         self.assertEqual(source_record["metrics"], {"log_collect_source_query_ok": 0})
         storage_record = next(r for r in records if "log_collect_storage_query_ok" in r["metrics"])
         self.assertEqual(storage_record["metrics"]["log_collect_storage_query_ok"], 1)
+        self.assertEqual(storage_record["metrics"]["log_collect_storage_receive_time"], 1794556310)
         heartbeat = next(r for r in records if "log_collect_check_heartbeat" in r["metrics"])
         self.assertEqual(heartbeat["metrics"]["log_collect_collector_failed"], 1)
+        self.assertEqual(heartbeat["metrics"]["log_collect_storage_round_query_ok"], 1)
 
     @override_settings(**METRIC_CONFIGURED)
-    def test_storage_failure_keeps_source_record(self):
-        _, _, _, _, mock_metric = self._round([make_collector()], storage_side_effect=RuntimeError("doris boom"))
+    def test_round_aggregate_failure_keeps_source_records(self):
+        """整轮聚合失败单独由心跳观测，不伪装成 N 个采集项异常。"""
+        _, _, _, _, mock_metric = self._round(
+            [make_collector()], snapshot={"query_ok": 0, "watermarks": {}, "failed_ids": {2178}}
+        )
         records = reported_records(mock_metric)
         self.assertEqual(len(records), 3)
         source_record = next(r for r in records if "log_collect_source_query_ok" in r["metrics"])
         self.assertEqual(source_record["metrics"]["log_collect_source_query_ok"], 1)
         storage_record = next(r for r in records if "log_collect_storage_query_ok" in r["metrics"])
         self.assertEqual(storage_record["metrics"]["log_collect_storage_query_ok"], 0)
+        self.assertNotIn("log_collect_lag_seconds", storage_record["metrics"])
         heartbeat = next(r for r in records if "log_collect_check_heartbeat" in r["metrics"])
-        self.assertEqual(heartbeat["metrics"]["log_collect_collector_failed"], 1)
+        self.assertEqual(heartbeat["metrics"]["log_collect_storage_round_query_ok"], 0)
+        self.assertEqual(heartbeat["metrics"]["log_collect_collector_failed"], 0)
 
     @override_settings(**METRIC_CONFIGURED)
     def test_one_collector_timeout_does_not_block_others(self):
-        """一个采集项持续超时，其他采集项仍能完成 Doris 查询并上报。"""
+        """一个采集项持续超时，其他采集项仍能取到整轮聚合水位并上报。"""
         collectors = [make_collector(collector_config_id=2178 + i) for i in range(3)]
 
         def slow_source(collector, timeout=None):
@@ -664,16 +781,15 @@ class CollectorLogFlowCheckTests(FlowCacheIsolationMixin, TestCase):
         with (
             mock.patch(TASK_COLLECTOR_CONFIG) as mock_model,
             mock.patch(TASK_SAMPLE_SOURCE, side_effect=slow_source),
-            mock.patch(TASK_SAMPLE_STORAGE, return_value=DORIS_OK) as mock_st,
+            mock.patch(TASK_STORAGE_WATERMARKS, return_value=storage_snapshot(collectors)) as mock_st,
             mock.patch(TASK_METRIC) as mock_metric,
         ):
             mock_model.objects.filter.return_value = collectors
             mock_metric.return_value.report.return_value = {"result": ["ok"]}
             collector_log_flow_check()
 
-            self.assertEqual(mock_st.call_count, 3)
-            queried = sorted(call.args[0].collector_config_id for call in mock_st.call_args_list)
-            self.assertEqual(queried, [2178, 2179, 2180])
+            self.assertEqual(mock_st.call_count, 1)
+            self.assertEqual(mock_st.call_args.args[0], [2178, 2179, 2180])
             self.assertEqual(mock_metric.call_count, 1)
             records = reported_records(mock_metric)
             self.assertEqual(len(records), 7)
@@ -691,6 +807,7 @@ class CollectorLogFlowCheckTests(FlowCacheIsolationMixin, TestCase):
         records = reported_records(mock_metric)
         self.assertEqual(len(records), 1)
         self.assertEqual(records[0]["metrics"]["log_collect_collector_total"], 0)
+        self.assertNotIn("log_collect_storage_round_query_ok", records[0]["metrics"])
 
     @override_settings(**METRIC_UNCONFIGURED)
     def test_metric_skipped_when_unconfigured(self):
@@ -720,9 +837,9 @@ class CollectorLogFlowCheckTests(FlowCacheIsolationMixin, TestCase):
     def test_work_unit_returns_failure_status(self):
         with (
             mock.patch(TASK_SAMPLE_SOURCE, side_effect=RuntimeError("boom")) as mock_src,
-            mock.patch(TASK_SAMPLE_STORAGE, return_value=DORIS_OK) as mock_st,
+            mock.patch(TASK_BUILD_STORAGE_SAMPLE, return_value=DORIS_SAMPLE_OK) as mock_st,
         ):
-            result = _sample_flow_collector(make_collector())
+            result = _sample_flow_collector(make_collector(), storage_snapshot([make_collector()]))
         self.assertTrue(result["failed"])
         self.assertEqual(len(result["records"]), 2)
         self.assertEqual(mock_src.call_count, 1)
@@ -750,8 +867,11 @@ class CollectorLogFlowCheckTests(FlowCacheIsolationMixin, TestCase):
     @override_settings(**METRIC_CONFIGURED)
     def test_dimension_exception_does_not_forge_query_ok(self):
         """组装异常只计入 collector_failed，不伪造维度不全的 query_ok=0 样本。"""
-        with mock.patch("services.web.databus.tasks._build_flow_dimension", side_effect=RuntimeError("dim boom")):
-            result = _sample_flow_collector(make_collector())
+        with (
+            mock.patch(TASK_SAMPLE_SOURCE, return_value=SOURCE_OK),
+            mock.patch("services.web.databus.tasks._build_flow_dimension", side_effect=RuntimeError("dim boom")),
+        ):
+            result = _sample_flow_collector(make_collector(), storage_snapshot([make_collector()]))
         self.assertTrue(result["failed"])
         self.assertEqual(result["records"], [])
 
@@ -766,14 +886,19 @@ class CollectorLogFlowCheckTests(FlowCacheIsolationMixin, TestCase):
         with (
             mock.patch(TASK_COLLECTOR_CONFIG) as mock_model,
             mock.patch(TASK_SAMPLE_SOURCE, side_effect=source),
-            mock.patch(TASK_SAMPLE_STORAGE, return_value=DORIS_OK),
+            mock.patch(TASK_STORAGE_WATERMARKS, return_value=storage_snapshot([make_collector()])),
             mock.patch(TASK_METRIC) as mock_metric,
+            # SDK 包装内含 local/时区继承与 close_all
+            mock.patch(
+                "bk_resource.utils.thread_backend.run_func_with_local", wraps=thread_backend.run_func_with_local
+            ) as mock_worker,
             timezone.override("Asia/Tokyo"),
         ):
             mock_model.objects.filter.return_value = [make_collector()]
             mock_metric.return_value.report.return_value = {"result": ["ok"]}
             collector_log_flow_check()
         self.assertEqual(seen, ["Asia/Tokyo"])
+        self.assertEqual(mock_worker.call_count, 1)
 
 
 class FlowRequestTimeoutTests(TestCase):
@@ -789,34 +914,6 @@ class FlowRequestTimeoutTests(TestCase):
         result = GetCollectorTailLog().before_request(kwargs)
         self.assertNotIn("request_timeout", result["params"])
         self.assertEqual(result["timeout"].total, 0.5)
-
-    def test_report_serializer_accepts_budget(self):
-        serializer = ReportMetricSerializer(
-            data={"data_id": 1, "access_token": "token", "data": [], "request_timeout": 0.25}
-        )
-        self.assertTrue(serializer.is_valid(), serializer.errors)
-        self.assertEqual(serializer.validated_data["request_timeout"], 0.25)
-
-    def test_report_before_request_applies_budget_without_forwarding_it(self):
-        kwargs = {
-            "json": {"data_id": 1, "access_token": "token", "data": [], "request_timeout": 0.25},
-            "timeout": 60,
-        }
-        result = ReportMetric().before_request(kwargs)
-        self.assertNotIn("request_timeout", result["json"])
-        self.assertEqual(result["timeout"].total, 0.25)
-
-    def test_report_serializer_rejects_timeout_above_max(self):
-        serializer = ReportMetricSerializer(
-            data={
-                "data_id": 1,
-                "access_token": "token",
-                "data": [],
-                "request_timeout": REPORT_REQUEST_TIMEOUT_MAX + 1,
-            }
-        )
-        self.assertFalse(serializer.is_valid())
-        self.assertIn("request_timeout", serializer.errors)
 
 
 class TailResponseSerializerTests(TestCase):

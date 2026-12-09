@@ -18,26 +18,30 @@ to the current version of the project delivered to anyone in the future.
 
 import datetime
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
-from bk_resource import api, resource
+from bk_resource import api
 from blueapps.utils.logger import logger
 from django.conf import settings
 from django.utils import timezone
 
 from api.bk_base.constants import StorageType
-from apps.meta.utils.fields import COLLECTOR_CONFIG_ID, REPORT_TIME
-from services.web.databus.constants import CustomTypeEnum
-from services.web.databus.models import CollectorConfig
-from services.web.query.utils.search_config import QueryConditionOperator
+from apps.meta.constants import ConfigLevelChoices
+from apps.meta.models import GlobalMetaConfig
+from apps.meta.utils.fields import COLLECTOR_CONFIG_ID
+from services.web.bkbase import query as bkbase_query
+from services.web.databus.constants import COLLECTOR_PLUGIN_ID, CustomTypeEnum
+from services.web.databus.models import CollectorConfig, CollectorPlugin
+from services.web.query.serializers import CollectorSearchAllReqSerializer
+from services.web.query.utils.doris import DorisWatermarkSQLBuilder
 
-# 采样对象：普通采集器 + API Push；BKBase 直连待确认上报时间口径后再纳入。
+# 采样对象：log + otlp_log（BKBase 直连待定）
 SAMPLE_CUSTOM_TYPES = (CustomTypeEnum.LOG.value, CustomTypeEnum.OTLP_LOG.value)
 
-# 首轮只落 Doris；storage_type 维度仍保留，后续扩展存储不改任务结构。
+# 首轮只落 Doris，storage_type 维度保留
 STORAGE_TYPES = (StorageType.DORIS.value,)
 
-# 13 位毫秒阈值：>1e12 视为毫秒，毫秒有12个0，共13个数，秒有9个，共10个数
+# 13 位毫秒阈值
 _MILLISECOND_THRESHOLD = 10**12
 
 
@@ -56,9 +60,9 @@ def _now_seconds() -> int:
     return int(time.time())
 
 
-def build_storage_query_params(collector: CollectorConfig, now: Optional[datetime.datetime] = None) -> Dict[str, Any]:
-    """按采集项和时间窗口组装日志检索请求参数。"""
-    # 分区日按项目时区生成；now 供测试注入，naive 视为本地时间。
+def build_storage_window_params(now: Optional[datetime.datetime] = None) -> Dict[str, Any]:
+    """窗口参数；分区边界由 serializer 注入。"""
+    # 分区日按项目时区生成；now 供测试注入。
     today = now or datetime.datetime.now(tz=timezone.get_current_timezone())
     today = (
         today.astimezone(timezone.get_current_timezone())
@@ -72,17 +76,7 @@ def build_storage_query_params(collector: CollectorConfig, now: Optional[datetim
         "namespace": settings.DEFAULT_NAMESPACE,
         "start_time": start.isoformat(),
         "end_time": end.isoformat(),
-        "conditions": [
-            {
-                "field": {
-                    "raw_name": COLLECTOR_CONFIG_ID.field_name,
-                    "field_type": COLLECTOR_CONFIG_ID.field_type,
-                    "keys": [],
-                },
-                "operator": QueryConditionOperator.EQ.value,
-                "filters": [int(collector.collector_config_id)],
-            }
-        ],
+        "conditions": [],
         "page": 1,
         "page_size": 1,
         "bind_system_info": False,
@@ -90,12 +84,9 @@ def build_storage_query_params(collector: CollectorConfig, now: Optional[datetim
 
 
 def sample_source(collector: CollectorConfig, timeout: Optional[float] = None) -> Dict[str, Any]:
-    """源端：BK Log tail，取所有有效 ``origin.time`` 的 max。
+    """源端 tail 取最大有效 ``origin.time``；事件时间不参与。
 
-    返回 ``{"query_ok": 0|1, "receive_time": int|None, "age_seconds": int|None}``。
-    ``query_ok`` 只表示查询结果：接口成功但无有效水位时保留 1，不补 0。
-    正文事件时间 ``start_time`` 及其派生的 ``time`` / ``dtEventTimeStamp`` 不参与计算。
-    ``timeout`` 为本轮剩余时间裁剪的 HTTP 预算，缺省时沿用资源默认 TIMEOUT。
+    返回 ``{"query_ok", "receive_time", "age_seconds"}``，成功但无水位仍为 ``query_ok=1``。
     """
     collector_config_id = collector.collector_config_id
     if timeout is not None and timeout <= 0:
@@ -106,9 +97,7 @@ def sample_source(collector: CollectorConfig, timeout: Optional[float] = None) -
             max(float(settings.LOG_FLOW_SOURCE_QUERY_TIMEOUT), 0.001), max(float(timeout), 0.001)
         )
     try:
-        # 两个资源都 many_response_data=True，返回 list（不是 {"data": [...]}）。
-        # 必须走 .request()：__call__ 的 ResourceRequestLog 会以 INFO 记录 ResponseData，
-        # tail 响应里的原始审计日志正文会因此进入应用日志；水位采样只需要 origin.time。
+        # 必须走 .request()：__call__ 会把 tail 原始正文写进应用日志。
         if collector.custom_type == CustomTypeEnum.OTLP_LOG.value:
             tails = api.bk_log.get_api_push_tail_log.request(**request_kwargs) or []
         else:
@@ -118,18 +107,17 @@ def sample_source(collector: CollectorConfig, timeout: Optional[float] = None) -
         return {"query_ok": 0, "receive_time": None, "age_seconds": None}
 
     if not tails:
-        # 接口成功但无日志（含 PARTITION 不存在被吞成 [] 的情况）：不补 0、不报时间
+        # 成功但无日志：不补 0、不报时间
         return {"query_ok": 1, "receive_time": None, "age_seconds": None}
 
     origin_times: List[int] = [
         seconds
         for seconds in (_to_seconds((item.get("origin") or {}).get("time")) for item in tails if isinstance(item, dict))
-        # 有效 = 非空、可解析为数且 > 0；排除事件时间字段。
+        # 有效 = 非空、可解析且 > 0
         if seconds is not None and seconds > 0
     ]
     if not origin_times:
-        # 查询成功但拿不到可用上报时间：保留成功状态，缺失水位/停滞留空。
-        # tail 样本可能含原始审计日志正文，只记录采集项 ID、样本数与缺失原因。
+        # 只记采集项 ID、样本数与原因，不记正文
         logger.warning(
             "[LogFlowSourceNoValidOriginTime] CollectorConfigID => %s; TailLogCount => %s; Reason => %s",
             collector_config_id,
@@ -142,38 +130,83 @@ def sample_source(collector: CollectorConfig, timeout: Optional[float] = None) -
     return {"query_ok": 1, "receive_time": receive_time, "age_seconds": _now_seconds() - receive_time}
 
 
-def sample_storage(collector: CollectorConfig, storage_type: str, timeout: Optional[float] = None) -> Dict[str, Any]:
-    """存储端：复用日志检索链路，取窗口内最新一条日志的 ``bk_receive_time``。
+def _result_table_id(namespace: str) -> str:
+    """取日志检索链路同一张结果表。"""
+    collector_plugin_id = GlobalMetaConfig.get(
+        config_key=COLLECTOR_PLUGIN_ID,
+        config_level=ConfigLevelChoices.NAMESPACE.value,
+        instance_key=namespace,
+    )
+    return CollectorPlugin.objects.get(collector_plugin_id=collector_plugin_id).result_table_id
 
-    返回 ``{"query_ok": 0|1, "has_watermark": 0|1, "receive_time": int|None}``。
-    ``query_ok`` 只表示查询结果：查询成功但无水位时保留 1，缺失水位/延迟留空。
-    ``timeout`` 为本轮剩余时间预算，与固定上限取较小值。
+
+def sample_storage_watermarks(collector_config_ids: List[int]) -> Dict[str, Any]:
+    """整轮聚合，返回 ``{"query_ok", "watermarks", "failed_ids"}``。
+
+    ``query_ok=0`` 表示有批次失败，由心跳单独观测，不计入 ``collector_failed``。
     """
+    if not collector_config_ids:
+        return {"query_ok": 1, "watermarks": {}, "failed_ids": set()}
+    query_timeout = float(settings.LOG_FLOW_STORAGE_AGGREGATE_TIMEOUT)
+    try:
+        params = build_storage_window_params()
+        serializer = CollectorSearchAllReqSerializer(data=params)
+        serializer.is_valid(raise_exception=True)
+        table = _result_table_id(params["namespace"])
+    except Exception:  # NOCC:broad-except(整轮聚合异常不能中断采样)
+        logger.exception("[LogFlowStorageWatermarksFailed] Stage => sql; IDs => %s", len(collector_config_ids))
+        return {"query_ok": 0, "watermarks": {}, "failed_ids": set(collector_config_ids)}
+
+    # 按批收窄 IN 与分组规模；当前规模下仍是一次查询
+    batch_size = max(int(settings.LOG_FLOW_STORAGE_AGGREGATE_ID_BATCH), 1)
+    batches = [collector_config_ids[i : i + batch_size] for i in range(0, len(collector_config_ids), batch_size)]
+    # 聚合总预算取单轮上限的一半
+    deadline = time.monotonic() + max(float(settings.LOG_FLOW_TIME_LIMIT) / 2, query_timeout)
+    watermarks: Dict[int, int] = {}
+    failed_ids: Set[int] = set()
+    for batch in batches:
+        if time.monotonic() >= deadline:
+            logger.warning("[LogFlowStorageWatermarksFailed] Stage => deadline; IDs => %s", len(batch))
+            failed_ids.update(batch)
+            continue
+        try:
+            sql = DorisWatermarkSQLBuilder(
+                table=table, conditions=serializer.validated_data["conditions"], sort_list=[], page=1, page_size=1
+            ).build_watermark_sql(batch)
+        except Exception:  # NOCC:broad-except(整轮聚合异常不能中断采样)
+            logger.exception("[LogFlowStorageWatermarksFailed] Stage => sql; IDs => %s", len(batch))
+            failed_ids.update(batch)
+            continue
+        try:
+            resp = bkbase_query.query_sync(sql, prefer_storage=StorageType.DORIS.value, request_timeout=query_timeout)
+        except Exception:  # NOCC:broad-except(整轮聚合异常不能中断采样)
+            logger.exception("[LogFlowStorageWatermarksFailed] Stage => query; IDs => %s", len(batch))
+            failed_ids.update(batch)
+            continue
+        for row in (resp or {}).get("list") or []:
+            if not isinstance(row, dict):
+                continue
+            receive_time = _to_seconds(row.get("receive_time"))
+            try:
+                collector_config_id = int(row.get(COLLECTOR_CONFIG_ID.field_name))
+            except (TypeError, ValueError):
+                continue
+            # 0 会造成假告警
+            if receive_time is None or receive_time <= 0:
+                continue
+            watermarks[collector_config_id] = receive_time
+    return {"query_ok": 0 if failed_ids else 1, "watermarks": watermarks, "failed_ids": failed_ids}
+
+
+def build_storage_sample(snapshot: Dict[str, Any], collector: CollectorConfig, storage_type: str) -> Dict[str, Any]:
+    """从整轮快照取单项水位，不发起查询。"""
     if storage_type not in STORAGE_TYPES:
         logger.warning("[LogFlowStorageUnsupported] StorageType => %s", storage_type)
         return {"query_ok": 0, "has_watermark": 0, "receive_time": None}
-    if timeout is not None and timeout <= 0:
+    collector_id = int(collector.collector_config_id)
+    if collector_id in snapshot["failed_ids"]:
         return {"query_ok": 0, "has_watermark": 0, "receive_time": None}
-
-    query_timeout = float(settings.LOG_FLOW_STORAGE_QUERY_TIMEOUT)
-    if timeout is not None:
-        query_timeout = min(query_timeout, max(float(timeout), 0.001))
-    params = build_storage_query_params(collector)
-    params["query_timeout"] = query_timeout
-    try:
-        # .request() 避免 ResourceRequestLog 记录审计日志正文。
-        resp = resource.query.collector_search_all.request(**params)
-    except Exception:  # NOCC:broad-except(单采集项失败不能中断整轮)
-        logger.exception(
-            "[LogFlowStorageFailed] CollectorConfigID => %s; StorageType => %s",
-            collector.collector_config_id,
-            storage_type,
-        )
-        return {"query_ok": 0, "has_watermark": 0, "receive_time": None}
-
-    rows = (resp or {}).get("results") or []
-    receive_time = _to_seconds(rows[0].get(REPORT_TIME.field_name)) if rows and isinstance(rows[0], dict) else None
+    receive_time = snapshot["watermarks"].get(collector_id)
     if receive_time is None or receive_time <= 0:
-        # 0 当水位会让 lag 变成数十年级假告警。
         return {"query_ok": 1, "has_watermark": 0, "receive_time": None}
     return {"query_ok": 1, "has_watermark": 1, "receive_time": receive_time}

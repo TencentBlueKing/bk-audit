@@ -391,7 +391,7 @@ class GetCollectorTailLog(CollectorsBaseResource):
     many_response_data = True
 
     def before_request(self, kwargs):
-        """按剩余时间设置 HTTP 超时，内部参数不外发。"""
+        """按固定预算设置 HTTP 超时。"""
         params = kwargs.get("params") or {}
         request_timeout = params.pop("request_timeout", None)
         if request_timeout is not None:

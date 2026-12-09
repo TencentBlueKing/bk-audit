@@ -164,13 +164,10 @@ class BkSecConfigSyncFailedEvent(Event):
 
 
 class LogCollectFlowMetric(Metric):
-    """审计日志接入链路（BK Log -> Doris）水位与可信度指标。
+    """BK Log -> Doris 水位与可信度指标。
 
-    两类记录：
-    - 源端记录：每个合格采集项 1 条，包含 ``source_*``；``age`` 只出现在这里，
-      避免将来多存储时按存储数重复计数；
-    - 存储记录：首轮每个采集项 1 条 Doris 记录，携带 ``storage_*`` 与 ``lag``，
-      ``storage_type`` 维度保留，后续扩展存储不改任务结构。
+    每采集项 1 条源端记录（``source_*``）+ 1 条存储记录（``storage_*``/``lag``）。
+    Doris 水位来自整轮聚合，查询状态见心跳 ``log_collect_storage_round_query_ok``。
     """
 
     documentation = "审计日志接入链路水位、Doris 延迟、源端停滞与查询可信度"
@@ -184,7 +181,12 @@ class LogCollectFlowMetric(Metric):
         "log_collect_storage_receive_time": MetricField(
             documentation="Doris 窗口内最新一条日志的 bk_receive_time（Unix 秒）", unit="s"
         ),
-        "log_collect_storage_query_ok": MetricField(documentation="本轮 Doris 查询结果：1 成功（含成功但无水位），0 失败", unit="count"),
+        "log_collect_storage_query_ok": MetricField(
+            documentation="本轮整轮 Doris 聚合查询结果（每采集项复用）：1 成功（含成功但无水位），0 失败", unit="count"
+        ),
+        "log_collect_storage_round_query_ok": MetricField(
+            documentation="整轮 Doris 聚合状态：1 全成功，0 有批次失败；空轮不报", unit="count"
+        ),
         "log_collect_storage_has_watermark": MetricField(
             documentation="最近 7 个 thedate 分区日内是否有水位：1 有，0 无", unit="count"
         ),

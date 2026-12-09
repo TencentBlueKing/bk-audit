@@ -20,6 +20,7 @@ import datetime
 import os
 import time
 import traceback
+from functools import partial
 from typing import Any, Dict, List, Optional, Tuple, Type
 
 import requests
@@ -61,8 +62,9 @@ from services.web.databus.collector.check.handlers import ReportCheckHandler
 from services.web.databus.collector.check.log_flow_sampler import (
     SAMPLE_CUSTOM_TYPES,
     STORAGE_TYPES,
+    build_storage_sample,
     sample_source,
-    sample_storage,
+    sample_storage_watermarks,
 )
 from services.web.databus.collector.etl.base import EtlClean
 from services.web.databus.collector.handlers import TailLogHandler
@@ -1031,22 +1033,8 @@ def poll_bkbase_v4_clean_operations():
     bkbase_source.poll_source_operations()
 
 
-# =============================================================================
-# BK Log -> Doris 水位监控
-#
-# 口径：只上报指标，不判定断流、不写阈值、不落库、不发事件。
-#   - 采样对象：未删除 + 已接入 BK Log + log/otlp_log 日志采集项
-#   - 源端记录（每采集项 1 条）：source_query_ok / source_receive_time / source_age_seconds
-#   - 存储记录（每采集项 × 每 storage_type 1 条，首轮仅 doris）：
-#     storage_query_ok / storage_has_watermark / storage_receive_time /
-#     lag_seconds / lag_source_receive_time
-#   - 轮次记录（每轮 1 条）：heartbeat / duration_seconds / collector_total / collector_failed
-#   - 并发采样全部结束后，按 BKM 批量上限统一上报各项结果与轮次记录
-# 监控平台策略：
-#   - lag 大 + age 小 → 源端仍前进、Doris 没跟上
-#   - age 大 → BK Log 自身停滞；不再重复判定 Doris 停滞
-#   - query_ok=0 / has_watermark=0 → 接口异常 / 缺水位，单独观测
-# =============================================================================
+# BK Log -> Doris 水位监控：只上报指标，不判定断流、不写阈值、不落库、不发事件。
+# 并发采样后按 BKM 批量上限统一上报；字段口径见 LogCollectFlowMetric。
 
 
 def _build_flow_dimension(collector: CollectorConfig, storage_type: Optional[str] = None) -> Dict[str, str]:
@@ -1090,8 +1078,8 @@ def _build_flow_records(
 FLOW_SAMPLE_WORKERS = 8
 
 
-def _sample_flow_collector(collector: CollectorConfig) -> Dict[str, Any]:
-    """一个采集项一个工作单元；任何异常都返回失败状态，不中断整轮。"""
+def _sample_flow_collector(collector: CollectorConfig, storage_snapshot: Dict[str, Any]) -> Dict[str, Any]:
+    """一个采集项一个工作单元：1 次 tail + 内存水位查表；任何异常都返回失败状态。"""
     source = {"query_ok": 0, "receive_time": None, "age_seconds": None}
     records: List[Dict[str, Any]] = []
     failed = False
@@ -1116,16 +1104,7 @@ def _sample_flow_collector(collector: CollectorConfig) -> Dict[str, Any]:
         )
 
         for storage_type in STORAGE_TYPES:
-            storage = {"query_ok": 0, "has_watermark": 0, "receive_time": None}
-            try:
-                storage = sample_storage(collector, storage_type, timeout=settings.LOG_FLOW_STORAGE_QUERY_TIMEOUT)
-            except Exception:  # NOCC:broad-except(单采集项失败不能中断整轮)
-                failed = True
-                logger.exception(
-                    "[CollectorLogFlowCheck] storage failed, collector=%s, storage=%s",
-                    collector.collector_config_id,
-                    storage_type,
-                )
+            storage = build_storage_sample(storage_snapshot, collector, storage_type)
             records.extend(_build_flow_records(collector, source, storage_type, storage))
     except Exception:  # NOCC:broad-except(结果组装异常也不能中断整轮)
         failed = True
@@ -1168,33 +1147,41 @@ def collector_log_flow_check():
         key=lambda collector: collector.collector_config_id,
     )
     total = len(collectors)
-    # map_async 走 SDK 的 local/时区/DB 连接包装；chunksize=1 让空闲线程立即领取下一项。
+    # 轮首一次聚合，工作单元只做 tail + 查表；空轮不查。
+    if collectors:
+        storage_snapshot = sample_storage_watermarks([c.collector_config_id for c in collectors])
+    else:
+        storage_snapshot = {"query_ok": 1, "watermarks": {}}
+    if not storage_snapshot["query_ok"]:
+        logger.warning("[CollectorLogFlowCheck] storage watermark query failed, collectors=%s", total)
+    worker = partial(_sample_flow_collector, storage_snapshot=storage_snapshot)
+    # map_async 继承 local/时区/DB；chunksize=1 动态分派。
     with ThreadPool(processes=FLOW_SAMPLE_WORKERS) as pool:
-        results = pool.map_async(_sample_flow_collector, collectors, chunksize=1).get()
+        results = pool.map_async(worker, collectors, chunksize=1).get()
 
     records: List[Dict[str, Any]] = []
     failed = 0
     for result in results:
         records.extend(result["records"])
         failed += int(result["failed"])
-    records.append(
-        {
-            "target": "collector_log_flow_check",
-            "metrics": {
-                "log_collect_check_heartbeat": 1,
-                "log_collect_check_duration_seconds": int(time.time() - started_at),
-                "log_collect_collector_total": total,
-                "log_collect_collector_failed": failed,
-            },
-            "dimension": {"stage": "round"},
-        }
-    )
+    heartbeat: Dict[str, int] = {
+        "log_collect_check_heartbeat": 1,
+        "log_collect_check_duration_seconds": int(time.time() - started_at),
+        "log_collect_collector_total": total,
+        "log_collect_collector_failed": failed,
+    }
+    # 空轮未查询，不报聚合状态
+    if collectors:
+        heartbeat["log_collect_storage_round_query_ok"] = int(storage_snapshot["query_ok"])
+    records.append({"target": "collector_log_flow_check", "metrics": heartbeat, "dimension": {"stage": "round"}})
 
     metric_report_failed = _report_flow_records(records)
     logger.info(
-        "[CollectorLogFlowCheck] finished: collectors=%s failed=%s metric_report_failed=%s cost=%ss",
+        "[CollectorLogFlowCheck] finished: collectors=%s failed=%s storage_query_ok=%s "
+        "metric_report_failed=%s cost=%ss",
         total,
         failed,
+        int(storage_snapshot["query_ok"]) if collectors else "skipped",
         metric_report_failed,
         int(time.time() - started_at),
     )

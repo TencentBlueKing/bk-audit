@@ -828,26 +828,26 @@ LOG_EXPORT_STATUS_DATA_ID = int(os.getenv("BKAPP_LOG_EXPORT_STATUS_DATA_ID", 0))
 # 共享 BKM 自定义 Metric 数据源访问令牌，必须与 LOG_EXPORT_STATUS_DATA_ID 配对使用。
 LOG_EXPORT_STATUS_ACCESS_TOKEN = get_secret("BKAPP_LOG_EXPORT_STATUS_ACCESS_TOKEN", "")
 
-# 审计数据全链路监控 BK Log -> Doris 水位
-LOG_FLOW_PERIOD_MINUTES = max(int(os.getenv("BKAPP_LOG_FLOW_PERIOD_MINUTES", 10)), 1)
-# 存储侧只看最近 N 个 thedate 分区日（含今天）；窗口内无记录即「没有近期水位」
+# BK Log -> Doris 水位采样周期（分钟）
+LOG_FLOW_PERIOD_MINUTES = max(int(os.getenv("BKAPP_LOG_FLOW_PERIOD_MINUTES", 60)), 1)
+# 最近 N 个 thedate 分区日（含今天）
 LOG_FLOW_STORAGE_LOOKBACK_DAYS = int(os.getenv("BKAPP_LOG_FLOW_STORAGE_LOOKBACK_DAYS", 7))
-# 单次 Doris query_sync 的 HTTP 预算（秒）。QuerySyncResource 默认 TIMEOUT 为 300s。
-# 线上 HDFS 查询实测 33.338s 超过该预算，按本轮范围约定仅采样 Doris，HDFS 后续单独评估。
-LOG_FLOW_STORAGE_QUERY_TIMEOUT = int(os.getenv("BKAPP_LOG_FLOW_STORAGE_QUERY_TIMEOUT", 25))
-# 单批指标上报上限（条）。轮末统一上报时按此值分块，仅作单批 payload 兜底，
-# 不是「攒够才发」的聚合阈值；运行时再按 BKMONITOR_METRIC_MAX_BATCH_SIZE 裁剪。
+# 整轮 Doris 聚合查询 HTTP 预算（秒），上限 300s
+LOG_FLOW_STORAGE_AGGREGATE_TIMEOUT = int(os.getenv("BKAPP_LOG_FLOW_STORAGE_AGGREGATE_TIMEOUT", 120))
+# 单次聚合 IN 的 ID 上限
+LOG_FLOW_STORAGE_AGGREGATE_ID_BATCH = max(int(os.getenv("BKAPP_LOG_FLOW_STORAGE_AGGREGATE_ID_BATCH", 500)), 1)
+# 单批指标上报上限，运行时再按 BKM 上限裁剪
 LOG_FLOW_METRIC_CHUNK_SIZE = int(os.getenv("BKAPP_LOG_FLOW_METRIC_CHUNK_SIZE", 500))
-# 单轮耗时上限（秒）：默认 0.75 × 采样周期；至少 1 秒，避免 0 被 Celery 当作「不限时」。
+# 单轮耗时上限（秒），默认 0.75 × 采样周期
 LOG_FLOW_TIME_LIMIT = int(os.getenv("BKAPP_LOG_FLOW_TIME_LIMIT", LOG_FLOW_PERIOD_MINUTES * 60 * 3 // 4))
-# 任务防重入锁 TTL（秒）：默认与 time_limit 对齐。
+# 防重入锁 TTL（秒），默认与 time_limit 对齐
 LOG_FLOW_LOCK_TIMEOUT = int(os.getenv("BKAPP_LOG_FLOW_LOCK_TIMEOUT", LOG_FLOW_TIME_LIMIT))
 LOG_FLOW_TIME_LIMIT, LOG_FLOW_LOCK_TIMEOUT = resolve_log_flow_budget(
     LOG_FLOW_PERIOD_MINUTES,
     LOG_FLOW_TIME_LIMIT,
     LOG_FLOW_LOCK_TIMEOUT,
 )
-# 单次 BK Log tail 的 HTTP 预算上限（秒）。
+# 单次 BK Log tail HTTP 预算（秒）
 LOG_FLOW_SOURCE_QUERY_TIMEOUT = int(os.getenv("BKAPP_LOG_FLOW_SOURCE_QUERY_TIMEOUT", 60))
 
 # Asset Observability（资产可观测性）
