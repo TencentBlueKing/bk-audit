@@ -881,10 +881,38 @@ EVENT_DORIS_EXPIRES = os.getenv("BKAPP_EVENT_DORIS_EXPIRES", "1080d")
 # 日志订阅查询最大时间范围（毫秒），默认 30 天
 LOG_SUBSCRIPTION_MAX_TIME_RANGE = int(os.getenv("BKAPP_LOG_SUBSCRIPTION_MAX_TIME_RANGE", 30 * 24 * 60 * 60 * 1000))
 
-# API 工具执行默认超时时间
+# 同步上游请求和流式响应体读取的默认时限，单位秒。
 API_TOOL_EXECUTE_DEFAULT_TIMEOUT = int(os.getenv("BKAPP_API_TOOL_EXECUTE_DEFAULT_TIMEOUT", 120))
-# API 工具非 JSON 数据默认最大返回字符数
+# 非 JSON 摘录和异步上游错误提示的最大字符数。
 API_TOOL_EXECUTE_DEFAULT_MAX_RETURN_CHAR = int(os.getenv("BKAPP_API_TOOL_EXECUTE_DEFAULT_MAX_RETURN_CHAR", 1000))
+# 普通 JSON 或单个 Multipart JSON 部分的上限，单位字节，限制解析时的内存占用。
+API_TOOL_HTTP_MAX_JSON_BYTES = int(os.getenv("BKAPP_API_TOOL_HTTP_MAX_JSON_BYTES", 4 * 1024 * 1024))
+# 单附件的读取上限，默认 500 MiB。大文件分片读入临时文件。
+API_TOOL_ATTACHMENT_MAX_FILE_BYTES = int(os.getenv("BKAPP_API_TOOL_ATTACHMENT_MAX_FILE_BYTES", 500 * 1024 * 1024))
+# 单个 Multipart 响应最多包含 20 个附件，另可携带一个 JSON 分片。
+API_TOOL_ATTACHMENT_MAX_FILES = int(os.getenv("BKAPP_API_TOOL_ATTACHMENT_MAX_FILES", 20))
+# 流式响应体总量上限，单位字节。默认容纳所有附件和 JSON，并为 Multipart 头与边界预留 4 MiB。
+API_TOOL_ATTACHMENT_MAX_RESPONSE_BYTES = int(
+    os.getenv(
+        "BKAPP_API_TOOL_ATTACHMENT_MAX_RESPONSE_BYTES",
+        API_TOOL_ATTACHMENT_MAX_FILE_BYTES * API_TOOL_ATTACHMENT_MAX_FILES
+        + API_TOOL_HTTP_MAX_JSON_BYTES
+        + 4 * 1024 * 1024,
+    )
+)
+# 单进程并行处理的文件类响应数量，限制临时文件和存储并发。
+API_TOOL_ATTACHMENT_CONCURRENCY = int(os.getenv("BKAPP_API_TOOL_ATTACHMENT_CONCURRENCY", 4))
+# 异步受理和单步试调的 HTTP 请求及流式读体时限，单位秒。
+API_TOOL_SUBMIT_HTTP_TIMEOUT = int(os.getenv("BKAPP_API_TOOL_SUBMIT_HTTP_TIMEOUT", 10))
+# Beat 的扫描周期，单位秒。每条记录的轮询时刻还取决于任务配置和队列等待。
+API_TOOL_POLL_SCAN_INTERVAL = int(os.getenv("BKAPP_API_TOOL_POLL_SCAN_INTERVAL", 10))
+# 一轮最多派发的到期 processing 记录数。
+API_TOOL_POLL_SCAN_BATCH = int(os.getenv("BKAPP_API_TOOL_POLL_SCAN_BATCH", 100))
+# 单轮上游 HTTP 的时限上限，单位秒，实际值受任务剩余时间约束。
+API_TOOL_POLL_HTTP_TIMEOUT = int(os.getenv("BKAPP_API_TOOL_POLL_HTTP_TIMEOUT", 30))
+# 单次 Celery 轮询的执行预算，单位秒，涵盖 HTTP、附件转存和结果发布。
+API_TOOL_POLL_TASK_TIME_LIMIT = int(os.getenv("BKAPP_API_TOOL_POLL_TASK_TIME_LIMIT", 120))
+
 
 # SDK 配置
 BKAPP_GO_SDK_CONFIG = os.getenv("BKAPP_GO_SDK_CONFIG", "")

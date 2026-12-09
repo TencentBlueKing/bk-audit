@@ -1750,8 +1750,8 @@ class TestApiToolExecutor(TestCase):
 
     @mock.patch('services.web.tool.executor.tool.logger.info')
     @mock.patch('services.web.tool.executor.tool.requests.request')
-    def test_execute_with_ieop_auth_masks_app_secret_in_body_log(self, mock_request, mock_logger_info):
-        """测试IEOP认证日志中body的app_secret会脱敏"""
+    def test_execute_with_ieop_auth_omits_body_from_log(self, mock_request, mock_logger_info):
+        """IEOP 认证请求日志只记录方法"""
         from services.web.tool.executor.tool import ApiToolExecutor
 
         mock_response = mock.Mock()
@@ -1763,14 +1763,12 @@ class TestApiToolExecutor(TestCase):
         params = {"tool_variables": [{"raw_name": "user_id", "value": "12345"}]}
         executor.execute(params)
 
-        log_message = mock_logger_info.call_args[0][0]
-        self.assertIn("'app_secret': '***'", log_message)
-        self.assertNotIn("test_app_secret", log_message)
+        mock_logger_info.assert_called_once_with("API tool upstream request: method=%s", "POST")
 
     @mock.patch('services.web.tool.executor.tool.logger.info')
     @mock.patch('services.web.tool.executor.tool.requests.request')
-    def test_execute_with_ieop_auth_masks_app_secret_in_query_log(self, mock_request, mock_logger_info):
-        """测试IEOP认证日志中query参数的app_secret会脱敏"""
+    def test_execute_with_ieop_auth_omits_query_from_log(self, mock_request, mock_logger_info):
+        """IEOP 认证请求日志不记录 URL 和 Query 参数"""
         from services.web.tool.constants import (
             ApiAuthMethod,
             ApiConfig,
@@ -1803,9 +1801,7 @@ class TestApiToolExecutor(TestCase):
         params = {"tool_variables": [{"raw_name": "user_id", "value": "12345"}]}
         executor.execute(params)
 
-        log_message = mock_logger_info.call_args[0][0]
-        self.assertIn("'app_secret': '***'", log_message)
-        self.assertNotIn("test_app_secret", log_message)
+        mock_logger_info.assert_called_once_with("API tool upstream request: method=%s", "GET")
 
     @mock.patch('services.web.tool.executor.tool.requests.request')
     def test_execute_with_path_params(self, mock_request):
