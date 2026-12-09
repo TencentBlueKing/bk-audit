@@ -369,3 +369,6 @@ CHECK_FAILED_STORAGE_ALL = "all"
 CHECK_METRIC_NONE = "none"
 # 同步失败告警正文里 status_msg 的最大长度
 ASSET_SYNC_STATUS_MSG_ALERT_MAX_LENGTH = 200
+# 检查统计自写入起多长时间内仍被视为「最近一轮校验」的结果（秒）。
+# 校验 05:00 执行、上报 06:00 读取，正常只相差 1 小时；上一轮的统计至少已过 25 小时。
+ASSET_SYNC_CHECK_STAT_MAX_AGE = 20 * 60 * 60

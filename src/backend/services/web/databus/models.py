@@ -332,6 +332,12 @@ class SnapshotCheckStatistic(models.Model):
         default=None,
         verbose_name="查询失败的存储类型：doris/hdfs/all（两种都失败）；非存储查询失败为空",
     )
+    checked_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        default=None,
+        verbose_name="最近一轮校验写入这条统计的时间；为空表示旧版本写入，上报时不再采用",
+    )
 
     class Meta:
         unique_together = [["system_id", "resource_type_id", "join_data_type"]]
