@@ -33,7 +33,6 @@ from celery.schedules import crontab
 from django.conf import settings
 from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured
-from django.db import connections
 from django.utils import timezone
 from django.utils.translation import gettext
 
@@ -1092,49 +1091,47 @@ FLOW_SAMPLE_WORKERS = 8
 
 
 def _sample_flow_collector(collector: CollectorConfig) -> Dict[str, Any]:
-    """一个采集项一个工作单元；两侧独立采样，一侧失败另一侧照常查。"""
+    """一个采集项一个工作单元；任何异常都返回失败状态，不中断整轮。"""
     source = {"query_ok": 0, "receive_time": None, "age_seconds": None}
+    records: List[Dict[str, Any]] = []
     failed = False
     try:
-        source = sample_source(collector, timeout=settings.LOG_FLOW_SOURCE_QUERY_TIMEOUT)
-    except Exception:  # NOCC:broad-except(单采集项失败不能中断整轮)
-        failed = True
-        logger.exception("[CollectorLogFlowCheck] source failed, collector=%s", collector.collector_config_id)
-
-    source_metrics: Dict[str, int] = {"log_collect_source_query_ok": source["query_ok"]}
-    if source["receive_time"] is not None:
-        source_metrics["log_collect_source_receive_time"] = source["receive_time"]
-    if source["age_seconds"] is not None:
-        source_metrics["log_collect_source_age_seconds"] = source["age_seconds"]
-    records = [
-        {
-            "target": str(collector.collector_config_id),
-            "metrics": source_metrics,
-            "dimension": _build_flow_dimension(collector),
-        }
-    ]
-
-    for storage_type in STORAGE_TYPES:
-        storage = {"query_ok": 0, "has_watermark": 0, "receive_time": None}
         try:
-            storage = sample_storage(collector, storage_type, timeout=settings.LOG_FLOW_STORAGE_QUERY_TIMEOUT)
+            source = sample_source(collector, timeout=settings.LOG_FLOW_SOURCE_QUERY_TIMEOUT)
         except Exception:  # NOCC:broad-except(单采集项失败不能中断整轮)
             failed = True
-            logger.exception(
-                "[CollectorLogFlowCheck] storage failed, collector=%s, storage=%s",
-                collector.collector_config_id,
-                storage_type,
-            )
-        records.extend(_build_flow_records(collector, source, storage_type, storage))
+            logger.exception("[CollectorLogFlowCheck] source failed, collector=%s", collector.collector_config_id)
+
+        source_metrics: Dict[str, int] = {"log_collect_source_query_ok": source["query_ok"]}
+        if source["receive_time"] is not None:
+            source_metrics["log_collect_source_receive_time"] = source["receive_time"]
+        if source["age_seconds"] is not None:
+            source_metrics["log_collect_source_age_seconds"] = source["age_seconds"]
+        records.append(
+            {
+                "target": str(collector.collector_config_id),
+                "metrics": source_metrics,
+                "dimension": _build_flow_dimension(collector),
+            }
+        )
+
+        for storage_type in STORAGE_TYPES:
+            storage = {"query_ok": 0, "has_watermark": 0, "receive_time": None}
+            try:
+                storage = sample_storage(collector, storage_type, timeout=settings.LOG_FLOW_STORAGE_QUERY_TIMEOUT)
+            except Exception:  # NOCC:broad-except(单采集项失败不能中断整轮)
+                failed = True
+                logger.exception(
+                    "[CollectorLogFlowCheck] storage failed, collector=%s, storage=%s",
+                    collector.collector_config_id,
+                    storage_type,
+                )
+            records.extend(_build_flow_records(collector, source, storage_type, storage))
+    except Exception:  # NOCC:broad-except(结果组装异常也不能中断整轮)
+        failed = True
+        logger.exception("[CollectorLogFlowCheck] work unit failed, collector=%s", collector.collector_config_id)
+
     return {"records": records, "failed": failed}
-
-
-def _sample_flow_worker(collector: CollectorConfig) -> Dict[str, Any]:
-    """工作单元结束后释放线程持有的 DB 连接。"""
-    try:
-        return _sample_flow_collector(collector)
-    finally:
-        connections.close_all()
 
 
 def _report_flow_records(records: List[Dict[str, Any]]) -> int:
@@ -1171,9 +1168,9 @@ def collector_log_flow_check():
         key=lambda collector: collector.collector_config_id,
     )
     total = len(collectors)
-    # chunksize=1 让空闲线程立即领取下一个采集项。
+    # map_async 走 SDK 的 local/时区/DB 连接包装；chunksize=1 让空闲线程立即领取下一项。
     with ThreadPool(processes=FLOW_SAMPLE_WORKERS) as pool:
-        results = pool.map(_sample_flow_worker, collectors, chunksize=1)
+        results = pool.map_async(_sample_flow_collector, collectors, chunksize=1).get()
 
     records: List[Dict[str, Any]] = []
     failed = 0

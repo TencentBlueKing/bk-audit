@@ -24,6 +24,7 @@ from unittest import mock
 
 from django.core.cache.backends.locmem import LocMemCache
 from django.test import TestCase, override_settings
+from django.utils import timezone
 from requests.exceptions import ReadTimeout
 
 from api.bk_log.default import GetApiPushTailLog, GetCollectorTailLog
@@ -142,6 +143,13 @@ def reported_records(mock_metric):
 def sync_pool(processes):
     """同步执行的线程池桩，避免 Django TestCase 事务对工作线程不可见。"""
 
+    class SyncResult:
+        def __init__(self, values):
+            self.values = values
+
+        def get(self):
+            return self.values
+
     class SyncPool:
         def __init__(self, processes):
             self.processes = processes
@@ -152,9 +160,9 @@ def sync_pool(processes):
         def __exit__(self, *args):
             return False
 
-        def map(self, func, iterable, chunksize=None):
+        def map_async(self, func, iterable, chunksize=None):
             assert chunksize == 1
-            return [func(item) for item in iterable]
+            return SyncResult([func(item) for item in iterable])
 
     return SyncPool(processes)
 
@@ -719,6 +727,53 @@ class CollectorLogFlowCheckTests(FlowCacheIsolationMixin, TestCase):
         self.assertEqual(len(result["records"]), 2)
         self.assertEqual(mock_src.call_count, 1)
         self.assertEqual(mock_st.call_count, len(STORAGE_TYPES))
+
+    @override_settings(**METRIC_CONFIGURED)
+    def test_result_build_exception_does_not_drop_round(self):
+        """采样调用之外的异常也不得中断整轮或吞掉心跳。"""
+        collectors = [make_collector(collector_config_id=2178 + i) for i in range(2)]
+        with mock.patch("services.web.databus.tasks._build_flow_records", side_effect=RuntimeError("assemble boom")):
+            _, _, _, _, mock_metric = self._round(collectors)
+
+        records = reported_records(mock_metric)
+        heartbeat = next(r for r in records if "log_collect_check_heartbeat" in r["metrics"])
+        self.assertEqual(heartbeat["metrics"]["log_collect_collector_total"], 2)
+        self.assertEqual(heartbeat["metrics"]["log_collect_collector_failed"], 2)
+        self.assertEqual(mock_metric.call_count, 1)
+        self.assertEqual(len([r for r in records if r["metrics"].get("log_collect_source_query_ok") == 1]), 2)
+        self.assertFalse(
+            any(
+                "log_collect_storage_query_ok" in r["metrics"] and "storage_type" not in r["dimension"] for r in records
+            )
+        )
+
+    @override_settings(**METRIC_CONFIGURED)
+    def test_dimension_exception_does_not_forge_query_ok(self):
+        """组装异常只计入 collector_failed，不伪造维度不全的 query_ok=0 样本。"""
+        with mock.patch("services.web.databus.tasks._build_flow_dimension", side_effect=RuntimeError("dim boom")):
+            result = _sample_flow_collector(make_collector())
+        self.assertTrue(result["failed"])
+        self.assertEqual(result["records"], [])
+
+    @override_settings(**METRIC_CONFIGURED, USE_TZ=True)
+    def test_map_async_inherits_activated_timezone(self):
+        seen = []
+
+        def source(collector, timeout=None):
+            seen.append(timezone.get_current_timezone_name())
+            return SOURCE_OK
+
+        with (
+            mock.patch(TASK_COLLECTOR_CONFIG) as mock_model,
+            mock.patch(TASK_SAMPLE_SOURCE, side_effect=source),
+            mock.patch(TASK_SAMPLE_STORAGE, return_value=DORIS_OK),
+            mock.patch(TASK_METRIC) as mock_metric,
+            timezone.override("Asia/Tokyo"),
+        ):
+            mock_model.objects.filter.return_value = [make_collector()]
+            mock_metric.return_value.report.return_value = {"result": ["ok"]}
+            collector_log_flow_check()
+        self.assertEqual(seen, ["Asia/Tokyo"])
 
 
 class FlowRequestTimeoutTests(TestCase):

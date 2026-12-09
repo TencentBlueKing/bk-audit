@@ -824,9 +824,8 @@ LOG_FLOW_STORAGE_LOOKBACK_DAYS = int(os.getenv("BKAPP_LOG_FLOW_STORAGE_LOOKBACK_
 # 单次 Doris query_sync 的 HTTP 预算（秒）。QuerySyncResource 默认 TIMEOUT 为 300s。
 # 线上 HDFS 查询实测 33.338s 超过该预算，按本轮范围约定仅采样 Doris，HDFS 后续单独评估。
 LOG_FLOW_STORAGE_QUERY_TIMEOUT = int(os.getenv("BKAPP_LOG_FLOW_STORAGE_QUERY_TIMEOUT", 25))
-# 单批指标上报上限（条）。逐采集项即时上报以保留 Doris 慢查/硬杀前的已采结果，
-# 本值仅作为单批 payload 上限兜底，不是「攒够才发」的聚合阈值。
-# 运行时会再按 BKMONITOR_METRIC_MAX_BATCH_SIZE 裁剪。
+# 单批指标上报上限（条）。轮末统一上报时按此值分块，仅作单批 payload 兜底，
+# 不是「攒够才发」的聚合阈值；运行时再按 BKMONITOR_METRIC_MAX_BATCH_SIZE 裁剪。
 LOG_FLOW_METRIC_CHUNK_SIZE = int(os.getenv("BKAPP_LOG_FLOW_METRIC_CHUNK_SIZE", 500))
 # 单轮耗时上限（秒）：默认 0.75 × 采样周期；至少 1 秒，避免 0 被 Celery 当作「不限时」。
 LOG_FLOW_TIME_LIMIT = int(os.getenv("BKAPP_LOG_FLOW_TIME_LIMIT", LOG_FLOW_PERIOD_MINUTES * 60 * 3 // 4))
