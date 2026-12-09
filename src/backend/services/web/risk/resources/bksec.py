@@ -372,6 +372,27 @@ class GetTaskStatus(TicketResourceMeta):
         return fill_failure_info(status, task_id=task_id, generic=self.GENERIC_HINT)
 
 
+BKSEC_RETIRED_TRACE_LIMIT = 20
+
+
+def _is_retired_trace(risk: Risk, trace_id: str) -> bool:
+    if not trace_id:
+        return False
+    return trace_id in (risk.bksec_retired_trace_ids or [])
+
+
+def _retire_trace(risk: Risk, trace_id: str) -> bool:
+    """记录被新工单接管的旧 trace，限制长度避免无限增长。"""
+    if not trace_id:
+        return False
+    retired = [str(item) for item in (risk.bksec_retired_trace_ids or []) if item]
+    if trace_id in retired:
+        return False
+    retired.append(str(trace_id))
+    risk.bksec_retired_trace_ids = retired[-BKSEC_RETIRED_TRACE_LIMIT:]
+    return True
+
+
 class ReportBkSecTicketSent(BkSecResourceMeta):
     """
     上报 BKSEC 推送/办结状态（发单插件调用）
@@ -399,6 +420,21 @@ class ReportBkSecTicketSent(BkSecResourceMeta):
                 # 风险单不存在（已清理或 risk_id 有误）时只告警，不影响插件发单主流程
                 logger.warning("[ReportBkSecTicketSent] risk not found, risk_id=%s trace_id=%s", risk_id, trace_id)
                 raise serializers.ValidationError(gettext_lazy("风险单不存在 => %s") % risk_id)
+
+            if _is_retired_trace(risk, trace_id):
+                logger.warning(
+                    "[ReportBkSecTicketSent] ignore retired trace, risk_id=%s trace_id=%s stage=%s current_trace=%s",
+                    risk_id,
+                    trace_id,
+                    stage,
+                    risk.bksec_push_trace_id,
+                )
+                return {
+                    "risk_id": risk_id,
+                    "push_status": risk.bksec_push_status,
+                    "ticket_finished": risk.bksec_ticket_finished,
+                    "updated": False,
+                }
 
             if stage == "unfinished":
                 # 插件发现旧 Callback 未办结时主动上报，只收敛办结标记/trace，不推断最近一次推送结果。
@@ -535,17 +571,22 @@ class ReportBkSecTicketSent(BkSecResourceMeta):
             if updated:
                 risk.bksec_push_status = BkSecPushStatus.SUCCESS
                 risk.bksec_push_event_id = event_id
+                retired_changed = False
                 if not same_finished_ticket:
+                    old_trace = risk.bksec_push_trace_id
+                    if old_trace and old_trace != trace_id:
+                        retired_changed = _retire_trace(risk, old_trace)
                     risk.bksec_push_trace_id = trace_id or risk.bksec_push_trace_id
                     risk.bksec_ticket_finished = False
-                risk.save(
-                    update_fields=[
-                        "bksec_push_status",
-                        "bksec_push_event_id",
-                        "bksec_push_trace_id",
-                        "bksec_ticket_finished",
-                    ]
-                )
+                update_fields = [
+                    "bksec_push_status",
+                    "bksec_push_event_id",
+                    "bksec_push_trace_id",
+                    "bksec_ticket_finished",
+                ]
+                if retired_changed:
+                    update_fields.append("bksec_retired_trace_ids")
+                risk.save(update_fields=update_fields)
             logger.info(
                 "[ReportBkSecTicketSent] risk_id=%s trace_id=%s event_id=%s stage=sent updated=%s",
                 risk_id,

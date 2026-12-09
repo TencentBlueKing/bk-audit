@@ -1829,6 +1829,15 @@ class TestBkSecPushStatus:
             assert b_finished["updated"] is True
             risk.refresh_from_db()
             assert risk.bksec_ticket_finished is True
+            assert "trace-a" in risk.bksec_retired_trace_ids
+
+            stale_a_after_finished = resource.risk.report_bk_sec_ticket_sent.perform_request(
+                {"risk_id": risk.risk_id, "event_id": "evt-a-replay", "trace_id": "trace-a"}
+            )
+            assert stale_a_after_finished["updated"] is False
+            risk.refresh_from_db()
+            assert risk.bksec_push_trace_id == "trace-b"
+            assert risk.bksec_ticket_finished is True
 
     def test_push_failure_only_for_builtin_pa_and_keeps_success(self):
         """只有内置发单套餐失败才记推送失败，已成功不被其他套餐失败盖掉。"""

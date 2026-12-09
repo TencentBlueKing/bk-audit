@@ -297,6 +297,12 @@ class Risk(StrategyTagMixin, SoftDeleteModel):
         blank=True,
         help_text=gettext_lazy("最近一次推送成功上报的发单 trace_id，用于办结上报校验"),
     )
+    bksec_retired_trace_ids = models.JSONField(
+        gettext_lazy("BKSEC Retired Trace IDs"),
+        default=list,
+        blank=True,
+        help_text=gettext_lazy("已被新工单接管的旧 BKSEC trace_id，拒绝其迟到上报"),
+    )
 
     def can_auto_generate_report(self) -> bool:
         """
