@@ -52,6 +52,7 @@ class EntryHandlerTest(SimpleTestCase):
         data = EntryHandler.entry(self._build_request())
 
         self.assertEqual(data["platform_admin_users"], [])
+        self.assertEqual(data["rum"], {"enabled": False})
 
     @mock.patch("services.web.entry.handler.entry.resource.permission.check_permission")
     @mock.patch("services.web.entry.handler.entry.GlobalMetaConfig.get")

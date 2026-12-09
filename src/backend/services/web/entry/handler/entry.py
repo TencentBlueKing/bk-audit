@@ -44,11 +44,13 @@ from services.web.entry.constants import (
     IEG_STD_OP_DOC_URL_KEY,
     PERMISSION_MODEL_IWIKI_URL_KEY,
     PLATFORM_ADMIN_USERS_KEY,
+    RUM_CONFIG_KEY,
     SDK_CONFIG_KEY,
     SEARCH_RULE_IWIKI_URL_KEY,
     V3_SYSTEM_CREATE_URL_KEY,
     VISION_SHARE_PERMISSION_URL_KEY,
 )
+from services.web.entry.rum import build_homepage_rum
 from services.web.entry.serializers import AgentAuthConfigSerializer
 
 
@@ -141,8 +143,15 @@ class EntryHandler(object):
             "sdk_config": GlobalMetaConfig.get(SDK_CONFIG_KEY, default={}),
             "audit_doc_config": GlobalMetaConfig.get(AUDIT_DOC_CONFIG_KEY, default={}),
             "agent_auth": cls.get_agent_auth_config(),
+            "rum": cls.get_rum_config(),
         }
         return data
+
+    @classmethod
+    def get_rum_config(cls) -> dict:
+        """首页 RUM 配置。关闭、未初始化或缺少必填项、token 时只返回 enabled=false。"""
+        stored = GlobalMetaConfig.get(RUM_CONFIG_KEY, default=None)
+        return build_homepage_rum(stored, token=getattr(settings, "BKAPP_RUM_TOKEN", ""), version=cls.get_version())
 
     @classmethod
     def get_agent_auth_config(cls):
