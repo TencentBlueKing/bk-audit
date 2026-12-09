@@ -1746,7 +1746,7 @@ class ListToolDataSources(_ToolExecutionContractResource):
         username = get_request_username()
         scope = tool_request_scope(validated_request_data)
         require_tool_management_scope(username, scope.scope_type if scope else None, scope.scope_id if scope else None)
-        sources = ToolDataSources(validated_request_data["namespace"], username, scope).list_sources()
+        sources = ToolDataSources(validated_request_data["namespace"], username, scope, management=True).list_sources()
         return [
             {"uid": source.uid, "name": source.name, "parameter_schema": source.parameter_schema} for source in sources
         ]
@@ -1779,12 +1779,12 @@ class QueryToolDataSource(_ToolExecutionContractResource):
                 require_debug_tool_scope(
                     username, tool, scope.scope_type if scope else None, scope.scope_id if scope else None
                 )
-                items = ToolDataSources(namespace, username, scope).query_field(tool, raw_name, values, management=True)
+                items = ToolDataSources(namespace, username, scope, management=True).query_field(tool, raw_name, values)
         else:
             require_tool_management_scope(
                 username, scope.scope_type if scope else None, scope.scope_id if scope else None
             )
-            items = ToolDataSources(namespace, username, scope).query_draft(
+            items = ToolDataSources(namespace, username, scope, management=True).query_draft(
                 validated_request_data["data_source_uid"], values
             )
         return {"items": items}

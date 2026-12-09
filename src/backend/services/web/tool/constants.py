@@ -776,6 +776,11 @@ class ApiPollingParameter(BaseModel):
         raise ValueError(gettext("轮询参数来源必须与 path 或 value 对应"))
 
 
+def validate_poll_path_value(value: Any) -> None:
+    if type(value) not in (str, int) or value in ("", ".", ".."):
+        raise ValueError(gettext("路径参数值必须为非空字符串或整数，且不能为 . 或 .."))
+
+
 def encode_api_path_parameter(value: Any) -> str:
     """把单个参数编码为 URL 路径段，提交和轮询签名使用同一规则。"""
     return quote(str(value), safe="")

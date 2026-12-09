@@ -10,7 +10,7 @@ from django.core.cache.backends import base, locmem
 from django.utils import timezone
 
 from core.lock import CacheLock
-from services.web.tool.async_execution import _public_poll_result
+from services.web.tool.async_execution import _public_poll_result, _upstream_error
 from services.web.tool.constants import ApiPollResponse
 from services.web.tool.models import ToolExecution
 from tests.test_tool.test_api_tool_files import BOUNDARY, MIXED, UpstreamResponse, _run
@@ -39,7 +39,7 @@ def test_poll_result_removes_matched_transport_fields_at_every_depth(result_path
     report = {
         "task_id": 42,
         "X-Example-Auth": "private-auth",
-        "X-Report-Type": "report",
+        "X-Report-Type": "request-format",
         "count": 42,
         "children": [
             {
@@ -61,7 +61,7 @@ def test_poll_result_removes_matched_transport_fields_at_every_depth(result_path
     }
     payload = {"data": {"status": "SUCCESS", "id": 42, "report": report}}
     expected_report = {
-        "X-Report-Type": "report",
+        "X-Report-Type": "request-format",
         "count": 42,
         "children": [
             {"count": 42, "id": 42},
@@ -79,6 +79,25 @@ def test_poll_result_removes_matched_transport_fields_at_every_depth(result_path
 
     assert _public_poll_result(payload, rules, snapshot, request) == expected
     assert report["task_id"] == 42
+
+
+def test_upstream_error_preserves_normal_text_and_masks_credentials():
+    request = {
+        "headers": {
+            "Authorization": "Bearer fixture-auth-token",
+            "X-Version": "1",
+            "Content-Type": "application/json",
+        },
+    }
+    result = {
+        "error": {
+            "message": "status 1 invalid application/json (fixture-app-secret / fixture-auth-token)",
+        },
+    }
+
+    assert _upstream_error(result, request, {"config": {"bk_app_secret": "fixture-app-secret"}}, "1") == (
+        "status 1 invalid application/json (*** / ***)"
+    )
 
 
 def test_result_path_can_select_transport_identifier_without_exposing_its_value():

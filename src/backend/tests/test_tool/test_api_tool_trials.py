@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+import json
 from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -415,7 +416,7 @@ def test_poll_trial_sends_different_values_for_the_same_name_in_query_and_body(f
         }
     }
     query = {"position": "query", "name": "format", "value": "compact"}
-    body = {"position": "body", "name": "format", "value": "detailed"}
+    body = {"position": "body", "name": "format", "value": {"mode": "", "limit": 5}}
     with patch(
         "services.web.tool.executor.tool.requests.request", return_value=UpstreamResponse("application/json", b"{}")
     ) as upstream:
@@ -434,4 +435,72 @@ def test_poll_trial_sends_different_values_for_the_same_name_in_query_and_body(f
         assert _debug(config, "poll", poll_params=[query, body])["data"]["result"] == {}
 
     assert upstream.call_args.kwargs["params"] == {"format": "compact"}
-    assert upstream.call_args.kwargs["json"] == {"format": "detailed"}
+    assert upstream.call_args.kwargs["json"] == {"format": {"mode": "", "limit": 5}}
+
+
+def _poll_path_config(tool):
+    config = deepcopy(tool.config)
+    config["output_config"]["polling"] = {
+        "poll_request": {
+            "url": "https://files.example.invalid/status/{task_id}",
+            "method": "GET",
+            "parameters": [{"name": "task_id", "position": "path", "source": "task_id"}],
+        }
+    }
+    return config
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("value", ["", ".", "..", True, {"a": 1}, [1]])
+def test_invalid_trial_path_value_is_a_request_error(file_tool, value):
+    tool, _ = file_tool
+    path = f"/api/v1/namespaces/{NAMESPACE}/tool/tool_execute_debug/"
+    route = resolve(path)
+    request = APIRequestFactory().post(
+        path,
+        {
+            "tool_type": "api",
+            "config": _poll_path_config(tool),
+            "params": {
+                "debug_stage": "poll",
+                "poll_params": [{"position": "path", "name": "task_id", "value": value}],
+            },
+        },
+        format="json",
+    )
+    force_authenticate(request, user=SimpleNamespace(username=USER, is_authenticated=True))
+    with (
+        patch("apps.permission.handlers.service.PermissionService.is_allowed", return_value=True),
+        patch("services.web.tool.executor.tool.requests.request") as upstream,
+    ):
+        response = route.func(request, **route.kwargs)
+
+    assert response.status_code == 400, response.data
+    upstream.assert_not_called()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("stage", ["submit", "poll"])
+def test_trial_preserves_business_values_and_masks_only_credential_echoes(file_tool, stage):
+    tool, _ = file_tool
+    config = _poll_path_config(tool)
+    config["api_config"]["headers"] = [
+        {"key": "X-Api-Key", "value": "fixture-api-key"},
+        {"key": "Content-Type", "value": "application/json"},
+        {"key": "X-Version", "value": "1"},
+    ]
+    payload = {
+        "token": "token-state",
+        "secret_key": "key-state",
+        "signature": "signature-state",
+        "authorization": "approval-state",
+        "report": {"x-api-key": "fixture-api-key", "note": "used fixture-api-key"},
+        "content-type": "application/json",
+        "x-version": "1",
+    }
+    args = {"poll_params": [{"position": "path", "name": "task_id", "value": 0}]} if stage == "poll" else {}
+    upstream = UpstreamResponse("application/json", json.dumps(payload).encode())
+    with patch("services.web.tool.executor.tool.requests.request", return_value=upstream):
+        data = _debug(config, stage, **args)["data"]
+
+    assert data["result"] == {**payload, "report": {"x-api-key": "***", "note": "used ***"}}

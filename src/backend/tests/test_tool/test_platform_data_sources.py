@@ -589,6 +589,8 @@ def test_dynamic_platform_tool_cannot_be_saved_with_system_visibility(candidate_
 def test_management_candidate_query_uses_the_saved_binding_without_view_permission(candidate_permissions, status):
     from rest_framework.exceptions import PermissionDenied
 
+    from apps.permission.handlers.actions import ActionEnum
+
     scene = Scene.objects.create(name="Managed candidate scope")
     other_scene = Scene.objects.create(name="Outside managed candidate scope")
     source, _ = _source("Managed source", scene)
@@ -596,14 +598,25 @@ def test_management_candidate_query_uses_the_saved_binding_without_view_permissi
     tool.status = status
     tool.save(update_fields=["status"])
     candidate_permissions.is_allowed.return_value = False
+    directory = {"namespace": NAMESPACE, "scope_type": "scene", "scope_id": str(scene.scene_id)}
+    draft = {**directory, "data_source_uid": source.uid, "params": {}}
 
     with patch("services.web.bkbase.query.query_sync", return_value={"list": [{"value": 590, "label": "Managed"}]}):
+        assert resources.ListToolDataSources().request(directory) == [
+            {"uid": source.uid, "name": source.name, "parameter_schema": []}
+        ]
+        assert resources.QueryToolDataSource().request(draft) == {"items": [{"value": 590, "label": "Managed"}]}
         assert _query(tool, "business", scope_id=scene.scene_id) == {"items": [{"value": 590, "label": "Managed"}]}
         with pytest.raises(ToolDataSourceDoesNotExist):
             _query(tool, "business", scope_id=other_scene.scene_id)
         candidate_permissions.has_action_any_permission.return_value = False
         with pytest.raises(PermissionDenied):
             _query(tool, "business", scope_id=scene.scene_id)
+        candidate_permissions.is_allowed.side_effect = lambda action, *args, **kwargs: action == ActionEnum.MANAGE_SCENE
+        assert len(resources.ListToolDataSources().request(directory)) == 1
+        with pytest.raises(PermissionDenied):
+            resources.QueryToolDataSource().request({**draft, "scope_type": "cross_scene", "scope_id": ""})
+        candidate_permissions.is_allowed.side_effect = None
         if status == PanelStatus.PUBLISHED:
             candidate_permissions.is_allowed.return_value = True
             assert _query(tool, "business", scope_id=scene.scene_id) == {"items": [{"value": 590, "label": "Managed"}]}
