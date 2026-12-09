@@ -548,6 +548,7 @@ class ReportAssetSyncCountTests(TestCase):
             doris_storage_count=100,
             hdfs_storage_count=100,
             result=True,
+            checked_at=timezone.now(),
         )
         defaults.update(kwargs)
         return SnapshotCheckStatistic.objects.create(**defaults)
@@ -567,6 +568,28 @@ class ReportAssetSyncCountTests(TestCase):
 
     def _check_records(self, metric_class_mock):
         return self._records_of(metric_class_mock, has_storage_type=False)
+
+    @mock.patch("services.web.databus.tasks.AssetSyncCheckAnomalyEvent")
+    @mock.patch("services.web.databus.tasks.Metric")
+    def test_stale_statistic_is_not_reported(self, metric_class_mock, event_class_mock):
+        """超过时限的旧统计不上报检查结果、差异率，也不发检查失败事件。"""
+        self._create_stat(checked_at=timezone.now() - timedelta(days=2), result=False, error_type="storage")
+
+        report_asset_sync_count()
+
+        self.assertEqual(metric_class_mock.call_args_list, [])
+        event_class_mock.assert_not_called()
+
+    @mock.patch("services.web.databus.tasks.AssetSyncCheckAnomalyEvent")
+    @mock.patch("services.web.databus.tasks.Metric")
+    def test_statistic_without_checked_at_is_not_reported(self, metric_class_mock, event_class_mock):
+        """旧版本写入的统计没有校验时间，同样不采用。"""
+        self._create_stat(checked_at=None, result=False, error_type="storage")
+
+        report_asset_sync_count()
+
+        self.assertEqual(metric_class_mock.call_args_list, [])
+        event_class_mock.assert_not_called()
 
     @mock.patch("services.web.databus.tasks.Metric")
     def test_metric_calculates_diff_correctly(self, metric_class_mock):
@@ -886,6 +909,7 @@ class CheckJoinDataTests(TestCase):
         self.assertIsNone(stat.error_type)
         self.assertIsNone(stat.error_reason)
         self.assertIsNone(stat.failed_storage)
+        self.assertIsNotNone(stat.checked_at)
         self.assertEqual((stat.http_pull_count, stat.doris_storage_count, stat.hdfs_storage_count), (100, 98, 99))
 
     def test_source_read_timeout(self):
@@ -966,6 +990,28 @@ class CheckJoinDataTests(TestCase):
         self.assertEqual(query_sync_mock.call_count, 2)
         self.assertFalse(SnapshotCheckStatistic.objects.filter(system_id="test_system_gone").exists())
         self.assertTrue(SnapshotCheckStatistic.objects.filter(system_id="test_system").exists())
+
+    @mock.patch("services.web.databus.tasks.System.objects")
+    @mock.patch("services.web.databus.tasks.Metric")
+    def test_skipped_asset_does_not_report_previous_statistic(self, metric_class_mock, system_objects_mock):
+        """系统不存在的资产被跳过后，它已有的统计不能被 06:00 的上报当作当天结果。"""
+        SnapshotCheckStatistic.objects.create(
+            system_id="test_system",
+            resource_type_id="rt_check",
+            join_data_type=JoinDataType.ASSET.value,
+            http_pull_count=100,
+            doris_storage_count=90,
+            hdfs_storage_count=80,
+            result=True,
+        )
+        system_objects_mock.get.side_effect = System.DoesNotExist
+
+        check_join_data()
+        report_asset_sync_count()
+
+        for call in metric_class_mock.call_args_list:
+            for record in call[1]["records"]:
+                self.assertNotEqual(record["dimension"]["system_id"], "test_system")
 
     def test_source_http_error(self):
         stat = self._run_check(

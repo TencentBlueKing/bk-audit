@@ -84,6 +84,7 @@ from services.web.databus.constants import (
     ASSET_RISK_BKBASE_RT_ID_KEY,
     ASSET_STRATEGY_BKBASE_RT_ID_KEY,
     ASSET_STRATEGY_TAG_BKBASE_RT_ID_KEY,
+    ASSET_SYNC_CHECK_STAT_MAX_AGE,
     ASSET_SYNC_STATUS_MSG_ALERT_MAX_LENGTH,
     ASSET_TICKET_NODE_BKBASE_RT_ID_KEY,
     ASSET_TICKET_PERMISSION_BKBASE_RT_ID_KEY,
@@ -634,6 +635,7 @@ def check_join_data():
                 "error_type": error_type,
                 "error_reason": error_reason,
                 "failed_storage": failed_storage,
+                "checked_at": timezone.now(),
             },
         )
 
@@ -887,6 +889,14 @@ def report_asset_sync_status():
     logger.info("[AssetSyncReport] status anomaly events reported")
 
 
+def _is_current_round_stat(stat: SnapshotCheckStatistic) -> bool:
+    """统计是否由最近一轮校验写入。校验任务中断或资产被跳过时留下的旧统计，不能当作当天结果上报。"""
+
+    return stat.checked_at is not None and timezone.now() - stat.checked_at <= datetime.timedelta(
+        seconds=ASSET_SYNC_CHECK_STAT_MAX_AGE
+    )
+
+
 @periodic_task(run_every=crontab(minute="0", hour="6"), time_limit=settings.DEFAULT_CACHE_LOCK_TIMEOUT)
 @lock(lock_name="celery:report_asset_sync_count")
 def report_asset_sync_count():
@@ -903,7 +913,11 @@ def report_asset_sync_count():
     metric_records = []
     # 检查结果指标：成功和失败都报，监控侧可按资产统计失败次数、失败原因和失败的存储
     check_records = []
-    stats = list(SnapshotCheckStatistic.objects.all())
+    # 只采用最近一轮校验写入的统计：检查结果指标、差异率指标和检查失败事件都以它为准
+    all_stats = list(SnapshotCheckStatistic.objects.all())
+    stats = [stat for stat in all_stats if _is_current_round_stat(stat)]
+    if len(stats) != len(all_stats):
+        logger.info("[AssetSyncReport] stale check statistics skipped: %s records", len(all_stats) - len(stats))
     for stat in stats:
         if stat.join_data_type != JoinDataType.ASSET.value:
             continue
