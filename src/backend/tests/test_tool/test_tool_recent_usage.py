@@ -75,9 +75,11 @@ class TestExecuteToolUsageSource(TestCase):
         mock_executor = mock.Mock()
         mock_executor.execute.return_value = mock.Mock(model_dump=mock.Mock(return_value={"panel_id": "p1"}))
         with (
-            mock.patch("services.web.tool.resources.get_request_username", return_value="alice"),
-            mock.patch("services.web.tool.resources.should_skip_permission_from"),
-            mock.patch("services.web.tool.resources.ToolExecutorFactory.create_from_tool", return_value=mock_executor),
+            mock.patch("services.web.tool.resource_execution.get_request_username", return_value="alice"),
+            mock.patch("services.web.tool.resource_execution.should_skip_permission_from"),
+            mock.patch(
+                "services.web.tool.resource_execution.ToolExecutorFactory.create_from_tool", return_value=mock_executor
+            ),
             mock.patch("services.web.tool.resources.recent_tool_usage_manager.record_usage") as m_record,
         ):
             payload = {"uid": self.tool.uid, "params": {}}

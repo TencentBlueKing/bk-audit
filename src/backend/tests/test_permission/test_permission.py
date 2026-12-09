@@ -101,3 +101,19 @@ class PermissionTest(TestCase):
             subject={"type": "user", "id": "admin"},
             action_id=ActionEnum.LIST_RISK.id,
         )
+
+
+def test_v3_batch_single_action_without_policy_denies_all_instances():
+    from django.conf import settings
+    from iam import Resource
+
+    from apps.permission.handlers.permission import Permission
+
+    permission = Permission(username="batch-denied")
+    resources = [[Resource(settings.BK_IAM_SYSTEM_ID, "scene", scene_id, {})] for scene_id in ("100", "200")]
+    with (
+        mock.patch.object(permission.iam_client, "_do_policy_query", return_value=[]),
+        mock.patch.object(permission.iam_client, "_do_policy_query_by_actions", return_value=[]),
+    ):
+        result = permission.batch_is_allowed([ActionEnum.VIEW_SCENE], resources)
+    assert result == {"100": {ActionEnum.VIEW_SCENE.id: False}, "200": {ActionEnum.VIEW_SCENE.id: False}}
