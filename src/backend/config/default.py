@@ -463,6 +463,17 @@ BK_APP_OTEL_ADDTIONAL_INSTRUMENTORS = [BKResourceAPIInstrumentor()]
 # TAM
 AEGIS_ID = os.getenv("BKAPP_AEGIS_ID")
 
+# 蓝鲸 RUM。非凭证由 init_system 同步到 GlobalMetaConfig；BKAPP_RUM_TOKEN 只在首页响应中下发。
+try:
+    BKAPP_RUM_ENABLED = strtobool(os.getenv("BKAPP_RUM_ENABLED", "False"))
+except ValueError:
+    BKAPP_RUM_ENABLED = False
+BKAPP_RUM_APPLICATION_NAME = os.getenv("BKAPP_RUM_APPLICATION_NAME", "")
+BKAPP_RUM_ENVIRONMENT = os.getenv("BKAPP_RUM_ENVIRONMENT", "")
+BKAPP_RUM_ENDPOINT = os.getenv("BKAPP_RUM_ENDPOINT", "")
+BKAPP_RUM_SAMPLE_RATE = os.getenv("BKAPP_RUM_SAMPLE_RATE", "")
+BKAPP_RUM_TOKEN = os.getenv("BKAPP_RUM_TOKEN", "")
+
 # FeatureToggle
 FEATURE_TOGGLE = {
     "bkbase_aiops": os.getenv("BKAPP_FEATURE_BKBASE_AIOPS", "deny"),
