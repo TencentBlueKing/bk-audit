@@ -15,8 +15,10 @@ specific language governing permissions and limitations under the License.
 We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
+from datetime import datetime, time, timedelta
 from typing import Any, Optional
 
+from django.utils import timezone
 from jinja2 import StrictUndefined
 from pymysql.converters import escape_string
 
@@ -134,7 +136,28 @@ def _render_bind_value(value: Any, output_type: Optional[str] = None, *, quote_s
     return rendered
 
 
-def render_sql_template(sql_template: str, params: dict, *, quote_scalar_strings=False) -> str:
+def _date_format_for_render():
+    # 同一轮渲染只读取一次本地日期，避免两个边界在跨午夜时以不同日期为基准。
+    tz = timezone.get_default_timezone()
+    today = timezone.localdate(timezone=tz)
+
+    def date_format(day_offset=0, format="%Y%m%d", output_type="auto"):
+        if type(day_offset) is not int:
+            raise SmartPageSqlTemplateRenderError(detail="date_format 的 day_offset 必须为整数")
+        day = today + timedelta(days=day_offset)
+        if format == "epoch_ms":
+            midnight = timezone.make_aware(datetime.combine(day, time.min), timezone=tz)
+            value = int(midnight.timestamp()) * 1000
+        else:
+            value = day.strftime(format)
+        return _render_bind_value(value, output_type=output_type, quote_scalar_strings=True)
+
+    return date_format
+
+
+def render_sql_template(
+    sql_template: str, params: dict, *, quote_scalar_strings=False, enable_date_format=False
+) -> str:
     """
     使用 Jinja2 SandboxedEnvironment 渲染 SQL 模板。
 
@@ -144,6 +167,7 @@ def render_sql_template(sql_template: str, params: dict, *, quote_scalar_strings
     - bind_in(key, output_type=None): IN 子句专用，空列表渲染为 NULL（空集语义）
 
     共享候选开启 quote_scalar_strings，bind 为标量字符串添加 SQL 引号。
+    enable_date_format 为共享候选模板提供按服务时区计算的日期字面量。
     """
     env = jinja2_environment(autoescape=False, undefined=StrictUndefined)
 
@@ -165,8 +189,11 @@ def render_sql_template(sql_template: str, params: dict, *, quote_scalar_strings
         return _render_bind_value(value, output_type=output_type, quote_scalar_strings=quote_scalar_strings)
 
     try:
+        context = {"has": has, "bind": bind, "bind_in": bind_in}
+        if enable_date_format:
+            context["date_format"] = _date_format_for_render()
         template = env.from_string(sql_template)
-        return template.render(has=has, bind=bind, bind_in=bind_in)
+        return template.render(context)
     except (SmartPageBindParamMissingError, SmartPageSqlTemplateRenderError):
         raise
     except Exception as e:

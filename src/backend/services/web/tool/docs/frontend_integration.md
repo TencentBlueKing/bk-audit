@@ -448,7 +448,9 @@ sequenceDiagram
 
 上例可将 `data_source.param_bindings` 配为 `{"operator": "employee", "project_id": "project", "time_range": "analysis_period"}`。
 
-`POST /data_sources/query/` 有两种互斥的定位方式。管理草稿使用 `data_source_uid`，包括编辑中的未上架工具。按已上架工具字段查询时使用 `uid`、`raw_name` 和当前范围。两种请求均把依赖值放在 `params`。查询成功时完整返回候选。候选超过服务配置的行数上限会返回错误，界面可提示缩小当前筛选。
+`POST /data_sources/query/` 有两种互斥的定位方式。管理草稿使用 `data_source_uid`，包括编辑中的未上架工具。按已上架工具字段查询时使用 `uid`、`raw_name` 和当前范围。两种请求均把依赖值放在 `params`。查询成功时完整返回 BKBase 返回的候选，SQL 可按业务配置 `LIMIT`。
+
+平台数据源 SQL 可以用 `{{ date_format(-1, '%Y%m%d', 'int') }}` 生成昨天的整数分区值，也可以用 `{{ date_format(-1, 'epoch_ms') }}` 生成昨天零点的毫秒时间戳。偏移以服务时区的自然日为单位，同一次渲染共用一个日期基准。格式使用 Python `strftime`，默认 `%Y%m%d`。默认输出类型自动推断，日期字符串会自动加 SQL 引号，`epoch_ms` 默认输出整数。由该函数生成的日期无需在参数声明和候选请求中传递。
 
 ```mermaid
 flowchart TD

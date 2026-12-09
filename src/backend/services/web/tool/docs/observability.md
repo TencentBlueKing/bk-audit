@@ -15,11 +15,10 @@ MySQL 保存执行状态和下一次到期时间。Celery Beat 定期派发扫�
 | `BKAPP_API_TOOL_ATTACHMENT_DOWNLOAD_TIMEOUT` | 120 秒 | 已授权附件从 BKRepo 请求到完整缓冲的读取时限。 |
 | `BKAPP_API_TOOL_ATTACHMENT_CONCURRENCY` | 4 | 各进程分别允许同时处理的上游文件响应和已授权下载数。 |
 | `BKAPP_API_TOOL_CANDIDATE_QUERY_TIMEOUT` | 10 秒 | 共享候选的 Debug Query HTTP 连接与读取预算。 |
-| `BKAPP_API_TOOL_CANDIDATE_MAX_ROWS` | 5,000 条 | 单次候选结果的行数上限，超过时整个请求返回错误。 |
 
 单附件默认最多 500 MiB，单个 Multipart 响应默认最多 20 个附件，可另带一个 JSON 分片。响应整体上限默认按单附件上限乘以附件数量，加 JSON 上限和 4 MiB 的 Multipart 开销计算，也可通过 `BKAPP_API_TOOL_ATTACHMENT_MAX_RESPONSE_BYTES` 单独调整。大文件逐个转存到 BKRepo，超过内存缓冲的部分使用本地临时文件。大文件是否能在一次轮询内完成还取决于上游传输、临时盘、BKRepo 和任务时限。
 
-候选服务按 BKBase 返回的行数判断超限。实际传输体积、耗时、上游行限制及是否支持完整返回需通过目标数据源实测。
+候选服务完整返回 BKBase 响应中的候选。实际传输体积、耗时和上游行限制需通过目标数据源实测。
 
 Redis 降重键到期后自动释放。缓存故障时扫描仍使用 MySQL 原到期时间和状态领取租约。异常投递只回退仍匹配当前租约的记录。Worker 收到仅含执行主键的消息后可立即认领新租约，旧 Worker 在滚动升级中可能跳过提前到达的消息，租约失效后可重派。单执行锁仍限制同一条轮询的并发。
 

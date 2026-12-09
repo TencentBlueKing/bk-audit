@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -729,21 +730,51 @@ def test_multi_person_dependency_renders_the_same_sql_for_list_and_legacy_execut
 
 
 @pytest.mark.django_db
-def test_candidate_budget_preserves_valid_rows_and_rejects_overflow(candidate_permissions, settings):
-    scene = Scene.objects.create(name="Candidate budget")
-    source, _ = _source("Candidate budget", scene)
-    tool = _tool("Candidate budget", scene, fields=[_dynamic_field("business", source)])
-    settings.API_TOOL_CANDIDATE_MAX_ROWS = 2
-    settings.API_TOOL_CANDIDATE_QUERY_TIMEOUT = 4
-    rows = [{"value": n, "label": str(n)} for n in range(3)]
+def test_candidate_date_format_uses_the_same_local_boundary_for_query_and_execution(candidate_permissions, settings):
+    from services.web.tool.data_sources import ToolDataSources
 
-    with patch("services.web.bkbase.query.query_sync", side_effect=[{"list": rows[:2]}, {"list": rows}]) as query:
-        assert _query(tool, "business", scope_id=scene.scene_id) == {"items": rows[:2]}
-        with pytest.raises(ValidationError, match="候选.*上限"):
-            _query(tool, "business", scope_id=scene.scene_id)
-    assert all(
-        call.kwargs == {"debug": True, "collect_data": False, "request_timeout": 4} for call in query.call_args_list
+    settings.TIME_ZONE = "Asia/Shanghai"
+    scene = Scene.objects.create(name="Candidate date scope")
+    source, _ = _source(
+        "Candidate date",
+        scene,
+        sql_template=(
+            "SELECT 590 AS value, {{ date_format(-2, '%Y-%m-%d') }} AS label "
+            "FROM fixture WHERE thedate = {{ date_format(-1, '%Y%m%d', 'int') }} "
+            "AND dteventtimestamp >= {{ date_format(-1, 'epoch_ms') }} "
+            "AND dteventtimestamp < {{ date_format(format='epoch_ms') }}"
+        ),
     )
+    tool = _tool("Candidate date", scene, fields=[_dynamic_field("business", source)])
+    rows = [{"value": 590, "label": "2025-12-30"}]
+    now = datetime(2025, 12, 31, 16, 0, 1, tzinfo=timezone.utc)
+    with (
+        patch("django.utils.timezone.now", return_value=now),
+        patch("services.web.bkbase.query.query_sync", return_value={"list": rows}) as query,
+    ):
+        assert _query(tool, "business", scope_id=scene.scene_id) == {"items": rows}
+        sources = ToolDataSources.for_consumer(
+            NAMESPACE, ScopeContext("scene", scene.scene_id), ScopePermission("sample-operator")
+        )
+        sources.validate_execution(tool.config, [{"raw_name": "business", "value": 590}], tool_uid=tool.uid)
+
+    assert [call.args[0] for call in query.call_args_list] == [
+        "SELECT 590 AS value, '2025-12-30' AS label FROM fixture WHERE thedate = 20251231 "
+        "AND dteventtimestamp >= 1767110400000 AND dteventtimestamp < 1767196800000"
+    ] * 2
+
+
+@pytest.mark.django_db
+def test_candidate_returns_all_rows_and_keeps_debug_query_timeout(candidate_permissions, settings):
+    scene = Scene.objects.create(name="Candidate query timeout")
+    source, _ = _source("Candidate query timeout", scene)
+    tool = _tool("Candidate query timeout", scene, fields=[_dynamic_field("business", source)])
+    settings.API_TOOL_CANDIDATE_QUERY_TIMEOUT = 4
+    rows = [{"value": n, "label": str(n)} for n in range(5001)]
+
+    with patch("services.web.bkbase.query.query_sync", return_value={"list": rows}) as query:
+        assert _query(tool, "business", scope_id=scene.scene_id) == {"items": rows}
+    query.assert_called_once_with(source.sql_template, debug=True, collect_data=False, request_timeout=4)
 
 
 @pytest.mark.django_db
@@ -762,7 +793,7 @@ def test_admin_reuses_read_only_template_validation_and_allows_inactive_draft():
     assert not form({**fields, "is_enabled": True}).is_valid()
     invalid = form({**fields, "sql_template": "DELETE FROM test", "is_enabled": True})
     assert "sql_template" in invalid.errors
-    valid = form({**fields, "sql_template": "SELECT 1 AS value, 'Label' AS label", "is_enabled": True})
+    valid = form({**fields, "sql_template": "SELECT 1 AS value, {{ date_format() }} AS label", "is_enabled": True})
     assert valid.is_valid(), valid.errors
 
 

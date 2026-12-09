@@ -52,7 +52,7 @@ def _is_candidate_value(value):
 def render_candidate_sql(template, params, field):
     """候选配置保存和执行共用模板与只读检查。"""
     try:
-        sql = render_sql_template(template, params, quote_scalar_strings=True)
+        sql = render_sql_template(template, params, quote_scalar_strings=True, enable_date_format=True)
         statements = [statement for statement in sqlglot.parse(sql, read="hive") if statement is not None]
     except (SmartPageBindParamMissingError, SmartPageSqlTemplateRenderError, sqlglot.errors.SqlglotError):
         raise _field_error(field, gettext("候选查询配置无效，请联系管理员")) from None
@@ -343,10 +343,6 @@ class ToolDataSources:
             raise _field_error(field, gettext("候选查询失败，请稍后重试")) from None
 
         rows = result.get("list", [])
-        if isinstance(rows, list) and len(rows) > settings.API_TOOL_CANDIDATE_MAX_ROWS:
-            raise _field_error(
-                field, gettext("候选结果超过 %(limit)s 行上限，请缩小筛选范围") % {"limit": settings.API_TOOL_CANDIDATE_MAX_ROWS}
-            )
         if not isinstance(rows, list) or any(
             not isinstance(row, dict) or not _is_candidate_value(row.get("value")) or row.get("label") is None
             for row in rows
