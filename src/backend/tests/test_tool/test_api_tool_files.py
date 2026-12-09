@@ -44,6 +44,8 @@ NAMESPACE = "api-tool-file-test"
 USER = "api-file-tester"
 
 
+# 响应关闭会发送 request_finished，Django 用它检查已打开的数据库连接。
+@pytest.mark.django_db
 def test_download_keeps_single_spool_slot_until_file_response_closes(monkeypatch):
     from threading import BoundedSemaphore
 
