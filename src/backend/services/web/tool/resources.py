@@ -852,7 +852,7 @@ class CreateTool(ToolBase):
         if validated_request_data["tool_type"] == ToolTypeEnum.API:
             # 平台入口将在工具绑定落库后核验来源和可见范围。
             if not platform_binding and api_tool_has_dynamic_fields(config):
-                ToolDataSources(namespace, username, scope).validate_config(config)
+                ToolDataSources.for_management(namespace, scope).validate_config(config)
             sample = adopted_debug_execution(config, namespace=namespace, username=username, scope=scope)
         validated_request_data["permission_owner"] = username
         tool = create_tool_with_config(validated_request_data)
@@ -979,7 +979,7 @@ class UpdateTool(ToolBase):
                 username = get_request_username()
                 effective_config = config or tool.config
                 if api_tool_has_dynamic_fields(effective_config):
-                    sources = ToolDataSources(namespace, username, None if tool_binding is not None else scope)
+                    sources = ToolDataSources.for_management(namespace, None if tool_binding is not None else scope)
                     sources.validate_config(effective_config, tool_binding=tool_binding)
                 if config_changed:
                     sample = adopted_debug_execution(
@@ -1481,7 +1481,7 @@ class WebExecuteTool(ExecuteTool):
             # 旧同步和风险下钻沿用原入口及响应，扩展执行由已校验的范围进入。
             return super()._execute_tool(tool, params, request_data, username, scope)
         if api_tool_has_dynamic_fields(tool.config):
-            ToolDataSources(tool.namespace, username, scope).validate_execution(
+            ToolDataSources.for_consumer(tool.namespace, scope, ScopePermission(username)).validate_execution(
                 tool.config, params.get("tool_variables", []), tool_uid=tool.uid
             )
         executor = ToolExecutorFactory(sql_analyzer_cls=SqlQueryAnalysis).create_from_tool(tool)
@@ -1650,7 +1650,7 @@ class ToolExecuteDebug(ToolBase):
             )
 
         if extended and stage != ApiDebugStage.POLL and api_tool_has_dynamic_fields(config):
-            ToolDataSources(namespace, username, scope).validate_execution(
+            ToolDataSources.for_management(namespace, scope).validate_execution(
                 config, params.get("tool_variables", []), uid
             )
         if stage != ApiDebugStage.FULL:
@@ -1746,7 +1746,7 @@ class ListToolDataSources(_ToolExecutionContractResource):
         username = get_request_username()
         scope = tool_request_scope(validated_request_data)
         require_tool_management_scope(username, scope.scope_type if scope else None, scope.scope_id if scope else None)
-        sources = ToolDataSources(validated_request_data["namespace"], username, scope, management=True).list_sources()
+        sources = ToolDataSources.for_management(validated_request_data["namespace"], scope).list_sources()
         return [
             {"uid": source.uid, "name": source.name, "parameter_schema": source.parameter_schema} for source in sources
         ]
@@ -1770,21 +1770,21 @@ class QueryToolDataSource(_ToolExecutionContractResource):
             if not tool or tool.namespace != namespace or tool.tool_type != ToolTypeEnum.API:
                 raise ToolDoesNotExist()
             raw_name = validated_request_data["raw_name"]
-            sources = ToolDataSources(namespace, username, scope)
-            if tool.status == PanelStatus.PUBLISHED and sources.permission.check_resource_permission(
+            permission = ScopePermission(username)
+            if tool.status == PanelStatus.PUBLISHED and permission.check_resource_permission(
                 BindingResourceType.TOOL, uid, scope=scope, raise_exception=False
             ):
-                items = sources.query_field(tool, raw_name, values)
+                items = ToolDataSources.for_consumer(namespace, scope, permission).query_field(tool, raw_name, values)
             else:
                 require_debug_tool_scope(
                     username, tool, scope.scope_type if scope else None, scope.scope_id if scope else None
                 )
-                items = ToolDataSources(namespace, username, scope, management=True).query_field(tool, raw_name, values)
+                items = ToolDataSources.for_management(namespace, scope).query_field(tool, raw_name, values)
         else:
             require_tool_management_scope(
                 username, scope.scope_type if scope else None, scope.scope_id if scope else None
             )
-            items = ToolDataSources(namespace, username, scope, management=True).query_draft(
+            items = ToolDataSources.for_management(namespace, scope).query_draft(
                 validated_request_data["data_source_uid"], values
             )
         return {"items": items}
@@ -2385,9 +2385,7 @@ class CreatePlatformSceneTool(CreateTool):
         self._ensure_binding_integrity_or_raise(binding)
         if tool.tool_type == ToolTypeEnum.API:
             if api_tool_has_dynamic_fields(tool.config):
-                ToolDataSources(tool.namespace, get_request_username(), None).validate_config(
-                    tool.config, tool_binding=binding
-                )
+                ToolDataSources.for_management(tool.namespace, None).validate_config(tool.config, tool_binding=binding)
             if tool.config.get("output_config", {}).get("last_debug_execution_id"):
                 validate_debug_sample_scope(binding, scope)
 
