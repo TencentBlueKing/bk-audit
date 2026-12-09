@@ -792,15 +792,26 @@ class UpdateTool(ToolBase):
             # 场景和平台编辑都可写入新命名空间，来源和新采纳的样例须在目标命名空间核验。
             namespace = validated_request_data.get("namespace", tool.namespace)
             config_changed = config_changed and not self._api_config_matches(tool.config, config)
-            if config_changed or visibility_changed or namespace != tool.namespace:
-                username = get_request_username()
+            publishing = (
+                validated_request_data.get("status") == PanelStatus.PUBLISHED and tool.status != PanelStatus.PUBLISHED
+            )
+            if config_changed or visibility_changed or namespace != tool.namespace or publishing:
                 effective_config = config or tool.config
                 if api_tool_has_dynamic_fields(effective_config):
-                    sources = ToolDataSources.for_management(namespace, None if tool_binding is not None else scope)
-                    sources.validate_config(effective_config, tool_binding=tool_binding)
+                    candidate_binding = tool_binding
+                    if publishing and candidate_binding is None:
+                        candidate_binding = ResourceBinding.objects.filter(
+                            resource_type=ResourceVisibilityType.TOOL, resource_id=uid
+                        ).first()
+                        if candidate_binding is None:
+                            raise ToolDataSourceDoesNotExist()
+                    sources = ToolDataSources.for_management(
+                        namespace, None if candidate_binding is not None else scope
+                    )
+                    sources.validate_config(effective_config, tool_binding=candidate_binding)
                 if config_changed:
                     sample = adopted_debug_execution(
-                        config, namespace=namespace, username=username, scope=scope, tool_uid=uid
+                        config, namespace=namespace, username=get_request_username(), scope=scope, tool_uid=uid
                     )
                     if sample is not None and tool_binding is not None:
                         validate_debug_sample_scope(tool_binding, scope)
@@ -1622,6 +1633,7 @@ class PublishPlatformSceneTool(ToolBase):
         new_status = status or (
             PanelStatus.UNPUBLISHED if tool.status == PanelStatus.PUBLISHED else PanelStatus.PUBLISHED
         )
+        self._validate_tool_publication(tool, new_status, binding)
         tool.status = new_status
         tool.save(update_fields=["status"])
         return tool
@@ -1783,6 +1795,7 @@ class PublishSceneScopeTool(ToolBase):
         new_status = status or (
             PanelStatus.UNPUBLISHED if tool.status == PanelStatus.PUBLISHED else PanelStatus.PUBLISHED
         )
+        self._validate_tool_publication(tool, new_status, binding)
         tool.status = new_status
         tool.save(update_fields=["status"])
         return tool

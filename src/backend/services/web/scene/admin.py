@@ -6,6 +6,7 @@ from django import forms
 from django.contrib import admin
 from django.utils.translation import gettext_lazy
 
+from services.web.scene.binding_validation import assert_binding_relation_integrity
 from services.web.scene.constants import (
     BindingType,
     ResourceVisibilityType,
@@ -91,16 +92,48 @@ class ResourceBindingAdminForm(forms.ModelForm):
             self.add_error("binding_type", gettext_lazy("数据源必须使用平台级绑定。"))
         if data.get("visibility_type") not in {VisibilityScope.SPECIFIC_SCENES, VisibilityScope.ALL_SCENES}:
             self.add_error("visibility_type", gettext_lazy("请选择指定场景或全部场景。"))
+        if self.instance.pk and self.instance.binding_systems.exists():
+            self.add_error("resource_type", gettext_lazy("数据源不得绑定系统，请先删除已有系统关联。"))
         return data
+
+
+class DataSourceBindingScenesFormSet(forms.BaseInlineFormSet):
+    def clean(self):
+        super().clean()
+        if self.instance.resource_type != ResourceVisibilityType.TOOL_DATA_SOURCE or any(self.errors):
+            return
+        scenes = [
+            form.cleaned_data["scene"]
+            for form in self.forms
+            if form.cleaned_data.get("scene") and not form.cleaned_data.get("DELETE")
+        ]
+        try:
+            assert_binding_relation_integrity(self.instance, scene_count=len(scenes), system_count=0)
+        except ValueError as error:
+            raise forms.ValidationError(str(error)) from error
+
+
+class DataSourceBindingScenesInline(admin.TabularInline):
+    model = ResourceBindingScene
+    formset = DataSourceBindingScenesFormSet
+    extra = 1
 
 
 @admin.register(ResourceBinding)
 class ResourceBindingAdmin(admin.ModelAdmin):
     form = ResourceBindingAdminForm
+    inlines = [DataSourceBindingScenesInline]
     list_display = ["id", "resource_type", "resource_id", "binding_type", "visibility_type", "updated_at"]
     list_filter = ["resource_type", "binding_type", "visibility_type"]
     search_fields = ["resource_id"]
     readonly_fields = ["created_by", "created_at", "updated_by", "updated_at"]
+
+    def get_inlines(self, request, obj=None):
+        if request.method == "POST":
+            return self.inlines if request.POST.get("resource_type") == ResourceVisibilityType.TOOL_DATA_SOURCE else []
+        if obj and obj.resource_type != ResourceVisibilityType.TOOL_DATA_SOURCE:
+            return []
+        return self.inlines
 
 
 @admin.register(ResourceBindingScene)
@@ -110,9 +143,27 @@ class ResourceBindingSceneAdmin(admin.ModelAdmin):
     search_fields = ["scene__name", "binding__resource_id"]
     readonly_fields = ["created_by", "created_at", "updated_by", "updated_at"]
 
+    def get_queryset(self, request):
+        # 共享来源的场景授权由父表单整体校验，独立列表不能移走最后一个场景。
+        return super().get_queryset(request).exclude(binding__resource_type=ResourceVisibilityType.TOOL_DATA_SOURCE)
+
+    def formfield_for_foreignkey(self, db_field, request, **kwargs):
+        if db_field.name == "binding":
+            kwargs["queryset"] = ResourceBinding.objects.exclude(resource_type=ResourceVisibilityType.TOOL_DATA_SOURCE)
+        return super().formfield_for_foreignkey(db_field, request, **kwargs)
+
+
+class ResourceBindingSystemAdminForm(forms.ModelForm):
+    def clean_binding(self):
+        binding = self.cleaned_data["binding"]
+        if binding.resource_type == ResourceVisibilityType.TOOL_DATA_SOURCE:
+            raise forms.ValidationError(gettext_lazy("数据源只能绑定场景。"))
+        return binding
+
 
 @admin.register(ResourceBindingSystem)
 class ResourceBindingSystemAdmin(admin.ModelAdmin):
+    form = ResourceBindingSystemAdminForm
     list_display = ["id", "binding", "system_id", "updated_at"]
     list_filter = ["binding__resource_type", "binding__binding_type"]
     search_fields = ["system_id", "binding__resource_id"]

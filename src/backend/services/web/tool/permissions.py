@@ -124,8 +124,19 @@ def get_resource_visible_scenes(resource_type, resource_id, scene_ids):
 
 
 def get_binding_visible_scenes(binding, scene_ids):
-    scenes = active_tool_scope_scenes().filter(scene_id__in=scene_ids)
-    return set(_visible_binding_scope(binding, scenes, is_scene=True).values_list("scene_id", flat=True))
+    """调用方已筛选启用场景，使用预取绑定时无需重复查场景。"""
+    is_tool = binding.resource_type == BindingResourceType.TOOL
+    if binding.binding_type == BindingType.SCENE_BINDING:
+        if not is_tool:
+            return set()
+        visibility = VisibilityScope.SPECIFIC_SCENES
+    else:
+        visibility = binding.visibility_type
+    if visibility == VisibilityScope.ALL_SCENES or (is_tool and visibility == VisibilityScope.ALL_VISIBLE):
+        return set(scene_ids)
+    if visibility == VisibilityScope.SPECIFIC_SCENES or (is_tool and visibility == VisibilityScope.SCENES_AND_SYSTEMS):
+        return set(scene_ids) & {relation.scene_id for relation in binding.binding_scenes.all()}
+    return set()
 
 
 def validate_debug_sample_scope(binding, scope):

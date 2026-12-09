@@ -907,6 +907,12 @@ API_TOOL_ATTACHMENT_DOWNLOAD_TIMEOUT = int(os.getenv("BKAPP_API_TOOL_ATTACHMENT_
 if API_TOOL_ATTACHMENT_DOWNLOAD_TIMEOUT <= 0:
     raise ImproperlyConfigured("API tool attachment download timeout must be positive")
 
+# 共享候选以该预算查询，超过行数上限时整体拒绝。
+API_TOOL_CANDIDATE_MAX_ROWS = int(os.getenv("BKAPP_API_TOOL_CANDIDATE_MAX_ROWS", 5000))
+API_TOOL_CANDIDATE_QUERY_TIMEOUT = float(os.getenv("BKAPP_API_TOOL_CANDIDATE_QUERY_TIMEOUT", 10))
+if API_TOOL_CANDIDATE_MAX_ROWS <= 0 or not 0.001 <= API_TOOL_CANDIDATE_QUERY_TIMEOUT < 300:
+    raise ImproperlyConfigured("API tool candidate row limit must be positive and query timeout must be below 300s")
+
 
 # SDK 配置
 BKAPP_GO_SDK_CONFIG = os.getenv("BKAPP_GO_SDK_CONFIG", "")

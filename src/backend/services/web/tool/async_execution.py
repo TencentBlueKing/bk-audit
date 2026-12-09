@@ -53,6 +53,7 @@ from services.web.tool.executor.http_response import (
 )
 from services.web.tool.executor.tool import ApiToolExecutor
 from services.web.tool.models import ToolExecution
+from services.web.tool.observability import report_execution_stage
 from services.web.tool.protocol import ExecutionProtocol
 
 _CREDENTIAL_FIELDS = {
@@ -103,14 +104,17 @@ def _poll_cipher():
     )
 
 
+_MISSING = object()
+
+
 def _path_value(value, path):
     for part in path.split("."):
         if isinstance(value, dict):
-            value = value.get(part)
+            value = value.get(part, _MISSING)
         elif isinstance(value, list) and part.isdecimal() and int(part) < len(value):
             value = value[int(part)]
         else:
-            return None
+            return _MISSING
     return value
 
 
@@ -131,7 +135,7 @@ def _poll_request_parameters(poll_request, parameters, origin):
     outputs = {"url": poll_request.url, "params": {}, "json": {}}
     for parameter in poll_request.parameters:
         key = (parameter.position, parameter.name)
-        if key not in parameters or parameters[key] is None:
+        if key not in parameters or parameters[key] is None or parameters[key] is _MISSING:
             raise ValueError("Missing poll parameter")
         _request_parameter(outputs, *key, parameters[key])
     if "{" in outputs["url"] or "}" in outputs["url"] or api_request_origin(outputs["url"]) != tuple(origin):
@@ -294,6 +298,19 @@ def _upstream_error(result, request, auth_config, upstream_id=None):
     error = result.get("error") if isinstance(result, dict) else None
     message = error.get("message") if isinstance(error, dict) else None
     if not isinstance(message, str) or not message.strip():
+        message = (
+            next(
+                (
+                    result[key]
+                    for key in ("message", "detail", "msg")
+                    if isinstance(result.get(key), str) and result[key].strip()
+                ),
+                None,
+            )
+            if isinstance(result, dict)
+            else None
+        )
+    if not isinstance(message, str) or not message.strip():
         return gettext("上游接口返回失败")
     _, credentials = _request_credentials(request, auth_config)
     if upstream_id is not None:
@@ -389,8 +406,14 @@ def _retryable_http(http_status, result, rules):
     )
 
 
+def _finish_poll_failure(execution, message, *, stage="poll_outcome", outcome="failed"):
+    if finish_execution(execution, ToolExecutionStatus.FAILED, message=message):
+        report_execution_stage(stage, outcome, using=execution._state.db)
+
+
 def _finish_poll_timeout(execution):
     if finish_execution(execution, ToolExecutionStatus.TIMED_OUT, message=gettext("等待上游任务超时")):
+        report_execution_stage("poll_outcome", "timed_out", using=execution._state.db)
         logger.info(
             "API tool poll deadline exceeded",
             extra={"execution_uid": str(execution.uid), "api_tool_stage": "poll", "outcome": "timed_out"},
@@ -404,6 +427,8 @@ def _retry_poll(execution, snapshot, stage):
         _finish_poll_timeout(execution)
         return
     if reschedule_poll(execution, now=now, interval=snapshot["interval"], stage=stage):
+        if stage != "processing":
+            report_execution_stage("poll_outcome", stage, using=execution._state.db)
         logger.info(
             "API tool poll remains pending",
             extra={"execution_uid": str(execution.uid), "api_tool_stage": "poll", "outcome": stage},
@@ -439,6 +464,8 @@ def _public_poll_result(payload, rules, snapshot, request):
         )
 
     selected = _path_value(payload, rules.result_path) if selected_path else payload
+    if selected is _MISSING:
+        raise ApiHttpPayloadError(gettext("上游响应缺少配置的结果字段"))
     return _public_result(
         selected,
         request,
@@ -476,7 +503,7 @@ def poll_execution(execution_id):
                 "error_type": type(error).__name__,
             },
         )
-        finish_execution(execution, ToolExecutionStatus.FAILED, message=gettext("无法读取本次任务的轮询配置"))
+        _finish_poll_failure(execution, gettext("无法读取本次任务的轮询配置"), stage="snapshot_error")
         return
 
     pending = PendingAttachments(lambda: execution)
@@ -500,32 +527,32 @@ def poll_execution(execution_id):
             if _retryable_http(http_status, payload.result, rules):
                 _retry_poll(execution, snapshot, "retryable_upstream_error")
             else:
-                finish_execution(
-                    execution,
-                    ToolExecutionStatus.FAILED,
-                    message=_upstream_error(payload.result, request, auth_config, snapshot["upstream_id"]),
+                _finish_poll_failure(
+                    execution, _upstream_error(payload.result, request, auth_config, snapshot["upstream_id"])
                 )
             return
         value = _path_value(payload.result, rules.status_path)
-        upstream_status = str(value) if value is not None else None
+        upstream_status = str(value) if value is not None and value is not _MISSING else None
         # 明确的上游状态优先。文件可以独立表示完成，混合结果只有缺状态时才沿用文件语义。
         if upstream_status in rules.failure_values or payload.kind is None:
-            finish_execution(
-                execution,
-                ToolExecutionStatus.FAILED,
-                message=_upstream_error(payload.result, request, auth_config, snapshot["upstream_id"]),
+            _finish_poll_failure(
+                execution, _upstream_error(payload.result, request, auth_config, snapshot["upstream_id"])
             )
         elif (
             upstream_status in rules.success_values
             or payload.kind == ApiResultKind.FILES
             or (payload.kind == ApiResultKind.MIXED and upstream_status is None)
         ):
-            result = _public_poll_result(payload.result, rules, snapshot, request)
+            result = (
+                _public_poll_result(payload.result, rules, snapshot, request)
+                if payload.kind != ApiResultKind.FILES
+                else None
+            )
             published = finish_execution(
                 execution, ToolExecutionStatus.SUCCEEDED, result=result, pending_files=pending, result_kind=payload.kind
             )
         elif upstream_status is None:
-            finish_execution(execution, ToolExecutionStatus.FAILED, message=gettext("上游 JSON 响应缺少配置的状态字段"))
+            raise ApiHttpPayloadError(gettext("上游 JSON 响应缺少配置的状态字段"))
         else:
             _retry_poll(execution, snapshot, "processing")
     except SoftTimeLimitExceeded:
@@ -536,7 +563,7 @@ def poll_execution(execution_id):
         if error.retryable:
             _retry_poll(execution, snapshot, "result_interrupted")
         else:
-            finish_execution(execution, ToolExecutionStatus.FAILED, message=str(error))
+            _finish_poll_failure(execution, str(error), outcome="protocol_error")
     finally:
         if not published:
             # 未完整读取、结果发布失败或其他 Worker 已发布时，只删除本轮上传的对象。

@@ -121,7 +121,14 @@ def test_data_source_admin_rejects_malformed_parameter_declarations(parameter_sc
 
 
 def test_data_source_admin_normalizes_valid_parameter_declarations():
-    source_admin = admin.site._registry[apps.get_model("tool", "ToolDataSource")]
+    source_model = apps.get_model("tool", "ToolDataSource")
+    source_model.objects.create(
+        uid="350a143e-09fa-4b08-87b8-01e444024d91",
+        namespace="sample",
+        name="被引用的数据源",
+        sql_template="SELECT 1 AS value, 'sample' AS label",
+    )
+    source_admin = admin.site._registry[source_model]
     request = RequestFactory().post("/admin/tool/tooldatasource/add/")
     form = source_admin.get_form(request)(
         {

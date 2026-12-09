@@ -206,7 +206,7 @@ sequenceDiagram
 }
 ```
 
-`GET /executions/{execution_id}/` 从记录本身确定访问权限，详情和附件请求只需对应的 ID。历史按登录人、命名空间及对原范围的当前权限过滤。其他用户的记录、越界 ID 或已失去权限的记录在详情与附件入口按不可见处理。可回填条件来自 `input_summary` 中 `refillable` 为 true 的可见值。隐藏条件显示「已隐藏」，不含 `value`。
+`GET /executions/{execution_id}/` 从记录本身确定访问权限，详情和附件请求只需对应的 ID。历史按登录人、命名空间及对原范围的当前权限过滤。其他用户的记录、越界 ID 或已失去权限的记录在详情与附件入口按不可见处理。可回填条件来自 `input_summary` 中 `refillable` 为 true 的可见值。隐藏条件显示「已隐藏」，不含 `value`。工具更新后，历史和详情也遮蔽后来改为隐藏的字段，并将已删除字段标记为不可回填。附件只在成功终态可读。
 
 | 状态 | 界面行为 |
 | --- | --- |
@@ -375,7 +375,7 @@ sequenceDiagram
 
 完整调试使用正式配置。轮询复用提交认证，URL 必须同源。配置界面的轮询间隔最小 10 秒，最大 3600 秒，默认 10 秒。等待上限为 1 至 10080 分钟。参数位置为 `path`、`query`、`body`。参数来源为 `task_id`、`submit_response` 或 `literal`。提交响应字段使用 `path`，固定值使用 `value`。GET 轮询使用路径和查询参数。
 
-`poll_response.result_path` 指定成功时写入执行详情的 JSON 字段。省略时使用整个轮询 JSON，并去掉 `status_path` 对应字段。写入前去除匹配的任务 ID 和请求认证回显，并遮蔽已知凭据字段和值。业务字段如 `token_count`、`authorization_status` 及嵌套内容按原值返回。
+`poll_response.result_path` 指定成功时写入执行详情的 JSON 字段。省略时使用整个轮询 JSON，并去掉 `status_path` 对应字段。显式路径缺失会使 JSON 或混合响应的执行进入失败终态，路径值为 JSON `null` 可以成功。纯文件响应可以独立完成。写入前去除匹配的任务 ID 和请求认证回显，并遮蔽已知凭据字段和值。业务字段如 `token_count`、`authorization_status` 及嵌套内容按原值返回。
 
 ```json
 {
@@ -448,7 +448,7 @@ sequenceDiagram
 
 上例可将 `data_source.param_bindings` 配为 `{"operator": "employee", "project_id": "project", "time_range": "analysis_period"}`。
 
-`POST /data_sources/query/` 有两种互斥的定位方式。管理草稿使用 `data_source_uid`，包括编辑中的未上架工具。按已上架工具字段查询时使用 `uid`、`raw_name` 和当前范围。两种请求均把依赖值放在 `params`。
+`POST /data_sources/query/` 有两种互斥的定位方式。管理草稿使用 `data_source_uid`，包括编辑中的未上架工具。按已上架工具字段查询时使用 `uid`、`raw_name` 和当前范围。两种请求均把依赖值放在 `params`。查询成功时完整返回候选。候选超过服务配置的行数上限会返回错误，界面可提示缩小当前筛选。
 
 ```mermaid
 flowchart TD

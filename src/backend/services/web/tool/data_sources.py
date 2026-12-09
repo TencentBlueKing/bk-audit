@@ -4,6 +4,7 @@ import math
 
 import sqlglot
 from bk_resource.exceptions import APIRequestError
+from django.conf import settings
 from django.utils.translation import gettext
 from sqlglot import exp
 
@@ -13,6 +14,7 @@ from services.web.bkbase import query as bkbase_query
 from services.web.common.constants import BindingResourceType
 from services.web.common.scope_permission import ScopeContext, ScopePermission
 from services.web.scene.constants import BindingType, VisibilityScope
+from services.web.scene.filters import BindingMetadataHelper
 from services.web.tool.constants import (
     ApiDynamicSelectInputVariable,
     ApiToolRequestConfig,
@@ -47,6 +49,26 @@ def _is_candidate_value(value):
     return type(value) in (str, int, bool) or (isinstance(value, float) and math.isfinite(value))
 
 
+def render_candidate_sql(template, params, field):
+    """候选配置保存和执行共用模板与只读检查。"""
+    try:
+        sql = render_sql_template(template, params, quote_scalar_strings=True)
+        statements = [statement for statement in sqlglot.parse(sql, read="hive") if statement is not None]
+    except (SmartPageBindParamMissingError, SmartPageSqlTemplateRenderError, sqlglot.errors.SqlglotError):
+        raise _field_error(field, gettext("候选查询配置无效，请联系管理员")) from None
+    if (
+        len(statements) != 1
+        or not isinstance(statements[0], (exp.Select, exp.SetOperation))
+        or statements[0].find(exp.DML, exp.DDL, exp.Command, exp.Into)
+    ):
+        raise _field_error(field, gettext("候选数据源仅支持只读查询"))
+    return sql
+
+
+def platform_dependencies(schema):
+    return {parameter["source"]["uid"] for parameter in schema if parameter["source"]["kind"] == "platform"}
+
+
 class ToolDataSources:
     """按当前范围验证共享来源，并为候选查询和执行重验复用同一套参数绑定。
 
@@ -59,6 +81,8 @@ class ToolDataSources:
         self._sources = {}
         self._schemas = {}
         self._candidates = {}
+        self._source_scopes = {}
+        self._loaded_directory = False
 
     @classmethod
     def for_management(cls, namespace, scope):
@@ -71,12 +95,13 @@ class ToolDataSources:
         return cls(namespace, permission.get_scene_ids(scope, ActionEnum.VIEW_SCENE))
 
     def _get_source(self, uid):
-        if uid not in self._sources:
-            source = ToolDataSource.objects.filter(namespace=self.namespace, uid=uid, is_enabled=True).first()
-            if source is None:
-                raise ToolDataSourceDoesNotExist()
-            self._sources[uid] = source
-        return self._sources[uid]
+        if uid not in self._sources and not self._loaded_directory:
+            self._sources[uid] = ToolDataSource.objects.filter(
+                namespace=self.namespace, uid=uid, is_enabled=True
+            ).first()
+        if (source := self._sources.get(uid)) is None:
+            raise ToolDataSourceDoesNotExist()
+        return source
 
     def _schema(self, source):
         if source.uid not in self._schemas:
@@ -101,19 +126,28 @@ class ToolDataSources:
             if source_uid in checked:
                 continue
             source = self._get_source(source_uid)
-            scene_ids = get_resource_visible_scenes(BindingResourceType.TOOL_DATA_SOURCE, source.uid, scene_ids)
+            if source_uid not in self._source_scopes and not self._loaded_directory:
+                self._source_scopes[source_uid] = get_resource_visible_scenes(
+                    BindingResourceType.TOOL_DATA_SOURCE, source_uid, self._scene_ids
+                )
+            scene_ids = scene_ids & self._source_scopes.get(source_uid, set())
             if not scene_ids:
                 raise ToolDataSourceDoesNotExist()
             checked.add(source.uid)
-            pending.update(
-                parameter["source"]["uid"]
-                for parameter in self._schema(source).values()
-                if parameter["source"]["kind"] == "platform"
-            )
+            pending.update(platform_dependencies(self._schema(source).values()))
 
     def list_sources(self):
         sources = list(ToolDataSource.objects.filter(namespace=self.namespace, is_enabled=True).order_by("name", "uid"))
         self._sources.update({source.uid: source for source in sources})
+        bindings = BindingMetadataHelper.get_binding_map(
+            BindingResourceType.TOOL_DATA_SOURCE, self._sources, prefetch_related=("binding_scenes",)
+        )
+        self._source_scopes = {
+            source.uid: get_binding_visible_scenes(bindings[str(source.uid)], self._scene_ids)
+            for source in sources
+            if str(source.uid) in bindings
+        }
+        self._loaded_directory = True
         available = []
         for source in sources:
             try:
@@ -281,28 +315,38 @@ class ToolDataSources:
                 bound[name] = value
         return bound
 
+    def validate_template(self, source):
+        """试渲染必填字段及传入可选字段两种常见形态。"""
+        schema = self._schema(source)
+        if not source.sql_template:
+            return platform_dependencies(schema.values())
+        samples = {"string": "1", "string_list": ["1", "2"], "time_range": [1700000000000, 1700000000001]}
+        values = {name: samples[parameter["value_type"]] for name, parameter in schema.items()}
+        required_values = {name: values[name] for name, parameter in schema.items() if parameter["required"]}
+        for example in (values, required_values) if required_values != values else (values,):
+            render_candidate_sql(source.sql_template, self._params(source, example, source.name), source.name)
+        return platform_dependencies(schema.values())
+
     def _query(self, source, values, field):
         """只读查询已授权来源，候选仅投影原值与展示文本。"""
         params = self._params(source, values, field)
         cache_key = (source.uid, json.dumps(params, sort_keys=True, ensure_ascii=False))
         if cache_key in self._candidates:
             return self._candidates[cache_key]
-        try:
-            sql = render_sql_template(source.sql_template, params, quote_scalar_strings=True)
-            statements = [statement for statement in sqlglot.parse(sql, read="hive") if statement is not None]
-        except (SmartPageBindParamMissingError, SmartPageSqlTemplateRenderError, sqlglot.errors.SqlglotError):
-            raise _field_error(field, gettext("候选查询配置无效，请联系管理员")) from None
-        if len(statements) != 1 or not isinstance(statements[0], (exp.Select, exp.SetOperation)):
-            raise _field_error(field, gettext("候选数据源仅支持只读查询"))
-        if statements[0].find(exp.DML, exp.DDL, exp.Command, exp.Into):
-            raise _field_error(field, gettext("候选数据源仅支持只读查询"))
+        sql = render_candidate_sql(source.sql_template, params, field)
         try:
             # 沿用用户画像的 Debug Query 地址，候选 SQL 继续跳过请求采集。
-            result = bkbase_query.query_sync(sql, debug=True, collect_data=False)
+            result = bkbase_query.query_sync(
+                sql, debug=True, collect_data=False, request_timeout=settings.API_TOOL_CANDIDATE_QUERY_TIMEOUT
+            )
         except APIRequestError:
             raise _field_error(field, gettext("候选查询失败，请稍后重试")) from None
 
         rows = result.get("list", [])
+        if isinstance(rows, list) and len(rows) > settings.API_TOOL_CANDIDATE_MAX_ROWS:
+            raise _field_error(
+                field, gettext("候选结果超过 %(limit)s 行上限，请缩小筛选范围") % {"limit": settings.API_TOOL_CANDIDATE_MAX_ROWS}
+            )
         if not isinstance(rows, list) or any(
             not isinstance(row, dict) or not _is_candidate_value(row.get("value")) or row.get("label") is None
             for row in rows

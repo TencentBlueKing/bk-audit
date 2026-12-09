@@ -14,14 +14,24 @@ from apps.meta.models import EnumMappingRelatedType
 from apps.permission.handlers.actions import ActionEnum
 from services.web.common.scope_permission import ScopeContext, ScopePermission
 from services.web.scene.binding_validation import assert_binding_relation_integrity
-from services.web.scene.constants import BindingType, ResourceVisibilityType
+from services.web.scene.constants import (
+    BindingType,
+    PanelStatus,
+    ResourceVisibilityType,
+)
 from services.web.scene.filters import CompositeScopeFilter
 from services.web.scene.models import (
     ResourceBinding,
     ResourceBindingScene,
     ResourceBindingSystem,
 )
-from services.web.tool.constants import ApiToolConfig, TableFieldTypeConfig
+from services.web.tool.constants import (
+    ApiToolConfig,
+    TableFieldTypeConfig,
+    ToolTypeEnum,
+    api_tool_has_dynamic_fields,
+)
+from services.web.tool.data_sources import ToolDataSources
 from services.web.tool.exceptions import (
     ToolUsedByStrategyCannotDelete,
     ToolUsedByStrategyCannotDisable,
@@ -32,6 +42,13 @@ from services.web.tool.tool import get_blocking_strategy_names
 
 class ToolBase(AuditMixinResource, abc.ABC):
     tags = ["Tool"]
+
+    @staticmethod
+    def _validate_tool_publication(tool, new_status, binding):
+        if new_status != PanelStatus.PUBLISHED or tool.status == PanelStatus.PUBLISHED:
+            return
+        if tool.tool_type == ToolTypeEnum.API and api_tool_has_dynamic_fields(tool.config):
+            ToolDataSources.for_management(tool.namespace, None).validate_config(tool.config, tool_binding=binding)
 
     def updatel_enum_mappings(
         self,

@@ -790,3 +790,32 @@ def test_poll_result_hides_the_credential_part_of_an_authorization_header(author
     )
 
     assert result == {"audit": {"token": "***", "signature": "report-signature"}}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(("result", "expected"), [({}, "failed"), ({"payload": None}, "succeeded")])
+def test_poll_distinguishes_missing_result_from_explicit_null(async_tool, result, expected):
+    from services.web.tool.async_execution import poll_execution
+
+    tool, scene = async_tool
+    receipt = _response(202, {"data": {"id": "fixture-id"}})
+    response = _response(200, {"data": {"status": "SUCCESS", **result}})
+    with patch("services.web.tool.executor.tool.requests.request", side_effect=[receipt, response]):
+        record = ToolExecution.objects.get(uid=_run(tool, scene, True)["data"]["execution_id"])
+        _due(record)
+        poll_execution(record.pk)
+
+    record.refresh_from_db()
+    assert record.status == expected
+    assert record.output_data is None
+
+
+def test_upstream_error_uses_safe_top_level_message(settings):
+    from services.web.tool.async_execution import _upstream_error
+
+    settings.API_TOOL_EXECUTE_DEFAULT_MAX_RETURN_CHAR = 24
+    result = {"error": {"message": ""}, "detail": "upstream-id could not complete a lengthy operation"}
+    message = _upstream_error(result, {}, {}, upstream_id="upstream-id")
+    assert "could not" in message
+    assert "upstream-id" not in message
+    assert len(message) == 24

@@ -1,15 +1,22 @@
 """按执行记录及其范围授权读取历史、详情和附件。"""
 
+from collections import defaultdict
 from datetime import timedelta
 
-from django.db.models import Q
+from django.db.models import Prefetch, Q
 from django.http import FileResponse
 from django.utils import timezone
-from rest_framework.exceptions import NotFound, PermissionDenied
+from rest_framework.exceptions import NotFound
 
-from core.exceptions import PermissionException, ValidationError
-from services.web.common.constants import BindingResourceType
+from apps.meta.constants import SystemAuditStatusEnum
+from apps.meta.models import System
+from apps.permission.handlers.actions import ActionEnum
+from core.exceptions import ValidationError
+from services.web.common.constants import BindingResourceType, ScopeType
 from services.web.common.scope_permission import ScopeContext, ScopePermission
+from services.web.scene.constants import BindingType, SceneStatus
+from services.web.scene.filters import BindingMetadataHelper
+from services.web.scene.models import ResourceBindingScene, Scene
 from services.web.tool.attachments import open_attachment
 from services.web.tool.constants import (
     ToolExecutionSource,
@@ -17,10 +24,6 @@ from services.web.tool.constants import (
     ToolExecutionTaskType,
 )
 from services.web.tool.models import Tool, ToolExecution, ToolExecutionAttachment
-from services.web.tool.permissions import (
-    require_debug_tool_scope,
-    require_tool_management_scope,
-)
 
 PREVIEW_CONTENT_TYPES = {
     "application/json",
@@ -36,6 +39,14 @@ PREVIEW_CONTENT_TYPES = {
 }
 
 
+def latest_tools(tool_uids, *, include_config=True):
+    # 先查当前版本，再检查命名空间，避免工具迁出后重新匹配到旧版本。
+    if not tool_uids:
+        return {}
+    fields = ("uid", "namespace", "config") if include_config else ("uid", "namespace")
+    return {tool.uid: tool for tool in Tool.all_latest_tools().filter(uid__in=tool_uids).only(*fields).order_by()}
+
+
 class ToolExecutionAccess:
     """历史、详情和附件同时校验记录归属及其原范围的当前权限。
 
@@ -46,7 +57,7 @@ class ToolExecutionAccess:
         self.namespace = namespace
         self.username = username
         self.permission = ScopePermission(username)
-        self._tools = {}
+        self.tools = {}
 
     def _records(self):
         # SoftDeleteModel 的默认查询器排除已删除父记录，附件继承这条边界。
@@ -56,37 +67,129 @@ class ToolExecutionAccess:
             namespace=self.namespace, created_by=self.username, task_type=ToolExecutionTaskType.API_TOOL
         )
 
-    def _can_access(self, source, tool_uid, scope_type, scope_id):
-        try:
-            # 工具可能已经迁移命名空间，使用当前版本核验，记录仍以执行时的范围为准。
-            if tool_uid not in self._tools:
-                self._tools[tool_uid] = Tool.last_version_tool(tool_uid) if tool_uid else None
-            tool = self._tools[tool_uid]
-            if tool_uid and (tool is None or tool.namespace != self.namespace):
-                return False
+    @staticmethod
+    def _authorization(execution):
+        return execution.source, execution.tool_uid, execution.scope_type, execution.scope_id
+
+    def _authorization_scopes(self, authorizations, bindings):
+        scopes = {}
+        for key in authorizations:
+            source, tool_uid, scope_type, scope_id = key
+            tool = self.tools.get(tool_uid)
+            if tool_uid and (not tool or tool_uid not in bindings):
+                continue
+            if source == ToolExecutionSource.SQUARE and (not tool or not scope_type):
+                continue
+            if source not in {ToolExecutionSource.SQUARE, ToolExecutionSource.DEBUG}:
+                continue
+            try:
+                scopes[key] = ScopeContext(scope_type, scope_id) if scope_type else None
+            except ValidationError:
+                continue
+
+        return scopes
+
+    def _prefetch_permissions(self, scopes, bindings):
+        view_scopes = {scope for key, scope in scopes.items() if key[0] == ToolExecutionSource.SQUARE}
+        debug_scopes = {scope for key, scope in scopes.items() if key[0] == ToolExecutionSource.DEBUG}
+        managed_scopes = {
+            scope
+            for key, scope in scopes.items()
+            if key[0] == ToolExecutionSource.DEBUG
+            and scope
+            and scope.scope_type == ScopeType.SCENE
+            and (key[1] not in bindings or bindings[key[1]].binding_type != BindingType.PLATFORM_BINDING)
+        }
+        scene_ids = {
+            int(scope.scope_id) for scope in view_scopes | debug_scopes if scope and scope.scope_type == ScopeType.SCENE
+        }
+        active_scene_names = (
+            dict(
+                Scene.objects.filter(scene_id__in=scene_ids, status=SceneStatus.ENABLED).values_list("scene_id", "name")
+            )
+            if scene_ids
+            else {}
+        )
+        debug_system_ids = {scope.scope_id for scope in debug_scopes if scope and scope.scope_type == ScopeType.SYSTEM}
+        active_systems = (
+            set(
+                System.objects.filter(
+                    system_id__in=debug_system_ids, audit_status=SystemAuditStatusEnum.ACCESSED
+                ).values_list("system_id", flat=True)
+            )
+            if debug_system_ids
+            else set()
+        )
+        platform_admin = bool(debug_scopes) and self.permission.permission.has_action_any_permission(
+            ActionEnum.MANAGE_PLATFORM
+        )
+        self.permission.prefetch_specific_scopes(
+            (
+                (ActionEnum.VIEW_SCENE, {scope for scope in view_scopes if scope.scope_type == ScopeType.SCENE}),
+                (ActionEnum.VIEW_SYSTEM, {scope for scope in view_scopes if scope.scope_type == ScopeType.SYSTEM}),
+                (ActionEnum.MANAGE_SCENE, managed_scopes),
+            ),
+            active_scene_names=active_scene_names,
+        )
+
+        return active_scene_names.keys(), active_systems, platform_admin
+
+    def _allowed_authorizations(self, authorizations, *, include_config=False):
+        self.tools = latest_tools({uid for _, uid, _, _ in authorizations if uid}, include_config=include_config)
+        self.tools = {uid: tool for uid, tool in self.tools.items() if tool.namespace == self.namespace}
+        bindings = BindingMetadataHelper.get_binding_map(
+            BindingResourceType.TOOL,
+            self.tools,
+            prefetch_related=(
+                Prefetch(
+                    "binding_scenes",
+                    queryset=ResourceBindingScene.objects.filter(scene__is_deleted=False),
+                    to_attr="nondeleted_scene_links",
+                ),
+                "binding_systems",
+            ),
+        )
+
+        scopes = self._authorization_scopes(authorizations, bindings)
+        active_scenes, active_systems, platform_admin = self._prefetch_permissions(scopes, bindings)
+        for key, scope in scopes.items():
+            source, tool_uid, _, _ = key
+            binding = bindings.get(tool_uid)
             if source == ToolExecutionSource.SQUARE:
-                if not tool or not scope_type:
-                    return False
-                return self.permission.check_resource_permission(
-                    BindingResourceType.TOOL,
-                    tool_uid,
-                    scope=ScopeContext(scope_type, scope_id),
-                    raise_exception=False,
-                )
-            if source != ToolExecutionSource.DEBUG:
-                return False
-            # 调试草稿可以没有工具 UID，此时继续检查原范围对应的工具管理权限。
-            if tool:
-                require_debug_tool_scope(self.username, tool, scope_type, scope_id)
+                if self.permission.check_binding_visibility(
+                    binding,
+                    self.permission.get_scene_ids(scope, ActionEnum.VIEW_SCENE),
+                    self.permission.get_system_ids(scope, ActionEnum.VIEW_SYSTEM),
+                ):
+                    yield key
+                continue
+
+            if binding and binding.binding_type == BindingType.PLATFORM_BINDING:
+                # 平台工具按归属检查管理权，历史原范围只检查当前是否仍启用。
+                scene_management = False
+            elif binding:
+                if (
+                    not scope
+                    or scope.scope_type != ScopeType.SCENE
+                    or not any(link.scene_id == int(scope.scope_id) for link in binding.nondeleted_scene_links)
+                ):
+                    continue
+                scene_management = bool(self.permission.get_scene_ids(scope, ActionEnum.MANAGE_SCENE))
             else:
-                require_tool_management_scope(self.username, scope_type, scope_id)
-            return True
-        except (PermissionDenied, PermissionException, ValidationError):
-            return False
+                # 尚未保存的调试草稿可以没有工具 UID。
+                scene_management = bool(scope and self.permission.get_scene_ids(scope, ActionEnum.MANAGE_SCENE))
+
+            if scope and scope.scope_type == ScopeType.SCENE and int(scope.scope_id) not in active_scenes:
+                continue
+            if scope and scope.scope_type == ScopeType.SYSTEM and scope.scope_id not in active_systems:
+                continue
+            if scene_management or platform_admin:
+                yield key
 
     def _assert_can_access(self, execution):
         # 用同一响应处理无权限与未知 ID，避免详情和附件暴露记录存在性。
-        if not self._can_access(execution.source, execution.tool_uid, execution.scope_type, execution.scope_id):
+        authorizations = self._allowed_authorizations((self._authorization(execution),), include_config=True)
+        if next(authorizations, None) is None:
             raise NotFound()
 
     def list_queryset(self, filters):
@@ -98,10 +201,13 @@ class ToolExecutionAccess:
                 queryset = queryset.filter(**{name: filters[name]})
         # 先按唯一授权组合筛选，分页总数和页内容都只包含当前仍可访问的记录。
         authorization_fields = ("source", "tool_uid", "scope_type", "scope_id")
+        authorizations = list(queryset.order_by().values_list(*authorization_fields).distinct())
+        allowed_by_scope = defaultdict(list)
+        for source, tool_uid, scope_type, scope_id in self._allowed_authorizations(authorizations):
+            allowed_by_scope[source, scope_type, scope_id].append(tool_uid)
         visible = Q(pk__in=[])
-        for authorization in queryset.order_by().values_list(*authorization_fields).distinct():
-            if self._can_access(*authorization):
-                visible |= Q(**dict(zip(authorization_fields, authorization)))
+        for (source, scope_type, scope_id), tool_uids in allowed_by_scope.items():
+            visible |= Q(source=source, scope_type=scope_type, scope_id=scope_id, tool_uid__in=tool_uids)
         return queryset.filter(visible).only(
             "uid",
             "source",
@@ -126,7 +232,7 @@ class ToolExecutionAccess:
         """通过可见父记录定位附件，校验通过后才能读取存储。"""
         attachment = (
             ToolExecutionAttachment.objects.select_related("execution")
-            .filter(uid=public_id, execution__in=self._records())
+            .filter(uid=public_id, execution__in=self._records().filter(status=ToolExecutionStatus.SUCCEEDED))
             .first()
         )
         if not attachment:
@@ -135,7 +241,29 @@ class ToolExecutionAccess:
         return attachment
 
 
-def execution_summary(execution, now):
+def _visible_input_summary(execution, tool):
+    summary = execution.input_data.get("summary", [])
+    if tool is None:
+        return summary
+    latest_fields = {
+        field.get("raw_name"): field.get("is_show", True)
+        for field in ((tool.config or {}).get("input_variable") or ())
+        if isinstance(field, dict)
+    }
+    results = []
+    for stored in summary:
+        item = stored.copy()
+        raw_name = item["raw_name"]
+        if item["hidden"] or latest_fields.get(raw_name) is False:
+            item.update(hidden=True, refillable=False)
+            item.pop("value", None)
+        elif raw_name not in latest_fields:
+            item["refillable"] = False
+        results.append(item)
+    return results
+
+
+def execution_summary(execution, now, *, tool=None):
     duration = ((execution.finished_at or now) - execution.created_at) // timedelta(milliseconds=1)
     return {
         "execution_id": execution.uid,
@@ -147,18 +275,21 @@ def execution_summary(execution, now):
         "status": execution.status,
         "submitted_at": execution.created_at,
         "duration_ms": max(duration, 0),
-        "input_summary": execution.input_data.get("summary", []),
+        "input_summary": _visible_input_summary(execution, tool),
     }
 
 
-def execution_detail(execution):
+def execution_detail(execution, *, tool=None):
+    succeeded = execution.status == ToolExecutionStatus.SUCCEEDED
     return {
-        **execution_summary(execution, timezone.now()),
+        **execution_summary(execution, timezone.now(), tool=tool),
         "updated_at": execution.updated_at or execution.created_at,
         "finished_at": execution.finished_at,
         "message": execution.message,
-        "result": execution.output_data if execution.status == ToolExecutionStatus.SUCCEEDED else None,
-        "attachments": [attachment_metadata(attachment) for attachment in execution.attachments.order_by("pk")],
+        "result": execution.output_data if succeeded else None,
+        "attachments": [attachment_metadata(attachment) for attachment in execution.attachments.order_by("pk")]
+        if succeeded
+        else [],
     }
 
 

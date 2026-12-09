@@ -413,3 +413,33 @@ def test_attachment_cleanup_respects_commit_when_interrupted(tool_fixture, commi
         assert not execution.attachments.exists()
         assert not stored
         delete.assert_called_once()
+
+
+def test_missing_poll_result_emits_only_bounded_protocol_failure_fields(
+    async_tool, monitor, django_capture_on_commit_callbacks
+):
+    tool, scene = async_tool
+    with (
+        django_capture_on_commit_callbacks(execute=True),
+        patch(
+            "services.web.tool.executor.tool.requests.request",
+            side_effect=[
+                _response(202, {"data": {"id": "private-upstream-id"}}),
+                _response(200, {"data": {"status": "SUCCESS", "message": "private-poll-message"}}),
+            ],
+        ),
+    ):
+        record = ToolExecution.objects.get(uid=_run(tool, scene, True)["data"]["execution_id"])
+        _due(record)
+        poll_api_tool_execution.run(record.pk)
+        poll_api_tool_execution.run(record.pk)
+
+    record.refresh_from_db()
+    assert record.status == "failed"
+    (stage,) = [item for item in _metric_records(monitor) if "api_tool_stage_count" in item["metrics"]]
+    assert stage["metrics"] == {"api_tool_stage_count": 1}
+    assert {key: value for key, value in stage["dimension"].items() if key != "job"} == {
+        "stage": "poll_outcome",
+        "outcome": "protocol_error",
+    }
+    monitor.event.assert_not_called()

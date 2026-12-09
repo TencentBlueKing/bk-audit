@@ -56,6 +56,46 @@ class APIToolScanFailedEvent(Event):
     labelnames = ["error_code"]
 
 
+class APIToolStageMetric(Metric):
+    documentation = "API 工具轮询结果和故障阶段"
+    metric_fields = {"api_tool_stage_count": MetricField("被观测到的结果次数", "count")}
+    dimension_fields = {
+        "stage": MetricDimension("poll_outcome、snapshot_error 或 attachment_error"),
+        "outcome": MetricDimension("当前阶段下的有限结果枚举"),
+    }
+
+
+_STAGE_OUTCOMES = {
+    "poll_outcome": {
+        "failed",
+        "timed_out",
+        "retryable_upstream_error",
+        "task_soft_timeout",
+        "transport_interrupted",
+        "result_interrupted",
+        "protocol_error",
+    },
+    "snapshot_error": {"failed"},
+    "attachment_error": {"failed", "unverified"},
+}
+
+
+def report_execution_stage(stage, outcome, *, using=None):
+    if outcome not in _STAGE_OUTCOMES.get(stage, ()):
+        return
+
+    def report():
+        APIToolStageMetric(
+            metrics={"api_tool_stage_count": 1}, dimension={"stage": stage, "outcome": outcome}
+        ).async_report()
+
+    if using is None:
+        # 附件尝试在执行记录创建前就可能失败，不依赖数据库连接。
+        report()
+    else:
+        transaction.on_commit(report, using=using, robust=True)
+
+
 @dataclass(frozen=True, slots=True)
 class ScanMetricSnapshot:
     status: Literal["success", "failed"]

@@ -14,8 +14,12 @@ MySQL 保存执行状态和下一次到期时间。Celery Beat 定期派发扫�
 | `BKAPP_API_TOOL_POLL_TASK_SOFT_TIME_LIMIT` | 100 秒 | 单条轮询进入清理前的预算，默认比硬时限少 20 秒，最少 1 秒。配置须满足 `0 < soft < hard`。 |
 | `BKAPP_API_TOOL_ATTACHMENT_DOWNLOAD_TIMEOUT` | 120 秒 | 已授权附件从 BKRepo 请求到完整缓冲的读取时限。 |
 | `BKAPP_API_TOOL_ATTACHMENT_CONCURRENCY` | 4 | 各进程分别允许同时处理的上游文件响应和已授权下载数。 |
+| `BKAPP_API_TOOL_CANDIDATE_QUERY_TIMEOUT` | 10 秒 | 共享候选的 Debug Query HTTP 连接与读取预算。 |
+| `BKAPP_API_TOOL_CANDIDATE_MAX_ROWS` | 5,000 条 | 单次候选结果的行数上限，超过时整个请求返回错误。 |
 
 单附件默认最多 500 MiB，单个 Multipart 响应默认最多 20 个附件，可另带一个 JSON 分片。响应整体上限默认按单附件上限乘以附件数量，加 JSON 上限和 4 MiB 的 Multipart 开销计算，也可通过 `BKAPP_API_TOOL_ATTACHMENT_MAX_RESPONSE_BYTES` 单独调整。大文件逐个转存到 BKRepo，超过内存缓冲的部分使用本地临时文件。大文件是否能在一次轮询内完成还取决于上游传输、临时盘、BKRepo 和任务时限。
+
+候选服务按 BKBase 返回的行数判断超限。实际传输体积、耗时、上游行限制及是否支持完整返回需通过目标数据源实测。
 
 Redis 降重键到期后自动释放。缓存故障时扫描仍使用 MySQL 原到期时间和状态领取租约。异常投递只回退仍匹配当前租约的记录。Worker 收到仅含执行主键的消息后可立即认领新租约，旧 Worker 在滚动升级中可能跳过提前到达的消息，租约失效后可重派。单执行锁仍限制同一条轮询的并发。
 
@@ -55,12 +59,13 @@ for orphan in reconcile_attachment_orphans(older_than=timezone.now() - timedelta
 | `api_tool_scan_oldest_due_ms` | `job`、`status` | 扫描起点时本批最早到期的 `processing` 记录已逾期的毫秒数。成功扫描中无候选记 `0`。异常扫描的零值可能表示尚未读到候选，积压分析取成功样本。 |
 | `api_tool_execution_terminal_count` | `job`、`source`、`execution_mode`、`status` | 状态事务提交后上报的持久执行终态记录数。普通状态变更记 `1`，扫描批量收敛可在一条样本里计多条。 |
 | `api_tool_execution_total_duration_ms` | `job`、`source`、`execution_mode`、`status` | 同批终态记录从创建到终态的耗时之和，含等待，单位毫秒。 |
+| `api_tool_stage_count` | `job`、`stage`、`outcome` | 轮询异常重试及失败终态、快照读取故障和附件转存故障按固定阶段与有限结果计数。 |
 
 扫描 `status` 为 `success` 或 `failed`。执行终态 `status` 为 `succeeded`、`failed`、`timed_out` 或 `submit_unknown`，`source` 为 `square` 或 `debug`，`execution_mode` 为 `sync` 或 `async`。按相同时间窗和维度计算终态均值 `sum(total_duration_ms) / sum(count)`，分母为零时无均值。批量样本的毫秒数是总和，不能直接当作单条耗时或计算单执行 P95。
 
 只统计成功写入终态的持久记录。事务回滚和重复投递不产生额外样本。单步试调和无持久记录的纯同步 JSON 不在终态指标覆盖范围。同步分页如果生成用于鉴权的文件父记录，该记录仍纳入终态指标。统计广场与完整调试时按 `source` 拆分，判断异步结果时再筛 `execution_mode=async`。
 
-`api_tool_scan_failed` 事件只由扫描中的 `DatabaseError` 触发。事件维度为 `job` 和 `error_code=database_error`，不带原始异常正文。单条派发失败走计数和受控警告。普通轮询问题、业务失败和超时走状态指标与日志。
+`api_tool_scan_failed` 事件只由扫描中的 `DatabaseError` 触发。事件维度为 `job` 和 `error_code=database_error`，不带原始异常正文。单条派发失败走计数和受控警告。普通轮询问题、业务失败和超时走状态指标与日志。阶段指标的 `stage` 为 `poll_outcome`、`snapshot_error` 或 `attachment_error`。轮询异常状态推进后记录样本，普通等待只记日志，成功仍由执行终态指标覆盖。附件故障按转存尝试计数。
 
 现有公共 Metric 配置使用 `BKAPP_LOG_EXPORT_STATUS_DATA_ID` 和 `BKAPP_LOG_EXPORT_STATUS_ACCESS_TOKEN`，Event 使用 `BKAPP_ALERT_DATA_ID` 和 `BKAPP_ALERT_ACCESS_TOKEN`。各组 ID 与令牌须属于同一数据源。Metric 上报出口由 `BKAPP_BK_MONITOR_METRIC_PROXY_URL` 配置，联调时确认 Worker 到目标出口的连通性。上报任务沿用公共投递逻辑，监控配置缺失或投递失败不回滚已提交的执行状态。
 

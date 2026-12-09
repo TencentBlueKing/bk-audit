@@ -726,3 +726,199 @@ def test_multi_person_dependency_renders_the_same_sql_for_list_and_legacy_execut
     assert [call.args[0] for call in query.call_args_list] == [
         "SELECT 'a' AS value, 'A' AS label WHERE 'alice' IN ('alice', 'bob')"
     ] * 2
+
+
+@pytest.mark.django_db
+def test_candidate_budget_preserves_valid_rows_and_rejects_overflow(candidate_permissions, settings):
+    scene = Scene.objects.create(name="Candidate budget")
+    source, _ = _source("Candidate budget", scene)
+    tool = _tool("Candidate budget", scene, fields=[_dynamic_field("business", source)])
+    settings.API_TOOL_CANDIDATE_MAX_ROWS = 2
+    settings.API_TOOL_CANDIDATE_QUERY_TIMEOUT = 4
+    rows = [{"value": n, "label": str(n)} for n in range(3)]
+
+    with patch("services.web.bkbase.query.query_sync", side_effect=[{"list": rows[:2]}, {"list": rows}]) as query:
+        assert _query(tool, "business", scope_id=scene.scene_id) == {"items": rows[:2]}
+        with pytest.raises(ValidationError, match="候选.*上限"):
+            _query(tool, "business", scope_id=scene.scene_id)
+    assert all(
+        call.kwargs == {"debug": True, "collect_data": False, "request_timeout": 4} for call in query.call_args_list
+    )
+
+
+@pytest.mark.django_db
+def test_admin_reuses_read_only_template_validation_and_allows_inactive_draft():
+    from django.forms import modelform_factory
+
+    from services.web.tool.admin import ToolDataSourceAdminForm
+
+    form = modelform_factory(
+        ToolDataSource,
+        form=ToolDataSourceAdminForm,
+        fields=("namespace", "name", "parameter_schema", "sql_template", "is_enabled"),
+    )
+    fields = {"namespace": "default", "name": "Candidate", "parameter_schema": "[]"}
+    assert form(fields).is_valid()
+    assert not form({**fields, "is_enabled": True}).is_valid()
+    invalid = form({**fields, "sql_template": "DELETE FROM test", "is_enabled": True})
+    assert "sql_template" in invalid.errors
+    valid = form({**fields, "sql_template": "SELECT 1 AS value, 'Label' AS label", "is_enabled": True})
+    assert valid.is_valid(), valid.errors
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "entry",
+    [
+        resources.PublishPlatformSceneTool,
+        resources.PublishSceneScopeTool,
+        resources.UpdatePlatformSceneTool,
+        resources.UpdateSceneScopeTool,
+    ],
+)
+def test_dynamic_tool_publish_rechecks_latest_source_authorization(candidate_permissions, entry):
+    scene = Scene.objects.create(name="Publish scope")
+    source, binding = _source("Candidate", scene)
+    tool = _tool("Candidate", scene, fields=[_dynamic_field("value", source)])
+    tool.status = PanelStatus.UNPUBLISHED
+    tool.save(update_fields=["status"])
+    request = {"uid": tool.uid, "status": "published"}
+    if entry in {resources.PublishSceneScopeTool, resources.UpdateSceneScopeTool}:
+        tool_binding = ResourceBinding.objects.get(resource_type=ResourceVisibilityType.TOOL, resource_id=tool.uid)
+        tool_binding.binding_type = BindingType.SCENE_BINDING
+        tool_binding.save(update_fields=["binding_type"])
+        request["scene_id"] = scene.scene_id
+    binding.binding_scenes.all().delete()
+    with pytest.raises(ToolDataSourceDoesNotExist):
+        entry().request(request)
+    tool.refresh_from_db()
+    assert tool.status == PanelStatus.UNPUBLISHED
+    tool.status = PanelStatus.PUBLISHED
+    tool.save(update_fields=["status"])
+    assert entry().request(request)["uid"] == tool.uid
+    tool.refresh_from_db()
+    assert tool.status == PanelStatus.PUBLISHED
+
+
+@pytest.mark.django_db
+def test_directory_batches_bindings_and_requires_common_scene_across_dependencies():
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    from services.web.tool.data_sources import ToolDataSources
+
+    first = Scene.objects.create(name="Candidate inherited permission")
+    second = Scene.objects.create(name="Candidate independently visible")
+    parent, _ = _source("Parent", first)
+    schema = [
+        {
+            "name": "parent",
+            "value_type": "string",
+            "required": True,
+            "source": {"kind": "platform", "uid": str(parent.uid)},
+        }
+    ]
+    valid = {_source(f"Child {index}", first, second, schema=schema)[0].uid for index in range(12)}
+    _source("No common scene", second, schema=schema)
+    _source(
+        "Missing parent",
+        first,
+        schema=[{**schema[0], "source": {"kind": "platform", "uid": "6c41faa1-f0ac-4ac9-96a4-2cb88e17864e"}}],
+    )
+    with CaptureQueriesContext(connection) as queries:
+        result = ToolDataSources(NAMESPACE, {first.scene_id, second.scene_id}).list_sources()
+    assert {source.uid for source in result} == valid | {parent.uid}
+    assert len(queries) <= 4
+
+
+@pytest.mark.django_db
+def test_source_admin_rejects_other_namespace_and_double_quoted_binding_and_counts_latest_references():
+    import json
+
+    from django.contrib.admin import AdminSite
+    from django.forms import modelform_factory
+
+    from services.web.tool.admin import ToolDataSourceAdmin, ToolDataSourceAdminForm
+
+    parent, _ = _source("Source referenced by one tool")
+    copied_config = _config(_dynamic_field("input", parent))
+    tool = Tool.objects.create(namespace=NAMESPACE, name="Used", version=1, tool_type="api", config=copied_config)
+    another = Tool.objects.create(namespace=NAMESPACE, name="Older", version=1, tool_type="api", config=copied_config)
+    Tool.objects.create(
+        uid=another.uid, namespace=NAMESPACE, name="Newer", version=2, tool_type="api", config=_config()
+    )
+    Tool.objects.create(
+        uid=tool.uid, namespace=NAMESPACE, name="Used latest", version=2, tool_type="api", config=copied_config
+    )
+    assert ToolDataSourceAdmin(ToolDataSource, AdminSite()).referencing_tool_count(parent) == 1
+    form = modelform_factory(
+        ToolDataSource,
+        form=ToolDataSourceAdminForm,
+        fields=("namespace", "name", "parameter_schema", "sql_template", "is_enabled"),
+    )
+    fields = {
+        "namespace": NAMESPACE,
+        "name": "Child",
+        "is_enabled": True,
+        "parameter_schema": json.dumps(
+            [
+                {
+                    "name": "parent",
+                    "value_type": "string",
+                    "required": True,
+                    "source": {"kind": "platform", "uid": str(parent.uid)},
+                }
+            ]
+        ),
+    }
+    valid = form({**fields, "sql_template": "SELECT 1 AS value, {{ bind('parent') }} AS label"})
+    assert valid.is_valid(), valid.errors
+    invalid_sql = form({**fields, "sql_template": "SELECT 1 AS value, '{{ bind('parent') }}' AS label"})
+    assert "sql_template" in invalid_sql.errors
+    invalid_namespace = form(
+        {**fields, "namespace": "different", "sql_template": "SELECT 1 AS value, {{ bind('parent') }} AS label"}
+    )
+    assert "parameter_schema" in invalid_namespace.errors
+    invalid_draft = form({**fields, "namespace": "different", "is_enabled": False})
+    assert "parameter_schema" in invalid_draft.errors
+
+
+@pytest.mark.django_db
+def test_source_binding_admin_checks_scene_inline_and_denies_system_association():
+    from django.contrib.admin import AdminSite
+    from django.forms import inlineformset_factory, modelform_factory
+    from django.test import RequestFactory
+
+    from services.web.scene.admin import (
+        DataSourceBindingScenesFormSet,
+        ResourceBindingSceneAdmin,
+        ResourceBindingSystemAdminForm,
+    )
+    from services.web.scene.models import ResourceBindingSystem
+
+    scene = Scene.objects.create(name="Inline candidate scope")
+    _, binding = _source("Source whose binding needs a scene", scene)
+    relation = binding.binding_scenes.get()
+    formset = inlineformset_factory(
+        ResourceBinding,
+        ResourceBindingScene,
+        formset=DataSourceBindingScenesFormSet,
+        fields=("scene",),
+    )
+    data = {
+        "binding_scenes-TOTAL_FORMS": "1",
+        "binding_scenes-INITIAL_FORMS": "1",
+        "binding_scenes-0-id": str(relation.pk),
+        "binding_scenes-0-scene": str(scene.pk),
+    }
+    assert formset(data, instance=binding).is_valid()
+    assert not formset({**data, "binding_scenes-0-DELETE": "on"}, instance=binding).is_valid()
+    form = modelform_factory(
+        ResourceBindingSystem, form=ResourceBindingSystemAdminForm, fields=("binding", "system_id")
+    )
+    assert "binding" in form({"binding": binding.pk, "system_id": "example"}).errors
+    assert (
+        not ResourceBindingSceneAdmin(ResourceBindingScene, AdminSite())
+        .get_queryset(RequestFactory().get("/"))
+        .exists()
+    )

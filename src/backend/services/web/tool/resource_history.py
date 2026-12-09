@@ -45,7 +45,11 @@ class ListToolExecutions(_ToolExecutionReadResource):
 
     def serialize_page(self, records):
         now = timezone.now()
-        summaries = [execution_history.execution_summary(record, now) for record in records]
+        records = list(records)
+        tools = execution_history.latest_tools({record.tool_uid for record in records if record.tool_uid})
+        summaries = [
+            execution_history.execution_summary(record, now, tool=tools.get(record.tool_uid)) for record in records
+        ]
         return super().validate_response_data(summaries)
 
 
@@ -57,8 +61,9 @@ class GetToolExecution(_ToolExecutionReadResource):
     ResponseSerializer = ToolExecutionDetailResponseSerializer
 
     def perform_request(self, validated_request_data):
-        execution = self.execution_access(validated_request_data).get(validated_request_data["execution_id"])
-        return execution_detail(execution)
+        access = self.execution_access(validated_request_data)
+        execution = access.get(validated_request_data["execution_id"])
+        return execution_detail(execution, tool=access.tools.get(execution.tool_uid))
 
 
 class DownloadToolExecutionAttachment(_ToolExecutionReadResource):

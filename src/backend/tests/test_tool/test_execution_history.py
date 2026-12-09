@@ -70,11 +70,24 @@ def history_scope():
         permission.return_value.is_allowed.side_effect = lambda action, instances, **options: (
             action in (ActionEnum.VIEW_SCENE, ActionEnum.MANAGE_SCENE) and instances[0].id in visible
         )
+        permission.return_value.batch_is_allowed.side_effect = lambda actions, groups: {
+            group[0].id: {
+                action.id: permission.return_value.is_allowed.side_effect(action, group) for action in actions
+            }
+            for group in groups
+        }
         permission.return_value.has_action_any_permission.side_effect = (
             lambda action: action == ActionEnum.MANAGE_PLATFORM
         )
         tool = Tool.objects.create(
-            namespace=NAMESPACE, name="Execution history tool", version=1, tool_type="api", status=PanelStatus.PUBLISHED
+            namespace=NAMESPACE,
+            name="Execution history tool",
+            version=1,
+            tool_type="api",
+            status=PanelStatus.PUBLISHED,
+            config={
+                "input_variable": [{"raw_name": "visible", "is_show": True}, {"raw_name": "secret", "is_show": False}]
+            },
         )
         binding = ResourceBinding.objects.create(
             resource_type=ResourceVisibilityType.TOOL,
@@ -388,3 +401,104 @@ def test_attachment_download_rejects_incomplete_or_oversized_body(
     finally:
         with patch("django.http.response.signals.request_finished.send"):
             response.close()
+
+
+@pytest.mark.django_db
+def test_history_rechecks_latest_visibility_and_does_not_expose_failed_files(history_scope):
+    tool, scene, _, _ = history_scope
+    fields = [
+        {"raw_name": "now_hidden", "display_name": "Hidden", "hidden": False, "refillable": True, "value": "secret"},
+        {"raw_name": "removed", "display_name": "Removed", "hidden": False, "refillable": True, "value": "old"},
+    ]
+    record = _execution(tool, scene, status="failed", input_data={"summary": fields})
+    attachment = ToolExecutionAttachment.objects.create(
+        execution=record, storage_key="private-key", filename="report.md", content_type="text/markdown", size_bytes=5
+    )
+    Tool.objects.create(
+        uid=tool.uid,
+        namespace=tool.namespace,
+        name=tool.name,
+        version=2,
+        tool_type="api",
+        config={"input_variable": [{"raw_name": "now_hidden", "is_show": False}]},
+    )
+
+    detail = _get(f"executions/{record.uid}/").data
+    page = _get("executions/").data
+    for summary in (detail["input_summary"], page["results"][0]["input_summary"]):
+        assert summary == [
+            {"raw_name": "now_hidden", "display_name": "Hidden", "hidden": True, "refillable": False},
+            {"raw_name": "removed", "display_name": "Removed", "hidden": False, "refillable": False, "value": "old"},
+        ]
+    assert detail["attachments"] == []
+    with patch("services.web.tool.execution_history.open_attachment") as opener:
+        assert _get(f"execution_attachments/{attachment.uid}/").status_code == 404
+    opener.assert_not_called()
+
+
+@pytest.mark.django_db
+def test_history_filters_many_distinct_tools_with_bounded_queries(history_scope):
+    tool, scene, _, _ = history_scope
+    _execution(tool, scene)
+    for index in range(18):
+        current = Tool.objects.create(namespace=NAMESPACE, name=f"Tool {index}", version=1, tool_type="api")
+        ResourceBinding.objects.create(
+            resource_type=ResourceVisibilityType.TOOL,
+            resource_id=current.uid,
+            binding_type=BindingType.PLATFORM_BINDING,
+            visibility_type=VisibilityScope.ALL_SCENES,
+        )
+        _execution(current, scene)
+
+    with CaptureQueriesContext(connection) as queries:
+        response = _get("executions/", {"page_size": 2})
+    assert response.data["total"] == 19
+    assert len(response.data["results"]) == 2
+    assert len(queries) <= 14
+
+
+@pytest.mark.django_db
+def test_v4_batch_history_matches_detail_under_distinct_manage_and_view_actions(history_scope, settings):
+    from apps.permission.handlers.service import PermissionService
+
+    tool, first, second, _ = history_scope
+    scene_tool = Tool.objects.create(namespace=NAMESPACE, name="Scene-owned", version=1, tool_type="api")
+    binding = ResourceBinding.objects.create(
+        resource_type=ResourceVisibilityType.TOOL, resource_id=scene_tool.uid, binding_type=BindingType.SCENE_BINDING
+    )
+    ResourceBindingScene.objects.create(binding=binding, scene=second)
+    cases = {
+        _execution(tool, first): True,
+        _execution(tool, second): False,
+        _execution(tool, first, source="debug"): False,
+        _execution(tool, first, source="debug", tool_uid=""): False,
+        _execution(tool, second, source="debug", tool_uid=""): True,
+        _execution(scene_tool, second, source="debug"): True,
+    }
+    settings.IAM_PERMISSION_BACKEND = "v4"
+    authorized = {ActionEnum.VIEW_SCENE.id: str(first.scene_id), ActionEnum.MANAGE_SCENE.id: str(second.scene_id)}
+
+    def allowed(action, resource):
+        return resource is not None and authorized.get(action) == resource["id"]
+
+    with (
+        patch("services.web.common.scope_permission.Permission", PermissionService),
+        patch("apps.permission.handlers.iam_v4.IAMV4Permission.has_action_any_permission", return_value=False),
+        patch("apps.permission.handlers.iam_v4.api.bk_iam_v4.direct_auth") as direct,
+        patch("apps.permission.handlers.iam_v4.api.bk_iam_v4.direct_auth_by_resources") as batch,
+    ):
+        direct.request.side_effect = lambda payload: {"allowed": allowed(payload["action_id"], payload.get("resource"))}
+        batch.side_effect = lambda **payload: [
+            {"resource_id": item["id"], "allowed": allowed(payload["action_id"], item)} for item in payload["resources"]
+        ]
+        response = _get("executions/")
+        assert response.status_code == 200
+        assert {str(row["execution_id"]) for row in response.data["results"]} == {
+            str(record.uid) for record, visible in cases.items() if visible
+        }
+        assert {call.kwargs["action_id"] for call in batch.call_args_list} == {
+            ActionEnum.VIEW_SCENE.id,
+            ActionEnum.MANAGE_SCENE.id,
+        }
+        for record, visible in cases.items():
+            assert _get(f"executions/{record.uid}/").status_code == (200 if visible else 404)

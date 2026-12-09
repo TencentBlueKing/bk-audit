@@ -149,7 +149,7 @@ def finish_execution(
         if result_kind is not None:
             values["context_data"] = {**record.context_data, "result_kind": result_kind}
         active.using(database).update(**values)
-        if pending_files is not None:
+        if pending_files is not None and status == ToolExecutionStatus.SUCCEEDED:
             pending_files.publish(using=database)
         if record.task_type == ToolExecutionTaskType.API_TOOL:
             report_execution_terminals_on_commit(

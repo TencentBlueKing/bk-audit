@@ -40,6 +40,7 @@ from services.web.tool.executor.http_response import (
 )
 from services.web.tool.executor.model import ApiToolExecuteResult
 from services.web.tool.models import ToolExecution, ToolExecutionAttachment
+from services.web.tool.observability import report_execution_stage
 from services.web.tool.permissions import validate_debug_sample_scope
 
 
@@ -65,10 +66,12 @@ class PendingAttachments:
             self.pending.append(attachment)
             attachments.write_attachment(key, spool, storage=self.storage)
         except attachments.AttachmentRepositoryUnverified:
+            report_execution_stage("attachment_error", "unverified")
             raise ApiHttpPayloadError(gettext("附件仓库未确认私有，请联系管理员")) from None
         except SoftTimeLimitExceeded:
             raise
         except Exception as error:
+            report_execution_stage("attachment_error", "failed")
             logger.warning("API tool attachment storage failed: %s", type(error).__name__)
             raise ApiHttpPayloadError(gettext("文件转存失败"), retryable=True) from None
 
@@ -242,15 +245,16 @@ def execute_sync(executor, params, *, namespace, tool_uid, username, scope, sour
         message = "" if succeeded else gettext("上游返回异常")
         if execution is not None:
             save_result = succeeded and (pending.pending or source == ToolExecutionSource.DEBUG)
-            published = finish_execution(
+            finished = finish_execution(
                 execution,
                 ToolExecutionStatus.SUCCEEDED if succeeded else ToolExecutionStatus.FAILED,
                 message=message,
                 result=payload.result if save_result else None,
-                pending_files=pending,
+                pending_files=pending if succeeded else None,
                 result_kind=payload.kind if succeeded else None,
             )
-            if not published:
+            published = succeeded and finished
+            if not finished:
                 raise ApiHttpPayloadError(gettext("执行记录已失效"))
         if execution is not None and (source == ToolExecutionSource.DEBUG or pending.pending):
             return {
