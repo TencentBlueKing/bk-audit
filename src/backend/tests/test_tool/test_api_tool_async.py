@@ -377,6 +377,35 @@ def test_scan_converges_abandoned_submission_without_polling_or_resubmitting(asy
 
 
 @pytest.mark.django_db
+def test_late_successful_receipt_cannot_restart_an_abandoned_submission(async_tool):
+    from services.web.tool.tasks import (
+        poll_api_tool_execution,
+        scan_api_tool_executions,
+    )
+
+    tool, scene = async_tool
+
+    def receive_after_timeout(**kwargs):
+        submitting = ToolExecution.objects.get(tool_uid=tool.uid)
+        _due(submitting)
+        scan_api_tool_executions.run()
+        return _response(202, {"data": {"id": "late-upstream-id"}})
+
+    with (
+        patch("services.web.tool.executor.tool.requests.request", side_effect=receive_after_timeout) as upstream,
+        patch.object(poll_api_tool_execution, "apply_async") as dispatch,
+    ):
+        response = _run(tool, scene, True)["data"]
+
+    record = ToolExecution.objects.get(uid=response["execution_id"])
+    assert response["status"] == record.status == "submit_unknown"
+    assert record.updated_at == record.finished_at and record.next_poll_at is None
+    assert "poll_snapshot" not in record.context_data
+    upstream.assert_called_once()
+    dispatch.assert_not_called()
+
+
+@pytest.mark.django_db
 def test_worker_uses_old_snapshot_and_polls_last_success_only_once(async_tool):
     tool, scene = async_tool
     with patch(

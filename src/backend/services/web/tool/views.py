@@ -18,14 +18,11 @@ from core.exceptions import ValidationError
 from core.utils.data import get_value_by_request, get_value_by_request_or_path
 from core.view_sets import APIGWViewSet, UserAPIGWViewSet
 from services.web.common.constants import ScopeQueryField
-from services.web.tool.constants import (
-    ToolTypeEnum,
-    api_tool_requires_extended_execution,
-)
 from services.web.tool.exceptions import ToolDoesNotExist
 from services.web.tool.models import Tool
 from services.web.tool.openapi import ToolExecutionAutoSchema
 from services.web.tool.permissions import CallerContextPermission, UseToolPermission
+from services.web.tool.protocol import ExecutionProtocol
 from services.web.tool.resources import ListToolExecutions
 
 _EXECUTE_ACTIONS = {"execute", "tool_execute_debug"}
@@ -96,22 +93,10 @@ class ToolViewSet(ToolExecuteContactMixin, ResourceViewSet):
         if self.action not in _EXECUTE_ACTIONS:
             return
         _validate_tool_post_scope(request)
-        if "HTTP_X_ASYNC_TASK" in request.META and self._uses_execution_contract(request.data):
+        if "HTTP_X_ASYNC_TASK" in request.META and ExecutionProtocol.blocks_framework_async(
+            request.data, uid=self.kwargs.get("uid") if self.action == "execute" else None
+        ):
             raise ValidationError(gettext("工具扩展执行不接受 X-Async-Task 请求头"))
-
-    def _uses_execution_contract(self, data):
-        if any(field in data for field in ScopeQueryField.values):
-            return True
-        if self.action == "execute":
-            if "record_history" in data:
-                return True
-            tool = Tool.last_version_tool(self.kwargs["uid"])
-            return tool and tool.tool_type == ToolTypeEnum.API and api_tool_requires_extended_execution(tool.config)
-        if data.get("tool_type") == ToolTypeEnum.API:
-            params = data.get("params")
-            explicit_stage = isinstance(params, dict) and "debug_stage" in params
-            return "uid" in data or explicit_stage or api_tool_requires_extended_execution(data.get("config"))
-        return False
 
     def get_permissions(self):
         if self.action == "tool_execute_debug":

@@ -299,7 +299,7 @@ def test_attachment_accept_keeps_file_and_error_media_types(accept):
 
     with (
         patch.object(view.func.cls.resource_routes[0].resource_class, "execution_access") as access,
-        patch("services.web.tool.executions.open_attachment", return_value=BytesIO(image)) as storage,
+        patch("services.web.tool.execution_history.open_attachment", return_value=BytesIO(image)) as storage,
     ):
         access.return_value.get_attachment.return_value = attachment
         response = request_attachment()

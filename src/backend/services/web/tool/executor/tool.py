@@ -21,9 +21,7 @@ from typing import Any, Dict, Generic, List, Optional, Type, TypeVar, Union
 import requests
 from bk_resource.exceptions import APIRequestError
 from blueapps.utils.logger import logger
-from django.conf import settings
 from django.utils.translation import gettext
-from opentelemetry.instrumentation.utils import suppress_http_instrumentation
 from pydantic import BaseModel
 
 from api.bk_base.constants import UserAuthActionEnum
@@ -59,6 +57,11 @@ from services.web.tool.exceptions import (
     ToolTypeNotSupport,
 )
 from services.web.tool.executor.auth import AuthHandlerFactory
+from services.web.tool.executor.http_response import (
+    legacy_sync_result,
+    read_legacy_sync_json,
+)
+from services.web.tool.executor.http_transport import send_api_request
 from services.web.tool.executor.model import (
     ApiRequestParam,
     ApiToolErrorType,
@@ -508,38 +511,17 @@ class ApiToolExecutor(BaseToolExecutor[ApiToolConfig, APIToolExecuteParams, ApiT
 
     @staticmethod
     def request_stream(request, *, timeout=None, allow_redirects=False):
-        # 渲染后的路径和查询参数可能含用户输入或上游任务 ID，跳过通用 HTTP 采集。
-        with suppress_http_instrumentation():
-            return requests.request(
-                **request,
-                timeout=timeout if timeout is not None else settings.API_TOOL_EXECUTE_DEFAULT_TIMEOUT,
-                stream=True,
-                allow_redirects=allow_redirects,
-            )
+        return send_api_request(request, timeout=timeout, stream=True, allow_redirects=allow_redirects)
 
     def _execute(self, params: APIToolExecuteParams) -> ApiToolExecuteResult:
         request = self._prepare_request(params)
         try:
             logger.info("API tool upstream request: method=%s", request["method"].upper())
-            with suppress_http_instrumentation():
-                response = requests.request(timeout=settings.API_TOOL_EXECUTE_DEFAULT_TIMEOUT, **request)
+            response = send_api_request(request, allow_redirects=True)
             try:
-                parsed_result = response.json()
-                return ApiToolExecuteResult(
-                    status_code=response.status_code,
-                    result=parsed_result,
-                    err_type=ApiToolErrorType.NONE,
-                    message="",
-                )
-            except ValueError:
-                return ApiToolExecuteResult(
-                    status_code=response.status_code,
-                    result=None,
-                    err_type=ApiToolErrorType.NON_JSON_RESPONSE,
-                    message=(
-                        response.text[: settings.API_TOOL_EXECUTE_DEFAULT_MAX_RETURN_CHAR] if response.text else ""
-                    ),
-                )
+                return legacy_sync_result(response.status_code, read_legacy_sync_json(response))
+            finally:
+                response.close()
         except requests.RequestException as e:
             logger.warning("API tool upstream request failed: error_type=%s", type(e).__name__)
             return ApiToolExecuteResult(

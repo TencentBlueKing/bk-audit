@@ -25,7 +25,7 @@ from services.web.scene.constants import (
     VisibilityScope,
 )
 from services.web.scene.models import ResourceBinding, ResourceBindingScene, Scene
-from services.web.tool import attachments, executions
+from services.web.tool import attachments, execution_history
 from services.web.tool.models import Tool, ToolExecution, ToolExecutionAttachment
 
 NAMESPACE = "execution-history-test"
@@ -62,7 +62,7 @@ def _get(path, query=None, namespace=NAMESPACE):
 def history_scope():
     with (
         patch("services.web.common.scope_permission.Permission") as permission,
-        patch("services.web.tool.resources.get_request_username", return_value=OPERATOR),
+        patch("services.web.tool.resource_history.get_request_username", return_value=OPERATOR),
     ):
         first = Scene.objects.create(name="visible execution history")
         second = Scene.objects.create(name="unavailable execution history")
@@ -152,7 +152,7 @@ def test_execution_list_fetches_and_formats_only_the_requested_page(history_scop
 
     with (
         CaptureQueriesContext(connection) as queries,
-        patch.object(executions, "execution_summary", wraps=executions.execution_summary) as summarize,
+        patch.object(execution_history, "execution_summary", wraps=execution_history.execution_summary) as summarize,
     ):
         response = _get("executions/", {"page": 2, "page_size": 2})
 
@@ -234,7 +234,7 @@ def test_attachment_access_rejects_soft_deleted_execution(history_scope):
     )
     execution.delete()
 
-    with patch("services.web.tool.executions.open_attachment") as opener:
+    with patch("services.web.tool.execution_history.open_attachment") as opener:
         response = _get(f"execution_attachments/{attachment.uid}/")
     assert response.status_code == 404, response.data
     attachment.refresh_from_db()
@@ -249,7 +249,7 @@ def test_attachment_stream_closes_on_response_close_even_before_first_chunk():
     attachment = SimpleNamespace(
         filename="report.html", content_type="text/html", size_bytes=6, storage_key="internal-blob-key"
     )
-    with patch("services.web.tool.executions.open_attachment", return_value=body):
+    with patch("services.web.tool.execution_history.open_attachment", return_value=body):
         response = attachment_response(attachment, "inline")
 
     assert response["Content-Disposition"] == 'inline; filename="report.html"'

@@ -30,15 +30,20 @@ from services.web.tool.constants import (
     ToolExecutionMode,
     ToolExecutionStatus,
     ToolExecutionTaskType,
+    ToolTypeEnum,
     api_request_origin,
     encode_api_path_parameter,
     validate_poll_path_value,
+)
+from services.web.tool.execution_state import (
+    accept_submission,
+    finish_execution,
+    reschedule_poll,
 )
 from services.web.tool.executions import (
     PendingAttachments,
     create_execution,
     execute_sync,
-    finish_execution,
 )
 from services.web.tool.executor.auth import AuthHandlerFactory
 from services.web.tool.executor.http_response import (
@@ -47,6 +52,7 @@ from services.web.tool.executor.http_response import (
 )
 from services.web.tool.executor.tool import ApiToolExecutor
 from services.web.tool.models import ToolExecution
+from services.web.tool.protocol import ExecutionProtocol
 
 _CREDENTIAL_FIELDS = {
     "access_token",
@@ -295,10 +301,12 @@ def _upstream_error(result, request, auth_config, upstream_id=None):
     return message[: settings.API_TOOL_EXECUTE_DEFAULT_MAX_RETURN_CHAR]
 
 
-def execute_api_tool(executor, params, *, namespace, tool_uid, username, scope, source, record_history):
+def execute_api_tool(executor, params, *, namespace, tool_uid, username, scope, source, record_history, protocol=None):
     """根据调用方已校验的配置和范围执行 API 工具。"""
     options = dict(namespace=namespace, tool_uid=tool_uid, username=username, scope=scope, source=source)
-    if executor.config.output_config.response_mode == ToolExecutionMode.ASYNC:
+    if protocol is None:
+        protocol = ExecutionProtocol.resolve(ToolTypeEnum.API, executor.config.model_dump(mode="json"), extended=True)
+    if protocol == ExecutionProtocol.ASYNC:
         # 异步轮询依赖持久化执行记录，只有同步执行支持关闭历史。
         return submit_async(executor, params, **options)
     return execute_sync(executor, params, record_history=record_history, **options)
@@ -355,19 +363,11 @@ def submit_async(executor, params, *, namespace, tool_uid, username, scope, sour
         finish_execution(
             execution,
             ToolExecutionStatus.SUBMIT_UNKNOWN,
-            message=gettext("没有取得可用于轮询的受理回执"),
             expected=ToolExecutionStatus.SUBMITTING,
         )
         return _async_response(execution, ToolExecutionStatus.SUBMIT_UNKNOWN)
 
-    accepted_at = timezone.now()
-    # 扫描若已收敛为提交未知，迟到的回执不能使记录重新进入轮询。
-    ToolExecution.objects.filter(pk=execution.pk, status=ToolExecutionStatus.SUBMITTING).update(
-        status=ToolExecutionStatus.PROCESSING,
-        updated_at=accepted_at,
-        next_poll_at=min(deadline_at, accepted_at + timedelta(seconds=snapshot["interval"])),
-        context_data={**execution.context_data, "poll_snapshot": encrypted},
-    )
+    accept_submission(execution, encrypted_snapshot=encrypted, interval=snapshot["interval"])
     return _async_response(execution, ToolExecutionStatus.SUBMIT_UNKNOWN)
 
 
@@ -402,16 +402,11 @@ def _retry_poll(execution, snapshot, stage):
     if now >= execution.deadline_at:
         _finish_poll_timeout(execution)
         return
-    context = {**execution.context_data, "last_poll": stage}
-    ToolExecution.objects.filter(pk=execution.pk, status=ToolExecutionStatus.PROCESSING).update(
-        context_data=context,
-        next_poll_at=min(execution.deadline_at, now + timedelta(seconds=snapshot["interval"])),
-        updated_at=now,
-    )
-    logger.info(
-        "API tool poll remains pending",
-        extra={"execution_uid": str(execution.uid), "api_tool_stage": "poll", "outcome": stage},
-    )
+    if reschedule_poll(execution, now=now, interval=snapshot["interval"], stage=stage):
+        logger.info(
+            "API tool poll remains pending",
+            extra={"execution_uid": str(execution.uid), "api_tool_stage": "poll", "outcome": stage},
+        )
 
 
 def _public_poll_result(payload, rules, snapshot, request):

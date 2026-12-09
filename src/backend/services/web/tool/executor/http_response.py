@@ -24,7 +24,8 @@ from werkzeug.sansio.multipart import (
     NeedData,
 )
 
-from services.web.tool.constants import ApiResultKind
+from services.web.tool.constants import ApiResultKind, ApiToolErrorType
+from services.web.tool.executor.model import ApiToolExecuteResult
 
 _READ_SIZE = 64 * 1024
 _SPOOL_SIZE = 1024 * 1024
@@ -66,6 +67,29 @@ class ApiHttpPayload:
     result: object = None
     attachments: list[dict] = field(default_factory=list)
     non_json_excerpt: str = ""
+
+
+def read_legacy_sync_json(response):
+    """旧执行按 Requests 的字符集和 JSON 语义处理响应。"""
+    try:
+        return ApiHttpPayload(ApiResultKind.JSON, response.json())
+    except ValueError:
+        return _non_json_payload(response)
+
+
+def _non_json_payload(response):
+    return ApiHttpPayload(
+        None, non_json_excerpt=(response.text or "")[: settings.API_TOOL_EXECUTE_DEFAULT_MAX_RETURN_CHAR]
+    )
+
+
+def legacy_sync_result(status_code, payload):
+    return ApiToolExecuteResult(
+        status_code=status_code,
+        result=payload.result,
+        err_type=ApiToolErrorType.NONE if payload.kind == ApiResultKind.JSON else ApiToolErrorType.NON_JSON_RESPONSE,
+        message=payload.non_json_excerpt,
+    )
 
 
 def _file_limits(scope):
@@ -151,8 +175,7 @@ def _read_sync_json(raw, encoding):
         try:
             return ApiHttpPayload(ApiResultKind.JSON, buffered.json(parse_constant=_reject_non_finite))
         except requests.exceptions.JSONDecodeError:
-            excerpt = buffered.text[: settings.API_TOOL_EXECUTE_DEFAULT_MAX_RETURN_CHAR]
-            return ApiHttpPayload(None, non_json_excerpt=excerpt)
+            return _non_json_payload(buffered)
         except (ValueError, RecursionError):
             raise ApiHttpPayloadError(gettext("上游返回无效的 JSON")) from None
 

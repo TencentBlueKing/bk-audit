@@ -30,7 +30,7 @@ from services.web.tool.permissions import (
     get_binding_visible_scenes,
     get_resource_visible_scenes,
 )
-from services.web.tool.serializers import ToolDataSourceParameterSerializer
+from services.web.tool.serializer_data_sources import ToolDataSourceParameterSerializer
 
 
 def tool_request_scope(request_data):

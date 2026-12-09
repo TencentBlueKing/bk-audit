@@ -1008,18 +1008,23 @@ def api_tool_has_dynamic_fields(config):
     )
 
 
+def api_tool_response_mode(config):
+    output = config.get("output_config") if isinstance(config, dict) else None
+    if isinstance(output, dict) and output.get("response_mode") == ToolExecutionMode.ASYNC:
+        return ToolExecutionMode.ASYNC
+    return ToolExecutionMode.SYNC
+
+
 def api_tool_requires_extended_execution(config):
-    """识别会进入扩展执行协议的 API 工具。"""
-    if not isinstance(config, dict):
-        return False
-    output = config.get("output_config")
-    if isinstance(output, dict):
-        if output.get("response_mode") == ToolExecutionMode.ASYNC:
-            return True
-        result_schema = output.get("result_schema")
-        if isinstance(result_schema, dict) and result_schema.get("kind") in (ApiResultKind.FILES, ApiResultKind.MIXED):
-            return True
-    return api_tool_has_dynamic_fields(config)
+    """识别配置中需要扩展执行协议的 API 工具。"""
+    output = config.get("output_config") if isinstance(config, dict) else None
+    result_schema = output.get("result_schema") if isinstance(output, dict) else None
+    return (
+        api_tool_response_mode(config) == ToolExecutionMode.ASYNC
+        or isinstance(result_schema, dict)
+        and result_schema.get("kind") in (ApiResultKind.FILES, ApiResultKind.MIXED)
+        or api_tool_has_dynamic_fields(config)
+    )
 
 
 # ==========================================

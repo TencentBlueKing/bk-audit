@@ -16,27 +16,27 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
-import abc
 import datetime
 import traceback
 from collections import defaultdict
-from copy import deepcopy
-from typing import List, Tuple
+
+# bk_resource 同时发现本模块中的公共函数，保留原注册项目。
+from copy import deepcopy  # noqa: F401
+from typing import List
 
 from bk_resource import Resource, resource
-from bk_resource.utils.common_utils import get_md5
+from bk_resource.utils.common_utils import get_md5  # noqa: F401
 from blueapps.utils.logger import logger
 from django.db import transaction
 from django.db.models import Count, Exists, OuterRef, Q
-from django.utils import timezone
-from django.utils.translation import gettext, gettext_lazy
+from django.utils.translation import gettext  # noqa: F401
+from django.utils.translation import gettext_lazy
 from pydantic import ValidationError
 from pypinyin import lazy_pinyin
-from rest_framework import serializers as drf_serializers
 
 from api.bk_base.constants import UserAuthActionEnum
 from api.bk_base.serializers import UserAuthCheckRespSerializer
-from apps.audit.resources import AuditMixinResource
+from apps.audit.resources import AuditMixinResource  # noqa: F401
 from apps.meta.constants import NO_TAG_ID, NO_TAG_NAME
 from apps.meta.handlers.tag_binding import sync_resource_tags
 from apps.meta.models import EnumMappingRelatedType, System, Tag
@@ -44,7 +44,6 @@ from apps.meta.serializers import EnumMappingSerializer
 from apps.permission.handlers.actions import ActionEnum
 from apps.permission.handlers.resource_types import ResourceEnum
 from apps.permission.handlers.service import PermissionService
-from core.exceptions import ValidationError as RequestValidationError
 from core.models import get_request_username
 from core.sql.parser.model import ParsedSQLInfo
 from core.sql.parser.praser import SqlQueryAnalysis
@@ -56,7 +55,9 @@ from services.web.common.caller_permission import (
 )
 from services.web.common.constants import BindingResourceType, ScopeType
 from services.web.common.scope_permission import ScopeContext, ScopePermission
-from services.web.scene.binding_validation import assert_binding_relation_integrity
+from services.web.scene.binding_validation import (  # noqa: F401
+    assert_binding_relation_integrity,
+)
 from services.web.scene.constants import (
     BindingType,
     PanelStatus,
@@ -77,63 +78,38 @@ from services.web.strategy_v2.serializers import (
     EnumMappingByCollectionKeysWithCallerSerializer,
     EnumMappingByCollectionWithCallerSerializer,
 )
-from services.web.tool import executions
-from services.web.tool.async_execution import execute_api_tool, execute_debug_trial
-from services.web.tool.constants import (
-    ApiDebugStage,
+from services.web.tool.async_execution import execute_api_tool  # noqa: F401
+from services.web.tool.async_execution import execute_debug_trial  # noqa: F401
+from services.web.tool.constants import (  # noqa: F401
     ApiToolConfig,
     DataSearchConfigTypeEnum,
-    SmartPageToolConfig,
     SQLDataSearchConfig,
-    TableFieldTypeConfig,
     ToolExecutionMode,
-    ToolExecutionSource,
     ToolTagsEnum,
     ToolTypeEnum,
     api_tool_has_dynamic_fields,
     api_tool_requires_extended_execution,
 )
 from services.web.tool.data_sources import ToolDataSources, tool_request_scope
-from services.web.tool.exceptions import (
-    DataSearchTablePermission,
-    InputVariableDataSourceNotConfiguredError,
-    InputVariableNotFoundError,
-    SmartPageDataSourceNotFound,
-)
+from services.web.tool.exceptions import ToolExecutionUnavailable  # noqa: F401
+from services.web.tool.exceptions import DataSearchTablePermission
 from services.web.tool.exceptions import (
     ToolDataSourceDoesNotExist as _ToolDataSourceDoesNotExist,
 )
-from services.web.tool.exceptions import (
-    ToolDoesNotExist,
-    ToolExecutionUnavailable,
-    ToolTypeNotSupport,
-    ToolUsedByStrategyCannotDelete,
-    ToolUsedByStrategyCannotDisable,
-)
+from services.web.tool.exceptions import ToolDoesNotExist, ToolTypeNotSupport
+from services.web.tool.executions import attachment_response  # noqa: F401
+from services.web.tool.executions import execution_detail  # noqa: F401
 from services.web.tool.executions import (
-    ToolExecutionAccess,
     adopted_debug_execution,
-    attachment_response,
-    execution_detail,
     validate_saved_debug_sample_scope,
 )
-from services.web.tool.executor.model import SmartPageExecuteParams
-from services.web.tool.executor.tool import (
-    SmartPageSqlTemplateExecutor,
-    ToolExecutorFactory,
-)
 from services.web.tool.models import Tool, ToolFavorite, ToolTag
-from services.web.tool.permissions import (
-    require_debug_tool_scope,
-    require_tool_management_scope,
-    validate_debug_sample_scope,
-)
+from services.web.tool.permissions import require_debug_tool_scope  # noqa: F401
+from services.web.tool.permissions import require_tool_management_scope  # noqa: F401
+from services.web.tool.permissions import validate_debug_sample_scope
 from services.web.tool.serializers import (
-    ExecuteToolReqSerializer,
-    ExecuteToolRespSerializer,
     GetMCPToolDetailByNameRequestSerializer,
     GetToolDetailByNameAPIGWRequestSerializer,
-    GetToolInputVariableCandidatesRequestSerializer,
     ListRequestSerializer,
     ListToolAllRequestSerializer,
     ListToolTagsRequestSerializer,
@@ -150,17 +126,6 @@ from services.web.tool.serializers import (
     SqlAnalyseResponseSerializer,
     SqlAnalyseWithToolRequestSerializer,
     ToolCreateRequestSerializer,
-    ToolDataSourceListItemSerializer,
-    ToolDataSourceListRequestSerializer,
-    ToolDataSourceQueryRequestSerializer,
-    ToolDataSourceQueryResponseSerializer,
-    ToolExecuteDebugResponseSerializer,
-    ToolExecuteDebugSerializer,
-    ToolExecutionAttachmentRequestSerializer,
-    ToolExecutionDetailRequestSerializer,
-    ToolExecutionDetailResponseSerializer,
-    ToolExecutionListItemSerializer,
-    ToolExecutionListRequestSerializer,
     ToolFavoriteReqSerializer,
     ToolFavoriteRespSerializer,
     ToolListAllResponseSerializer,
@@ -171,184 +136,36 @@ from services.web.tool.serializers import (
     ToolRetrieveResponseSerializer,
     ToolUpdateRequestSerializer,
     UserQueryTableAuthCheckReqSerializer,
-    WebExecuteToolRequestSerializer,
-    WebExecuteToolResponseSerializer,
 )
 from services.web.tool.tasks import update_bkvision_config
+from services.web.tool.tool import get_blocking_strategy_names  # noqa: F401
 from services.web.tool.tool import (
     attach_strategy_refs,
     create_tool_with_config,
-    get_blocking_strategy_names,
     recent_tool_usage_manager,
+)
+
+from .resource_base import ToolBase
+from .resource_data_sources import (
+    GetToolInputVariableCandidates,
+    ListToolDataSources,
+    QueryToolDataSource,
+)
+from .resource_execution import (
+    ExecuteTool,
+    ExecuteToolAPIGW,
+    MCPExecuteTool,
+    ToolExecuteDebug,
+    WebExecuteTool,
+)
+from .resource_history import (
+    DownloadToolExecutionAttachment,
+    GetToolExecution,
+    ListToolExecutions,
 )
 
 # Keep the prior resource-level exception import available to callers.
 ToolDataSourceDoesNotExist = _ToolDataSourceDoesNotExist
-
-
-class ToolBase(AuditMixinResource, abc.ABC):
-    tags = ["Tool"]
-
-    def updatel_enum_mappings(
-        self,
-        enum_mapping: dict,
-        tool_uid: str,
-        field_name: str,
-    ):
-        """
-        Generate immutable collection_id based on tool_id, field_category, and field_name,
-        then batch update enum mappings.
-        """
-        # override collection_id to ensure uniqueness and immutability
-        enum_mapping['collection_id'] = f"tool_{tool_uid}_output_fields_{field_name}"
-        enum_mapping['related_object_id'] = tool_uid
-        enum_mapping['related_type'] = EnumMappingRelatedType.TOOL.value
-        resource.meta.batch_update_enum_mappings(**enum_mapping)
-
-    def deletel_enum_mappings(self, tool_uid: str):
-        collection_ids = resource.meta.get_enum_mappings_relation(
-            related_object_id=tool_uid, related_type=EnumMappingRelatedType.TOOL.value
-        )
-        for collection_id in collection_ids:
-            resource.meta.batch_update_enum_mappings(
-                collection_id=collection_id,
-                related_type=EnumMappingRelatedType.TOOL.value,
-                related_object_id=tool_uid,
-                mappings=[],
-            )
-
-    def _generate_api_field_key(self, group_name, field):
-        """生成 API 字段的唯一标识"""
-        # 组合关键信息
-        raw_str = f"{group_name}-{field.json_path}-{field.raw_name}"
-        # 生成 MD5
-        return get_md5(raw_str)
-
-    def _handle_api_enum_mappings(self, tool_uid: str, config: ApiToolConfig):
-        """
-        处理 API 工具的枚举映射（包含嵌套的表格字段）
-        """
-        # 遍历分组
-        for group in config.output_config.groups:
-            # 遍历分组下的字段
-            for field in group.output_fields:
-                # 1. 处理第一层字段的枚举
-                if field.enum_mappings:
-                    unique_key = self._generate_api_field_key(group.name, field)
-                    self.updatel_enum_mappings(
-                        enum_mapping=field.enum_mappings.model_dump(),
-                        tool_uid=tool_uid,
-                        field_name=unique_key,
-                    )
-
-                # 2. 处理嵌套表格中的字段枚举
-                field_config = field.field_config
-                # 直接通过 isinstance 判断是否为表格类型配置
-                if isinstance(field_config, TableFieldTypeConfig):
-                    for sub_field in field_config.output_fields:
-                        if sub_field.enum_mappings:
-                            unique_key = self._generate_api_field_key(group.name, sub_field)
-                            self.updatel_enum_mappings(
-                                enum_mapping=sub_field.enum_mappings.model_dump(),
-                                tool_uid=tool_uid,
-                                field_name=unique_key,
-                            )
-
-    @staticmethod
-    def _ensure_binding_integrity_or_raise(binding):
-        try:
-            assert_binding_relation_integrity(binding)
-        except ValueError:
-            raise drf_serializers.ValidationError({"binding": gettext_lazy("资源绑定关系不合法")})
-
-    def filter_queryset_by_scope(self, queryset, validated_request_data: dict, username: str):
-        scope_type = validated_request_data.get("scope_type")
-        binding_type = validated_request_data.get("binding_type")
-        if not scope_type:
-            binding_filter = binding_type or BindingType.PLATFORM_BINDING
-            bindings = ResourceBinding.objects.filter(
-                resource_type=ResourceVisibilityType.TOOL,
-                binding_type=binding_filter,
-            )
-            if binding_filter == BindingType.SCENE_BINDING:
-                bindings = bindings.filter(binding_scenes__scene__is_deleted=False)
-            tool_uids = bindings.values_list("resource_id", flat=True)
-            return queryset.filter(uid__in=tool_uids)
-
-        scope = ScopeContext(
-            scope_type=scope_type,
-            scope_id=validated_request_data.get("scope_id"),
-        )
-        scope_permission = ScopePermission(username=username)
-        scene_ids = scope_permission.get_scene_ids(scope, ActionEnum.VIEW_SCENE)
-        system_ids = scope_permission.get_system_ids(scope, ActionEnum.VIEW_SYSTEM)
-
-        return CompositeScopeFilter.filter_queryset(
-            queryset=queryset,
-            binding_type=binding_type,
-            scene_id=scene_ids,
-            system_id=system_ids,
-            resource_type=ResourceVisibilityType.TOOL,
-            pk_field="uid",
-        )
-
-    @staticmethod
-    def attach_visibility_metadata(tools: List[Tool]) -> None:
-        """批量回填工具绑定可见范围，供前端按 binding/visibility 自行展示。"""
-        tool_uids = [tool.uid for tool in tools]
-        bindings = list(
-            ResourceBinding.objects.filter(
-                resource_type=ResourceVisibilityType.TOOL,
-                resource_id__in=tool_uids,
-            ).values("id", "resource_id", "binding_type", "visibility_type")
-        )
-        binding_map = {binding["resource_id"]: binding for binding in bindings}
-        binding_ids = [binding["id"] for binding in bindings]
-        scene_id_map = defaultdict(list)
-        for binding_id, scene_id in ResourceBindingScene.objects.filter(
-            binding_id__in=binding_ids,
-            scene__is_deleted=False,
-        ).values_list("binding_id", "scene_id"):
-            scene_id_map[binding_id].append(scene_id)
-
-        system_id_map = defaultdict(list)
-        for binding_id, system_id in ResourceBindingSystem.objects.filter(binding_id__in=binding_ids).values_list(
-            "binding_id", "system_id"
-        ):
-            system_id_map[binding_id].append(system_id)
-
-        for tool in tools:
-            binding = binding_map.get(str(tool.uid))
-            visibility = {
-                "binding_type": None,
-                "visibility_type": None,
-                "scene_ids": [],
-                "system_ids": [],
-            }
-            if binding is not None:
-                visibility = {
-                    "binding_type": binding["binding_type"],
-                    "visibility_type": binding["visibility_type"],
-                    "scene_ids": scene_id_map[binding["id"]],
-                    "system_ids": system_id_map[binding["id"]],
-                }
-            setattr(tool, "visibility", visibility)
-
-    @staticmethod
-    def assert_tool_can_disable(tool_uid: str) -> None:
-        """校验工具是否可停用（下架），被策略字段下钻引用时禁止"""
-
-        strategy_names = get_blocking_strategy_names(tool_uid)
-        if strategy_names:
-            raise ToolUsedByStrategyCannotDisable(strategy_names)
-
-    @staticmethod
-    def assert_tool_can_delete(tool_uid: str) -> None:
-        """校验工具是否可删除，被策略字段下钻引用时禁止"""
-
-        strategy_names = get_blocking_strategy_names(tool_uid)
-        if strategy_names:
-            raise ToolUsedByStrategyCannotDelete(strategy_names)
 
 
 class ListToolTags(ToolBase):
@@ -1079,715 +896,6 @@ class UpdateTool(ToolBase):
             validated_request_data=validated_request_data,
             updated_time=updated_time,
         )
-
-
-class ExecuteTool(ToolBase):
-    """
-    工具执行
-
-    通用变量输入格式说明：
-    1. input（输入框）
-        ```json
-            {
-                "raw_name": "string",
-                "value": "admin"
-            }
-        ```
-    2. number_input（数字输入框）
-        ```json
-            {
-                "raw_name": "number",
-                "value": 123
-            }
-        ```
-    3. time_select（时间选择器）
-        ```json
-            {
-                "raw_name": "datetime",
-                "value": "2023-01-01 12:00:00" // 默认+8时间，实际 SQL 中会转为毫秒时间戳
-            }
-        ```
-    4. person_select（人员选择器）
-        多值传递采用列表
-        ```json
-            {
-                "raw_name": "usernames",
-                "value": ["user1", "user2"]
-            }
-        ```
-        单值也可以直接传递
-        ```json
-            {
-                "raw_name": "usernames",
-                "value": "user1" // 单个值会自动转为列表 ["user1"]
-            }
-        ```
-        注意：对于 tool_type 为 api 的工具，人员选择器的值会转换为逗号拼接的字符串传递给三方接口
-        （例如：["user1", "user2"] 会转为 "user1,user2"）
-    5. time_range_select（时间范围选择器）
-        ```json
-            {
-                "raw_name": "datetime_range",
-                "value": ["2023-01-01 12:00:00", "2023-01-31 12:00:00"]
-            }
-        ```
-    6. multiselect（下拉列表）
-        ```json
-            {
-                "raw_name": "multiselect",
-                "value": ["option1", "option2"]
-            }
-        ```
-
-    重要提示：
-    - 对于非必填变量，如果用户未输入值，前端应传入 `value: null`（或 JSON 中的 `null`）来表示用户未输入
-    - 后台会忽略 `value` 为 `null` 的非必填变量，不会进行变量替换或校验
-    - 必填变量必须提供有效的值，不能为 `null`
-
-    1. tool_type 为 data_search
-        params:
-        ```json
-        {
-            "uid": "sql_tool_123",
-            "params": {
-                "tool_variables": [
-                    {
-                        "raw_name": "username",
-                        "value": "admin"
-                    }
-                ],
-                "page": 1,
-                "page_size": 100
-            }
-        }
-        ```
-        response:
-        ```json
-        {
-            "data": {
-                "query_sql": "SELECT * FROM mocked_table",
-                "count_sql": "SELECT COUNT(*) FROM mocked_table",
-                "results": [
-                    {
-                        "field1": "value1"
-                    },
-                    {
-                        "field2": "value2"
-                    }
-                ],
-                "total": 2,
-                "num_pages": 100,
-                "page": 1
-            },
-            "tool_type": "data_search"
-        }
-        ```
-
-    2. tool_type 为 api
-        params:
-        ```json
-        {
-            "uid": "api_tool_123",
-            "params": {
-                "tool_variables": [
-                    {"raw_name": "path_id", "value": 123, "position": "path"},
-                    {"raw_name": "query_param", "value": "test", "position": "query"}
-                ]
-            }
-        }
-        ```
-        response:
-        ```json
-        {
-            "data": {
-                "status_code": 200,
-                "result": {
-                    "key": "value"
-                }
-            },
-            "tool_type": "api"
-        }
-        ```
-
-    3. tool_type 为 bk_vision
-        params:
-        ```json
-        {
-            "uid": "vision_tool_123",
-            "params": {}
-        }
-        ```
-        response:
-        ```json
-        {
-            "data": {
-                "panel_id": "panel_123"
-            },
-            "tool_type": "bk_vision"
-        }
-        ```
-
-    4. 风险下钻上下文（仅风险策略字段下钻时使用）
-        - 普通工具执行仅传 `uid` 和 `params`，不得传 `caller_resource_*`、`drill_field`、
-          `event_start_time`、`event_end_time`。
-        - 仅当 `uid` 来自当前风险的策略字段 `drill_config.tool.uid` 时，才传完整的风险下钻上下文：
-        ```json
-        {
-            "uid": "risk_drill_tool_123",
-            "params": {
-                "tool_variables": [
-                    {"raw_name": "username", "value": "admin"}
-                ]
-            },
-            "caller_resource_type": "risk",
-            "caller_resource_id": "R123",
-            "drill_field": "operator",
-            "event_start_time": "2026-07-28 00:00:00",
-            "event_end_time": "2026-07-29 00:00:00"
-        }
-        ```
-        - `drill_field` 使用该 `drill_config` 所属字段的 `field_name`；变量值按照对应 `drill_config.config`
-          组装，时间范围使用风险详情中的 `event_time`、`event_end_time`。
-    """
-
-    name = gettext_lazy("工具执行")
-    RequestSerializer = ExecuteToolReqSerializer
-    ResponseSerializer = ExecuteToolRespSerializer
-    # 广场执行参与最近使用排序；子类（MCP）覆写为 False 仅记录不排序
-    usage_for_square = True
-
-    def _check_execution_available(self, tool, request_data):
-        if tool.tool_type == ToolTypeEnum.API and api_tool_requires_extended_execution(tool.config):
-            raise ToolExecutionUnavailable()
-
-    def _get_user_allowed_scopes(self, username: str) -> Tuple[List[str], List[str]]:
-        """
-        获取用户有权限的场景和系统列表。
-        """
-        scope_permission = ScopePermission(username=username)
-        scene_ids = scope_permission.get_scene_ids(ScopeContext(ScopeType.CROSS_SCENE), ActionEnum.VIEW_SCENE)
-        system_ids = scope_permission.get_system_ids(ScopeContext(ScopeType.CROSS_SYSTEM), ActionEnum.VIEW_SYSTEM)
-
-        return [str(scene_id) for scene_id in scene_ids], list(system_ids)
-
-    def _validate_default_value_permissions(self, tool, params, username):
-        """校验执行时默认值的权限
-
-        校验规则：
-        1. 允许用户使用其权限范围内场景/系统。
-        2. 工具授权范围（ResourceBinding）与用户权限范围的交集。
-        3. 仅对 is_show=False（用户不可见）的参数做校验；is_show=True 的参数
-           用户可自由修改，无需校验（用户可见场景）。
-        """
-        from services.web.common.default_value_validator import DefaultValueValidator
-
-        config = tool.config
-        if not config:
-            return
-
-        default_value_overrides = config.get("default_value_overrides", {})
-        if not default_value_overrides:
-            return
-
-        tool_variables = params.get("tool_variables", [])
-        output = config.get("output_config") or {}
-        if tool.tool_type == ToolTypeEnum.API and output.get("enable_pagination"):
-            # Page controls are declared separately and validated by the API executor.
-            page_names = {
-                item[key]["raw_name"]
-                for item in output.get("pagination_config", [])
-                for key in ("page_param", "page_size_param")
-            }
-            page_names.difference_update(variable.get("raw_name") for variable in config.get("input_variable", []))
-            tool_variables = [variable for variable in tool_variables if variable.get("raw_name") not in page_names]
-
-        # 获取用户有权限的场景和系统
-        user_allowed_scene_ids, user_allowed_system_ids = self._get_user_allowed_scopes(username)
-
-        validator = DefaultValueValidator()
-        validator.validate_tool_default_values(
-            tool_config=config,
-            tool_variables=tool_variables,
-            resource_type=ResourceVisibilityType.TOOL,
-            resource_id=tool.uid,
-            user_allowed_scene_ids=set(user_allowed_scene_ids),
-            user_allowed_system_ids=set(user_allowed_system_ids),
-        )
-
-    def _validate_usage_limits(self, tool, params, username):
-        """校验执行时的账号类型使用限制（用户权限维度）
-
-        规则：
-        1. 工具未配置 usage_limits：跳过（全部可用）。
-        2. 用户可访问范围内存在未配置限制的场景/系统：跳过（全部可用）。
-        3. 用户可访问范围内所有场景/系统都配置了限制：
-           - 非空列表：实际使用的账号类型必须 ⊆ 允许集合，越界则抛权限异常。
-        """
-        from core.exceptions import ValidationError as BusinessValidationError
-        from services.web.common.default_value_validator import DefaultValueValidator
-        from services.web.tool.constants import PROFILE_ACCOUNT_TYPES
-
-        config = tool.config or {}
-        usage_limits = config.get("usage_limits", {})
-        if not usage_limits:
-            return
-
-        # 1. 推导用户可访问的场景/系统集合（用户权限 ∩ 工具可见范围）
-        user_allowed_scene_ids, user_allowed_system_ids = self._get_user_allowed_scopes(username)
-        validator = DefaultValueValidator()
-        accessible_scenes, accessible_systems = validator.get_accessible_scopes(
-            resource_type=ResourceVisibilityType.TOOL,
-            resource_id=tool.uid,
-            user_allowed_scene_ids=set(user_allowed_scene_ids),
-            user_allowed_system_ids=set(user_allowed_system_ids),
-        )
-
-        # 2. 收集可访问范围内允许的账号类型（并集）
-        # 配置了限制的场景用限制值，未配置限制的场景用全集，最后取并集
-        scenes_limits = usage_limits.get("scenes", {})
-        systems_limits = usage_limits.get("systems", {})
-        allowed_account_types = set()
-        has_unlimited_scope = False  # 是否存在未配置限制的场景/系统
-
-        for scene_id in accessible_scenes:
-            limit = scenes_limits.get(str(scene_id), {})
-            account_type = limit.get("account_type")
-            if account_type is not None:
-                # 配置了限制，用限制值
-                allowed_account_types.update(account_type)
-            else:
-                # 未配置限制，该场景全部可用
-                has_unlimited_scope = True
-
-        for system_id in accessible_systems:
-            limit = systems_limits.get(system_id, {})
-            account_type = limit.get("account_type")
-            if account_type is not None:
-                # 配置了限制，用限制值
-                allowed_account_types.update(account_type)
-            else:
-                # 未配置限制，该系统全部可用
-                has_unlimited_scope = True
-
-        # 3. 存在未配置限制的场景/系统，全部可用，跳过校验
-        if has_unlimited_scope:
-            return
-
-        # 4. 识别本次执行实际使用的账号类型（value 即 SQL 模板参数 key）
-        smart_params = params.get("params", {}) or {}
-        used_account_types = {
-            account_type
-            for account_type in PROFILE_ACCOUNT_TYPES
-            if smart_params.get(account_type) not in (None, "", [])
-        }
-
-        # 5. 校验
-        illegal_account_types = used_account_types - allowed_account_types
-        if illegal_account_types:
-            raise BusinessValidationError(
-                message=gettext("当前用户无权使用账号类型: %s") % ", ".join(sorted(illegal_account_types)),
-            )
-
-    def perform_request(self, validated_request_data):
-        """
-        1. 获取工具
-        2. 执行工具
-        """
-
-        uid = validated_request_data["uid"]
-        params = validated_request_data["params"]
-        tool: Tool = Tool.last_version_tool(uid=uid)
-        if not tool:
-            raise ToolDoesNotExist()
-
-        # 特殊权限分支：当来自调用方上下文（目前支持 risk）时，校验其权限，命中则跳过原有工具权限校验
-        check_request_data = deepcopy(validated_request_data)
-        check_request_data["caller_validated"] = True
-        check_request_data["current_type"] = CurrentType.TOOL.value
-        check_request_data["current_object_id"] = uid
-        check_request_data["tool_variables"] = params.get("tool_variables", [])
-        should_skip_permission_from(check_request_data, get_request_username())
-        scope = self._check_execution_available(tool, validated_request_data)
-
-        # smart_page 工具参数结构适配:
-        #   原始格式: {"data_source_name": "xxx", "params": {"game_ids": ["100","200"], "operator": "admin"}}
-        #   转换为:   {"tool_variables": [{"raw_name": "game_ids", "value": ["100","200"]}, ...]}
-        # 这样可以复用统一的 _validate_default_value_permissions 校验逻辑
-        if tool.tool_type == ToolTypeEnum.SMART_PAGE.value:
-            smart_params = params.get("params", {})
-            # 只校验在 input_variable 中声明的参数，SQL 模板参数不需要校验
-            config = tool.config or {}
-            input_var_names = {v.get("raw_name") for v in config.get("input_variable", []) if v.get("raw_name")}
-            equivalent_tool_variables = [
-                {"raw_name": k, "value": v} for k, v in smart_params.items() if k in input_var_names
-            ]
-            params_for_validation = {"tool_variables": equivalent_tool_variables}
-        else:
-            params_for_validation = params
-
-        # 校验默认值的权限
-        self._validate_default_value_permissions(tool, params_for_validation, get_request_username())
-
-        # 校验账号类型使用限制（仅 smart_page 工具）
-        if tool.tool_type == ToolTypeEnum.SMART_PAGE.value:
-            self._validate_usage_limits(tool, params, get_request_username())
-
-        current_user = get_request_username()
-        try:
-            # 广场执行参与排序；风险下钻/MCP/接口记录但不参与广场排序
-            for_square = self.usage_for_square and not validated_request_data.get("caller_resource_type")
-            recent_tool_usage_manager.record_usage(current_user, uid, for_square=for_square)
-        except Exception as e:  # NOCC:broad-except(需要处理所有错误)
-            logger.error(
-                f"[record_tool_usage] Uid:{uid}; Current User:{current_user}; "
-                f"Err: {e}; Detail: {traceback.format_exc()}"
-            )
-        data = self._execute_tool(tool, params, validated_request_data, current_user, scope)
-        return {"data": data, "tool_type": tool.tool_type}
-
-    def _execute_tool(self, tool, params, request_data, username, scope):
-        executor = ToolExecutorFactory(sql_analyzer_cls=SqlQueryAnalysis).create_from_tool(tool)
-        return executor.execute(params).model_dump()
-
-
-class WebExecuteTool(ExecuteTool):
-    """保留同步调用，同时声明 Web 执行扩展协议。"""
-
-    RequestSerializer = WebExecuteToolRequestSerializer
-    support_data_collect = False
-    ResponseSerializer = WebExecuteToolResponseSerializer
-
-    def _check_execution_available(self, tool, request_data):
-        if request_data.get("caller_resource_type"):
-            return super()._check_execution_available(tool, request_data)
-        scope = tool_request_scope(request_data)
-        is_api = tool.tool_type == ToolTypeEnum.API
-        has_history_option = is_api and "record_history" in request_data
-        extended = is_api and api_tool_requires_extended_execution(tool.config)
-        if scope or has_history_option or extended:
-            if request_data.get("namespace", tool.namespace) != tool.namespace:
-                raise ToolDoesNotExist()
-            if not scope:
-                raise RequestValidationError(gettext("API 工具扩展执行必须指定当前范围"))
-            ScopePermission(get_request_username()).check_resource_permission(
-                BindingResourceType.TOOL, tool.uid, scope=scope
-            )
-        if not is_api or scope is None:
-            return super()._check_execution_available(tool, request_data)
-        return scope
-
-    def _execute_tool(self, tool, params, request_data, username, scope):
-        if scope is None:
-            # 旧同步和风险下钻沿用原入口及响应，扩展执行由已校验的范围进入。
-            return super()._execute_tool(tool, params, request_data, username, scope)
-        if api_tool_has_dynamic_fields(tool.config):
-            ToolDataSources.for_consumer(tool.namespace, scope, ScopePermission(username)).validate_execution(
-                tool.config, params.get("tool_variables", []), tool_uid=tool.uid
-            )
-        executor = ToolExecutorFactory(sql_analyzer_cls=SqlQueryAnalysis).create_from_tool(tool)
-        return execute_api_tool(
-            executor,
-            params,
-            namespace=tool.namespace,
-            tool_uid=tool.uid,
-            username=username,
-            scope=scope,
-            source=ToolExecutionSource.SQUARE,
-            record_history=bool(request_data.get("record_history")),
-        )
-
-
-class MCPExecuteTool(ExecuteTool):
-    """用户态 MCP 工具执行，移除结果中的 SQL 执行实现细节。"""
-
-    name = gettext_lazy("工具执行(MCP)")
-    usage_for_square = False
-
-    def perform_request(self, validated_request_data):
-        response_data = super().perform_request(validated_request_data)
-        result = response_data.get("data") or {}
-        if response_data["tool_type"] == ToolTypeEnum.DATA_SEARCH.value:
-            result.pop("query_sql", None)
-            result.pop("count_sql", None)
-        if response_data["tool_type"] == ToolTypeEnum.SMART_PAGE.value:
-            nested_result = result.get("result")
-            if isinstance(nested_result, dict):
-                nested_result.pop("rendered_sql", None)
-        return response_data
-
-
-class GetToolInputVariableCandidates(ToolBase):
-    """获取工具输入变量的候选项
-
-    用户画像工具：根据 input_variable.data_source 引用的数据源（SQL 模板类型）查询 BkBase，
-    返回候选项列表。支持平台级和场景级 smart_page 工具，不限 binding_type
-    """
-
-    name = gettext_lazy("获取工具输入变量候选项")
-    RequestSerializer = GetToolInputVariableCandidatesRequestSerializer
-
-    def validate_response_data(self, response_data):
-        return response_data
-
-    def perform_request(self, validated_request_data):
-        uid = validated_request_data["uid"]
-        raw_name = validated_request_data["raw_name"]
-
-        # 查找工具
-        tool = Tool.last_version_tool(uid=uid)
-        if not tool:
-            raise ToolDoesNotExist()
-
-        # 仅对智能页面工具（用户画像工具）生效
-        if tool.tool_type != ToolTypeEnum.SMART_PAGE.value:
-            raise ToolDoesNotExist(message=gettext("工具 %s 非智能页面工具，不支持获取输入变量候选项") % uid)
-
-        # 解析工具配置
-        try:
-            config = SmartPageToolConfig.model_validate(tool.config or {})
-        except ValidationError as e:
-            errors = e.errors()
-            detail = "; ".join("{}: {}".format(".".join(str(loc) for loc in err["loc"]), err["msg"]) for err in errors)
-            raise ToolDoesNotExist(message=gettext("工具 %s 配置不合法: %s") % (uid, detail))
-
-        # 定位输入变量
-        var_config = next((v for v in config.input_variable if v.raw_name == raw_name), None)
-        if var_config is None:
-            raise InputVariableNotFoundError(raw_name)
-
-        if not var_config.data_source:
-            raise InputVariableDataSourceNotConfiguredError(raw_name)
-
-        # 定位该输入变量引用的数据源（同一工具下可有多个不同的 data_source）
-        data_source = next((ds for ds in config.data_sources if ds.name == var_config.data_source), None)
-        if not data_source:
-            raise SmartPageDataSourceNotFound(var_config.data_source)
-
-        # 通过 SmartPageSqlTemplateExecutor 执行 SQL 查询
-        execute_params = SmartPageExecuteParams(
-            data_source_name=data_source.name,
-            params={},
-        )
-        result = SmartPageSqlTemplateExecutor.execute(
-            executor=None,
-            data_source=data_source,
-            params=execute_params,
-        )
-
-        return result.result.results
-
-
-class ExecuteToolAPIGW(ExecuteTool):
-    """
-    工具执行(APIGW)，应用身份校验由 ViewSet 统一处理。
-    """
-
-    def perform_request(self, validated_request_data):
-        uid = validated_request_data["uid"]
-        params = validated_request_data["params"]
-        tool: Tool = Tool.last_version_tool(uid=uid)
-        if not tool:
-            raise ToolDoesNotExist()
-        self._check_execution_available(tool, validated_request_data)
-
-        current_user = "admin"
-        try:
-            recent_tool_usage_manager.record_usage(current_user, uid, for_square=False)
-        except Exception as e:  # NOCC:broad-except(需要处理所有错误)
-            logger.error(
-                f"[record_tool_usage] Uid:{uid}; Current User:{current_user}; "
-                f"Err: {e}; Detail: {traceback.format_exc()}"
-            )
-        executor = ToolExecutorFactory(sql_analyzer_cls=SqlQueryAnalysis).create_from_tool(tool)
-
-        data = executor.execute(params).model_dump()
-        return {"data": data, "tool_type": tool.tool_type}
-
-
-class ToolExecuteDebug(ToolBase):
-    """
-    工具执行调试
-
-    允许用户在不保存工具的情况下基于配置直接调试执行。
-    请求参数：
-    - tool_type：工具类型（目前支持 data_search/sql、api）
-    - config：与工具保存时一致的配置
-    - params：与正式执行时一致的入参
-    submit 和 poll 返回一次试调样例，full 通过正式执行链路保存结果。
-    """
-
-    name = gettext_lazy("工具执行调试")
-    support_data_collect = False
-    RequestSerializer = ToolExecuteDebugSerializer
-    ResponseSerializer = ToolExecuteDebugResponseSerializer
-
-    def perform_request(self, validated_request_data):
-        tool_type = validated_request_data["tool_type"]
-        config = validated_request_data["config"]
-        params = dict(validated_request_data["params"])
-        is_api = tool_type == ToolTypeEnum.API
-        stage = params.pop("debug_stage", ApiDebugStage.FULL) if is_api else ApiDebugStage.FULL
-        scope = tool_request_scope(validated_request_data)
-        namespace = validated_request_data.get("namespace", "default")
-        username = get_request_username()
-        uid = validated_request_data.get("uid")
-        extended = is_api and (
-            validated_request_data.get("_explicit_debug_stage")
-            or uid
-            or scope
-            or api_tool_requires_extended_execution(config)
-        )
-        if uid:
-            tool = Tool.last_version_tool(uid)
-            if not tool or tool.namespace != namespace or tool_type != tool.tool_type:
-                raise ToolDoesNotExist()
-            require_debug_tool_scope(
-                username, tool, scope.scope_type if scope else None, scope.scope_id if scope else None
-            )
-        elif scope or extended:
-            require_tool_management_scope(
-                username, scope.scope_type if scope else None, scope.scope_id if scope else None
-            )
-
-        if extended and stage != ApiDebugStage.POLL and api_tool_has_dynamic_fields(config):
-            ToolDataSources.for_management(namespace, scope).validate_execution(
-                config, params.get("tool_variables", []), uid
-            )
-        if stage != ApiDebugStage.FULL:
-            return {"data": execute_debug_trial(config, params, stage, username), "tool_type": tool_type}
-
-        executor = ToolExecutorFactory(sql_analyzer_cls=SqlQueryAnalysis).create_from_config(
-            tool_type=tool_type, config=config
-        )
-        if not extended:
-            return {"data": executor.execute(params).model_dump(), "tool_type": tool_type}
-        data = execute_api_tool(
-            executor,
-            params,
-            namespace=namespace,
-            tool_uid=uid,
-            username=username,
-            scope=scope,
-            source=ToolExecutionSource.DEBUG,
-            record_history=True,
-        )
-        return {"data": data, "tool_type": tool_type}
-
-
-class _ToolExecutionContractResource(Resource):
-    """Shared resource configuration for the API execution protocol."""
-
-    tags = ["Tool"]
-    support_data_collect = False
-
-
-class _ToolExecutionReadResource(_ToolExecutionContractResource):
-    bind_request = True
-
-    def execution_access(self, data):
-        return ToolExecutionAccess(data["namespace"], get_request_username(data.get("_request")))
-
-
-class ListToolExecutions(_ToolExecutionReadResource):
-    """List the current user's visible API-tool history."""
-
-    name = gettext_lazy("查询工具执行历史")
-    RequestSerializer = ToolExecutionListRequestSerializer
-    ResponseSerializer = ToolExecutionListItemSerializer
-    many_response_data = True
-
-    def perform_request(self, validated_request_data):
-        return self.execution_access(validated_request_data).list_queryset(validated_request_data)
-
-    def validate_response_data(self, response_data):
-        # 先把 QuerySet 交给 ResourceRoute 分页，避免提前加载和序列化全部记录。
-        return response_data
-
-    def serialize_page(self, records):
-        now = timezone.now()
-        summaries = [executions.execution_summary(record, now) for record in records]
-        return super().validate_response_data(summaries)
-
-
-class GetToolExecution(_ToolExecutionReadResource):
-    """Get a visible execution by its public UUID."""
-
-    name = gettext_lazy("查询工具执行详情")
-    RequestSerializer = ToolExecutionDetailRequestSerializer
-    ResponseSerializer = ToolExecutionDetailResponseSerializer
-
-    def perform_request(self, validated_request_data):
-        execution = self.execution_access(validated_request_data).get(validated_request_data["execution_id"])
-        return execution_detail(execution)
-
-
-class DownloadToolExecutionAttachment(_ToolExecutionReadResource):
-    """Download an attachment after checking its parent execution."""
-
-    name = gettext_lazy("读取工具执行附件")
-    RequestSerializer = ToolExecutionAttachmentRequestSerializer
-
-    def perform_request(self, validated_request_data):
-        attachment = self.execution_access(validated_request_data).get_attachment(
-            validated_request_data["attachment_id"]
-        )
-        return attachment_response(attachment, validated_request_data["disposition"])
-
-
-class ListToolDataSources(_ToolExecutionContractResource):
-    """List enabled candidate sources available in the management scope."""
-
-    name = gettext_lazy("查询工具候选数据源目录")
-    RequestSerializer = ToolDataSourceListRequestSerializer
-    ResponseSerializer = ToolDataSourceListItemSerializer
-    many_response_data = True
-
-    def perform_request(self, validated_request_data):
-        username = get_request_username()
-        scope = tool_request_scope(validated_request_data)
-        require_tool_management_scope(username, scope.scope_type if scope else None, scope.scope_id if scope else None)
-        sources = ToolDataSources.for_management(validated_request_data["namespace"], scope).list_sources()
-        return [
-            {"uid": source.uid, "name": source.name, "parameter_schema": source.parameter_schema} for source in sources
-        ]
-
-
-class QueryToolDataSource(_ToolExecutionContractResource):
-    """Resolve a saved tool field or an authorized draft's candidate source."""
-
-    name = gettext_lazy("查询工具字段候选")
-    RequestSerializer = ToolDataSourceQueryRequestSerializer
-    ResponseSerializer = ToolDataSourceQueryResponseSerializer
-
-    def perform_request(self, validated_request_data):
-        username = get_request_username()
-        scope = tool_request_scope(validated_request_data)
-        namespace = validated_request_data["namespace"]
-        values = validated_request_data["params"]
-        uid = validated_request_data.get("uid")
-        if uid:
-            tool = Tool.last_version_tool(uid)
-            if not tool or tool.namespace != namespace or tool.tool_type != ToolTypeEnum.API:
-                raise ToolDoesNotExist()
-            raw_name = validated_request_data["raw_name"]
-            permission = ScopePermission(username)
-            if tool.status == PanelStatus.PUBLISHED and permission.check_resource_permission(
-                BindingResourceType.TOOL, uid, scope=scope, raise_exception=False
-            ):
-                items = ToolDataSources.for_consumer(namespace, scope, permission).query_field(tool, raw_name, values)
-            else:
-                require_debug_tool_scope(
-                    username, tool, scope.scope_type if scope else None, scope.scope_id if scope else None
-                )
-                items = ToolDataSources.for_management(namespace, scope).query_field(tool, raw_name, values)
-        else:
-            require_tool_management_scope(
-                username, scope.scope_type if scope else None, scope.scope_id if scope else None
-            )
-            items = ToolDataSources.for_management(namespace, scope).query_draft(
-                validated_request_data["data_source_uid"], values
-            )
-        return {"items": items}
 
 
 class ListToolAll(ToolBase):
@@ -2678,3 +1786,20 @@ class PublishSceneScopeTool(ToolBase):
         tool.status = new_status
         tool.save(update_fields=["status"])
         return tool
+
+
+# bk_resource 以类的模块路径分派旧异步任务并记录审计标识。
+for _resource in (
+    ExecuteTool,
+    WebExecuteTool,
+    MCPExecuteTool,
+    ExecuteToolAPIGW,
+    ToolExecuteDebug,
+    ListToolExecutions,
+    GetToolExecution,
+    DownloadToolExecutionAttachment,
+    GetToolInputVariableCandidates,
+    ListToolDataSources,
+    QueryToolDataSource,
+):
+    _resource.__module__ = __name__

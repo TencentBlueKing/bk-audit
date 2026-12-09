@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -92,7 +93,10 @@ def _tool(name, *scenes, fields):
 def candidate_permissions():
     with (
         patch("services.web.common.scope_permission.Permission") as iam,
-        patch("services.web.tool.resources.get_request_username", return_value="sample-operator"),
+        patch(
+            "core.models.get_local_request",
+            return_value=SimpleNamespace(user=SimpleNamespace(username="sample-operator")),
+        ),
     ):
         iam.return_value.is_allowed.return_value = True
         iam.return_value.has_action_any_permission.return_value = True

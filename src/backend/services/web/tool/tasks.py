@@ -17,7 +17,6 @@ to the current version of the project delivered to anyone in the future.
 """
 import json
 import time
-from collections import Counter
 from datetime import timedelta
 
 from bk_resource import api
@@ -26,9 +25,8 @@ from blueapps.contrib.celery_tools.periodic import periodic_task
 from blueapps.core.celery import celery_app
 from celery.schedules import crontab
 from django.conf import settings
-from django.db import DatabaseError, transaction
+from django.db import DatabaseError
 from django.utils import timezone
-from django.utils.translation import gettext
 
 from core.lock import lock
 from services.web.tool.async_execution import poll_execution
@@ -38,12 +36,11 @@ from services.web.tool.constants import (
     ToolExecutionTaskType,
     ToolTypeEnum,
 )
+from services.web.tool.execution_state import converge_abandoned_submissions
 from services.web.tool.models import Tool, ToolExecution
 from services.web.tool.observability import (
-    ExecutionTerminalSnapshot,
     ScanMetricSnapshot,
     duration_ms,
-    report_execution_terminals_on_commit,
     report_scan_database_error,
     report_scan_finished,
 )
@@ -194,44 +191,6 @@ def _should_update_bkvision_tool(tool: Tool, bkvision_meta: dict) -> bool:
     return False
 
 
-def _converge_abandoned_submissions(due, now):
-    """收敛全部到期回执，只有赢得数据库写入的扫描记录终态。"""
-    submitting = due.filter(status=ToolExecutionStatus.SUBMITTING)
-    candidates = submitting.select_for_update().order_by("next_poll_at", "pk").values_list("pk", "source", "created_at")
-    database = candidates.db
-    submitting = submitting.using(database)
-    candidates = candidates.using(database)
-    counts: Counter[str] = Counter()
-    durations: Counter[str] = Counter()
-    batch_size = max(1, settings.API_TOOL_POLL_SCAN_BATCH)
-    with transaction.atomic(using=database):
-        # 逐批锁定并更新明确的 PK，避免 READ COMMITTED 下把未读到的并发记录计入本批。
-        # 派发上限只限制每条 SQL 的规模。所有回执仍在同一事务收敛，迟到的回执不能恢复轮询。
-        while candidates_batch := list(candidates[:batch_size]):
-            submitting.filter(pk__in=[pk for pk, _, _ in candidates_batch]).update(
-                status=ToolExecutionStatus.SUBMIT_UNKNOWN,
-                message=gettext("没有取得可用于轮询的受理回执"),
-                next_poll_at=None,
-                finished_at=now,
-                updated_at=now,
-            )
-            for _, source, created_at in candidates_batch:
-                counts[source] += 1
-                durations[source] += duration_ms(created_at, now)
-        if counts:
-            snapshots = (
-                ExecutionTerminalSnapshot(
-                    source=source,
-                    execution_mode=ToolExecutionMode.ASYNC,
-                    status=ToolExecutionStatus.SUBMIT_UNKNOWN,
-                    count=count,
-                    total_duration_ms=durations[source],
-                )
-                for source, count in counts.items()
-            )
-            report_execution_terminals_on_commit(*snapshots, using=database)
-
-
 @periodic_task(run_every=timedelta(seconds=settings.API_TOOL_POLL_SCAN_INTERVAL), ignore_result=True)
 @lock("celery:scan_api_tool_executions", timeout=3 * settings.API_TOOL_POLL_SCAN_INTERVAL)
 def scan_api_tool_executions():
@@ -245,7 +204,7 @@ def scan_api_tool_executions():
         due = ToolExecution.objects.filter(
             task_type=ToolExecutionTaskType.API_TOOL, execution_mode=ToolExecutionMode.ASYNC, next_poll_at__lte=now
         )
-        _converge_abandoned_submissions(due, now)
+        converge_abandoned_submissions(due, now)
         candidates = list(
             due.filter(status=ToolExecutionStatus.PROCESSING)
             .order_by("next_poll_at", "pk")

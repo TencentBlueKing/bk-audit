@@ -18,17 +18,15 @@ to the current version of the project delivered to anyone in the future.
 from typing import Annotated, Optional
 
 from django.utils.translation import gettext_lazy
-from drf_spectacular.serializers import PolymorphicProxySerializerExtension
-from drf_spectacular.utils import PolymorphicProxySerializer, extend_schema_field
+from drf_spectacular.utils import PolymorphicProxySerializer  # noqa: F401
+from drf_spectacular.utils import extend_schema_field
 from pydantic import Field as PydanticField
-from pydantic import ValidationError as PydanticValidationError
 from rest_framework import serializers
 from rest_framework.fields import DictField
 
 from core.serializers import FlexibleListField, SortListField, SortSerializerMixin
 from core.sql.model import Table as RawTable
 from core.sql.parser.model import SelectField, SqlVariable
-from services.web.common.caller_permission import CALLER_RESOURCE_TYPE_CHOICES
 from services.web.common.constants import ScopeQueryField, ScopeType
 from services.web.common.serializers import (
     OptionalScopeQuerySerializer,
@@ -37,35 +35,63 @@ from services.web.common.serializers import (
 from services.web.scene.constants import BindingType, PanelStatus, VisibilityScope
 from services.web.scene.serializers import ResourceBindingInputSerializer
 from services.web.tool.constants import (
-    ApiDebugStage,
     ApiToolConfig,
-    ApiToolRequestConfig,
-    ApiToolTrialConfig,
-    ApiVariablePosition,
     BkVisionConfig,
     DataSearchConfigTypeEnum,
-    FieldCategory,
     SmartPageToolConfig,
     SQLDataSearchConfig,
     ToolDisplayPurpose,
-    ToolExecutionMode,
-    ToolExecutionSource,
-    ToolExecutionStatus,
     ToolTypeEnum,
-    api_request_origin,
-    validate_poll_path_value,
-)
-from services.web.tool.executor.model import (
-    APIToolExecuteParams,
-    ApiToolExecuteResult,
-    BkVisionExecuteResult,
-    DataSearchToolExecuteParams,
-    DataSearchToolExecuteResult,
-    SmartPageExecuteParams,
-    SmartPageExecuteResult,
-    ToolVariable,
 )
 from services.web.tool.models import Tool
+
+# 兼容旧模块路径下的执行、历史和共享来源序列化器。
+from services.web.tool.serializer_data_sources import (  # noqa: F401
+    ToolDataSourceCandidateSerializer,
+    ToolDataSourceCandidateValueField,
+    ToolDataSourceListItemSerializer,
+    ToolDataSourceListRequestSerializer,
+    ToolDataSourceParameterListSerializer,
+    ToolDataSourceParameterOriginSerializer,
+    ToolDataSourceParameterSerializer,
+    ToolDataSourceQueryRequestSerializer,
+    ToolDataSourceQueryResponseSerializer,
+    ToolDataSourceSplitSerializer,
+)
+from services.web.tool.serializer_execution import (  # noqa: F401
+    ApiToolDebugParamsSerializer,
+    ApiToolPollTrialParamSerializer,
+    ExecuteToolReqSerializer,
+    ExecuteToolRespSerializer,
+    ToolApiTrialResultSerializer,
+    ToolAsyncExecutionResultSerializer,
+    ToolDebugConfigField,
+    ToolDebugParamsField,
+    ToolDebugResultField,
+    ToolExecuteDebugResponseSerializer,
+    ToolExecuteDebugSerializer,
+    ToolParamsField,
+    ToolResultField,
+    ToolSyncExecutionResultSerializer,
+    WebExecuteToolRequestSerializer,
+    WebExecuteToolResponseSerializer,
+    WebToolResultField,
+)
+from services.web.tool.serializer_fields import (  # noqa: F401
+    ToolContractVariants,
+    ToolContractVariantsExtension,
+    validate_api_tool_config,
+)
+from services.web.tool.serializer_history import (  # noqa: F401
+    ToolAttachmentMetadataSerializer,
+    ToolExecutionAttachmentRequestSerializer,
+    ToolExecutionDetailRequestSerializer,
+    ToolExecutionDetailResponseSerializer,
+    ToolExecutionInputSummarySerializer,
+    ToolExecutionListItemSerializer,
+    ToolExecutionListRequestSerializer,
+    ToolFileMetadataSerializer,
+)
 
 
 class ListToolTagsResponseSerializer(serializers.Serializer):
@@ -76,17 +102,6 @@ class ListToolTagsResponseSerializer(serializers.Serializer):
     tag_id = serializers.CharField(label=gettext_lazy("Tag ID"))
     tag_name = serializers.CharField(label=gettext_lazy("Tag Name"))
     tool_count = serializers.IntegerField(label=gettext_lazy("Tool Count"), required=False)
-
-
-class ToolContractVariants(PolymorphicProxySerializer):
-    """部分旧结果与扩展结果字段重合，文档接受任一可用形状。"""
-
-
-class ToolContractVariantsExtension(PolymorphicProxySerializerExtension):
-    target_class = ToolContractVariants
-
-    def map_serializer(self, auto_schema, direction):
-        return {"anyOf": super().map_serializer(auto_schema, direction)["oneOf"]}
 
 
 # 针对 config 字段的多态 Schema 定义
@@ -105,65 +120,12 @@ class ToolConfigField(serializers.DictField):
     pass
 
 
-def validate_api_tool_config(config):
-    """在 Web 配置入口报告字段位置，不在报错中回显配置值。"""
-    try:
-        return ApiToolConfig.model_validate(config).model_dump(mode="json")
-    except PydanticValidationError as exc:
-        raise serializers.ValidationError(
-            {
-                "config": {
-                    ".".join(map(str, error["loc"])) or "output_config": error["msg"]
-                    for error in exc.errors(include_input=False, include_context=False, include_url=False)
-                }
-            }
-        ) from exc
-
-
 def validate_latest_tool_name_unique(name: str, exclude_uid: Optional[str] = None) -> None:
     queryset = Tool.all_latest_tools().filter(name=name)
     if exclude_uid:
         queryset = queryset.exclude(uid=exclude_uid)
     if queryset.exists():
         raise serializers.ValidationError({"name": gettext_lazy("工具名称已存在")})
-
-
-# 针对 params 字段的多态 Schema 定义
-@extend_schema_field(
-    ToolContractVariants(
-        component_name='ToolParamsPoly',
-        serializers=[
-            APIToolExecuteParams,
-            DataSearchToolExecuteParams,
-            SmartPageExecuteParams,
-        ],
-        resource_type_field_name=None,
-    )
-)
-class ToolParamsField(serializers.DictField):
-    """
-    自定义字段，用于支持多态文档生成
-    """
-
-
-@extend_schema_field(
-    PolymorphicProxySerializer(
-        component_name='ToolResultPoly',
-        serializers=[
-            DataSearchToolExecuteResult,
-            ApiToolExecuteResult,
-            BkVisionExecuteResult,
-            SmartPageExecuteResult,
-        ],
-        resource_type_field_name=None,
-    )
-)
-class ToolResultField(serializers.DictField):
-    """
-    自定义字段，用于支持多态执行结果文档
-    """
-
-    pass
 
 
 class ToolCreateRequestSerializer(serializers.Serializer):
@@ -681,123 +643,6 @@ class SqlAnalyseResponseSerializer(serializers.Serializer):
     dialect = serializers.CharField(allow_null=True, required=False)
 
 
-class ExecuteToolReqSerializer(serializers.Serializer):
-    uid = serializers.CharField()
-    params = ToolParamsField(label=gettext_lazy("工具执行参数"))
-    caller_resource_type = serializers.ChoiceField(required=False, choices=CALLER_RESOURCE_TYPE_CHOICES)
-    caller_resource_id = serializers.CharField(required=False, allow_blank=True)
-    drill_field = serializers.CharField(required=False, allow_blank=True)
-    event_start_time = serializers.CharField(required=False, allow_blank=True)
-    event_end_time = serializers.CharField(required=False, allow_blank=True)
-
-
-class _ExplicitBooleanField(serializers.BooleanField):
-    """表单和 JSON 一致保留布尔字段的缺省状态。"""
-
-    default_empty_html = serializers.empty
-
-
-class WebExecuteToolRequestSerializer(ExecuteToolReqSerializer, OptionalScopeQuerySerializer):
-    namespace = serializers.CharField(required=False, max_length=255)
-    record_history = _ExplicitBooleanField(required=False, help_text=gettext_lazy("广场主动查询为 true，分页为 false，省略兼容原调用。"))
-
-
-class ExecuteToolRespSerializer(serializers.Serializer):
-    data = ToolResultField(label=gettext_lazy("执行结果"))
-    tool_type = serializers.ChoiceField(choices=ToolTypeEnum.choices)
-
-
-class ToolFileMetadataSerializer(serializers.Serializer):
-    filename = serializers.CharField()
-    content_type = serializers.CharField()
-    size_bytes = serializers.IntegerField(min_value=0)
-
-
-class ToolAttachmentMetadataSerializer(ToolFileMetadataSerializer):
-    attachment_id = serializers.UUIDField()
-    previewable = serializers.BooleanField()
-
-
-class ToolSyncExecutionResultSerializer(serializers.Serializer):
-    execution_id = serializers.UUIDField()
-    status_code = serializers.IntegerField(min_value=100, max_value=599)
-    result = serializers.JSONField(required=False, allow_null=True)
-    attachments = ToolAttachmentMetadataSerializer(many=True)
-
-
-class ToolAsyncExecutionResultSerializer(serializers.Serializer):
-    response_mode = serializers.ChoiceField(choices=[ToolExecutionMode.ASYNC])
-    execution_id = serializers.UUIDField()
-    status = serializers.ChoiceField(choices=ToolExecutionStatus.choices)
-    message = serializers.CharField(allow_blank=True, help_text=gettext_lazy("即时失败说明。提交中或处理中为空。"))
-
-
-class ToolApiTrialResultSerializer(serializers.Serializer):
-    debug_stage = serializers.ChoiceField(choices=[ApiDebugStage.SUBMIT, ApiDebugStage.POLL])
-    http_status = serializers.IntegerField(min_value=100, max_value=599)
-    result = serializers.JSONField(allow_null=True)
-    attachments = ToolFileMetadataSerializer(many=True)
-
-
-@extend_schema_field(
-    ToolContractVariants(
-        component_name="WebToolResult",
-        serializers=[
-            DataSearchToolExecuteResult,
-            ApiToolExecuteResult,
-            BkVisionExecuteResult,
-            SmartPageExecuteResult,
-            ToolSyncExecutionResultSerializer,
-            ToolAsyncExecutionResultSerializer,
-        ],
-        resource_type_field_name=None,
-    )
-)
-class WebToolResultField(ToolResultField):
-    """旧结果保持原样，校验带执行标识的新结果。"""
-
-    def to_internal_value(self, data):
-        result = super().to_internal_value(data)
-        if result.get("response_mode") == ToolExecutionMode.ASYNC:
-            serializer = ToolAsyncExecutionResultSerializer(data=result)
-        elif "execution_id" in result:
-            serializer = ToolSyncExecutionResultSerializer(data=result)
-        else:
-            return result
-        serializer.is_valid(raise_exception=True)
-        return serializer.data
-
-
-@extend_schema_field(
-    ToolContractVariants(
-        component_name="ToolDebugResult",
-        serializers=[
-            DataSearchToolExecuteResult,
-            ApiToolExecuteResult,
-            ToolSyncExecutionResultSerializer,
-            ToolAsyncExecutionResultSerializer,
-            ToolApiTrialResultSerializer,
-        ],
-        resource_type_field_name=None,
-    )
-)
-class ToolDebugResultField(WebToolResultField):
-    def to_internal_value(self, data):
-        if isinstance(data, dict) and "debug_stage" in data:
-            serializer = ToolApiTrialResultSerializer(data=data)
-            serializer.is_valid(raise_exception=True)
-            return serializer.data
-        return super().to_internal_value(data)
-
-
-class WebExecuteToolResponseSerializer(ExecuteToolRespSerializer):
-    data = WebToolResultField()
-
-
-class ToolExecuteDebugResponseSerializer(ExecuteToolRespSerializer):
-    data = ToolDebugResultField()
-
-
 class UserQueryTableAuthCheckReqSerializer(serializers.Serializer):
     tables = serializers.ListField(label=gettext_lazy("表名列表"), child=serializers.CharField())
     username = serializers.CharField(
@@ -810,305 +655,6 @@ class UserQueryTableAuthCheckReqSerializer(serializers.Serializer):
 
 class UserQueryTableAuthCheckRespSerializer(serializers.Serializer):
     has_auth = serializers.BooleanField()
-
-
-class ApiToolPollTrialParamSerializer(serializers.Serializer):
-    position = serializers.ChoiceField(choices=ApiVariablePosition.choices)
-    name = serializers.CharField(min_length=1)
-    value = serializers.JSONField(help_text=gettext_lazy("非 null 的 JSON 值。路径参数只接受非空字符串或整数，且不能为 . 或 ..。"))
-
-    def validate(self, attrs):
-        if attrs["position"] == ApiVariablePosition.PATH:
-            try:
-                validate_poll_path_value(attrs["value"])
-            except ValueError as error:
-                raise serializers.ValidationError({"value": str(error)}) from None
-        return attrs
-
-
-class ApiToolDebugParamsSerializer(serializers.Serializer):
-    tool_variables = ToolVariable.drf_serializer(many=True, required=False)
-    debug_stage = serializers.ChoiceField(choices=ApiDebugStage.choices, default=ApiDebugStage.FULL)
-    poll_params = ApiToolPollTrialParamSerializer(
-        many=True, required=False, help_text=gettext_lazy("仅 poll 阶段使用。每个位置和参数名须恰好提供一个本次试调值。")
-    )
-
-
-@extend_schema_field(
-    ToolContractVariants(
-        component_name="ToolDebugParams",
-        serializers=[ApiToolDebugParamsSerializer, DataSearchToolExecuteParams],
-        resource_type_field_name=None,
-    )
-)
-class ToolDebugParamsField(serializers.DictField):
-    pass
-
-
-@extend_schema_field(
-    ToolContractVariants(
-        component_name="ToolDebugConfig",
-        serializers=[ApiToolConfig, ApiToolTrialConfig, SQLDataSearchConfig],
-        resource_type_field_name=None,
-    )
-)
-class ToolDebugConfigField(serializers.DictField):
-    pass
-
-
-class ToolExecuteDebugSerializer(OptionalScopeQuerySerializer):
-    namespace = serializers.CharField(required=False, max_length=255)
-    uid = serializers.CharField(required=False, max_length=64, label=gettext_lazy("编辑中的工具 UID"))
-    tool_type = serializers.ChoiceField(choices=ToolTypeEnum.choices, label=gettext_lazy("工具类型"))
-    config = ToolDebugConfigField(
-        label=gettext_lazy("工具配置"),
-        help_text=gettext_lazy("full 使用完整工具配置，submit 和 poll 使用试调草稿。"),
-    )
-    params = ToolDebugParamsField(
-        label=gettext_lazy("调试执行参数"),
-        required=False,
-        default=dict,
-        help_text=gettext_lazy("与正式执行时一致的工具入参"),
-    )
-
-    def validate(self, attrs):
-        attrs = super().validate(attrs)
-        if attrs["tool_type"] != ToolTypeEnum.API:
-            return attrs
-        params = attrs["params"]
-        if "debug_stage" in params:
-            attrs["_explicit_debug_stage"] = True
-        trial_params = ApiToolDebugParamsSerializer(data=params)
-        trial_params.is_valid(raise_exception=True)
-        stage = params["debug_stage"] = trial_params.validated_data["debug_stage"]
-        if stage != ApiDebugStage.POLL and "poll_params" in params:
-            raise serializers.ValidationError({"params": "poll_params 仅在轮询试调使用。"})
-        if stage == ApiDebugStage.FULL:
-            validate_api_tool_config(attrs["config"])
-            return attrs
-
-        config = attrs["config"]
-        try:
-            if stage == ApiDebugStage.SUBMIT:
-                ApiToolRequestConfig.model_validate(config)
-            else:
-                poll_params = trial_params.validated_data.get("poll_params")
-                self._validate_poll_trial(config, poll_params)
-                params["poll_params"] = poll_params
-        except ValueError as exc:
-            raise serializers.ValidationError({"config": "提交或轮询试调配置无效。"}) from exc
-        return attrs
-
-    @staticmethod
-    def _validate_poll_trial(config, poll_params):
-        trial = ApiToolTrialConfig.model_validate(config)
-        polling = trial.output_config.polling if trial.output_config else None
-        if not polling or not polling.poll_request:
-            raise ValueError("轮询试调必须指定请求地址和参数。")
-        poll_request = polling.poll_request
-        if api_request_origin(trial.api_config.url) != api_request_origin(poll_request.url):
-            raise ValueError("轮询 URL 必须与提交 URL 同源。")
-        expected_params = {(param.position, param.name) for param in poll_request.parameters}
-        provided = [(item["position"], item["name"]) for item in poll_params or ()]
-        if poll_params is None or len(provided) != len(set(provided)) or set(provided) != expected_params:
-            raise serializers.ValidationError({"params": "请为每个轮询参数的位置和名称填写且仅填写一个本次试调值。"})
-
-
-class ToolExecutionListRequestSerializer(OptionalScopeQuerySerializer):
-    namespace = serializers.CharField(max_length=255)
-    source = serializers.ChoiceField(choices=ToolExecutionSource.choices, required=False)
-    tool_uid = serializers.CharField(max_length=64, required=False)
-    execution_mode = serializers.ChoiceField(choices=ToolExecutionMode.choices, required=False)
-    scope_type = serializers.ChoiceField(
-        choices=[*ScopeType.choices, ("", gettext_lazy("无范围"))],
-        required=False,
-        allow_blank=True,
-        help_text=gettext_lazy("省略表示不按范围过滤。空字符串表示无范围的调试记录。"),
-    )
-
-    def validate(self, attrs):
-        if attrs.get("scope_type") == "":
-            if attrs.get("scope_id"):
-                raise serializers.ValidationError({"scope_id": "无范围记录没有 scope_id。"})
-            attrs["scope_id"] = ""
-            return attrs
-        attrs = super().validate(attrs)
-        if attrs.get("scope_type") in (ScopeType.CROSS_SCENE, ScopeType.CROSS_SYSTEM):
-            attrs["scope_id"] = ""
-        return attrs
-
-
-class ToolExecutionDetailRequestSerializer(serializers.Serializer):
-    namespace = serializers.CharField(max_length=255)
-    execution_id = serializers.UUIDField()
-
-
-class ToolExecutionInputSummarySerializer(serializers.Serializer):
-    raw_name = serializers.CharField()
-    display_name = serializers.CharField()
-    hidden = serializers.BooleanField()
-    refillable = serializers.BooleanField()
-    value = serializers.JSONField(required=False, allow_null=True)
-
-    @staticmethod
-    def _hide_value(data):
-        if data["hidden"]:
-            data.pop("value", None)
-            data["refillable"] = False
-        return data
-
-    def validate(self, attrs):
-        return self._hide_value(attrs)
-
-    def to_representation(self, instance):
-        return self._hide_value(super().to_representation(instance))
-
-
-class ToolExecutionListItemSerializer(serializers.Serializer):
-    execution_id = serializers.UUIDField()
-    source = serializers.ChoiceField(choices=ToolExecutionSource.choices)
-    tool_uid = serializers.CharField(max_length=64, allow_blank=True)
-    scope_type = serializers.ChoiceField(choices=[*ScopeType.choices, ("", gettext_lazy("无范围"))], allow_blank=True)
-    scope_id = serializers.CharField(allow_blank=True)
-    execution_mode = serializers.ChoiceField(choices=ToolExecutionMode.choices)
-    status = serializers.ChoiceField(choices=ToolExecutionStatus.choices)
-    submitted_at = serializers.DateTimeField(format="iso-8601")
-    duration_ms = serializers.IntegerField(min_value=0)
-    input_summary = ToolExecutionInputSummarySerializer(many=True)
-
-
-class ToolExecutionDetailResponseSerializer(ToolExecutionListItemSerializer):
-    updated_at = serializers.DateTimeField(format="iso-8601")
-    finished_at = serializers.DateTimeField(format="iso-8601", allow_null=True)
-    message = serializers.CharField(allow_blank=True)
-    result = serializers.JSONField(allow_null=True)
-    attachments = ToolAttachmentMetadataSerializer(many=True)
-
-
-class ToolExecutionAttachmentRequestSerializer(serializers.Serializer):
-    namespace = serializers.CharField(max_length=255)
-    attachment_id = serializers.UUIDField()
-    disposition = serializers.ChoiceField(choices=["inline", "attachment"], default="attachment")
-
-
-class ToolDataSourceListRequestSerializer(OptionalScopeQuerySerializer):
-    namespace = serializers.CharField(max_length=255)
-
-
-class ToolDataSourceParameterOriginSerializer(serializers.Serializer):
-    kind = serializers.ChoiceField(choices=["builtin", "platform"])
-    field_category = serializers.ChoiceField(choices=FieldCategory.choices, required=False)
-    multiple = serializers.BooleanField(required=False)
-    uid = serializers.UUIDField(required=False)
-
-    def validate(self, attrs):
-        if attrs["kind"] == "builtin":
-            if not attrs.get("field_category") or "uid" in attrs:
-                raise serializers.ValidationError("内置来源需要内置字段类型。")
-        elif "uid" not in attrs or "field_category" in attrs or "multiple" in attrs:
-            raise serializers.ValidationError("平台来源需要平台数据源 UID。")
-        return attrs
-
-
-class ToolDataSourceSplitSerializer(serializers.Serializer):
-    start_field = serializers.CharField()
-    end_field = serializers.CharField()
-
-    def validate(self, attrs):
-        if attrs["start_field"] == attrs["end_field"]:
-            raise serializers.ValidationError("起止参数名必须不同。")
-        return attrs
-
-
-class ToolDataSourceParameterListSerializer(serializers.ListSerializer):
-    def validate(self, data):
-        names = [item["name"] for item in data]
-        if len(names) != len(set(names)):
-            raise serializers.ValidationError("数据源参数名必须唯一。")
-        bind_names = []
-        for item in data:
-            if split := item.get("split_config"):
-                bind_names.extend((split["start_field"], split["end_field"]))
-            else:
-                bind_names.append(item["name"])
-        if len(bind_names) != len(set(bind_names)):
-            raise serializers.ValidationError("时间区间拆分后用于 SQL 绑定的参数名必须唯一。")
-        return data
-
-
-class ToolDataSourceParameterSerializer(serializers.Serializer):
-    name = serializers.CharField()
-    value_type = serializers.ChoiceField(choices=["string", "string_list", "time_range"])
-    required = serializers.BooleanField()
-    source = ToolDataSourceParameterOriginSerializer()
-    split_config = ToolDataSourceSplitSerializer(required=False)
-
-    class Meta:
-        list_serializer_class = ToolDataSourceParameterListSerializer
-
-    def validate(self, attrs):
-        source = attrs["source"]
-        if source["kind"] == "platform" and attrs["value_type"] != "string":
-            raise serializers.ValidationError("平台数据源参数只支持单选标量声明。")
-        category = source.get("field_category")
-        if category == FieldCategory.TIME_RANGE_SELECT or attrs["value_type"] == "time_range":
-            if (
-                category != FieldCategory.TIME_RANGE_SELECT
-                or attrs["value_type"] != "time_range"
-                or "split_config" not in attrs
-                or "multiple" in source
-            ):
-                raise serializers.ValidationError("时间区间需要时间范围来源及起止参数名，不能声明多选。")
-        elif "split_config" in attrs:
-            raise serializers.ValidationError("只有时间区间可以声明起止参数名。")
-        elif attrs["value_type"] == "string_list":
-            if category not in {FieldCategory.PERSON_SELECT, FieldCategory.MULTISELECT} or not source.get("multiple"):
-                raise serializers.ValidationError("字符串列表仅支持声明为多选的人员选择器或下拉选择器。")
-        elif source.get("multiple") or category == FieldCategory.MULTISELECT:
-            raise serializers.ValidationError("字符串参数需要单选字段。")
-        return attrs
-
-
-class ToolDataSourceListItemSerializer(serializers.Serializer):
-    uid = serializers.UUIDField()
-    name = serializers.CharField()
-    parameter_schema = ToolDataSourceParameterSerializer(many=True)
-
-
-class ToolDataSourceQueryRequestSerializer(OptionalScopeQuerySerializer):
-    namespace = serializers.CharField(max_length=255)
-    uid = serializers.CharField(max_length=64, required=False)
-    raw_name = serializers.CharField(required=False)
-    data_source_uid = serializers.UUIDField(required=False)
-    params = serializers.DictField()
-
-    def validate(self, attrs):
-        attrs = super().validate(attrs)
-        has_tool = "uid" in attrs or "raw_name" in attrs
-        if has_tool:
-            if "data_source_uid" in attrs:
-                raise serializers.ValidationError("工具 UID 和数据源 UID 只能使用其中一种定位方式。")
-            if "uid" not in attrs or "raw_name" not in attrs:
-                raise serializers.ValidationError("已保存工具查询必须同时指定 uid 和 raw_name。")
-            if not attrs.get("scope_type"):
-                raise serializers.ValidationError({"scope_type": "已保存工具查询必须指定当前范围。"})
-        elif "data_source_uid" not in attrs:
-            raise serializers.ValidationError({"data_source_uid": "草稿查询必须指定数据源 UID。"})
-        return attrs
-
-
-@extend_schema_field({"oneOf": [{"type": "string"}, {"type": "number"}, {"type": "boolean"}]})
-class ToolDataSourceCandidateValueField(serializers.JSONField):
-    """保留候选值的原始 JSON 标量类型，供依赖查询和正式执行回传。"""
-
-
-class ToolDataSourceCandidateSerializer(serializers.Serializer):
-    value = ToolDataSourceCandidateValueField()
-    label = serializers.CharField()
-
-
-class ToolDataSourceQueryResponseSerializer(serializers.Serializer):
-    items = ToolDataSourceCandidateSerializer(many=True)
 
 
 class ToolFavoriteReqSerializer(serializers.Serializer):

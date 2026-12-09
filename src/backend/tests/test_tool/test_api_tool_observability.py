@@ -201,11 +201,16 @@ def test_terminal_rollbacks_nonterminal_writes_and_stale_publishers_have_no_samp
             transaction.set_rollback(True)
         execution.refresh_from_db()
         assert execution.status == "processing" and execution.finished_at is None
-        assert finish_execution(execution, ToolExecutionStatus.PROCESSING)
+        assert not finish_execution(execution, ToolExecutionStatus.PROCESSING)
+        assert not finish_execution(execution, ToolExecutionStatus.SUBMIT_UNKNOWN)
         assert finish_execution(execution, ToolExecutionStatus.SUCCEEDED)
         assert not finish_execution(execution, ToolExecutionStatus.FAILED)
+        assert not finish_execution(execution, ToolExecutionStatus.FAILED, expected=ToolExecutionStatus.SUCCEEDED)
         monitor.metric.assert_not_called()
 
+    execution.refresh_from_db()
+    assert execution.status == "succeeded"
+    assert execution.updated_at == execution.finished_at and execution.next_poll_at is None
     [terminal] = _terminal_records(monitor)
     _assert_terminal(terminal, source="debug", mode="sync", status="succeeded")
     monitor.metric.assert_called_once()

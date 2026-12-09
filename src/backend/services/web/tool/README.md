@@ -11,9 +11,10 @@
 
 ## 实现边界
 
-- `resources.py`、`serializers.py` 和 `openapi.py` 定义 HTTP 契约与兼容入口。
+- `resources.py` 和 `serializers.py` 保留原有导入与注册入口，执行、历史附件和共享来源按职责分模块，`openapi.py` 定义 HTTP 契约。
+- `protocol.py` 统一判定旧同步、扩展同步、异步和试调协议。同步执行仅跟随同协议、主机和端口的重定向。
 - `async_execution.py` 和 `tasks.py` 处理提交和轮询。受理后持久化本次轮询配置，Worker 按原上游任务 ID 查询。提交未知时停止处理本次提交。
-- `executions.py` 管理执行历史、状态、结果和附件访问。同步和异步使用同一文件解析逻辑。
+- `executions.py` 编排执行记录和结果，`execution_state.py` 管理状态推进与终态发布，`execution_history.py` 按权限回读历史和附件。同步和异步使用同一文件解析逻辑。
 - `data_sources.py` 根据授权范围和表单依赖查询共享候选，并校验所选值。
 - `observability.py` 定义扫描与持久执行的监控字段。
 

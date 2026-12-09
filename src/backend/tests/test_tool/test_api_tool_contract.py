@@ -2,15 +2,19 @@
 
 from copy import deepcopy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from io import BytesIO
 from threading import Thread
 from unittest.mock import MagicMock, patch
+from urllib.parse import urlsplit
 
 import pytest
 from django.http import QueryDict
 from django.urls import resolve
 from pydantic import ValidationError
+from requests.adapters import HTTPAdapter
 from rest_framework.request import Request
 from rest_framework.test import APIRequestFactory, force_authenticate
+from urllib3.response import HTTPResponse
 
 from core.exceptions import ValidationError as BusinessValidationError
 from services.web.scene.models import ResourceBinding, ResourceBindingScene, Scene
@@ -381,10 +385,13 @@ def test_debug_stages_read_hand_entered_poll_values_without_a_response_mapping(a
     assert not missing.is_valid()
 
 
-def test_default_debug_stage_is_full_for_legacy_api_config(api_config):
-    serializer = serializers.ToolExecuteDebugSerializer(data={"tool_type": "api", "config": api_config})
+@pytest.mark.parametrize("params", [{}, {"debug_stage": "full"}])
+def test_debug_serializer_keeps_explicit_stage_without_internal_fields(api_config, params):
+    serializer = serializers.ToolExecuteDebugSerializer(
+        data={"tool_type": "api", "config": api_config, "params": params}
+    )
     assert serializer.is_valid(), serializer.errors
-    assert serializer.validated_data["params"]["debug_stage"] == "full"
+    assert serializer.validated_data == {"tool_type": "api", "config": api_config, "params": params}
 
 
 def test_candidate_query_requires_exactly_one_locator():
@@ -586,7 +593,7 @@ def test_draft_query_does_not_resolve_a_source_in_another_namespace():
     from services.web.tool.models import ToolDataSource
 
     source = ToolDataSource.objects.create(namespace="other", name="fixture", sql_template="SELECT 1")
-    with patch("services.web.tool.resources.require_tool_management_scope"):
+    with patch("services.web.tool.resource_data_sources.require_tool_management_scope"):
         with pytest.raises(resources.ToolDataSourceDoesNotExist):
             resources.QueryToolDataSource().request(
                 {"namespace": "sample", "data_source_uid": source.uid, "params": {}}
@@ -617,7 +624,8 @@ def test_new_web_scope_rejects_conflicting_query_and_body(api_config):
     upstream.assert_not_called()
 
 
-def test_extended_debug_rejects_generic_async_task_header(api_config):
+@pytest.mark.parametrize("stage", [None, "full", "submit"])
+def test_debug_rejects_generic_async_header_only_for_extended_protocol(api_config, stage):
     path = f"{API_PREFIX}/tool_execute_debug/"
     route = resolve(path)
     request = APIRequestFactory().post(
@@ -625,39 +633,75 @@ def test_extended_debug_rejects_generic_async_task_header(api_config):
         {
             "tool_type": "api",
             "config": api_config,
-            "params": {"debug_stage": "submit"},
+            "params": {"debug_stage": stage} if stage else {},
         },
         HTTP_X_ASYNC_TASK="1",
     )
     force_authenticate(request, user=MagicMock(is_authenticated=True))
     with (
         patch.object(route.func.cls, "get_permissions", return_value=[]),
-        patch.object(resources.ToolExecuteDebug, "delay", return_value={"task_id": "generic-task"}) as dispatch,
+        patch(
+            "bk_resource.base.run_perform_request.apply_async", return_value=MagicMock(id="generic-task")
+        ) as dispatch,
     ):
         response = route.func(request, **route.kwargs)
 
-    assert response.status_code == 400
-    dispatch.assert_not_called()
+    assert response.status_code == (400 if stage else 200)
+    assert dispatch.call_count == (0 if stage else 1)
+    if stage is None:
+        assert dispatch.call_args.kwargs["args"][0] == "tool.resources.ToolExecuteDebug"
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("redirect_code", [302, 307])
-def test_scoped_legacy_sync_follows_same_origin_redirect_and_keeps_one_history(file_tool, redirect_code):
+@pytest.mark.parametrize("request_options", [{}, {"record_history": False}, {"scope_type": "cross_scene"}])
+def test_web_execution_blocks_framework_dispatch_for_extended_requests(file_tool, request_options):
+    tool, _ = file_tool
+    path = f"{API_PREFIX}/{tool.uid}/execute/"
+    route = resolve(path)
+    request = APIRequestFactory().post(path, {"params": {}, **request_options}, HTTP_X_ASYNC_TASK="1")
+    force_authenticate(request, user=MagicMock(is_authenticated=True))
+    with (
+        patch.object(route.func.cls, "get_permissions", return_value=[]),
+        patch(
+            "bk_resource.base.run_perform_request.apply_async", return_value=MagicMock(id="generic-task")
+        ) as dispatch,
+    ):
+        response = route.func(request, **route.kwargs)
+
+    if request_options:
+        assert response.status_code == 400
+        dispatch.assert_not_called()
+    else:
+        assert response.status_code == 200
+        assert dispatch.call_args.kwargs["args"][0] == "tool.resources.WebExecuteTool"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("extended", [False, True])
+@pytest.mark.parametrize(("redirect_code", "result_method"), [(302, "GET"), (307, "POST")])
+def test_sync_follows_same_origin_redirect(file_tool, extended, redirect_code, result_method):
     tool, scene = file_tool
-    paths = []
+    calls = []
 
     class UpstreamHandler(BaseHTTPRequestHandler):
         def do_GET(self):
-            paths.append(self.path)
+            self.handle_request()
+
+        def do_POST(self):
+            self.handle_request()
+
+        def handle_request(self):
+            body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            calls.append((self.command, self.path, body))
             if self.path == "/start":
                 self.send_response(redirect_code)
                 self.send_header("Location", "/result")
                 self.end_headers()
                 return
             self.send_response(200)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", "application/json; charset=iso-8859-1")
             self.end_headers()
-            self.wfile.write(b'{"status": "legacy"}')
+            self.wfile.write('{"status": "café"}'.encode("iso-8859-1"))
 
         def log_message(self, format, *args):
             pass
@@ -666,27 +710,73 @@ def test_scoped_legacy_sync_follows_same_origin_redirect_and_keeps_one_history(f
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            tool.config["api_config"].update({"url": f"http://127.0.0.1:{server.server_port}/start", "method": "GET"})
-            tool.config["input_variable"] = []
+            tool.config["api_config"]["url"] = f"http://127.0.0.1:{server.server_port}/start"
             tool.save(update_fields=["config"])
             data = resources.WebExecuteTool().request(
                 {
                     "namespace": NAMESPACE,
                     "uid": tool.uid,
-                    "scope_type": "scene",
-                    "scope_id": str(scene.scene_id),
-                    "record_history": True,
-                    "params": {"tool_variables": []},
+                    **(
+                        {"scope_type": "scene", "scope_id": str(scene.scene_id), "record_history": True}
+                        if extended
+                        else {}
+                    ),
+                    "params": {"tool_variables": [{"raw_name": "condition", "value": "example"}]},
                 }
             )
         finally:
             server.shutdown()
             thread.join()
 
-    assert paths == ["/start", "/result"]
+    assert calls[0] == ("POST", "/start", b'{"filter": "example"}')
+    assert calls[1] == (result_method, "/result", calls[0][2] if result_method == "POST" else b"")
+    assert len(calls) == 2
     assert data == {
         "tool_type": "api",
-        "data": {"status_code": 200, "result": {"status": "legacy"}, "err_type": "none", "message": ""},
+        "data": {"status_code": 200, "result": {"status": "café"}, "err_type": "none", "message": ""},
     }
-    record = ToolExecution.objects.get(namespace=NAMESPACE, tool_uid=tool.uid, created_by=USER)
-    assert record.status == "succeeded"
+    assert list(
+        ToolExecution.objects.filter(namespace=NAMESPACE, tool_uid=tool.uid, created_by=USER).values_list(
+            "status", flat=True
+        )
+    ) == (["succeeded"] if extended else [])
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("extended", [False, True])
+@pytest.mark.parametrize(
+    "location",
+    ["http://upstream.invalid/result", "https://upstream.invalid:8443/result", "//other.invalid/result"],
+)
+def test_sync_rejects_redirect_to_a_different_origin(file_tool, extended, location, monkeypatch):
+    tool, scene = file_tool
+    tool.config["api_config"]["url"] = "https://upstream.invalid/start"
+    tool.save(update_fields=["config"])
+    paths = []
+
+    def send(adapter, request, **kwargs):
+        path = urlsplit(request.url).path
+        paths.append(path)
+        headers = {"Location": "https://UPSTREAM.invalid:443/next" if path == "/start" else location}
+        if path == "/result":
+            return adapter.build_response(request, HTTPResponse(status=200, body=BytesIO(b"{}")))
+        return adapter.build_response(request, HTTPResponse(status=307, headers=headers, body=BytesIO()))
+
+    monkeypatch.setattr(HTTPAdapter, "send", send)
+    result = resources.WebExecuteTool().request(
+        {
+            "namespace": NAMESPACE,
+            "uid": tool.uid,
+            **({"scope_type": "scene", "scope_id": str(scene.scene_id), "record_history": True} if extended else {}),
+            "params": {"tool_variables": [{"raw_name": "condition", "value": "example"}]},
+        }
+    )["data"]
+    assert paths == ["/start", "/next"]
+    assert result["status_code"] == 500
+    assert result["err_type"] == "request_error"
+    assert result["result"] is None
+    assert list(
+        ToolExecution.objects.filter(namespace=NAMESPACE, tool_uid=tool.uid, created_by=USER).values_list(
+            "status", flat=True
+        )
+    ) == (["failed"] if extended else [])

@@ -1157,6 +1157,9 @@ class ApiToolExecutorTestCase(DjangoTestCase):
             url=expected_url,
             headers=expected_headers,
             timeout=int(os.getenv("API_EXECUTE_DEFAULT_TIMEOUT", "120")),
+            stream=False,
+            allow_redirects=True,
+            hooks=mock.ANY,
             params={
                 "query_param": "test_query",
                 "start_time": 1672502400000,  # 2023-01-01 00:00:00 in ms
