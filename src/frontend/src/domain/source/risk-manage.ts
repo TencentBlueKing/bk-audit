@@ -250,6 +250,15 @@ class RiskManage extends ModuleBase {
       params,
     });
   }
+  // 手动发送 BKSEC 工单（单条/批量共用）
+  bksecDispatch(params: {
+    risk_ids: string[],
+  }) {
+    return Request.post(`${this.module}/bksec_dispatch/`, {
+      params,
+      payload: { catchError: true },
+    });
+  }
   // 批量人工关单
   bulkCloseRisk(params: {
     risk_ids: string[],

@@ -75,9 +75,9 @@
       row-key="id"
       :stripe="stripe"
       :style="{ '--row-height': `${rowHeight}px` }" />
-    <!-- 分页器：空搜也保留，避免高度骤变导致滚动条跳动 -->
+    <!-- 分页器 -->
     <div
-      v-if="showPaginationBar"
+      v-if="showPagination && filteredData.length > 0"
       class="scene-table-pagination">
       <bk-pagination
         v-model="currentPage"
@@ -202,7 +202,7 @@
     currentPage.value = 1;
   });
 
-  // 搜索条件变化时重置页码；高度变化由 scroll-faker ResizeObserver 重算假滚动条
+  // 搜索条件变化时重置页码
   watch(searchKeyword, (val) => {
     currentPage.value = 1;
     emit('search-change', val);
@@ -285,10 +285,6 @@
     }
     return props.total !== undefined ? props.total : filteredData.value.length;
   });
-  // 空搜也保留分页，避免高度骤变导致滚动条跳动
-  const showPaginationBar = computed(() => (
-    props.showPagination && (filteredData.value.length > 0 || hasActiveSearch.value)
-  ));
 
   const handlePageChange = (page: number) => {
     currentPage.value = page;
@@ -461,10 +457,14 @@
       border-left: none !important;
     }
 
-    /* 表头行 */
+    /* 斑马纹表格表头用背景色，覆盖 tdesign 公共主题给 th 的灰底 */
     thead tr {
-      background-color: var(--bk-theme-surface-subtle) !important;
+      background-color: var(--bk-theme-surface-default) !important;
       border-bottom: 1px solid var(--bk-theme-border-default) !important;
+    }
+
+    thead th {
+      background-color: var(--bk-theme-surface-default) !important;
     }
 
     /* 内容行 */

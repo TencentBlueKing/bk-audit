@@ -20,7 +20,7 @@
     :key="drawer.id"
     v-model:isShow="drawer.isShow"
     :before-close="() => handleDrawerClose(index)"
-    ext-cls="tool-preview-sideslider"
+    :ext-cls="resizing ? 'tool-preview-sideslider is-resizing' : 'tool-preview-sideslider'"
     :quick-close="index === drawerStack.length - 1"
     :show-mask="index === drawerStack.length - 1"
     :title="t('工具详情')"
@@ -28,6 +28,12 @@
     :width="getDrawerWidth(index)"
     :z-index="2000 + index">
     <template #default>
+      <div
+        v-if="index === drawerStack.length - 1"
+        class="tool-preview-resize-handle"
+        data-testid="tool-preview-resize-handle"
+        :style="{ left: `${handleLeft}px` }"
+        @pointerdown="startResize" />
       <div
         v-if="drawer.toolDetails"
         class="preview-drawer-content">
@@ -89,7 +95,15 @@
 </template>
 
 <script setup lang="ts">
-  import { nextTick, reactive, ref, watch } from 'vue';
+  import {
+    computed,
+    nextTick,
+    onBeforeUnmount,
+    onMounted,
+    reactive,
+    ref,
+    watch,
+  } from 'vue';
   import { useI18n } from 'vue-i18n';
   import { useRouter } from 'vue-router';
 
@@ -144,6 +158,59 @@
   const toolContentRefs = ref<Record<number, any>>({});
   let drawerIdCounter = 0;
   const DRILL_DOWN_OFFSET = 200;
+  const PREVIEW_BASE_GUTTER = 1000;
+  const PREVIEW_MIN_WIDTH = 640;
+  const PREVIEW_EDGE_GUTTER = 240;
+  const topWidth = ref(0);
+  const resizing = ref(false);
+  const viewport = ref(window.innerWidth || 1280);
+
+  const viewportWidth = () => viewport.value || window.innerWidth || 1280;
+  const clampPreviewWidth = (width: number) => {
+    const maxWidth = Math.max(PREVIEW_MIN_WIDTH, viewportWidth() - PREVIEW_EDGE_GUTTER);
+    return Math.min(Math.max(width, PREVIEW_MIN_WIDTH), maxWidth);
+  };
+  const defaultTopWidth = () => clampPreviewWidth(viewportWidth() - PREVIEW_BASE_GUTTER);
+  const syncTopWidth = () => {
+    viewport.value = window.innerWidth || viewport.value;
+    topWidth.value = clampPreviewWidth(topWidth.value || defaultTopWidth());
+  };
+  const handleLeft = computed(() => viewportWidth() - (topWidth.value || defaultTopWidth()));
+
+  const startResize = (event: PointerEvent) => {
+    if (event.button !== 0) return;
+    const handle = event.currentTarget as HTMLElement;
+    handle.setPointerCapture(event.pointerId);
+    resizing.value = true;
+    const startX = event.clientX;
+    const startWidth = topWidth.value || defaultTopWidth();
+    const previousUserSelect = document.body.style.userSelect;
+    document.body.style.userSelect = 'none';
+    const onMove = (moveEvent: PointerEvent) => {
+      topWidth.value = clampPreviewWidth(startWidth + (startX - moveEvent.clientX));
+    };
+    const onUp = (upEvent: PointerEvent) => {
+      if (handle.hasPointerCapture(upEvent.pointerId)) {
+        handle.releasePointerCapture(upEvent.pointerId);
+      }
+      resizing.value = false;
+      document.body.style.userSelect = previousUserSelect;
+      handle.removeEventListener('pointermove', onMove);
+      handle.removeEventListener('pointerup', onUp);
+      handle.removeEventListener('pointercancel', onUp);
+    };
+    handle.addEventListener('pointermove', onMove);
+    handle.addEventListener('pointerup', onUp);
+    handle.addEventListener('pointercancel', onUp);
+  };
+
+  onMounted(() => {
+    topWidth.value = defaultTopWidth();
+    window.addEventListener('resize', syncTopWidth);
+  });
+  onBeforeUnmount(() => {
+    window.removeEventListener('resize', syncTopWidth);
+  });
 
   // 根据路径从数据中提取值
   const extractDataByPath = (data: any, path: string): any => {
@@ -176,8 +243,9 @@
 
   const getDrawerWidth = (index: number) => {
     const depth = drawerStack.value.length - 1 - index;
-    // depth=0 表示最顶层，使用基础宽度；depth>0 表示被覆盖的层，宽度增加以露出左边缘
-    return `calc(100vw - ${1000 - depth * DRILL_DOWN_OFFSET}px)`;
+    const top = topWidth.value || defaultTopWidth();
+    // 被盖住的层比上一层宽 200px，左边露出一条以区分层级
+    return Math.min(top + depth * DRILL_DOWN_OFFSET, viewportWidth() - 16);
   };
 
   // 标签名称
@@ -408,6 +476,7 @@
     // 清空之前的抽屉栈
     drawerStack.value = [];
     toolContentRefs.value = {};
+    topWidth.value = defaultTopWidth();
     isShow.value = true;
 
     // 创建第一层抽屉
@@ -430,9 +499,12 @@
 
 <style lang="postcss" scoped>
   .preview-drawer-content {
+    display: flex;
+    flex-direction: column;
     min-height: 100%;
     padding: 0;
     background: var(--bk-theme-surface-subtle);
+    gap: var(--bk-theme-space-16);
 
     :deep(.top-search) {
       border-radius: var(--bk-theme-tag-radius);
@@ -516,6 +588,34 @@
 
   .tool-preview-sideslider .bk-modal-wrapper {
     transition: width .3s ease-in-out;
+  }
+
+  .tool-preview-sideslider.is-resizing .bk-modal-wrapper {
+    transition: none;
+  }
+
+  .tool-preview-resize-handle {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    z-index: 5;
+    width: 2px;
+    cursor: col-resize;
+  }
+
+  /* 热区比色条宽，避免 2px 不好对准 */
+  .tool-preview-resize-handle::before {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: -2px;
+    width: 6px;
+    content: '';
+  }
+
+  .tool-preview-resize-handle:hover,
+  .tool-preview-sideslider.is-resizing .tool-preview-resize-handle {
+    background: var(--bk-theme-color-brand-2);
   }
 
 

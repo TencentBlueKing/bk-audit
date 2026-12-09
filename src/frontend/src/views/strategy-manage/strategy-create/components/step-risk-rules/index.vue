@@ -1547,7 +1547,7 @@
           line-height: var(--bk-theme-line-height-sm);
           color: var(--bk-theme-text-default);
 
-          &.is-required::after {
+          &.is-required::before {
             display: inline-block;
             width: 8px;
             color: var(--bk-theme-color-danger-2);
@@ -1756,8 +1756,6 @@
           position: absolute;
           top: 50%;
           left: 8px;
-          font-size: var(--bk-theme-font-size-sm);
-          line-height: var(--bk-theme-line-height-sm);
           color: var(--bk-theme-border-strong);
           white-space: nowrap;
           pointer-events: none;

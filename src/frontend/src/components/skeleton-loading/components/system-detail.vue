@@ -15,9 +15,7 @@
   to the current version of the project delivered to anyone in the future.
 -->
 <template>
-  <div
-    class="system-detail-skeleton"
-    :class="attrs.class">
+  <div class="system-detail-skeleton">
     <div class="system-detail-skeleton__header">
       <audit-skeleton
         :height="48"
@@ -88,11 +86,6 @@
   };
 </script>
 <script setup lang="ts">
-  import { useAttrs } from 'vue';
-
-  // 父级用 skeleton-loading-mask 做绝对定位覆盖。inheritAttrs 关闭后必须单独接回 class。
-  const attrs = useAttrs();
-
   const callFields = [
     { label: 84, value: 220 },
     { label: 108, value: 360 },

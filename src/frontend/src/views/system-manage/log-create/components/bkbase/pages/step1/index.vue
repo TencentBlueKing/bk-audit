@@ -166,9 +166,6 @@
       </audit-form>
     </div>
     <template #action>
-      <bk-button @click="handlePrevious">
-        {{ t('上一步') }}
-      </bk-button>
       <bk-button
        
         :loading="isSubmiting"
@@ -210,7 +207,6 @@
   interface Emits {
     (e: 'update:formData', value: Record<string, any>): void
     (e: 'next'): void
-    (e: 'previous'): void
     (e: 'cancel'): void
   }
   const props = defineProps<Props>();
@@ -353,10 +349,6 @@
         popper.style.display = '';
       }
     }, 1000);
-  };
-
-  const handlePrevious = () => {
-    emit('previous');
   };
 
   const handleNext = () => {

@@ -545,6 +545,9 @@
   } = useRequest(ProcessApplicationManageService.fetchApplicationsAll, {
     defaultValue: [],
     manual: true,
+    defaultParams: {
+      include_builtin: false,
+    },
     onSuccess() {
       if (isEditMode || isCloneMode) {
         handleFetchDetail();

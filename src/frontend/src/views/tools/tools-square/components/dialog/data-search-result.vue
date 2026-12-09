@@ -22,7 +22,9 @@
       :data="tableData"
       hover
       :max-height="tableMaxHeight"
-      show-header>
+      show-header
+      table-layout="fixed"
+      table-content-width="100%">
       <template #empty>
         <div
           v-if="!isLoading"
@@ -203,10 +205,14 @@
     return [];
   });
 
+  // 外层表格 100%。列只设最小宽度，不再给空态或列写超出表格的具体宽度。
+  const COLUMN_MIN_WIDTH = 200;
+
   // 创建 columns（TDesign 格式：colKey / title / cell）
-  // 只设最小宽度：列少时表格 100% 会把列拉开，列多时按最小宽度撑开并滚动。
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const columns = computed<any[]>(() => outputFields.value.map(item => ({
+  const columns = computed<any[]>(() => {
+    const fields = outputFields.value;
+    return fields.map(item => ({
     colKey: item.raw_name,
     title: () => (
       <span
@@ -218,7 +224,7 @@
         {item.display_name || item.raw_name}
       </span>
     ),
-    minWidth: 200,
+    minWidth: COLUMN_MIN_WIDTH,
     ellipsis: true,
     cell: (_h: any, { row }: any) => {
       if (!row) {
@@ -350,7 +356,8 @@
       );
     },
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  })) as any);
+  })) as any;
+  });
 
   const handleFieldDownClick = (item: OutputFields, data: Record<any, any>, uid?: string) => {
     emit('handleFieldDownClick', item, data, uid);
@@ -383,6 +390,13 @@
 
   :deep(.t-table),
   :deep(.t-table table) {
+    width: 100%;
+    min-width: 100%;
+  }
+
+  /* 固定表头默认 fit-content，列宽不够时表头会停在内容宽度，右侧露出白底 */
+  :deep(thead.t-table__header),
+  :deep(.t-table__header--fixed.t-table__header) {
     width: 100%;
   }
 

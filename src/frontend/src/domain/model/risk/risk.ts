@@ -91,7 +91,14 @@ export default class Event {
   report_auto_render: boolean;
   report_generating: boolean;
   has_report: boolean;
+  bksec_enabled: boolean;
+  /** 当前风险是否可点击发单（后端综合状态/办结/内置套餐/执行中任务） */
+  bksec_dispatch_allowed: boolean;
+  /** 不可点击时的原因；bksec_enabled=false 时为空 */
+  bksec_dispatch_disabled_reason: string;
   bksec_push_status: string;
+  /** null 存量未知；false 未办结；true 已办结 */
+  bksec_ticket_finished: boolean | null;
   report: {
     content: string;
     status: string;
@@ -127,7 +134,16 @@ export default class Event {
     this.report_enabled = payload.report_enabled;
     this.report_auto_render = payload.report_auto_render;
     this.has_report = payload.has_report;
+    this.bksec_enabled = !!payload.bksec_enabled;
+    this.bksec_dispatch_allowed = !!payload.bksec_dispatch_allowed;
+    this.bksec_dispatch_disabled_reason = payload.bksec_dispatch_disabled_reason || '';
     this.bksec_push_status = payload.bksec_push_status || '';
+    this.bksec_ticket_finished = (
+      payload.bksec_ticket_finished === true
+      || payload.bksec_ticket_finished === false
+    )
+      ? payload.bksec_ticket_finished
+      : null;
     this.report = payload.report;
     this.rule_id = payload.rule_id;
     this.rule_version = payload.rule_version;

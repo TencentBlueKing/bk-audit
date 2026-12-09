@@ -15,7 +15,7 @@
   to the current version of the project delivered to anyone in the future.
 -->
 <template>
-  <div class="access-model-operation-list">
+  <div class="access-model-operation-list bk-theme-card bk-theme-card--flush">
     <h3 style="margin-bottom: 16px; line-height: 22px;">
       {{ t('操作') }}
     </h3>
@@ -380,7 +380,7 @@
   });
 </script>
 <style lang="postcss">
-.access-model-operation-list {
+.access-model-operation-list.bk-theme-card {
   padding: var(--bk-theme-space-16) var(--bk-theme-space-24);
   margin-top: var(--bk-theme-space-16);
   color: var(--bk-theme-text-strong);

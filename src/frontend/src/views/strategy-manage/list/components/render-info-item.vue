@@ -68,11 +68,10 @@
     display: flex;
 
     .info-label {
-      min-width: 96px;
+      min-width: 80px;
       color: var(--bk-theme-text-weak);
       text-align: right;
-      white-space: nowrap;
-      flex: 0 0 auto;
+      flex: 0 0 80px;
     }
 
     .info-label.is-limit {

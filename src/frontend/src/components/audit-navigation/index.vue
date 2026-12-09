@@ -312,7 +312,7 @@
    */
   .page-title {
     position: relative;
-    z-index: 2;
+    z-index: 1;
     display: flex;
     box-sizing: border-box;
     flex-shrink: 0;
@@ -321,16 +321,10 @@
     margin-top: 0;
     font-size: var(--bk-theme-page-title-size);
     font-weight: var(--bk-theme-page-title-weight);
-    line-height: 1;
+    line-height: var(--bk-theme-line-height-xl);
     color: var(--bk-theme-page-title-color);
     background: var(--bk-theme-surface-page);
     align-items: center;
-  }
-
-  .page-title > * {
-    display: inline-flex;
-    align-items: center;
-    line-height: 1;
   }
 
   .audit-navigation-header {

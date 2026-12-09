@@ -223,7 +223,9 @@
     z-index: 999;
     width: 100%;
     height: 48px;
-    background: var(--bk-theme-surface-default);border-top: 1px solid var(--bk-theme-border-weak);
+    background: var(--bk-theme-surface-default);
+    border-top: 1px solid var(--bk-theme-border-weak);
+    border-radius: var(--bk-theme-card-radius);
     box-shadow: var(--bk-theme-card-shadow);
 
     .step2-header-box {
@@ -256,6 +258,7 @@
       margin-left: var(--bk-theme-space-4);
       color: var(--bk-theme-color-brand-1);
       background-color: var(--bk-theme-fill-selected);
+      border-radius: var(--bk-theme-control-radius);
     }
   }
 

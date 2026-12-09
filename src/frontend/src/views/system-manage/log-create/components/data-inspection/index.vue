@@ -15,9 +15,7 @@
   to the current version of the project delivered to anyone in the future.
 -->
 <template>
-  <smart-action
-    class="bkbase-step"
-    :offset-target="getSmartActionOffsetTarget">
+  <div class="bkbase-step">
     <div class="bkbase-step-content">
       <!-- 完成提示区域 -->
       <div class="complete-section">
@@ -99,14 +97,14 @@
         </div>
       </div>
       <bk-table
-        :border="['outer', 'row']"
+        :border="['row']"
         :columns="tableColumn"
         :data="tableData"
         :max-height="530">
         <template #empty>
           <bk-exception
             scene="part"
-            style="padding-top: 130px;color: #63656e;"
+            style="padding-top: var(--bk-theme-space-24);color: #63656e;"
             type="empty">
             {{ t('暂无数据') }}
           </bk-exception>
@@ -165,7 +163,7 @@
         </div>
       </template>
     </bk-sideslider>
-  </smart-action>
+  </div>
 </template>
 
 <script setup lang="tsx">
@@ -234,8 +232,6 @@
     }
     return null;
   });
-
-  const getSmartActionOffsetTarget = () => document.querySelector('.bkbase-step-content') as HTMLElement | null;
 
   const poverWidth = ref<number>();
   const tableData = ref<(CollectorTailLogModel | DataIdTopicLogModel)[]>([]);
@@ -617,7 +613,7 @@
 
 .validation-section {
   padding: var(--bk-theme-space-32);
-  margin-top: var(--bk-theme-space-24);border-top: 1px solid var(--bk-theme-border-default);
+  margin-top: var(--bk-theme-space-24);
 
   .validation-header {
     display: flex;

@@ -2,23 +2,30 @@ export const BATCH_SYNC_LIMIT = 500;
 
 export const BATCH_ACTION_ORDER = ['close', 'transfer', 'package', 'misreport', 'unmisreport'] as const;
 
-export type BatchActionId = typeof BATCH_ACTION_ORDER[number] | 'whitelist';
+export type BatchActionId = typeof BATCH_ACTION_ORDER[number] | 'whitelist' | 'bksec';
 export type BatchDialogKind = 'confirm' | 'process';
-export type PreviewActionKey = 'confirm' | 'close' | 'trans' | 'auto_process' | 'misreport' | 'unmisreport';
+export type PreviewActionKey = 'confirm' | 'close' | 'trans' | 'auto_process' | 'misreport' | 'unmisreport' | 'bksec_dispatch';
 
 export interface BatchRiskRow {
   risk_id: string | number;
   status: string;
+  title?: string;
   strategy_id?: string | number | null;
   scene_id?: string | number | null;
   permission?: Record<string, boolean>;
   current_operator?: string[] | string;
 }
 
+export interface PreviewActionState {
+  enabled: boolean;
+  disabled_reason: string;
+  visible?: boolean;
+}
+
 export interface BatchPreview {
   batch_enabled: boolean;
   batch_disabled_reason: string;
-  actions: Record<PreviewActionKey, { enabled: boolean; disabled_reason: string }>;
+  actions: Partial<Record<PreviewActionKey, PreviewActionState>>;
   unique_strategy_id?: number | null;
   scene_id?: number | null;
   selected_count?: number;
@@ -28,6 +35,8 @@ export interface BatchActionState {
   id: BatchActionId;
   enabled: boolean;
   reason: string;
+  /** 缺省视为 true，兼容旧 preview */
+  visible?: boolean;
 }
 
 export interface BatchAvailability {
@@ -41,7 +50,7 @@ export interface BatchAvailability {
   allClosed: boolean;
 }
 
-const PREVIEW_KEY_BY_ACTION: Record<Exclude<BatchActionId, 'whitelist'>, PreviewActionKey> = {
+const PREVIEW_KEY_BY_ACTION: Record<Exclude<BatchActionId, 'whitelist' | 'bksec'>, PreviewActionKey> = {
   close: 'close',
   transfer: 'trans',
   package: 'auto_process',
@@ -82,7 +91,7 @@ export const createDisabledAvailability = (reason: string): BatchAvailability =>
   enabled: false,
   reason,
   dialog: '',
-  actions: BATCH_ACTION_ORDER.map(id => ({ id, enabled: false, reason: '' })),
+  actions: BATCH_ACTION_ORDER.map(id => ({ id, enabled: false, reason: '', visible: true })),
   strategyUnique: false,
   strategyId: '',
   sceneId: '',
@@ -104,6 +113,7 @@ export const toBatchAvailability = (preview: BatchPreview, rows: BatchRiskRow[] 
       id,
       enabled,
       reason: enabled ? '' : (item?.disabled_reason || ''),
+      visible: item?.visible !== false,
     };
   });
   if (mixed) {
@@ -124,7 +134,25 @@ export const toBatchAvailability = (preview: BatchPreview, rows: BatchRiskRow[] 
       whitelistReason = REASON_CLOSED_WHITELIST;
     }
   }
-  actions = [...actions, { id: 'whitelist', enabled: whitelistEnabled, reason: whitelistReason }];
+  actions = [...actions, {
+    id: 'whitelist',
+    enabled: whitelistEnabled,
+    reason: whitelistReason,
+    visible: true,
+  }];
+
+  // BKSEC：完全信任后端判定（含待处理+处理中混选），不套用前端 mixed 覆盖
+  const bksecItem = preview.actions?.bksec_dispatch;
+  if (bksecItem) {
+    const bksecEnabled = Boolean(bksecItem.enabled);
+    actions = [...actions, {
+      id: 'bksec',
+      enabled: bksecEnabled,
+      reason: bksecEnabled ? '' : (bksecItem.disabled_reason || ''),
+      visible: bksecItem.visible !== false,
+    }];
+  }
+
   const enabled = mixed ? true : Boolean(preview.batch_enabled);
   let dialog: BatchDialogKind | '' = '';
   if (enabled) {
@@ -156,9 +184,10 @@ export const hasBatchProcessPermission = (row: BatchRiskRow, username: string) =
 };
 
 export const defaultBatchAction = (actions: BatchActionState[]) => {
-  const preferred = BATCH_ACTION_ORDER.find(id => actions.find(action => action.id === id)?.enabled);
+  const visibleActions = actions.filter(action => action.visible !== false);
+  const preferred = BATCH_ACTION_ORDER.find(id => visibleActions.find(action => action.id === id)?.enabled);
   if (preferred) {
     return preferred;
   }
-  return actions.find(action => action.enabled)?.id || '';
+  return visibleActions.find(action => action.enabled)?.id || '';
 };
