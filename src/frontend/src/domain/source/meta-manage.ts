@@ -33,7 +33,11 @@ import Request, {
 
 import ModuleBase from './module-base';
 
-// import { getSceneSystemParams } from '@/utils/assist/scene-system-params';
+export interface SystemSearchParams {
+  system_ids?: string;
+  scope_type?: string;
+  scope_id?: string;
+}
 
 class MetaManage extends ModuleBase {
   constructor() {
@@ -127,7 +131,7 @@ class MetaManage extends ModuleBase {
     });
   }
   // 操作列表(搜索)
-  getBatchActionBySystemIds(params: Record<'system_ids', string>) {
+  getBatchActionBySystemIds(params: SystemSearchParams) {
     return Request.get<Array<Record<'id'|'name', string>>>(`${this.path}/systems/action_search/`, {
       params,
     });
@@ -166,7 +170,7 @@ class MetaManage extends ModuleBase {
     });
   }
   // 资源类型列表(搜索)
-  getBatchResourceTypeBySysetemIds(params: Record<'system_ids', string>) {
+  getBatchResourceTypeBySysetemIds(params: SystemSearchParams) {
     return Request.get<Array<Record<'id'|'name', string>>>(`${this.path}/systems/resource_type_search/`, {
       params,
     });
