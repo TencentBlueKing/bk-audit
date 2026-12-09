@@ -182,7 +182,7 @@ class LogCollectFlowMetric(Metric):
         "log_collect_source_age_seconds": MetricField(documentation="源端停滞秒数 = 当前时间 - 源端水位", unit="s"),
         "log_collect_source_query_ok": MetricField(documentation="本轮源端 tail 查询结果：1 成功（含成功但无有效水位），0 失败", unit="count"),
         "log_collect_storage_receive_time": MetricField(
-            documentation="Doris max(bk_receive_time)（采集插件结果表的上报时间，Unix 秒）", unit="s"
+            documentation="Doris 窗口内最新一条日志的 bk_receive_time（Unix 秒）", unit="s"
         ),
         "log_collect_storage_query_ok": MetricField(documentation="本轮 Doris 查询结果：1 成功（含成功但无水位），0 失败", unit="count"),
         "log_collect_storage_has_watermark": MetricField(
@@ -193,15 +193,7 @@ class LogCollectFlowMetric(Metric):
         "log_collect_check_heartbeat": MetricField(documentation="一轮采样结束的心跳样本，固定为 1；缺失代表任务未运行", unit="count"),
         "log_collect_check_duration_seconds": MetricField(documentation="本轮任务总耗时", unit="s"),
         "log_collect_collector_total": MetricField(documentation="本轮纳入采样的合格采集项数量（log + otlp_log）", unit="count"),
-        "log_collect_collector_failed": MetricField(documentation="本轮采样抛异常被跳过的采集项数量", unit="count"),
-        "log_collect_collector_skipped": MetricField(
-            documentation="未继续采样的采集项数量（软截止或预算耗尽）；非 0 时由下一轮续采",
-            unit="count",
-        ),
-        "log_collect_metric_report_failed": MetricField(
-            documentation="本轮指标上报失败的批次数（Metric.report 返回 None）；采样成功但指标未送达", unit="count"
-        ),
-        "log_collect_check_cursor": MetricField(documentation="下一轮采样起始游标；0 表示从列表开头开始", unit="count"),
+        "log_collect_collector_failed": MetricField(documentation="本轮采样异常的采集项数量", unit="count"),
     }
 
     dimension_fields = {

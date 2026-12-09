@@ -17,6 +17,7 @@ to the current version of the project delivered to anyone in the future.
 """
 
 import datetime
+import time
 import uuid
 from types import SimpleNamespace
 from unittest import mock
@@ -34,11 +35,9 @@ from api.bk_monitor.constants import BKMONITOR_METRIC_MAX_BATCH_SIZE
 from api.bk_monitor.default import ReportMetric
 from api.bk_monitor.serializers import (
     REPORT_REQUEST_TIMEOUT_MAX,
-    REPORT_REQUEST_TIMEOUT_MIN,
     ReportMetricSerializer,
 )
 from core import lock as lock_module
-from services.web.databus import tasks as tasks_module
 from services.web.databus.collector.check.log_flow_sampler import (
     SAMPLE_CUSTOM_TYPES,
     STORAGE_TYPES,
@@ -49,14 +48,11 @@ from services.web.databus.collector.check.log_flow_sampler import (
 )
 from services.web.databus.constants import SourcePlatformChoices
 from services.web.databus.tasks import (
-    LOG_FLOW_CURSOR_CACHE_KEY,
+    FLOW_SAMPLE_WORKERS,
     _build_flow_dimension,
     _build_flow_records,
-    _flow_report_timeout,
-    _get_flow_cursor,
-    _report_flow_metrics,
-    _rotate_collectors,
-    _set_flow_cursor,
+    _report_flow_records,
+    _sample_flow_collector,
     collector_log_flow_check,
 )
 from services.web.query.serializers import CollectorSearchAllReqSerializer
@@ -67,11 +63,11 @@ SAMPLER_LOGGER = "services.web.databus.collector.check.log_flow_sampler.logger"
 SAMPLER_NOW_SECONDS = "services.web.databus.collector.check.log_flow_sampler._now_seconds"
 QUERY_ALL_REQUEST = "services.web.databus.collector.check.log_flow_sampler.resource.query.collector_search_all.request"
 TASK_COLLECTOR_CONFIG = "services.web.databus.tasks.CollectorConfig"
-TASK_FLOW_CLOCK = "services.web.databus.tasks._flow_clock"
 TASK_LOGGER = "services.web.databus.tasks.logger"
 TASK_METRIC = "services.web.databus.tasks.Metric"
 TASK_SAMPLE_SOURCE = "services.web.databus.tasks.sample_source"
 TASK_SAMPLE_STORAGE = "services.web.databus.tasks.sample_storage"
+TASK_THREAD_POOL = "services.web.databus.tasks.ThreadPool"
 
 METRIC_CONFIGURED = {
     "LOG_EXPORT_STATUS_DATA_ID": 1,
@@ -81,6 +77,8 @@ METRIC_UNCONFIGURED = {
     "LOG_EXPORT_STATUS_DATA_ID": 0,
     "LOG_EXPORT_STATUS_ACCESS_TOKEN": "",
 }
+SOURCE_OK = {"query_ok": 1, "receive_time": 1794556370, "age_seconds": 30}
+DORIS_OK = {"query_ok": 1, "has_watermark": 1, "receive_time": 1794556310}
 
 
 class FlowRequestLogHandler:
@@ -141,31 +139,37 @@ def reported_records(mock_metric):
     return records
 
 
-def fake_clock(*values):
-    """按序提供时钟值，耗尽后重复最后一个值，避免内部多取一次时钟就抛 StopIteration。"""
-    iterator = iter(values)
-    last = values[-1]
-    return lambda: next(iterator, last)
+def sync_pool(processes):
+    """同步执行的线程池桩，避免 Django TestCase 事务对工作线程不可见。"""
+
+    class SyncPool:
+        def __init__(self, processes):
+            self.processes = processes
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def map(self, func, iterable, chunksize=None):
+            assert chunksize == 1
+            return [func(item) for item in iterable]
+
+    return SyncPool(processes)
 
 
 class FlowCacheIsolationMixin:
-    """lock 与分片游标都走 Django cache；测试替换成本地内存缓存，不依赖真实 Redis 或残留锁键。"""
+    """lock 走 Django cache；测试替换成本地内存缓存，不依赖真实 Redis 或残留锁键。"""
 
     def setUp(self):
         super().setUp()
-        # LocMemCache 按 name 在类级字典共享存储，同名实例会跨用例串数据：
-        # 上一个用例写入的游标 0 会让下一个用例把「无缓存」误判成「有缓存」。
-        # 每个用例使用独立 name，保证锁与游标都从空缓存开始。
-        suffix = uuid.uuid4().hex
+        # LocMemCache 按 name 在类级字典共享存储；每个用例用独立 name 保证从空缓存开始。
         self._orig_lock_cache = lock_module.cache
-        self._orig_tasks_cache = tasks_module.cache
-        lock_module.cache = LocMemCache(f"log-flow-lock-tests-{suffix}", {})
-        tasks_module.cache = LocMemCache(f"log-flow-cursor-tests-{suffix}", {})
-        self.flow_cache = tasks_module.cache
+        lock_module.cache = LocMemCache(f"log-flow-lock-tests-{uuid.uuid4().hex}", {})
 
     def tearDown(self):
         lock_module.cache = self._orig_lock_cache
-        tasks_module.cache = self._orig_tasks_cache
         super().tearDown()
 
 
@@ -522,838 +526,203 @@ class BuildFlowRecordsTests(TestCase):
 
 
 class CollectorLogFlowCheckTests(FlowCacheIsolationMixin, TestCase):
-    """整轮任务：覆盖采样范围、Doris-only、缺值不补 0、分批上报与预算保护。"""
+    """整轮任务：并发采样、失败隔离、轮末统一上报与批量上限。"""
+
+    def setUp(self):
+        super().setUp()
+        self.pool_patch = mock.patch(TASK_THREAD_POOL, side_effect=sync_pool)
+
+    def _use_sync_pool(self):
+        mock_pool = self.pool_patch.start()
+        self.addCleanup(self.pool_patch.stop)
+        return mock_pool
+
+    def _round(
+        self,
+        collectors,
+        source=None,
+        storage=None,
+        source_side_effect=None,
+        storage_side_effect=None,
+        report_fails=False,
+    ):
+        source_kwargs = (
+            {"side_effect": source_side_effect} if source_side_effect else {"return_value": source or SOURCE_OK}
+        )
+        storage_kwargs = (
+            {"side_effect": storage_side_effect} if storage_side_effect else {"return_value": storage or DORIS_OK}
+        )
+        mock_pool = self._use_sync_pool()
+        patches = [
+            mock.patch(TASK_COLLECTOR_CONFIG),
+            mock.patch(TASK_SAMPLE_SOURCE, **source_kwargs),
+            mock.patch(TASK_SAMPLE_STORAGE, **storage_kwargs),
+            mock.patch(TASK_METRIC),
+        ]
+        mocks = [p.start() for p in patches]
+        for p in patches:
+            self.addCleanup(p.stop)
+        mocks[0].objects.filter.return_value = collectors
+        mocks[3].return_value.report.return_value = None if report_fails else {"result": ["ok"]}
+        collector_log_flow_check()
+        return mock_pool, *mocks
 
     @override_settings(**METRIC_CONFIGURED)
-    def test_full_round_record_count_and_isolation(self):
-        collector = make_collector()
-        source = {"query_ok": 1, "receive_time": 1794556370, "age_seconds": 30}
-        doris = {"query_ok": 1, "has_watermark": 1, "receive_time": 1794556310}
+    def test_pool_uses_eight_workers_and_chunksize_one(self):
+        mock_pool, mock_model, _, _, _ = self._round([make_collector()])
+        self.assertEqual(FLOW_SAMPLE_WORKERS, 8)
+        mock_pool.assert_called_once_with(processes=8)
+        mock_model.objects.filter.assert_called_once_with(
+            source_platform=SourcePlatformChoices.BKLOG.value,
+            custom_type__in=SAMPLE_CUSTOM_TYPES,
+        )
+
+    @override_settings(**METRIC_CONFIGURED)
+    def test_full_round_reports_all_records_and_heartbeat_in_one_batch(self):
+        _, _, mock_src, mock_st, mock_metric = self._round([make_collector()])
+        self.assertEqual(mock_src.call_count, 1)
+        self.assertEqual(mock_st.call_count, len(STORAGE_TYPES))
+        self.assertEqual(mock_metric.call_count, 1)
+        records = reported_records(mock_metric)
+        self.assertEqual(len(records), 3)
+        source_record = next(r for r in records if "log_collect_source_query_ok" in r["metrics"])
+        self.assertEqual(
+            source_record["metrics"],
+            {
+                "log_collect_source_query_ok": 1,
+                "log_collect_source_receive_time": 1794556370,
+                "log_collect_source_age_seconds": 30,
+            },
+        )
+        storage_record = next(r for r in records if "log_collect_storage_query_ok" in r["metrics"])
+        self.assertEqual(storage_record["metrics"]["log_collect_lag_seconds"], 1794556370 - 1794556310)
+        self.assertEqual(storage_record["dimension"]["storage_type"], "doris")
+        heartbeat = next(r for r in records if "log_collect_check_heartbeat" in r["metrics"])
+        self.assertEqual(heartbeat["dimension"]["stage"], "round")
+        self.assertEqual(heartbeat["metrics"]["log_collect_collector_total"], 1)
+        self.assertEqual(heartbeat["metrics"]["log_collect_collector_failed"], 0)
+        self.assertEqual(heartbeat["metrics"]["log_collect_check_heartbeat"], 1)
+
+    @override_settings(**METRIC_CONFIGURED)
+    def test_two_collectors_are_sampled_and_reported_in_one_batch(self):
+        collectors = [make_collector(collector_config_id=2178 + i) for i in range(2)]
+        _, _, mock_src, mock_st, mock_metric = self._round(collectors)
+        self.assertEqual(mock_src.call_count, 2)
+        self.assertEqual(mock_st.call_count, 2 * len(STORAGE_TYPES))
+        self.assertEqual(mock_metric.call_count, 1)
+        self.assertEqual(len(reported_records(mock_metric)), 5)
+
+    @override_settings(**METRIC_CONFIGURED, LOG_FLOW_SOURCE_QUERY_TIMEOUT=60, LOG_FLOW_STORAGE_QUERY_TIMEOUT=25)
+    def test_single_request_timeouts_are_passed(self):
+        _, _, mock_src, mock_st, _ = self._round([make_collector()])
+        self.assertEqual(mock_src.call_args.kwargs["timeout"], 60)
+        self.assertEqual(mock_st.call_args.kwargs["timeout"], 25)
+
+    @override_settings(**METRIC_CONFIGURED)
+    def test_source_failure_does_not_skip_doris_query(self):
+        _, _, _, mock_st, mock_metric = self._round([make_collector()], source_side_effect=RuntimeError("tail boom"))
+        self.assertEqual(mock_st.call_count, len(STORAGE_TYPES))
+        records = reported_records(mock_metric)
+        source_record = next(r for r in records if "log_collect_source_query_ok" in r["metrics"])
+        self.assertEqual(source_record["metrics"], {"log_collect_source_query_ok": 0})
+        storage_record = next(r for r in records if "log_collect_storage_query_ok" in r["metrics"])
+        self.assertEqual(storage_record["metrics"]["log_collect_storage_query_ok"], 1)
+        heartbeat = next(r for r in records if "log_collect_check_heartbeat" in r["metrics"])
+        self.assertEqual(heartbeat["metrics"]["log_collect_collector_failed"], 1)
+
+    @override_settings(**METRIC_CONFIGURED)
+    def test_storage_failure_keeps_source_record(self):
+        _, _, _, _, mock_metric = self._round([make_collector()], storage_side_effect=RuntimeError("doris boom"))
+        records = reported_records(mock_metric)
+        self.assertEqual(len(records), 3)
+        source_record = next(r for r in records if "log_collect_source_query_ok" in r["metrics"])
+        self.assertEqual(source_record["metrics"]["log_collect_source_query_ok"], 1)
+        storage_record = next(r for r in records if "log_collect_storage_query_ok" in r["metrics"])
+        self.assertEqual(storage_record["metrics"]["log_collect_storage_query_ok"], 0)
+        heartbeat = next(r for r in records if "log_collect_check_heartbeat" in r["metrics"])
+        self.assertEqual(heartbeat["metrics"]["log_collect_collector_failed"], 1)
+
+    @override_settings(**METRIC_CONFIGURED)
+    def test_one_collector_timeout_does_not_block_others(self):
+        """一个采集项持续超时，其他采集项仍能完成 Doris 查询并上报。"""
+        collectors = [make_collector(collector_config_id=2178 + i) for i in range(3)]
+
+        def slow_source(collector, timeout=None):
+            if collector.collector_config_id == 2178:
+                time.sleep(0.05)
+                raise ReadTimeout("tail timeout")
+            return SOURCE_OK
 
         with (
             mock.patch(TASK_COLLECTOR_CONFIG) as mock_model,
-            mock.patch(TASK_SAMPLE_SOURCE, return_value=source) as mock_src,
-            mock.patch(TASK_SAMPLE_STORAGE, return_value=doris) as mock_st,
+            mock.patch(TASK_SAMPLE_SOURCE, side_effect=slow_source),
+            mock.patch(TASK_SAMPLE_STORAGE, return_value=DORIS_OK) as mock_st,
             mock.patch(TASK_METRIC) as mock_metric,
         ):
-            mock_model.objects.filter.return_value = [collector]
+            mock_model.objects.filter.return_value = collectors
+            mock_metric.return_value.report.return_value = {"result": ["ok"]}
             collector_log_flow_check()
 
-            mock_model.objects.filter.assert_called_once_with(
-                source_platform=SourcePlatformChoices.BKLOG.value,
-                custom_type__in=SAMPLE_CUSTOM_TYPES,
-            )
-            self.assertEqual(mock_src.call_count, 1)
-            self.assertEqual(mock_st.call_count, len(STORAGE_TYPES))
-            called_types = [call.args[1] for call in mock_st.call_args_list]
-            self.assertEqual(called_types, list(STORAGE_TYPES))
-
-            # 1 个采集项：1 次分批上报（源端 + Doris）+ 1 次心跳
-            self.assertEqual(mock_metric.call_count, 2)
-            built = reported_records(mock_metric)
-            self.assertEqual(len(built), 3)
-            source_record = next(r for r in built if "log_collect_source_query_ok" in r["metrics"])
-            self.assertEqual(
-                source_record["metrics"],
-                {
-                    "log_collect_source_query_ok": 1,
-                    "log_collect_source_receive_time": 1794556370,
-                    "log_collect_source_age_seconds": 30,
-                },
-            )
-            heartbeat = next(r for r in built if "log_collect_check_heartbeat" in r["metrics"])
-            self.assertEqual(heartbeat["metrics"]["log_collect_collector_skipped"], 0)
+            self.assertEqual(mock_st.call_count, 3)
+            queried = sorted(call.args[0].collector_config_id for call in mock_st.call_args_list)
+            self.assertEqual(queried, [2178, 2179, 2180])
+            self.assertEqual(mock_metric.call_count, 1)
+            records = reported_records(mock_metric)
+            self.assertEqual(len(records), 7)
+            ok_storage = [r for r in records if r["metrics"].get("log_collect_storage_query_ok") == 1]
+            self.assertEqual(len(ok_storage), 3)
+            heartbeat = next(r for r in records if "log_collect_check_heartbeat" in r["metrics"])
+            self.assertEqual(heartbeat["metrics"]["log_collect_collector_failed"], 1)
 
     @override_settings(**METRIC_CONFIGURED)
-    def test_no_watermark_keeps_query_ok_and_omits_metrics(self):
-        collector = make_collector()
-        source = {"query_ok": 1, "receive_time": None, "age_seconds": None}
-        doris = {"query_ok": 1, "has_watermark": 0, "receive_time": None}
-
-        with (
-            mock.patch(TASK_COLLECTOR_CONFIG) as mock_model,
-            mock.patch(TASK_SAMPLE_SOURCE, return_value=source),
-            mock.patch(TASK_SAMPLE_STORAGE, return_value=doris),
-            mock.patch(TASK_METRIC) as mock_metric,
-        ):
-            mock_model.objects.filter.return_value = [collector]
-            collector_log_flow_check()
-
-            built = reported_records(mock_metric)
-            source_record = next(r for r in built if "log_collect_source_query_ok" in r["metrics"])
-            storage_record = next(r for r in built if "storage_type" in r["dimension"])
-            self.assertEqual(source_record["metrics"], {"log_collect_source_query_ok": 1})
-            self.assertEqual(
-                storage_record["metrics"],
-                {
-                    "log_collect_storage_query_ok": 1,
-                    "log_collect_storage_has_watermark": 0,
-                },
-            )
+    def test_empty_round_reports_heartbeat_only(self):
+        _, _, mock_src, mock_st, mock_metric = self._round([])
+        mock_src.assert_not_called()
+        mock_st.assert_not_called()
+        self.assertEqual(mock_metric.call_count, 1)
+        records = reported_records(mock_metric)
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["metrics"]["log_collect_collector_total"], 0)
 
     @override_settings(**METRIC_UNCONFIGURED)
     def test_metric_skipped_when_unconfigured(self):
-        collector = make_collector()
-        source = {"query_ok": 0, "receive_time": None, "age_seconds": None}
-        doris = {"query_ok": 0, "has_watermark": 0, "receive_time": None}
-        with (
-            mock.patch(TASK_COLLECTOR_CONFIG) as mock_model,
-            mock.patch(TASK_SAMPLE_SOURCE, return_value=source),
-            mock.patch(TASK_SAMPLE_STORAGE, return_value=doris),
-            mock.patch(TASK_METRIC) as mock_metric,
-            mock.patch(TASK_LOGGER) as mock_logger,
-        ):
-            mock_model.objects.filter.return_value = [collector]
-            collector_log_flow_check()
-            mock_logger.warning.assert_any_call("[CollectorLogFlowCheck] metric skipped, data_id/access_token unset")
-            mock_metric.assert_not_called()
+        _, _, _, _, mock_metric = self._round([make_collector()])
+        mock_metric.assert_not_called()
 
     @override_settings(**METRIC_CONFIGURED)
-    def test_two_collectors_record_count(self):
-        c1 = make_collector(collector_config_id=2178)
-        c2 = make_collector(collector_config_id=2179)
-        source = {"query_ok": 1, "receive_time": 1794556370, "age_seconds": 30}
-        storage = {"query_ok": 1, "has_watermark": 1, "receive_time": 1794556310}
-        with (
-            mock.patch(TASK_COLLECTOR_CONFIG) as mock_model,
-            mock.patch(TASK_SAMPLE_SOURCE, return_value=source),
-            mock.patch(TASK_SAMPLE_STORAGE, return_value=storage) as mock_st,
-            mock.patch(TASK_METRIC) as mock_metric,
-        ):
-            mock_model.objects.filter.return_value = [c1, c2]
-            collector_log_flow_check()
-            self.assertEqual(mock_metric.call_count, 3)
-            self.assertEqual(mock_st.call_count, 2)
-            built = reported_records(mock_metric)
-            # 2 次分批上报（每次 2 条）+ 1 次心跳 = 5
-            self.assertEqual(len(built), 5)
-
-    @override_settings(**METRIC_CONFIGURED)
-    def test_log_and_otlp_log_collectors_enter_round(self):
-        c1 = make_collector(collector_config_id=2178, custom_type="log")
-        c2 = make_collector(collector_config_id=2179, custom_type="otlp_log")
-        source = {"query_ok": 1, "receive_time": 1794556370, "age_seconds": 30}
-        storage = {"query_ok": 1, "has_watermark": 1, "receive_time": 1794556310}
-        with (
-            mock.patch(TASK_COLLECTOR_CONFIG) as mock_model,
-            mock.patch(TASK_SAMPLE_SOURCE, return_value=source) as mock_src,
-            mock.patch(TASK_SAMPLE_STORAGE, return_value=storage),
-            mock.patch(TASK_METRIC) as mock_metric,
-        ):
-            mock_model.objects.filter.return_value = [c1, c2]
-            collector_log_flow_check()
-
-            mock_model.objects.filter.assert_called_once_with(
-                source_platform=SourcePlatformChoices.BKLOG.value,
-                custom_type__in=SAMPLE_CUSTOM_TYPES,
-            )
-            self.assertEqual(mock_src.call_count, 2)
-            built = reported_records(mock_metric)
-            self.assertEqual(len(built), 5)
-            heartbeat = next(r for r in built if "log_collect_check_heartbeat" in r["metrics"])
-            self.assertEqual(heartbeat["metrics"]["log_collect_collector_total"], 2)
-            self.assertEqual(heartbeat["metrics"]["log_collect_collector_skipped"], 0)
-
-    @override_settings(**METRIC_CONFIGURED)
-    def test_first_phase_only_doris_is_sampled_and_reported(self):
-        """HDFS 已按本轮范围移出；断言只查 Doris 且整轮独立完成采样与上报，不再假装覆盖 HDFS 卡住。"""
-        collector = make_collector()
-        source = {"query_ok": 1, "receive_time": 1794556370, "age_seconds": 30}
-        doris = {"query_ok": 1, "has_watermark": 1, "receive_time": 1794556310}
-
-        def fake_sample_storage(_collector, _storage_type, **_kwargs):
-            return doris
-
-        with (
-            mock.patch(TASK_COLLECTOR_CONFIG) as mock_model,
-            mock.patch(TASK_SAMPLE_SOURCE, return_value=source),
-            mock.patch(TASK_SAMPLE_STORAGE, side_effect=fake_sample_storage) as mock_st,
-            mock.patch(TASK_METRIC) as mock_metric,
-        ):
-            mock_model.objects.filter.return_value = [collector]
-            collector_log_flow_check()
-
-            called_types = [call.args[1] for call in mock_st.call_args_list]
-            self.assertEqual(called_types, ["doris"])
-            self.assertEqual(mock_metric.call_count, 2)
-            heartbeat = next(r for r in reported_records(mock_metric) if "log_collect_check_heartbeat" in r["metrics"])
-            self.assertEqual(heartbeat["metrics"]["log_collect_collector_skipped"], 0)
-
-    @override_settings(**METRIC_CONFIGURED)
-    def test_source_failure_continues_round(self):
-        c1 = make_collector(collector_config_id=2178)
-        c2 = make_collector(collector_config_id=2179)
-        source = {"query_ok": 1, "receive_time": 1794556370, "age_seconds": 30}
-        storage = {"query_ok": 1, "has_watermark": 1, "receive_time": 1794556310}
-        with (
-            mock.patch(TASK_COLLECTOR_CONFIG) as mock_model,
-            mock.patch(TASK_SAMPLE_SOURCE, side_effect=[RuntimeError("boom"), source]),
-            mock.patch(TASK_SAMPLE_STORAGE, return_value=storage),
-            mock.patch(TASK_METRIC) as mock_metric,
-        ):
-            mock_model.objects.filter.return_value = [c1, c2]
-            collector_log_flow_check()
-
-            built = reported_records(mock_metric)
-            heartbeat = next(r for r in built if "log_collect_check_heartbeat" in r["metrics"])
-            self.assertEqual(heartbeat["metrics"]["log_collect_collector_total"], 2)
-            self.assertEqual(heartbeat["metrics"]["log_collect_collector_failed"], 1)
-            self.assertEqual(heartbeat["metrics"]["log_collect_collector_skipped"], 0)
-            # 失败项不产生源端/存储记录；成功项 2 条 + 心跳 1 条 = 3
-            self.assertEqual(len(built), 3)
-
-    @override_settings(**METRIC_CONFIGURED)
-    def test_metric_report_failure_is_recorded_in_heartbeat(self):
-        """单项指标发送失败但心跳发送成功时，心跳必须反映未送达的批次。"""
-        collector = make_collector()
-        source = {"query_ok": 1, "receive_time": 1794556370, "age_seconds": 30}
-        doris = {"query_ok": 1, "has_watermark": 1, "receive_time": 1794556310}
-        with (
-            mock.patch(TASK_COLLECTOR_CONFIG) as mock_model,
-            mock.patch(TASK_SAMPLE_SOURCE, return_value=source),
-            mock.patch(TASK_SAMPLE_STORAGE, return_value=doris),
-            mock.patch(TASK_METRIC) as mock_metric,
-        ):
-            mock_model.objects.filter.return_value = [collector]
-            # 第 1 次发送（采集项批次）失败，第 2 次发送（心跳）成功
-            mock_metric.return_value.report.side_effect = [None, {"result": ["ok"]}]
-            collector_log_flow_check()
-
-            self.assertEqual(mock_metric.call_count, 2)
-            heartbeat = next(r for r in reported_records(mock_metric) if "log_collect_check_heartbeat" in r["metrics"])
-            self.assertEqual(heartbeat["metrics"]["log_collect_metric_report_failed"], 1)
-            self.assertEqual(heartbeat["metrics"]["log_collect_collector_failed"], 0)
-            self.assertEqual(heartbeat["metrics"]["log_collect_collector_skipped"], 0)
-
-    @override_settings(**METRIC_CONFIGURED)
-    def test_heartbeat_report_failure_is_logged(self):
-        """心跳自身发送失败无法写回心跳，至少要有独立日志。"""
-        collector = make_collector()
-        source = {"query_ok": 1, "receive_time": 1794556370, "age_seconds": 30}
-        doris = {"query_ok": 1, "has_watermark": 1, "receive_time": 1794556310}
-        with (
-            mock.patch(TASK_COLLECTOR_CONFIG) as mock_model,
-            mock.patch(TASK_SAMPLE_SOURCE, return_value=source),
-            mock.patch(TASK_SAMPLE_STORAGE, return_value=doris),
-            mock.patch(TASK_METRIC) as mock_metric,
-            mock.patch(TASK_LOGGER) as mock_logger,
-        ):
-            mock_model.objects.filter.return_value = [collector]
-            mock_metric.return_value.report.return_value = None
-            collector_log_flow_check()
-
-            mock_logger.warning.assert_any_call("[CollectorLogFlowCheck] heartbeat report failed, batches=%s", 1)
-
-    @override_settings(
-        **METRIC_CONFIGURED,
-        LOG_FLOW_METRIC_CHUNK_SIZE=500,
-        LOG_FLOW_TIME_LIMIT=450,
-        LOG_FLOW_REPORT_RESERVE_SECONDS=60,
-    )
-    def test_preserves_results_before_hard_kill_on_slow_doris(self):
-        collectors = [make_collector(collector_config_id=3000 + i) for i in range(18)]
-        source = {"query_ok": 1, "receive_time": 1794556370, "age_seconds": 30}
-        doris = {"query_ok": 1, "has_watermark": 1, "receive_time": 1794556310}
-        successful_queries = []
-
-        def fake_sample_storage(_collector, storage_type, **_kwargs):
-            if len(successful_queries) >= 17:
-                # 模拟第 18 次 Doris 慢查导致 Celery 硬杀：BaseException 不会被任务捕获
-                raise SystemExit("celery hard kill")
-            successful_queries.append(storage_type)
-            return doris
-
-        with (
-            mock.patch(TASK_COLLECTOR_CONFIG) as mock_model,
-            mock.patch(TASK_SAMPLE_SOURCE, return_value=source) as mock_src,
-            mock.patch(TASK_SAMPLE_STORAGE, side_effect=fake_sample_storage) as mock_st,
-            mock.patch(TASK_METRIC) as mock_metric,
-        ):
-            mock_model.objects.filter.return_value = collectors
-            with self.assertRaises(SystemExit):
-                collector_log_flow_check()
-
-            self.assertEqual(mock_src.call_count, 18)
-            self.assertEqual(mock_st.call_count, 18)
-            self.assertEqual(successful_queries, ["doris"] * 17)
-            # 前 17 个采集项已分别上报；硬杀发生时尚未产生心跳
-            self.assertEqual(mock_metric.call_count, 17)
-            self.assertEqual(len(reported_records(mock_metric)), 34)
-
-    @override_settings(**METRIC_CONFIGURED, LOG_FLOW_TIME_LIMIT=100, LOG_FLOW_REPORT_RESERVE_SECONDS=0)
-    def test_soft_deadline_stops_queries_and_reports_heartbeat(self):
-        collectors = [make_collector(collector_config_id=2178), make_collector(collector_config_id=2179)]
-        with (
-            mock.patch(TASK_COLLECTOR_CONFIG) as mock_model,
-            mock.patch(TASK_SAMPLE_SOURCE) as mock_src,
-            mock.patch(TASK_SAMPLE_STORAGE) as mock_st,
-            mock.patch(TASK_METRIC) as mock_metric,
-            mock.patch(TASK_FLOW_CLOCK, side_effect=fake_clock(0, 200, 200, 200)),
-        ):
-            mock_model.objects.filter.return_value = collectors
-            collector_log_flow_check()
-
-            mock_src.assert_not_called()
-            mock_st.assert_not_called()
-            self.assertEqual(mock_metric.call_count, 1)
-            heartbeat = mock_metric.call_args.kwargs["records"][0]
-            self.assertEqual(heartbeat["metrics"]["log_collect_collector_total"], 2)
-            self.assertEqual(heartbeat["metrics"]["log_collect_collector_skipped"], 2)
-            self.assertEqual(heartbeat["metrics"]["log_collect_check_heartbeat"], 1)
-
-    @override_settings(**METRIC_CONFIGURED, LOG_FLOW_TIME_LIMIT=100, LOG_FLOW_REPORT_RESERVE_SECONDS=0)
-    def test_soft_deadline_advances_cursor_and_next_round_covers_remaining(self):
-        """软截止只处理了前 1 项时，下一轮必须从剩余项开始，最终覆盖全部采集项。"""
-        collectors = [make_collector(collector_config_id=3000 + i) for i in range(3)]
-        source = {"query_ok": 1, "receive_time": 1794556370, "age_seconds": 30}
-        storage = {"query_ok": 1, "has_watermark": 1, "receive_time": 1794556310}
-
-        # 第 1 轮：首项后时钟跳到 200 触发软截止；共 7 次时钟调用。
-        with (
-            mock.patch(TASK_COLLECTOR_CONFIG) as mock_model,
-            mock.patch(TASK_SAMPLE_SOURCE, return_value=source) as mock_src,
-            mock.patch(TASK_SAMPLE_STORAGE, return_value=storage),
-            mock.patch(TASK_METRIC) as mock_metric,
-            mock.patch(TASK_FLOW_CLOCK, side_effect=fake_clock(0, 0, 0, 0, 200, 200, 200)) as mock_clock1,
-        ):
-            mock_model.objects.filter.return_value = collectors
-            collector_log_flow_check()
-
-            self.assertEqual(mock_clock1.call_count, 7)
-            self.assertEqual(mock_src.call_count, 1)
-            self.assertEqual(mock_src.call_args_list[0].args[0].collector_config_id, 3000)
-            heartbeat = next(r for r in reported_records(mock_metric) if "log_collect_check_heartbeat" in r["metrics"])
-            self.assertEqual(heartbeat["metrics"]["log_collect_check_cursor"], 1)
-            self.assertEqual(heartbeat["metrics"]["log_collect_collector_skipped"], 2)
-        self.assertEqual(self.flow_cache.get(LOG_FLOW_CURSOR_CACHE_KEY), 1)
-
-        # 第 2 轮：从游标 1 起整轮跑完；共 12 次时钟调用。
-        with (
-            mock.patch(TASK_COLLECTOR_CONFIG) as mock_model,
-            mock.patch(TASK_SAMPLE_SOURCE, return_value=source) as mock_src,
-            mock.patch(TASK_SAMPLE_STORAGE, return_value=storage),
-            mock.patch(TASK_METRIC) as mock_metric,
-            mock.patch(TASK_FLOW_CLOCK, side_effect=fake_clock(0)) as mock_clock2,
-        ):
-            mock_model.objects.filter.return_value = collectors
-            collector_log_flow_check()
-
-            self.assertEqual(mock_clock2.call_count, 12)
-            covered = {call.args[0].collector_config_id for call in mock_src.call_args_list}
-            self.assertEqual(covered, {3000, 3001, 3002})
-            heartbeat = next(r for r in reported_records(mock_metric) if "log_collect_check_heartbeat" in r["metrics"])
-            self.assertEqual(heartbeat["metrics"]["log_collect_check_cursor"], 0)
-            self.assertEqual(heartbeat["metrics"]["log_collect_collector_skipped"], 0)
-        self.assertEqual(self.flow_cache.get(LOG_FLOW_CURSOR_CACHE_KEY), 0)
-
-    @override_settings(**METRIC_CONFIGURED)
-    def test_hard_kill_mid_round_leaves_cursor_at_remaining_collectors(self):
-        """硬杀时游标已占住当前项，下一轮从后续项继续。"""
-        collectors = [make_collector(collector_config_id=3000 + i) for i in range(3)]
-        source = {"query_ok": 1, "receive_time": 1794556370, "age_seconds": 30}
-        storage = {"query_ok": 1, "has_watermark": 1, "receive_time": 1794556310}
-
-        def fake_sample_storage(collector, _storage_type, **_kwargs):
-            if collector.collector_config_id == 3001:
-                raise SystemExit("celery hard kill")
-            return storage
-
-        with (
-            mock.patch(TASK_COLLECTOR_CONFIG) as mock_model,
-            mock.patch(TASK_SAMPLE_SOURCE, return_value=source) as mock_src,
-            mock.patch(TASK_SAMPLE_STORAGE, side_effect=fake_sample_storage),
-            mock.patch(TASK_METRIC) as mock_metric,
-        ):
-            mock_model.objects.filter.return_value = collectors
-            with self.assertRaises(SystemExit):
-                collector_log_flow_check()
-
-            self.assertEqual(mock_src.call_count, 2)
-            # 首项结果在硬杀前已经上报
-            self.assertEqual(len(reported_records(mock_metric)), 2)
-        # 游标 2：下一轮从 3002 起，不再卡在 3001。
-        self.assertEqual(self.flow_cache.get(LOG_FLOW_CURSOR_CACHE_KEY), 2)
-
-        with (
-            mock.patch(TASK_COLLECTOR_CONFIG) as mock_model,
-            mock.patch(TASK_SAMPLE_SOURCE, return_value=source) as mock_src2,
-            mock.patch(TASK_SAMPLE_STORAGE, return_value=storage),
-            mock.patch(TASK_METRIC),
-        ):
-            mock_model.objects.filter.return_value = collectors
-            collector_log_flow_check()
-
-            self.assertEqual(mock_src2.call_args_list[0].args[0].collector_config_id, 3002)
-            self.assertEqual(
-                {call.args[0].collector_config_id for call in mock_src2.call_args_list}, {3000, 3001, 3002}
-            )
-
-    @override_settings(
-        **METRIC_CONFIGURED,
-        LOG_FLOW_TIME_LIMIT=1,
-        LOG_FLOW_REPORT_RESERVE_SECONDS=0,
-        LOG_FLOW_HEARTBEAT_RESERVE_SECONDS=0.25,
-        LOG_FLOW_SOURCE_QUERY_TIMEOUT=60,
-        LOG_FLOW_STORAGE_QUERY_TIMEOUT=25,
-    )
-    def test_first_item_timeout_keeps_next_collector_sampled(self):
-        """1s 时限 + 2s tail 替身：首项超时后下一项、Doris 与心跳仍执行。"""
-        now = [0.0]
-
-        def clock():
-            return now[0]
-
-        def tail_stub(*, collector_config_id, request_timeout=None, **_kwargs):
-            # 拿不到预算的 2s tail 会越过 1s 时限，用 SystemExit 模拟硬杀。
-            if request_timeout is None or request_timeout >= 2:
-                raise SystemExit("celery hard kill: tail 2s > time_limit 1s")
-            if collector_config_id == 3000:
-                now[0] += 0.2
-                raise ReadTimeout("bk-log tail budget exceeded")
-            return [{"origin": {"time": 1794556370}}]
-
-        collectors = [make_collector(collector_config_id=3000), make_collector(collector_config_id=3001)]
-        storage = {"query_ok": 1, "has_watermark": 1, "receive_time": 1794556310}
-        with (
-            mock.patch(TASK_COLLECTOR_CONFIG) as mock_model,
-            mock.patch(f"{API_BK_LOG}.get_collector_tail_log.request", side_effect=tail_stub) as mock_tail,
-            mock.patch(TASK_SAMPLE_STORAGE, return_value=storage) as mock_st,
-            mock.patch(TASK_METRIC) as mock_metric,
-            mock.patch(TASK_FLOW_CLOCK, side_effect=clock),
-        ):
-            mock_model.objects.filter.return_value = collectors
-            collector_log_flow_check()
-
-            # tail 与 Doris 预算都被裁剪到剩余时间
-            budgets = [call.kwargs["request_timeout"] for call in mock_tail.call_args_list]
-            self.assertEqual(len(budgets), 2)
-            self.assertTrue(all(0 < budget < 2 for budget in budgets), budgets)
-            self.assertEqual(mock_st.call_count, 2)
-            self.assertTrue(all(0 < call.kwargs["timeout"] <= 0.75 for call in mock_st.call_args_list))
-
-            built = reported_records(mock_metric)
-            source_records = [r for r in built if "log_collect_source_query_ok" in r["metrics"]]
-            self.assertEqual([r["metrics"]["log_collect_source_query_ok"] for r in source_records], [0, 1])
-            heartbeat = next(r for r in built if "log_collect_check_heartbeat" in r["metrics"])
-            self.assertEqual(heartbeat["metrics"]["log_collect_check_heartbeat"], 1)
-            self.assertEqual(heartbeat["metrics"]["log_collect_collector_skipped"], 0)
-            # 3 次上报预算均为心跳窗口 0.25s
-            self.assertEqual(mock_metric.call_count, 3)
-            report_budgets = [call.kwargs["request_timeout"] for call in mock_metric.return_value.report.call_args_list]
-            self.assertEqual(report_budgets, [0.25, 0.25, 0.25])
-        self.assertEqual(self.flow_cache.get(LOG_FLOW_CURSOR_CACHE_KEY), 0)
-
-    @override_settings(**METRIC_CONFIGURED, LOG_FLOW_SOURCE_QUERY_TIMEOUT=0)
-    def test_zero_source_timeout_still_samples(self):
-        """tail 预算误配为 0 时不能整轮空转。"""
-        collector = make_collector()
-        source = {"query_ok": 1, "receive_time": 1794556370, "age_seconds": 30}
-        storage = {"query_ok": 1, "has_watermark": 1, "receive_time": 1794556310}
-        with (
-            mock.patch(TASK_COLLECTOR_CONFIG) as mock_model,
-            mock.patch(TASK_SAMPLE_SOURCE, return_value=source) as mock_src,
-            mock.patch(TASK_SAMPLE_STORAGE, return_value=storage),
-            mock.patch(TASK_METRIC) as mock_metric,
-        ):
-            mock_model.objects.filter.return_value = [collector]
-            collector_log_flow_check()
-            self.assertEqual(mock_src.call_count, 1)
-            heartbeat = next(r for r in reported_records(mock_metric) if "log_collect_check_heartbeat" in r["metrics"])
-            self.assertEqual(heartbeat["metrics"]["log_collect_collector_skipped"], 0)
-
-    @override_settings(**METRIC_CONFIGURED, LOG_FLOW_METRIC_CHUNK_SIZE=0)
-    def test_zero_chunk_size_does_not_break_round(self):
-        """配置项误设为 0 时不应让 range() 抛 ValueError 拖垮整轮。"""
-        collector = make_collector()
-        source = {"query_ok": 1, "receive_time": 1794556370, "age_seconds": 30}
-        storage = {"query_ok": 1, "has_watermark": 1, "receive_time": 1794556310}
-        with (
-            mock.patch(TASK_COLLECTOR_CONFIG) as mock_model,
-            mock.patch(TASK_SAMPLE_SOURCE, return_value=source),
-            mock.patch(TASK_SAMPLE_STORAGE, return_value=storage),
-            mock.patch(TASK_METRIC) as mock_metric,
-        ):
-            mock_model.objects.filter.return_value = [collector]
-            collector_log_flow_check()
-            built = reported_records(mock_metric)
-            self.assertEqual(len(built), 3)
-            self.assertTrue(any("log_collect_check_heartbeat" in r["metrics"] for r in built))
-
-    @override_settings(**METRIC_CONFIGURED, LOG_FLOW_TIME_LIMIT=100, LOG_FLOW_REPORT_RESERVE_SECONDS=9999)
-    def test_reserve_over_budget_still_samples(self):
-        """预留误配大于预算时不能把软截止压到 0，否则每轮 0 项、游标永不推进。"""
-        collector = make_collector()
-        source = {"query_ok": 1, "receive_time": 1794556370, "age_seconds": 30}
-        storage = {"query_ok": 1, "has_watermark": 1, "receive_time": 1794556310}
-        with (
-            mock.patch(TASK_COLLECTOR_CONFIG) as mock_model,
-            mock.patch(TASK_SAMPLE_SOURCE, return_value=source) as mock_src,
-            mock.patch(TASK_SAMPLE_STORAGE, return_value=storage),
-            mock.patch(TASK_METRIC) as mock_metric,
-            mock.patch(TASK_FLOW_CLOCK, side_effect=fake_clock(0, 0, 0, 0)),
-        ):
-            mock_model.objects.filter.return_value = [collector]
-            collector_log_flow_check()
-
-            self.assertEqual(mock_src.call_count, 1)
-            heartbeat = next(r for r in reported_records(mock_metric) if "log_collect_check_heartbeat" in r["metrics"])
-            self.assertEqual(heartbeat["metrics"]["log_collect_collector_skipped"], 0)
-
-    @override_settings(
-        **METRIC_CONFIGURED,
-        LOG_FLOW_METRIC_CHUNK_SIZE=1,
-        LOG_FLOW_TIME_LIMIT=2,
-        LOG_FLOW_REPORT_RESERVE_SECONDS=0.9,
-        LOG_FLOW_HEARTBEAT_RESERVE_SECONDS=0.5,
-        LOG_FLOW_SOURCE_QUERY_TIMEOUT=60,
-        LOG_FLOW_STORAGE_QUERY_TIMEOUT=25,
-    )
-    def test_chunk_budget_is_recomputed_before_each_batch(self):
-        """首批耗时后，第二批必须按绝对截止时间拿到更小的预算，且心跳仍能发送。"""
-        collector = make_collector()
-        source = {"query_ok": 1, "receive_time": 1794556370, "age_seconds": 30}
-        storage = {"query_ok": 1, "has_watermark": 1, "receive_time": 1794556310}
-        now = [0.0]
-
-        def clock():
-            return now[0]
-
-        def fake_sample_source(_collector, **_kwargs):
-            now[0] = 0.6
-            return source
-
-        def report(request_timeout=None):
-            timeout = round(request_timeout or 0.0, 1)
-            if timeout == 0.9:
-                now[0] += 0.6
-                return {"result": ["ok"]}
-            if timeout == 0.3:
-                now[0] += 0.3
-                return None
-            return {"result": ["ok"]}
-
-        with (
-            mock.patch(TASK_COLLECTOR_CONFIG) as mock_model,
-            mock.patch(TASK_SAMPLE_SOURCE, side_effect=fake_sample_source),
-            mock.patch(TASK_SAMPLE_STORAGE, return_value=storage),
-            mock.patch(TASK_METRIC) as mock_metric,
-            mock.patch(TASK_FLOW_CLOCK, side_effect=clock),
-        ):
-            mock_model.objects.filter.return_value = [collector]
-            mock_metric.return_value.report.side_effect = report
-            collector_log_flow_check()
-
-            budgets = [call.kwargs["request_timeout"] for call in mock_metric.return_value.report.call_args_list]
-            self.assertEqual(mock_metric.call_count, 3)
-            self.assertEqual(len(budgets), 3)
-            self.assertAlmostEqual(budgets[0], 0.9)
-            self.assertAlmostEqual(budgets[1], 0.3)
-            self.assertAlmostEqual(budgets[2], 0.5)
-            self.assertLess(budgets[1], budgets[0])
-            self.assertAlmostEqual(now[0], 1.5)
-            self.assertLess(now[0], 2.0)
-            heartbeat = next(r for r in reported_records(mock_metric) if "log_collect_check_heartbeat" in r["metrics"])
-            self.assertEqual(heartbeat["metrics"]["log_collect_metric_report_failed"], 1)
-            self.assertEqual(heartbeat["metrics"]["log_collect_collector_skipped"], 0)
-
-    @override_settings(
-        **METRIC_CONFIGURED,
-        LOG_FLOW_METRIC_CHUNK_SIZE=1,
-        LOG_FLOW_TIME_LIMIT=2,
-        LOG_FLOW_REPORT_RESERVE_SECONDS=0.9,
-        LOG_FLOW_HEARTBEAT_RESERVE_SECONDS=0.5,
-        LOG_FLOW_SOURCE_QUERY_TIMEOUT=60,
-        LOG_FLOW_STORAGE_QUERY_TIMEOUT=25,
-    )
-    def test_exhausted_budget_counts_report_failure_and_rewinds_cursor(self):
-        """预算耗尽时回退游标并保留心跳。"""
-        collector = make_collector()
-        source = {"query_ok": 1, "receive_time": 1794556370, "age_seconds": 30}
-        storage = {"query_ok": 1, "has_watermark": 1, "receive_time": 1794556310}
-        now = [0.0]
-
-        def clock():
-            return now[0]
-
-        def fake_sample_source(_collector, **_kwargs):
-            now[0] = 0.6
-            return source
-
-        def report(request_timeout=None):
-            if round(request_timeout or 0.0, 1) == 0.9:
-                now[0] += 0.9
-            return {"result": ["ok"]}
-
-        with (
-            mock.patch(TASK_COLLECTOR_CONFIG) as mock_model,
-            mock.patch(TASK_SAMPLE_SOURCE, side_effect=fake_sample_source),
-            mock.patch(TASK_SAMPLE_STORAGE, return_value=storage),
-            mock.patch(TASK_METRIC) as mock_metric,
-            mock.patch(TASK_LOGGER) as mock_logger,
-            mock.patch(TASK_FLOW_CLOCK, side_effect=clock),
-        ):
-            mock_model.objects.filter.return_value = [collector]
-            mock_metric.return_value.report.side_effect = report
-            collector_log_flow_check()
-
-            budgets = [call.kwargs["request_timeout"] for call in mock_metric.return_value.report.call_args_list]
-            self.assertEqual(mock_metric.call_count, 2)
-            self.assertEqual(len(budgets), 2)
-            self.assertAlmostEqual(budgets[0], 0.9)
-            self.assertAlmostEqual(budgets[1], 0.5)
-            self.assertAlmostEqual(now[0], 1.5)
-            self.assertLess(now[0], 2.0)
-            mock_logger.warning.assert_any_call(
-                "[CollectorLogFlowCheck] metric report skipped, reason=budget exhausted, batches=%s", 1
-            )
-            heartbeat = next(r for r in reported_records(mock_metric) if "log_collect_check_heartbeat" in r["metrics"])
-            self.assertEqual(heartbeat["metrics"]["log_collect_metric_report_failed"], 1)
-            self.assertEqual(heartbeat["metrics"]["log_collect_collector_failed"], 0)
-            self.assertEqual(heartbeat["metrics"]["log_collect_collector_skipped"], 1)
-        self.assertEqual(self.flow_cache.get(LOG_FLOW_CURSOR_CACHE_KEY), 0)
-
-    @override_settings(
-        **METRIC_CONFIGURED,
-        LOG_FLOW_METRIC_CHUNK_SIZE=1,
-        LOG_FLOW_TIME_LIMIT=2,
-        LOG_FLOW_REPORT_RESERVE_SECONDS=0.9,
-        LOG_FLOW_HEARTBEAT_RESERVE_SECONDS=0.5,
-        LOG_FLOW_SOURCE_QUERY_TIMEOUT=60,
-        LOG_FLOW_STORAGE_QUERY_TIMEOUT=25,
-    )
-    def test_exhausted_budget_does_not_skip_middle_collector_next_round(self):
-        """中途耗尽时游标回退到未完成项。"""
-        collectors = [make_collector(collector_config_id=3000 + i) for i in range(3)]
-        source = {"query_ok": 1, "receive_time": 1794556370, "age_seconds": 30}
-        storage = {"query_ok": 1, "has_watermark": 1, "receive_time": 1794556310}
-        now = [0.0]
-
-        def clock():
-            return now[0]
-
-        def fake_sample_source(_collector, **_kwargs):
-            now[0] = 0.6
-            return source
-
-        def report(request_timeout=None):
-            if round(request_timeout or 0.0, 1) == 0.9:
-                now[0] += 0.9
-            return {"result": ["ok"]}
-
-        with (
-            mock.patch(TASK_COLLECTOR_CONFIG) as mock_model,
-            mock.patch(TASK_SAMPLE_SOURCE, side_effect=fake_sample_source) as mock_src,
-            mock.patch(TASK_SAMPLE_STORAGE, return_value=storage),
-            mock.patch(TASK_METRIC) as mock_metric,
-            mock.patch(TASK_FLOW_CLOCK, side_effect=clock),
-        ):
-            mock_model.objects.filter.return_value = collectors
-            mock_metric.return_value.report.side_effect = report
-            collector_log_flow_check()
-
-            self.assertEqual(mock_src.call_count, 1)
-            heartbeat = next(r for r in reported_records(mock_metric) if "log_collect_check_heartbeat" in r["metrics"])
-            self.assertEqual(heartbeat["metrics"]["log_collect_collector_total"], 3)
-            self.assertEqual(heartbeat["metrics"]["log_collect_collector_failed"], 0)
-            self.assertEqual(heartbeat["metrics"]["log_collect_collector_skipped"], 3)
-            self.assertEqual(heartbeat["metrics"]["log_collect_metric_report_failed"], 1)
-        # 耗尽后回退到 0。
-        self.assertEqual(self.flow_cache.get(LOG_FLOW_CURSOR_CACHE_KEY), 0)
-
-    @override_settings(
-        **METRIC_CONFIGURED,
-        LOG_FLOW_METRIC_CHUNK_SIZE=1,
-        LOG_FLOW_TIME_LIMIT=2,
-        LOG_FLOW_REPORT_RESERVE_SECONDS=0.9,
-        LOG_FLOW_HEARTBEAT_RESERVE_SECONDS=0.5,
-        LOG_FLOW_SOURCE_QUERY_TIMEOUT=60,
-        LOG_FLOW_STORAGE_QUERY_TIMEOUT=25,
-    )
-    def test_heartbeat_reports_rewound_cursor_after_mid_round_exhaustion(self):
-        """非零起始游标 + 中途耗尽时，心跳与缓存都必须是回退后的起点。"""
-        collectors = [make_collector(collector_config_id=3000 + i) for i in range(3)]
-        self.flow_cache.set(LOG_FLOW_CURSOR_CACHE_KEY, 1)
-        source = {"query_ok": 1, "receive_time": 1794556370, "age_seconds": 30}
-        storage = {"query_ok": 1, "has_watermark": 1, "receive_time": 1794556310}
-        # 第 8 次时钟（第 2 个采集项的首批上报）越过 item_deadline，触发预算耗尽。
-        clock = fake_clock(*([0.0] * 7 + [1.5] * 5))
-
-        with (
-            mock.patch(TASK_COLLECTOR_CONFIG) as mock_model,
-            mock.patch(TASK_SAMPLE_SOURCE, return_value=source),
-            mock.patch(TASK_SAMPLE_STORAGE, return_value=storage),
-            mock.patch(TASK_METRIC) as mock_metric,
-            mock.patch(TASK_FLOW_CLOCK, side_effect=clock),
-        ):
-            mock_model.objects.filter.return_value = collectors
-            mock_metric.return_value.report.return_value = {"result": ["ok"]}
-            collector_log_flow_check()
-
-            heartbeat = next(r for r in reported_records(mock_metric) if "log_collect_check_heartbeat" in r["metrics"])
-            self.assertEqual(heartbeat["metrics"]["log_collect_check_cursor"], 2)
-            self.assertEqual(heartbeat["metrics"]["log_collect_metric_report_failed"], 2)
-        self.assertEqual(self.flow_cache.get(LOG_FLOW_CURSOR_CACHE_KEY), 2)
-
-    @override_settings(
-        **METRIC_CONFIGURED,
-        LOG_FLOW_METRIC_CHUNK_SIZE=1,
-        LOG_FLOW_TIME_LIMIT=2,
-        LOG_FLOW_REPORT_RESERVE_SECONDS=0.9,
-        LOG_FLOW_HEARTBEAT_RESERVE_SECONDS=0.5,
-        LOG_FLOW_SOURCE_QUERY_TIMEOUT=60,
-        LOG_FLOW_STORAGE_QUERY_TIMEOUT=25,
-    )
-    def test_cursor_rewind_failure_is_logged(self):
-        """回退写入失败时明确告警，心跳保留上一次成功的游标值。"""
-        collectors = [make_collector(collector_config_id=3000 + i) for i in range(3)]
-        source = {"query_ok": 1, "receive_time": 1794556370, "age_seconds": 30}
-        storage = {"query_ok": 1, "has_watermark": 1, "receive_time": 1794556310}
-        now = [0.0]
-        real_set = tasks_module.cache.set
-        writes = [0]
-
-        def flaky_set(*args, **kwargs):
-            writes[0] += 1
-            if writes[0] > 1:
-                raise RuntimeError("cache down")
-            return real_set(*args, **kwargs)
-
-        def clock():
-            return now[0]
-
-        def fake_sample_source(_collector, **_kwargs):
-            now[0] = 0.6
-            return source
-
-        def report(request_timeout=None):
-            if round(request_timeout or 0.0, 1) == 0.9:
-                now[0] += 0.9
-            return {"result": ["ok"]}
-
-        with (
-            mock.patch(TASK_COLLECTOR_CONFIG) as mock_model,
-            mock.patch(TASK_SAMPLE_SOURCE, side_effect=fake_sample_source),
-            mock.patch(TASK_SAMPLE_STORAGE, return_value=storage),
-            mock.patch(TASK_METRIC) as mock_metric,
-            mock.patch(TASK_LOGGER) as mock_logger,
-            mock.patch(TASK_FLOW_CLOCK, side_effect=clock),
-            mock.patch.object(tasks_module.cache, "set", side_effect=flaky_set),
-        ):
-            mock_model.objects.filter.return_value = collectors
-            mock_metric.return_value.report.side_effect = report
-            collector_log_flow_check()
-
-            mock_logger.warning.assert_any_call(
-                "[CollectorLogFlowCheck] cursor rewind failed, next round may skip collector"
-            )
-            heartbeat = next(r for r in reported_records(mock_metric) if "log_collect_check_heartbeat" in r["metrics"])
-            self.assertEqual(heartbeat["metrics"]["log_collect_check_cursor"], 1)
-        self.assertEqual(self.flow_cache.get(LOG_FLOW_CURSOR_CACHE_KEY), 1)
-
-    @override_settings(
-        **METRIC_CONFIGURED,
-        LOG_FLOW_PERIOD_MINUTES=60,
-        LOG_FLOW_TIME_LIMIT=2700,
-        LOG_FLOW_REPORT_RESERVE_SECONDS=337,
-        LOG_FLOW_HEARTBEAT_RESERVE_SECONDS=84,
-        LOG_FLOW_METRIC_CHUNK_SIZE=500,
-        LOG_FLOW_SOURCE_QUERY_TIMEOUT=60,
-        LOG_FLOW_STORAGE_QUERY_TIMEOUT=25,
-    )
-    def test_long_period_reserve_is_clamped_to_report_serializer_range(self):
-        """合法长周期配置推导出的 337s 必须在下发前裁剪到序列化器上限。"""
-        collector = make_collector()
-        source = {"query_ok": 1, "receive_time": 1794556370, "age_seconds": 30}
-        storage = {"query_ok": 1, "has_watermark": 1, "receive_time": 1794556310}
-        with (
-            mock.patch(TASK_COLLECTOR_CONFIG) as mock_model,
-            mock.patch(TASK_SAMPLE_SOURCE, return_value=source),
-            mock.patch(TASK_SAMPLE_STORAGE, return_value=storage),
-            mock.patch(TASK_METRIC) as mock_metric,
-            mock.patch(TASK_FLOW_CLOCK, side_effect=fake_clock(0, 0, 0, 0)),
-        ):
-            mock_model.objects.filter.return_value = [collector]
-            mock_metric.return_value.report.return_value = {"result": ["ok"]}
-            collector_log_flow_check()
-
-            budgets = [call.kwargs["request_timeout"] for call in mock_metric.return_value.report.call_args_list]
-            self.assertEqual(mock_metric.call_count, 2)
-            self.assertEqual(len(budgets), 2)
-            self.assertEqual(budgets[0], REPORT_REQUEST_TIMEOUT_MAX)
-            self.assertAlmostEqual(budgets[1], 84.0)
-            serializer = ReportMetricSerializer(
-                data={"data_id": 1, "access_token": "token", "data": [], "request_timeout": budgets[0]}
-            )
-            self.assertTrue(serializer.is_valid(), serializer.errors)
-            heartbeat = next(r for r in reported_records(mock_metric) if "log_collect_check_heartbeat" in r["metrics"])
-            self.assertEqual(heartbeat["metrics"]["log_collect_metric_report_failed"], 0)
-
-    @override_settings(**METRIC_CONFIGURED)
-    def test_collectors_sorted_by_config_id_before_rotation(self):
-        """新采集项 ID 更大，升序后排队尾，避免位置游标因列表头部插入而整体错位。"""
-        collectors = [
-            make_collector(collector_config_id=3002),
-            make_collector(collector_config_id=3000),
-            make_collector(collector_config_id=3001),
-        ]
-        source = {"query_ok": 1, "receive_time": 1794556370, "age_seconds": 30}
-        storage = {"query_ok": 1, "has_watermark": 1, "receive_time": 1794556310}
-        with (
-            mock.patch(TASK_COLLECTOR_CONFIG) as mock_model,
-            mock.patch(TASK_SAMPLE_SOURCE, return_value=source) as mock_src,
-            mock.patch(TASK_SAMPLE_STORAGE, return_value=storage),
-            mock.patch(TASK_METRIC),
-        ):
-            mock_model.objects.filter.return_value = collectors
-            collector_log_flow_check()
-
-            order = [call.args[0].collector_config_id for call in mock_src.call_args_list]
-            self.assertEqual(order, [3000, 3001, 3002])
-
-
-class FlowCursorHelpersTests(FlowCacheIsolationMixin, TestCase):
-    def test_zero_total_has_no_cursor(self):
-        self.assertEqual(_get_flow_cursor(0), 0)
-        _set_flow_cursor(0, 0, 1)
-        self.assertIsNone(self.flow_cache.get(LOG_FLOW_CURSOR_CACHE_KEY))
-
-    def test_out_of_range_cursor_is_normalized(self):
-        self.flow_cache.set(LOG_FLOW_CURSOR_CACHE_KEY, 7, 60)
-        self.assertEqual(_get_flow_cursor(3), 1)
-
-    def test_invalid_cursor_falls_back_to_zero(self):
-        self.flow_cache.set(LOG_FLOW_CURSOR_CACHE_KEY, "bad", 60)
-        self.assertEqual(_get_flow_cursor(3), 0)
-
-    def test_rotate_and_full_round_reset(self):
-        collectors = ["a", "b", "c"]
-        self.assertEqual(_rotate_collectors(collectors, 0), collectors)
-        self.assertEqual(_rotate_collectors(collectors, 1), ["b", "c", "a"])
-        _set_flow_cursor(3, 1, 3)
-        self.assertEqual(self.flow_cache.get(LOG_FLOW_CURSOR_CACHE_KEY), 0)
-
-
-class FlowRequestTimeoutTests(TestCase):
-    """预算必须落到 HTTP 层。"""
+    def test_report_failure_is_logged_and_does_not_break_round(self):
+        with mock.patch(TASK_LOGGER) as mock_logger:
+            _, _, _, _, mock_metric = self._round([make_collector()], report_fails=True)
+            self.assertEqual(mock_metric.return_value.report.call_count, 1)
+            self.assertTrue(any("metric report failed" in str(call) for call in mock_logger.warning.call_args_list))
 
     @override_settings(**METRIC_CONFIGURED, LOG_FLOW_METRIC_CHUNK_SIZE=BKMONITOR_METRIC_MAX_BATCH_SIZE + 100)
-    def test_chunk_size_is_capped_at_report_batch_limit(self):
-        """单批不超过 ReportMetric 上限。"""
+    def test_batch_size_is_capped_at_bkm_limit(self):
         records = [
             {"target": "t", "metrics": {"log_collect_check_heartbeat": 1}, "dimension": {}}
             for _ in range(BKMONITOR_METRIC_MAX_BATCH_SIZE + 100)
         ]
-        with (
-            mock.patch(TASK_FLOW_CLOCK, return_value=0.0),
-            mock.patch(TASK_METRIC) as mock_metric,
-        ):
+        with mock.patch(TASK_METRIC) as mock_metric:
             mock_metric.return_value.report.return_value = {"result": ["ok"]}
-            failed, exhausted = _report_flow_metrics(records, deadline=1000.0, cap=10.0)
-
+            self.assertEqual(_report_flow_records(records), 0)
         sizes = [len(call.kwargs["records"]) for call in mock_metric.call_args_list]
         self.assertEqual(sizes, [BKMONITOR_METRIC_MAX_BATCH_SIZE, 100])
-        self.assertEqual(failed, 0)
-        self.assertFalse(exhausted)
+
+    @override_settings(**METRIC_CONFIGURED)
+    def test_work_unit_returns_failure_status(self):
+        with (
+            mock.patch(TASK_SAMPLE_SOURCE, side_effect=RuntimeError("boom")) as mock_src,
+            mock.patch(TASK_SAMPLE_STORAGE, return_value=DORIS_OK) as mock_st,
+        ):
+            result = _sample_flow_collector(make_collector())
+        self.assertTrue(result["failed"])
+        self.assertEqual(len(result["records"]), 2)
+        self.assertEqual(mock_src.call_count, 1)
+        self.assertEqual(mock_st.call_count, len(STORAGE_TYPES))
+
+
+class FlowRequestTimeoutTests(TestCase):
+    """单次请求超时必须落到 HTTP 层。"""
 
     def test_tail_serializer_accepts_budget(self):
         serializer = CollectorRequestSerializer(data={"collector_config_id": 2178, "request_timeout": 0.5})
@@ -1393,15 +762,6 @@ class FlowRequestTimeoutTests(TestCase):
         )
         self.assertFalse(serializer.is_valid())
         self.assertIn("request_timeout", serializer.errors)
-
-    def test_flow_report_timeout_clamps_to_serializer_range(self):
-        self.assertEqual(_flow_report_timeout(0.0, 2616.0, 337.0), REPORT_REQUEST_TIMEOUT_MAX)
-        self.assertEqual(_flow_report_timeout(0.0, 2616.0, 0.0005), REPORT_REQUEST_TIMEOUT_MIN)
-        self.assertEqual(_flow_report_timeout(2616.0, 2616.0, 337.0), 0.0)
-        self.assertEqual(
-            _flow_report_timeout(2616.0, 2616.0, 337.0, REPORT_REQUEST_TIMEOUT_MIN),
-            REPORT_REQUEST_TIMEOUT_MIN,
-        )
 
 
 class TailResponseSerializerTests(TestCase):

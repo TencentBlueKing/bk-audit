@@ -818,7 +818,7 @@ LOG_EXPORT_STATUS_DATA_ID = int(os.getenv("BKAPP_LOG_EXPORT_STATUS_DATA_ID", 0))
 LOG_EXPORT_STATUS_ACCESS_TOKEN = get_secret("BKAPP_LOG_EXPORT_STATUS_ACCESS_TOKEN", "")
 
 # 审计数据全链路监控 BK Log -> Doris 水位
-LOG_FLOW_PERIOD_MINUTES = max(int(os.getenv("BKAPP_LOG_FLOW_PERIOD_MINUTES", 10)), 1)
+LOG_FLOW_PERIOD_MINUTES = max(int(os.getenv("BKAPP_LOG_FLOW_PERIOD_MINUTES", 60)), 1)
 # 存储侧只看最近 N 个 thedate 分区日（含今天）；窗口内无记录即「没有近期水位」
 LOG_FLOW_STORAGE_LOOKBACK_DAYS = int(os.getenv("BKAPP_LOG_FLOW_STORAGE_LOOKBACK_DAYS", 7))
 # 单次 Doris query_sync 的 HTTP 预算（秒）。QuerySyncResource 默认 TIMEOUT 为 300s。
@@ -837,15 +837,8 @@ LOG_FLOW_TIME_LIMIT, LOG_FLOW_LOCK_TIMEOUT = resolve_log_flow_budget(
     LOG_FLOW_TIME_LIMIT,
     LOG_FLOW_LOCK_TIMEOUT,
 )
-# 预留给已采结果和轮次心跳上报的时间（秒）：默认按单轮预算 1/8 派生，随周期联动；
-# 达到软截止后停止继续查询，避免 Celery 硬杀丢失结果。
-LOG_FLOW_REPORT_RESERVE_SECONDS = int(os.getenv("BKAPP_LOG_FLOW_REPORT_RESERVE_SECONDS", LOG_FLOW_TIME_LIMIT // 8))
-# 单次 BK Log tail 的 HTTP 预算上限（秒），运行时按本轮剩余时间再裁剪。
+# 单次 BK Log tail 的 HTTP 预算上限（秒）。
 LOG_FLOW_SOURCE_QUERY_TIMEOUT = int(os.getenv("BKAPP_LOG_FLOW_SOURCE_QUERY_TIMEOUT", 60))
-# 轮次心跳独占的上报窗口（秒），单项查询/上报不得占用。
-LOG_FLOW_HEARTBEAT_RESERVE_SECONDS = int(
-    os.getenv("BKAPP_LOG_FLOW_HEARTBEAT_RESERVE_SECONDS", max(LOG_FLOW_REPORT_RESERVE_SECONDS // 4, 1))
-)
 
 # Asset Observability（资产可观测性）
 # 卡在启动中超过该时长（秒）视为异常，默认 6 小时
