@@ -19,7 +19,7 @@
     <keep-alive :key="renderCacheVersion">
       <component
         :is="renderComponent"
-        ref="renderComRef"
+        :ref="setExpandedFormRef"
         v-model="searchModel"
         :loading="loading"
         @reset="clearValue"
@@ -120,7 +120,18 @@
   }
 
   const renderComponent = computed(() => comMap[renderType.value]);
-  const renderComRef = ref();
+  interface ExpandedForm {
+    clearValue: () => void;
+    resetFieldConfig: () => void;
+  }
+  let expandedForm: ExpandedForm | undefined;
+  const setExpandedFormRef = (instance: unknown) => {
+    const form = instance as ExpandedForm | null;
+    // 折叠后仍需保留展开表单的引用，以便清理它添加的动态字段。
+    if (form?.resetFieldConfig) {
+      expandedForm = form;
+    }
+  };
   const renderCacheVersion = ref(0);
 
   const searchModel = ref<Record<string, any>>({
@@ -258,9 +269,11 @@
     };
     if (renderType.value === 'value') {
       // 折叠时完整表单在缓存中，下次展开需要按当前场景重新加载下拉选项。
+      expandedForm?.resetFieldConfig();
+      expandedForm = undefined;
       renderCacheVersion.value += 1;
     } else {
-      renderComRef.value?.clearValue?.();
+      expandedForm?.clearValue();
     }
     handleSubmit();
   };
