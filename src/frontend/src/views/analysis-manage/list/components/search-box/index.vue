@@ -16,7 +16,7 @@
 -->
 <template>
   <div class="analysis-search-box bk-theme-card bk-theme-card--flush">
-    <keep-alive>
+    <keep-alive :key="renderCacheVersion">
       <component
         :is="renderComponent"
         ref="renderComRef"
@@ -121,6 +121,7 @@
 
   const renderComponent = computed(() => comMap[renderType.value]);
   const renderComRef = ref();
+  const renderCacheVersion = ref(0);
 
   const searchModel = ref<Record<string, any>>({
     datetime: [
@@ -255,8 +256,12 @@
         'now',
       ],
     };
-    // 同时重置子组件的字段配置（清除自定义字段、收藏字段等）
-    renderComRef.value?.clearValue?.();
+    if (renderType.value === 'value') {
+      // 折叠时完整表单在缓存中，下次展开需要按当前场景重新加载下拉选项。
+      renderCacheVersion.value += 1;
+    } else {
+      renderComRef.value?.clearValue?.();
+    }
     handleSubmit();
   };
 
