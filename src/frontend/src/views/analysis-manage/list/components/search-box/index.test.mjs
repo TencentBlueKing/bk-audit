@@ -35,6 +35,7 @@ function loadSearchBox(renderKey) {
 
 test('折叠时切换场景，重新展开会加载新场景的三个下拉', async () => {
   const fields = ['system_id', 'action_id', 'resource_type_id'];
+  const fieldConfig = new Set(fields);
   const requestedOptions = [];
   let scene = 'scene-a';
   const Dropdown = defineComponent({
@@ -45,7 +46,17 @@ test('折叠时切换场景，重新展开会加载新场景的三个下拉', as
     },
   });
   const RenderKey = defineComponent({
-    render: () => h('div', fields.map(field => h(Dropdown, { key: field, field }))),
+    setup(_, { expose }) {
+      const defaultFields = new Set(fieldConfig);
+      expose({
+        resetFieldConfig() {
+          fieldConfig.forEach((field) => {
+            if (!defaultFields.has(field)) fieldConfig.delete(field);
+          });
+        },
+      });
+      return () => h('div', [...defaultFields].map(field => h(Dropdown, { key: field, field })));
+    },
   });
   const parents = new WeakMap();
   const clickHandlers = new WeakMap();
@@ -84,15 +95,19 @@ test('折叠时切换场景，重新展开会加载新场景的三个下拉', as
   const expectedOptions = id => fields.map(field => [field, id]);
   try {
     assert.deepEqual(requestedOptions, expectedOptions('scene-a'));
+    fieldConfig.add('custom_field');
+    fieldConfig.add('favourite_field');
     await togglePanel();
     await togglePanel();
     assert.deepEqual(requestedOptions, expectedOptions('scene-a'), '同一场景折叠展开时应保留已加载选项');
+    assert.deepEqual([...fieldConfig], [...fields, 'custom_field', 'favourite_field']);
 
     await togglePanel();
     scene = 'scene-b';
     searchBox.clearValue();
     await nextTick();
     assert.deepEqual(requestedOptions, expectedOptions('scene-a'), '折叠状态下应延迟加载展开表单');
+    assert.deepEqual([...fieldConfig], fields, '重建缓存前应清理旧场景的自定义和收藏字段');
 
     await togglePanel();
     assert.deepEqual(requestedOptions, [...expectedOptions('scene-a'), ...expectedOptions('scene-b')]);
