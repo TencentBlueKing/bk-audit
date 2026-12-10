@@ -129,6 +129,55 @@ class TestMultitenantPersonalAuth(SimpleTestCase):
                 self.assert_personal(self.send(endpoint, params, payload))
         self.admin_lookup.assert_not_called()
 
+    def test_bklog_report_resources_use_tenant_admin_without_user_credentials(self):
+        for endpoint, params, payload in (
+            (bk_log.GetReportToken, {"collector_config_id": 123}, {"bk_data_token": "fixture_report_token"}),
+            (bk_log.GetReportHost, {}, {"0": ["example.invalid"]}),
+        ):
+            with self.subTest(endpoint=endpoint.__name__):
+                sent = self.send(endpoint, params, payload)
+                self.assertEqual(sent["headers"]["X-Bk-Tenant-Id"], "tencent")
+                self.assertEqual(
+                    json.loads(sent["headers"]["x-bkapi-authorization"]),
+                    {
+                        "bk_app_code": "fixture_app",
+                        "bk_app_secret": "fixture_secret",
+                        "bk_username": "fixture_tenant_admin",
+                    },
+                )
+                self.assertNotIn("cookie", sent["headers"])
+
+    def test_bklog_report_token_is_redacted_in_request_log(self):
+        with self.assertLogs("app", level="INFO") as logs:
+            self.send(bk_log.GetReportToken, {"collector_config_id": 123}, {"bk_data_token": "fixture_report_token"})
+
+        output = "\n".join(logs.output)
+        self.assertIn('"bk_data_token": "***"', output)
+        self.assertNotIn("fixture_report_token", output)
+
+    @override_settings(
+        BKPAAS_MULTI_TENANT_MODE=False,
+        BK_RESOURCE={
+            "PLATFORM_AUTH_ENABLED": True,
+            "PLATFORM_AUTH_ACCESS_USERNAME": "fixture_legacy",
+            "PLATFORM_AUTH_ACCESS_TOKEN": "fixture_legacy_token",
+            "LOCAL_CACHE_ENABLE": False,
+        },
+    )
+    def test_single_tenant_bklog_report_resources_keep_legacy_platform_identity(self):
+        for endpoint, params, payload in (
+            (bk_log.GetReportToken, {"collector_config_id": 123}, {"bk_data_token": "fixture_report_token"}),
+            (bk_log.GetReportHost, {}, {"0": ["example.invalid"]}),
+        ):
+            with self.subTest(endpoint=endpoint.__name__):
+                sent = self.send(endpoint, params, payload)
+                auth = json.loads(sent["headers"]["x-bkapi-authorization"])
+                self.assertEqual(auth["bk_username"], "fixture_legacy")
+                self.assertEqual(auth["access_token"], "fixture_legacy_token")
+                self.assertNotIn("bk_token", auth)
+                self.assertNotIn("X-Bk-Tenant-Id", sent["headers"])
+        self.admin_lookup.assert_not_called()
+
     @override_settings(
         CACHES={
             "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "bklog-personal-test"}

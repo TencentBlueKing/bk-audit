@@ -31,6 +31,7 @@ from apps.permission.handlers.drf import (
 )
 from apps.permission.handlers.resource_types import ResourceEnum
 from core.exceptions import ValidationError
+from services.web.databus.collector.serializers import GetApiPushRequestSerializer
 from services.web.databus.models import CollectorConfig
 
 
@@ -60,7 +61,7 @@ class CollectorsViewSet(ResourceViewSet):
         if self.action in ["api_push", "create_api_push", "api_push_tail_log"]:
             return [
                 SystemPermissionHandler.generate_permission(
-                    [ActionEnum.EDIT_SYSTEM], get_instance_id=self.get_system_id
+                    [ActionEnum.EDIT_SYSTEM], get_instance_id=self.get_api_push_system_id
                 )
             ]
         if self.action in ["join_data"]:
@@ -115,6 +116,13 @@ class CollectorsViewSet(ResourceViewSet):
         if system_id:
             return system_id
         raise ValidationError(message=gettext("无法获取系统ID"))
+
+    def get_api_push_system_id(self):
+        # 与 ResourceRoute 读取同一份输入；采集项只按已鉴权的系统查本地绑定。
+        data = self.request.data if self.action == "create_api_push" else self.request.query_params
+        serializer = GetApiPushRequestSerializer(data=data)
+        serializer.is_valid(raise_exception=True)
+        return serializer.validated_data["system_id"]
 
     resource_routes = [
         ResourceRoute(

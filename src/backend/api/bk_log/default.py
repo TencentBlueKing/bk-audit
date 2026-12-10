@@ -17,14 +17,12 @@ to the current version of the project delivered to anyone in the future.
 """
 
 import abc
-import json
 from binascii import Error
 
 from bk_resource.exceptions import APIRequestError
 from bk_resource.utils.cache import CacheTypeItem
 from bk_resource.utils.common_utils import ignored
 from django.conf import settings
-from django.core.exceptions import PermissionDenied
 from django.utils.translation import gettext_lazy
 from rest_framework import serializers
 
@@ -73,6 +71,7 @@ from api.domains import BK_LOG_API_URL
 from api.utils import get_endpoint
 from apps.bk_crypto.crypto import asymmetric_cipher
 from core.bk_api_base import AuditBkApiResource
+from core.redacted_log import RedactedRequestLogMixin
 from core.utils.data import distinct
 
 
@@ -551,40 +550,19 @@ class GetApiPushTailLog(GetCollectorTailLog):
     platform_authorization = True
 
 
-class _ReportBase(CollectorsBaseResource):
-    use_admin_username = False
-
-    def build_header(self, validated_request_data: dict) -> dict:
-        from blueapps.utils.request_provider import get_local_request
-
-        headers = super().build_header(validated_request_data)
-        if self.use_multi_tenant_mode():
-            # 多租户下为用户态，需要添加用户鉴权信息
-            request = get_local_request()
-            user = getattr(request, "user", None)
-            username = getattr(user, "bk_username", None) or getattr(user, "username", None)
-            if not username or not getattr(user, "is_authenticated", False):
-                raise PermissionDenied("Authenticated user required")
-            bk_token = request.COOKIES.get("bk_token")
-            raw_auth = headers.get("x-bkapi-authorization", "{}")
-            auth = json.loads(raw_auth) if isinstance(raw_auth, str) else raw_auth
-            auth.pop("access_token", None)
-            auth["bk_username"] = username
-            auth["bk_token"] = bk_token
-            headers["x-bkapi-authorization"] = json.dumps(auth)
-        return headers
-
-
-class GetReportToken(_ReportBase):
+class GetReportToken(RedactedRequestLogMixin, CollectorsBaseResource):
     name = gettext_lazy("获取上报Token")
     action = "/databus_collectors/{collector_config_id}/report_token/"
     url_keys = ["collector_config_id"]
     method = "GET"
+    # 用户权限由 APIPush 入口校验；BKLog 只使用审计的服务端身份。
     platform_authorization = True
+    use_admin_username = True
 
 
-class GetReportHost(_ReportBase):
+class GetReportHost(CollectorsBaseResource):
     name = gettext_lazy("获取上报Host")
     action = "/databus_collectors/report_host/"
     method = "GET"
     platform_authorization = True
+    use_admin_username = True

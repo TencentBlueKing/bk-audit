@@ -57,6 +57,39 @@ class DatabusCollectorViewPermissionTest(TestCase):
             self.assert_flat_permissions(permissions)
             self.assert_system_edit_permissions(permissions)
 
+    def test_api_push_authorizes_the_same_system_as_the_action(self):
+        System.objects.create(system_id="system_a", instance_id="system_a", namespace=self.namespace)
+        System.objects.create(system_id="system_b", instance_id="system_b", namespace=self.namespace)
+        CollectorConfig.objects.create(
+            system_id="system_a", bk_biz_id=1, collector_plugin_id=1, collector_config_id=100, collector_config_name="a"
+        )
+        factory = APIRequestFactory()
+        for action, request in (
+            ("api_push", factory.get("/api_push/", {"system_id": " system_b ", "collector_config_id": 100})),
+            (
+                "api_push_tail_log",
+                factory.get("/api_push_tail_log/", {"system_id": "system_b", "collector_config_id": 100}),
+            ),
+            ("create_api_push", factory.post("/create_api_push/?system_id=system_a", {"system_id": "system_b"})),
+        ):
+            with self.subTest(action=action):
+                request.user = SimpleNamespace(username="tester", is_superuser=False)
+                view = CollectorsViewSet()
+                view.action_map = {request.method.lower(): action}
+                view.kwargs = {}
+                view.request = view.initialize_request(request)
+
+                def allow_system_a(permission, action, resources=None, raise_exception=False):
+                    if [resource.id for resource in resources or []] == ["system_a"]:
+                        return True
+                    if raise_exception:
+                        raise PermissionDenied("denied")
+                    return False
+
+                with mock.patch.object(PermissionService, "is_allowed", autospec=True, side_effect=allow_system_a):
+                    with self.assertRaises(PermissionDenied):
+                        view.check_permissions(view.request)
+
     def test_collector_info_and_mutation_permissions_are_flat(self):
         info_permissions = self.get_permissions(CollectorsViewSet, "get_collector_info")
         self.assert_flat_permissions(info_permissions)
