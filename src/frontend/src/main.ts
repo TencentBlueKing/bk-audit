@@ -157,7 +157,7 @@ Promise.all([RootManageService.config(), EntryManageService.watermark(), RootMan
     let rum: ReturnType<typeof initRum> | undefined;
     if (rumStartup) {
       try {
-        rum = initRum(router, rumStartup);
+        rum = initRum(router, rumStartup, config.username);
         await rum.start();
       } catch (error) {
         console.warn('[bk-rum-web] start failed', error);
