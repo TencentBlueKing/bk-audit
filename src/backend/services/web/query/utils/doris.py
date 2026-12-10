@@ -22,7 +22,7 @@ from pypika.functions import Avg, Count, Max, Min
 from pypika.queries import QueryBuilder
 from pypika.terms import BasicCriterion, Case, Criterion, EmptyCriterion, Function
 
-from apps.meta.utils.fields import STANDARD_FIELDS
+from apps.meta.utils.fields import COLLECTOR_CONFIG_ID, REPORT_TIME, STANDARD_FIELDS
 from core.constants import OrderTypeChoices
 from core.sql.builder.builder import BKBaseQueryBuilder, BkBaseTable
 from core.sql.builder.functions import DateTrunc, FromUnixTime, PercentileApprox
@@ -152,6 +152,19 @@ class DorisQuerySQLBuilder(BaseDorisSQLBuilder):
         query = self._build_where(query)
         query = self._build_order_by(query)
         return str(query.limit(self.page_size).offset(self.page_size * (self.page - 1)))
+
+
+class DorisWatermarkSQLBuilder(BaseDorisSQLBuilder):
+    """整轮一次聚合：窗口内按采集项取最大 bk_receive_time。"""
+
+    def build_watermark_sql(self, collector_config_ids: List[int]) -> str:
+        collector_field = self.get_pypika_field(name=COLLECTOR_CONFIG_ID.field_name)
+        receive_field = self.get_pypika_field(name=REPORT_TIME.field_name)
+        query = self._build_where(self.query)
+        if collector_config_ids:
+            query = query.where(collector_field.isin(collector_config_ids))
+        query = query.select(collector_field, Max(receive_field).as_("receive_time"))
+        return str(query.groupby(collector_field))
 
 
 class DorisStatisticSQLBuilder(BaseDorisSQLBuilder):
