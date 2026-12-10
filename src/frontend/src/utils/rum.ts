@@ -82,14 +82,19 @@ export const configWithoutRumToken = (config: ConfigModel) => {
 /**
  * 全页只创建一个 BkRumWeb。
  */
-export const initRum = (router: Router, startup: RumStartup): BkRumWeb => {
+export const initRum = (router: Router, startup: RumStartup, userId?: string): BkRumWeb => {
   const host = globalThis as RumHost;
   const existing = host[RUM_SINGLETON_KEY];
-  if (existing) return existing;
+  const id = nonempty(userId);
+  if (existing) {
+    if (id) existing.setUser({ id });
+    return existing;
+  }
 
   const rum = new BkRumWeb({
     application: startup.application,
     transport: startup.transport,
+    context: id ? { user: { id } } : undefined,
     tracking: {
       view: { source: vueRouterSource(router) },
       blankScreen: { rootSelector: '#app' },
