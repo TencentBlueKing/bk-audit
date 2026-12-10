@@ -85,6 +85,47 @@ class AutoProcessTest(TicketTest):
 
     @mock.patch(
         "services.web.risk.handlers.ticket.api.bk_sops.get_task_status",
+        mock.Mock(side_effect=TimeoutError("status query timeout")),
+    )
+    @mock.patch(
+        "services.web.risk.handlers.ticket.api.bk_sops.get_template_info", mock.Mock(return_value=SOPS_TEMPLATE_INFO)
+    )
+    @mock.patch("services.web.risk.handlers.ticket.api.bk_sops.create_task", mock.Mock(return_value=SOPS_FLOW_INFO))
+    @mock.patch("services.web.risk.handlers.ticket.api.bk_sops.start_task", mock.Mock(return_value=None))
+    @mock.patch(
+        "services.web.risk.handlers.ticket.RiskFlowBaseHandler.auth_current_operator", mock.Mock(return_value=None)
+    )
+    @mock.patch(
+        "services.web.risk.handlers.ticket.RiskFlowBaseHandler.notice_current_operator", mock.Mock(return_value=None)
+    )
+    def test_auto_process_keeps_task_when_status_query_fails(self):
+        """任务启动成功但状态查询失败时，仍保留执行记录和 task_id，避免重试重复建任务。"""
+
+        with RuleContext(pa_info={"need_approve": False}) as (_, rule):
+            with RiskContext() as risk:
+                risk.rule_id = rule.rule_id
+                risk.rule_version = rule.version
+                risk.status = RiskStatus.AUTO_PROCESS
+                risk.save()
+
+                AutoProcess(risk_id=risk.risk_id, operator="admin").run()
+
+                risk.refresh_from_db()
+                self.assertEqual(risk.status, RiskStatus.AUTO_PROCESS)
+                node = TicketNode.objects.filter(
+                    risk_id=risk.risk_id,
+                    action=AutoProcess.__name__,
+                    is_test=False,
+                ).first()
+                self.assertIsNotNone(node)
+                self.assertEqual(node.process_result["task"]["task_id"], SOPS_FLOW_INFO["task_id"])
+                self.assertEqual(
+                    node.process_result["status"]["state"],
+                    SOPSTaskStatus.RUNNING.value,
+                )
+
+    @mock.patch(
+        "services.web.risk.handlers.ticket.api.bk_sops.get_task_status",
         mock.Mock(return_value=SOPS_FLOW_STATUS),
     )
     @mock.patch(
