@@ -1037,9 +1037,20 @@ class AutoProcess(RiskFlowBaseHandler):
         # 没有任务创建任务
         result = api.bk_sops.create_task(**params)
         api.bk_sops.start_task(task_id=result["task_id"], bk_biz_id=settings.DEFAULT_BK_BIZ_ID)
+        try:
+            task_status = api.bk_sops.get_task_status(task_id=result["task_id"], bk_biz_id=settings.DEFAULT_BK_BIZ_ID)
+        except Exception:  # NOCC:broad-except(状态查询失败不能丢掉已创建的任务关联)
+            # create/start 已成功，远端任务可能已经在执行；这里只回退为乐观 RUNNING，
+            # 保证执行记录和 task_id 落库，后续 sync_auto_result 会再刷新真实状态。
+            logger.exception(
+                "[AutoProcess] get_task_status failed, keep task_id=%s risk_id=%s",
+                result.get("task_id"),
+                self.risk.risk_id,
+            )
+            task_status = {"state": SOPSTaskStatus.RUNNING.value}
         process_result = {
             "task": result,
-            "status": api.bk_sops.get_task_status(task_id=result["task_id"], bk_biz_id=settings.DEFAULT_BK_BIZ_ID),
+            "status": task_status,
             # 套餐/任务快照：执行记录据此展示（历史节点无快照时由记录接口走规则链路兜底）
             "pa_id": self.process_application.id,
             "pa_name": self.process_application.name,

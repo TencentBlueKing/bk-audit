@@ -18,6 +18,7 @@ to the current version of the project delivered to anyone in the future.
 
 import datetime
 from textwrap import dedent
+from unittest import mock
 
 from django.test import SimpleTestCase
 from django.utils import timezone
@@ -47,6 +48,13 @@ from services.web.strategy_v2.models import Strategy
 class TestListRiskResponseSerializer(SimpleTestCase):
     def setUp(self):
         super().setUp()
+        # 列表序列化会读取 BKSEC feature；这在 SimpleTestCase 下会触发数据库查询，统一 mock 掉。
+        feature_patcher = mock.patch(
+            "apps.feature.handlers.FeatureHandler",
+            return_value=mock.Mock(check=mock.Mock(return_value=False)),
+        )
+        feature_patcher.start()
+        self.addCleanup(feature_patcher.stop)
         self.strategy = Strategy(strategy_id=1, namespace="test", strategy_name="测试策略")
         self.strategy.prefetched_tags = []
 
@@ -1108,6 +1116,16 @@ class TestEventFilterBasicColumnMode(SimpleTestCase):
 
 class TestListRiskBkSecPushStatus(SimpleTestCase):
     """风险列表：BKSEC 发单状态字段的响应输出与筛选"""
+
+    def setUp(self):
+        super().setUp()
+        # 列表序列化会读取 BKSEC feature；这在 SimpleTestCase 下会触发数据库查询，统一 mock 掉。
+        feature_patcher = mock.patch(
+            "apps.feature.handlers.FeatureHandler",
+            return_value=mock.Mock(check=mock.Mock(return_value=False)),
+        )
+        feature_patcher.start()
+        self.addCleanup(feature_patcher.stop)
 
     @staticmethod
     def _scope_data(data: dict) -> dict:
