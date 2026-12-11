@@ -24,9 +24,10 @@ else:
     from blueapps.patch.settings_paas_services import *  # noqa
 
 # 跨域
-CORS_ALLOW_ALL_ORIGINS = True
-CORS_ORIGIN_ALLOW_ALL = True
 CORS_ALLOW_CREDENTIALS = True
+CORS_ALLOWED_ORIGINS = [
+    origin.strip() for origin in os.getenv("BKAPP_CORS_ALLOWED_ORIGINS", "").split(",") if origin.strip()
+]
 CSRF_TRUSTED_ORIGINS = [origin for origin in str(os.getenv("BKAPP_CSRF_TRUSTED_ORIGINS", "")).split(",") if origin]
 
 # 正式环境
