@@ -167,6 +167,10 @@ from services.web.strategy_v2.models import (
     StrategyTag,
     StrategyTool,
 )
+from services.web.strategy_v2.permissions import (
+    get_strategy_binding_type,
+    require_platform_strategy_permission,
+)
 from services.web.strategy_v2.serializers import (
     AggregationFunctionResponseSerializer,
     BulkGetRTFieldsRequestSerializer,
@@ -723,6 +727,7 @@ class CreateStrategy(StrategyV2Base):
     audit_action = ActionEnum.CREATE_STRATEGY
 
     def perform_request(self, validated_request_data):
+        require_platform_strategy_permission(validated_request_data.get("binding_type"))
         strategy_type = validated_request_data.get("strategy_type")
         scene_id = validated_request_data.pop("scene_id", None)
         # 草稿：完整配置仅落库，不部署
@@ -842,6 +847,7 @@ class UpdateStrategy(StrategyV2Base):
     def perform_request(self, validated_request_data):
         # load strategy
         strategy: Strategy = get_object_or_404(Strategy, strategy_id=validated_request_data.pop("strategy_id", int()))
+        require_platform_strategy_permission(get_strategy_binding_type(strategy))
         # 草稿策略可能无平台绑定（草稿期不创建），放行 404
         self.ensure_active_scene_binding_or_404(
             strategy.strategy_id, allow_draft=(strategy.status == StrategyStatusChoices.DRAFT)
@@ -1100,11 +1106,10 @@ class DeleteStrategy(StrategyV2Base):
     audit_action = ActionEnum.DELETE_STRATEGY
 
     def perform_request(self, validated_request_data):
-        if not bkbase_flow.uses_v4_delete():
-            return self._perform_request_legacy(validated_request_data)
         strategy = get_object_or_404(Strategy, strategy_id=validated_request_data["strategy_id"])
-        if not bkbase_flow.uses_v4_delete(strategy):
-            return self._perform_request_legacy(validated_request_data)
+        require_platform_strategy_permission(get_strategy_binding_type(strategy))
+        if not bkbase_flow.uses_v4_delete() or not bkbase_flow.uses_v4_delete(strategy):
+            return self._perform_request_legacy(validated_request_data, strategy)
         self.ensure_active_scene_binding_or_404(
             strategy.strategy_id, allow_draft=(strategy.status == StrategyStatusChoices.DRAFT)
         )
@@ -1138,8 +1143,7 @@ class DeleteStrategy(StrategyV2Base):
         self.delete_enum_mappings(strategy_id=strategy.strategy_id)
 
     @transaction.atomic()
-    def _perform_request_legacy(self, validated_request_data):
-        strategy = get_object_or_404(Strategy, strategy_id=validated_request_data["strategy_id"])
+    def _perform_request_legacy(self, validated_request_data, strategy):
         # 草稿策略可能无平台绑定（草稿期不创建），放行 404
         self.ensure_active_scene_binding_or_404(
             strategy.strategy_id, allow_draft=(strategy.status == StrategyStatusChoices.DRAFT)
@@ -1495,6 +1499,7 @@ class ToggleStrategy(StrategyV2Base):
 
     def perform_request(self, validated_request_data):
         strategy = get_object_or_404(Strategy, strategy_id=validated_request_data["strategy_id"])
+        require_platform_strategy_permission(get_strategy_binding_type(strategy))
         # 草稿策略可能无平台绑定（草稿期不创建），放行 404
         self.ensure_active_scene_binding_or_404(
             strategy.strategy_id, allow_draft=(strategy.status == StrategyStatusChoices.DRAFT)
@@ -1556,6 +1561,7 @@ class RetryStrategy(StrategyV2Base):
     def perform_request(self, validated_request_data):
         # load strategy
         strategy = get_object_or_404(Strategy, strategy_id=validated_request_data["strategy_id"])
+        require_platform_strategy_permission(get_strategy_binding_type(strategy))
         # 草稿策略可能无平台绑定（草稿期不创建），放行 404
         self.ensure_active_scene_binding_or_404(
             strategy.strategy_id, allow_draft=(strategy.status == StrategyStatusChoices.DRAFT)

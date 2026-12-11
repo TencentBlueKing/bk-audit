@@ -34,6 +34,7 @@ from apps.meta.serializers import (
     EnumMappingByCollectionSerializer,
 )
 from apps.notice.models import NoticeGroup
+from apps.permission.handlers.actions import ActionEnum
 from core.serializers import ChoiceListSerializer, OrderSerializer
 from core.sql.model import HavingCondition, WhereCondition
 from services.web.analyze.constants import (
@@ -51,6 +52,7 @@ from services.web.bkbase.common import get_bkbase_version
 from services.web.bkbase.constants import BKBaseVersion
 from services.web.common.caller_permission import CALLER_RESOURCE_TYPE_CHOICES
 from services.web.common.constants import ScopeType
+from services.web.common.scope_permission import ScopeContext, ScopePermission
 from services.web.risk.bksec.config import BkSecConfig
 from services.web.risk.bksec.constants import (
     BKSEC_FIELD_INITIAL_OWNER,
@@ -356,9 +358,6 @@ class StrategySerializer(serializers.Serializer):
         """
         获取当前用户有权限的场景和系统 ID 列表
         """
-        from apps.permission.handlers.actions import ActionEnum
-        from services.web.common.constants import ScopeType
-        from services.web.common.scope_permission import ScopeContext, ScopePermission
 
         scope_permission = ScopePermission(username=username)
         scene_ids = scope_permission.get_scene_ids(ScopeContext(ScopeType.CROSS_SCENE), ActionEnum.VIEW_SCENE)
@@ -617,11 +616,9 @@ class StrategySerializer(serializers.Serializer):
         """
         校验策略配置中的系统和数据表是否在场景授权范围内
         """
-        if validated_request_data.get("binding_type") == BindingType.PLATFORM_BINDING:
-            return
-
-        scene_id = self.get_scene_id(validated_request_data)
-        if scene_id is None:
+        is_platform = validated_request_data.get("binding_type") == BindingType.PLATFORM_BINDING
+        scene_id = None if is_platform else self.get_scene_id(validated_request_data)
+        if scene_id is None and not is_platform:
             return
 
         strategy_type = validated_request_data.get("strategy_type")
@@ -630,6 +627,12 @@ class StrategySerializer(serializers.Serializer):
         config_type = configs.get("config_type")
 
         if strategy_type == StrategyType.RULE.value:
+            if is_platform and config_type != RuleAuditConfigType.LINK_TABLE.value:
+                if config_type == RuleAuditConfigType.EVENT_LOG.value:
+                    self._validate_platform_data_sources(system_ids=data_source.get("system_ids", []))
+                else:
+                    self._validate_platform_data_sources(rt_ids=[data_source.get("rt_id")])
+                return
             if (
                 config_type == RuleAuditConfigType.BIZ_RT.value
                 or config_type == RuleAuditConfigType.BUILD_ID_ASSET.value
@@ -658,8 +661,41 @@ class StrategySerializer(serializers.Serializer):
                     # 获取联表配置并校验其内部数据权限
                     self._validate_link_table_data_permission(link_table_uid, link_table_version, scene_id)
 
-    def _validate_link_table_data_permission(self, link_table_uid: str, link_table_version: int, scene_id: int):
-        """校验联表内部数据的权限"""
+    def _validate_platform_data_sources(self, *, system_ids=(), rt_ids=()):
+        """平台级授权与用户/项目的数据授权分别校验，缺少权限时拒绝提交。"""
+        if system_ids:
+            scope = ScopeContext(ScopeType.CROSS_SYSTEM)
+            allowed_systems = ScopePermission(get_request_username()).get_system_ids(
+                scope, ActionEnum.SEARCH_REGULAR_EVENT
+            )
+            if set(system_ids) - set(allowed_systems):
+                raise serializers.ValidationError({"system_ids": gettext("当前用户无权检索全局策略引用的系统")})
+
+        table_ids = sorted({rt_id for rt_id in rt_ids if rt_id})
+        if not table_ids:
+            return
+        if not get_request_username():
+            raise serializers.ValidationError({"rt_id": gettext("缺少数据权限校验所需的操作者")})
+        self._check_user_table_permission(table_ids)
+        try:
+            if get_bkbase_version() == BKBaseVersion.V4:
+                rows = bkbase_permissions.get_project_data()
+                denied = set(table_ids) - {row["result_table_id"] for row in rows}
+            else:
+                result = bkbase_permissions.project_data_batch_check(
+                    project_id=settings.BKBASE_PROJECT_ID,
+                    action_id=UserAuthActionEnum.RT_QUERY.value,
+                    object_ids=table_ids,
+                )
+                allowed = set(result["permissions"]) - set(result["no_permissions"])
+                denied = set(table_ids) - allowed
+        except Exception as error:
+            raise serializers.ValidationError({"rt_id": gettext("审计项目数据权限校验失败")}) from error
+        if denied:
+            raise serializers.ValidationError({"rt_id": gettext("审计项目无权使用全局策略引用的结果表")})
+
+    def _validate_link_table_data_permission(self, link_table_uid: str, link_table_version: int, scene_id: int | None):
+        """校验联表内部数据的权限。无场景 ID 时使用平台策略数据权限。"""
 
         # 获取联表配置
         link_table = LinkTable.objects.filter(uid=link_table_uid, version=link_table_version).first()
@@ -676,12 +712,20 @@ class StrategySerializer(serializers.Serializer):
 
         v4_personal = get_bkbase_version() == BKBaseVersion.V4
         personal_ids = []
+        platform_system_ids = set()
+        platform_rt_ids = set()
         for link in links:
             for table_key in ("left_table", "right_table"):
                 table = link.get(table_key, {})
                 if not table:
                     continue
                 table_type = table.get("table_type")
+                if scene_id is None:
+                    if table_type == LinkTableTableType.EVENT_LOG.value:
+                        platform_system_ids.update(table.get("system_ids", []))
+                    elif table.get("rt_id"):
+                        platform_rt_ids.add(table["rt_id"])
+                    continue
                 if table_type == LinkTableTableType.EVENT_LOG.value:
                     self._check_systems_permission(table.get("system_ids", []), scene_id)
                 elif table_type in (LinkTableTableType.BIZ_RT.value, LinkTableTableType.BUILD_ID_ASSET.value):
@@ -700,6 +744,8 @@ class StrategySerializer(serializers.Serializer):
                             self._check_user_table_permission([rt_id])
                         # 用户有权限使用此表，确保项目也有权限
                         self._ensure_project_permission([rt_id])
+        if scene_id is None:
+            self._validate_platform_data_sources(system_ids=platform_system_ids, rt_ids=platform_rt_ids)
         if personal_ids:
             scene_tables = set(SceneDataFilter.get_table_ids(scene_id))
             unchecked = [rt_id for rt_id in personal_ids if rt_id not in scene_tables]
@@ -711,8 +757,6 @@ class StrategySerializer(serializers.Serializer):
         from django.conf import settings
 
         from apps.meta.resources import SystemListAllResource
-        from apps.permission.handlers.actions import ActionEnum
-        from services.web.common.constants import ScopeType
 
         if not system_ids:
             return
@@ -1282,6 +1326,8 @@ class CreateStrategyRequestSerializer(StrategySerializer, MultiRuleValidateMixin
         data = super().validate(attrs)
         # binding_type 归一化 + 联动检查
         binding_type = data.get("binding_type") or BindingType.SCENE_BINDING
+        if binding_type not in BindingType.values:
+            raise serializers.ValidationError({"binding_type": gettext("不支持的策略绑定类型")})
         if binding_type == BindingType.SCENE_BINDING and not data.get("scene_id"):
             raise serializers.ValidationError(gettext("场景策略（binding_type=scene_binding）必须携带 scene_id"))
         if binding_type == BindingType.PLATFORM_BINDING and data.get("scene_id"):
@@ -1640,7 +1686,6 @@ class ListStrategyAllRequestSerializer(serializers.Serializer):
     )
 
     def validate(self, attrs: dict) -> dict:
-        from services.web.common.constants import ScopeType
 
         scope_type = attrs.get("scope_type")
         scope_id = attrs.get("scope_id")
@@ -2405,8 +2450,6 @@ class LinkTableDataPermissionMixin:
         from django.conf import settings
 
         from apps.meta.resources import SystemListAllResource
-        from apps.permission.handlers.actions import ActionEnum
-        from services.web.common.constants import ScopeType
         from services.web.scene.data_filter import SceneDataFilter
 
         scene_id = self._get_link_table_scene_id(attrs)

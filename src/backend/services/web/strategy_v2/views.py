@@ -30,19 +30,25 @@ from apps.permission.handlers.drf import (
     insert_permission_field,
 )
 from apps.permission.handlers.resource_types import ResourceEnum
-from core.utils.data import get_value_by_request, get_value_by_request_or_path
+from core.utils.data import (
+    get_request_permission_value,
+    get_value_by_request,
+    get_value_by_request_or_path,
+    validate_request_permission_targets,
+)
 from services.web.common.caller_permission import CurrentType
 from services.web.risk.models import Risk
 from services.web.risk.permissions import RiskViewPermission
 from services.web.scene.constants import BindingType, ResourceVisibilityType
 from services.web.scene.models import ResourceBinding, ResourceBindingScene
 from services.web.strategy_v2.models import Strategy
+from services.web.strategy_v2.permissions import get_strategy_binding_type
 from services.web.tool.permissions import CallerContextPermission
 
 
 class StrategyViewSet(ResourceViewSet):
     def get_scene_id(self):
-        return get_value_by_request(self.request, "scene_id")
+        return get_request_permission_value(self.request, "scene_id")
 
     def get_strategy_id(self):
         """兼容 path/query/body 中的策略主键读取，优先使用详情路由里的主键值。"""
@@ -95,22 +101,24 @@ class StrategyViewSet(ResourceViewSet):
                     ),
                 ),
             ]
-        if self.action in ["create"]:
-            # 场景策略：请求携带 scene_id 走场景实例权限；全局策略（binding_type=platform_binding，无 scene_id）走平台管理权限
+        if self.action == "create" and not getattr(self, "swagger_fake_view", False):
+            binding_type = get_request_permission_value(self.request, "binding_type")
+            scene_id = self.get_scene_id()
+            validate_request_permission_targets(self.request, namespace=self.kwargs["namespace"])
+            if binding_type == BindingType.PLATFORM_BINDING:
+                return [IAMPermission(actions=[ActionEnum.MANAGE_PLATFORM])]
             return [
                 AnyOfPermissions(
                     IAMPermission(actions=[ActionEnum.MANAGE_PLATFORM]),
                     InstanceActionPermission(
                         actions=[ActionEnum.CREATE_STRATEGY],
                         resource_meta=ResourceEnum.SCENE,
-                        get_instance_id=self.get_scene_id,
+                        get_instance_id=lambda: scene_id,
                     ),
-                ),
+                )
             ]
-        if self.action in ["update", "toggle", "retry"]:
-            return [InstanceActionPermission(actions=[ActionEnum.EDIT_STRATEGY], resource_meta=ResourceEnum.STRATEGY)]
-        if self.action in ["destroy"]:
-            return [InstanceActionPermission(actions=[ActionEnum.DELETE_STRATEGY], resource_meta=ResourceEnum.STRATEGY)]
+        if self.action in {"update", "toggle", "retry", "destroy"} and not getattr(self, "swagger_fake_view", False):
+            return self.get_strategy_write_permissions()
         if self.action in ["enum_mapping_by_collection_keys", "enum_mapping_by_collection"]:
             return [
                 AnyOfPermissions(
@@ -123,6 +131,30 @@ class StrategyViewSet(ResourceViewSet):
                 )
             ]
         return []
+
+    def get_strategy_write_permissions(self):
+        strategy_id = self.kwargs[self.lookup_url_kwarg or self.lookup_field]
+        namespace = self.kwargs["namespace"]
+        strategy = get_object_or_404(Strategy, strategy_id=strategy_id, namespace=namespace)
+        binding_type = get_strategy_binding_type(strategy)
+        scene_id = (
+            ResourceBindingScene.objects.filter(
+                scene__is_deleted=False,
+                binding__resource_type=ResourceVisibilityType.STRATEGY,
+                binding__resource_id=str(strategy_id),
+            )
+            .values_list("scene_id", flat=True)
+            .first()
+            if binding_type == BindingType.SCENE_BINDING
+            else None
+        )
+        validate_request_permission_targets(
+            self.request, strategy_id=strategy_id, namespace=namespace, binding_type=binding_type, scene_id=scene_id
+        )
+        if binding_type == BindingType.PLATFORM_BINDING:
+            return [IAMPermission(actions=[ActionEnum.MANAGE_PLATFORM])]
+        action = ActionEnum.DELETE_STRATEGY if self.action == "destroy" else ActionEnum.EDIT_STRATEGY
+        return [InstanceActionPermission(actions=[action], resource_meta=ResourceEnum.STRATEGY)]
 
     resource_routes = [
         ResourceRoute("GET", resource.strategy_v2.retrieve_strategy, pk_field="strategy_id"),
@@ -169,7 +201,7 @@ class StrategyViewSet(ResourceViewSet):
 
 class StrategyTagsViewSet(ResourceViewSet):
     def get_scene_id(self):
-        return get_value_by_request(self.request, "scene_id")
+        return get_request_permission_value(self.request, "scene_id")
 
     def get_permissions(self):
         if self.action in ["list"]:
@@ -206,7 +238,7 @@ class StrategyTableViewSet(ResourceViewSet):
     # TODO: 需要补充内部数据权限筛选
 
     def get_scene_id(self):
-        return get_value_by_request(self.request, "scene_id")
+        return get_request_permission_value(self.request, "scene_id")
 
     def get_permissions(self):
         if self.action == "scene_permission_tables" or (
@@ -253,7 +285,7 @@ class StrategyTableViewSet(ResourceViewSet):
 
 class LinkTableViewSet(ResourceViewSet):
     def get_scene_id(self):
-        return get_value_by_request(self.request, "scene_id")
+        return get_request_permission_value(self.request, "scene_id")
 
     def get_permissions(self):
         if self.action in ["list", "tags"]:
@@ -284,14 +316,11 @@ class LinkTableViewSet(ResourceViewSet):
                     get_instance_id=self.get_scene_id,
                 ),
             ]
-        if self.action in ["update"]:
-            return [
-                InstanceActionPermission(actions=[ActionEnum.EDIT_LINK_TABLE], resource_meta=ResourceEnum.LINK_TABLE)
-            ]
-        if self.action in ["destroy"]:
-            return [
-                InstanceActionPermission(actions=[ActionEnum.DELETE_LINK_TABL], resource_meta=ResourceEnum.LINK_TABLE)
-            ]
+        if self.action in {"update", "destroy"}:
+            if not getattr(self, "swagger_fake_view", False):
+                validate_request_permission_targets(self.request, uid=self.kwargs[self.lookup_field])
+            action = ActionEnum.EDIT_LINK_TABLE if self.action == "update" else ActionEnum.DELETE_LINK_TABL
+            return [InstanceActionPermission(actions=[action], resource_meta=ResourceEnum.LINK_TABLE)]
         if self.action in ["retrieve"]:
             return [
                 InstanceActionPermission(actions=[ActionEnum.VIEW_LINK_TABLE], resource_meta=ResourceEnum.LINK_TABLE)

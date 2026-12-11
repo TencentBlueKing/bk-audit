@@ -31,9 +31,11 @@ from bk_resource.base import Empty
 from blueapps.utils.logger import logger
 from django.db.models import Case, IntegerField, QuerySet, Value, When
 from django.db.models.enums import ChoicesMeta
+from django.utils.translation import gettext
 
 from core.choices import Unset
 from core.constants import DEFAULT_JSON_EXPAND_SEPARATOR
+from core.exceptions import ValidationError
 
 
 def choices_to_dict(choice, val: str = "id", name: str = "name", *, exclude_vals: list = None):
@@ -264,6 +266,27 @@ def get_value_by_request_or_path(request, key: str):
     if value is not None:
         return value
     return get_value_by_request(request, key)
+
+
+def validate_request_permission_targets(request, **targets) -> None:
+    """Reject write parameters that disagree with targets resolved by the server."""
+    for params in (request.query_params, request.data):
+        for key, expected in targets.items():
+            if key not in params:
+                continue
+            values = params.getlist(key) if hasattr(params, "getlist") else [params[key]]
+            expected = "" if expected is None else str(expected)
+            if any(("" if value is None else str(value)) != expected for value in values):
+                raise ValidationError(gettext("权限校验目标与请求参数 %(key)s 不一致") % {"key": key})
+
+
+def get_request_permission_value(request, key: str):
+    """Use the same parameter source as a bk-resource collection route."""
+    if request.method in ("GET", "HEAD"):
+        return request.query_params.get(key)
+    value = request.data.get(key)
+    validate_request_permission_targets(request, **{key: value})
+    return value
 
 
 def compare_dict_specific_keys(d1: dict, d2: dict, keys: list):

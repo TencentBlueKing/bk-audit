@@ -1005,11 +1005,7 @@ class ReservedFieldMappingValidationTest(TestCase):
 
 
 class PlatformBindingScenePermissionTest(TestCase):
-    """全局策略编辑时的场景维度校验跳过测试
-
-    背景：编辑全局策略时 get_scene_id 按 strategy_id 反查到的是分派目标场景（可见性派生），
-    若按其校验数据源系统授权会误报"系统不在场景授权范围内"（创建时无 scene_id 直接跳过）。
-    """
+    """全局策略使用独立的数据权限口径。"""
 
     def setUp(self):
         super().setUp()
@@ -1037,12 +1033,46 @@ class PlatformBindingScenePermissionTest(TestCase):
             attrs["scene_id"] = scene_id
         return attrs
 
-    def test_platform_binding_skips_data_permission(self):
-        """全局策略：数据源系统不按分派场景校验授权（与创建行为对齐）"""
+    def test_platform_binding_checks_operator_system_permission(self):
+        from unittest.mock import patch
+
         attrs = self._build_attrs(BindingType.PLATFORM_BINDING)
-        # 不抛"系统不在场景授权范围内"即通过（跳过校验，不会调用权限接口）
-        self.serializer._validate_strategy_data_permission(attrs)
-        self.serializer._validate_scene_resources(attrs)
+        with patch("services.web.strategy_v2.serializers.ScopePermission.get_system_ids", return_value=[]):
+            with self.assertRaises(serializers.ValidationError):
+                self.serializer._validate_strategy_data_permission(attrs)
+        with patch(
+            "services.web.strategy_v2.serializers.ScopePermission.get_system_ids",
+            return_value=["bk_audit_unauthorized"],
+        ):
+            self.serializer._validate_strategy_data_permission(attrs)
+
+    def test_platform_binding_checks_user_and_project_table_permission(self):
+        from unittest.mock import patch
+
+        from services.web.bkbase.constants import BKBaseVersion
+
+        attrs = self._build_attrs(BindingType.PLATFORM_BINDING)
+        attrs["configs"]["config_type"] = "BizRt"
+        rt_id = attrs["configs"]["data_source"]["rt_id"]
+        prefix = "services.web.strategy_v2.serializers"
+        with (
+            patch(f"{prefix}.get_request_username", return_value="synthetic-user"),
+            patch(f"{prefix}.get_bkbase_version", return_value=BKBaseVersion.V3),
+            patch(f"{prefix}.bkbase_permissions.user_auth_check", return_value=False) as user_permission,
+            patch(f"{prefix}.bkbase_permissions.project_data_batch_check") as project_permission,
+            patch(f"{prefix}.bkbase_permissions.project_data_batch_add") as project_grant,
+        ):
+            with self.assertRaises(serializers.ValidationError):
+                self.serializer._validate_strategy_data_permission(attrs)
+            project_permission.assert_not_called()
+            user_permission.return_value = True
+            project_permission.return_value = {"permissions": [], "no_permissions": [rt_id]}
+            with self.assertRaises(serializers.ValidationError):
+                self.serializer._validate_strategy_data_permission(attrs)
+            project_permission.return_value = {"permissions": [rt_id], "no_permissions": []}
+            self.serializer._validate_strategy_data_permission(attrs)
+            self.assertEqual(project_permission.call_args.kwargs["object_ids"], [rt_id])
+            project_grant.assert_not_called()
 
     def test_scene_binding_still_checks_data_permission(self):
         """场景策略：仍按场景校验数据源系统授权（未被修复破坏）"""
