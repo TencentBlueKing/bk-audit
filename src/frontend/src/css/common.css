@@ -261,3 +261,197 @@
 .risk-status-creating .audit-icon-loading {
   margin-right: var(--bk-theme-space-6, 6px);
 }
+
+/* 统一确认框。只作用在 .audit-confirm，不改其他 Dialog。 */
+.audit-confirm .bk-infobox-header {
+  padding-top: var(--bk-theme-space-24);
+  padding-right: var(--bk-theme-space-32);
+  padding-left: var(--bk-theme-space-32);
+}
+
+.audit-confirm--leave .bk-infobox-header {
+  padding-top: calc(var(--bk-theme-space-32) + var(--bk-theme-space-16));
+}
+
+.audit-confirm .bk-infobox-type {
+  position: relative;
+  width: calc(var(--bk-theme-space-32) + var(--bk-theme-space-16));
+  height: calc(var(--bk-theme-space-32) + var(--bk-theme-space-16));
+}
+
+.audit-confirm .bk-infobox-type > .bk-infobox-icon {
+  display: none;
+}
+
+.audit-confirm .bk-infobox-type::before,
+.audit-confirm .bk-infobox-type::after {
+  position: absolute;
+  inset: 6.25%;
+  content: "";
+}
+
+.audit-confirm .bk-infobox-type::before {
+  border-radius: 50%;
+}
+
+.audit-confirm .bk-infobox-type::after {
+  background: currentcolor;
+  mask-repeat: no-repeat;
+  mask-position: center;
+  mask-size: 100% 100%;
+}
+
+.audit-confirm .bk-infobox-type:has(.warning) {
+  color: var(--bk-theme-color-warn-2);
+}
+
+.audit-confirm .bk-infobox-type:has(.warning)::before {
+  background: var(--bk-theme-color-warn-5);
+}
+
+.audit-confirm .bk-infobox-type:has(.warning)::after {
+  mask-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2028%2028%22%3E%3Cpath%20fill%3D%22black%22%20d%3D%22M14.1323%208C14.7496%208%2015.25%208.44147%2015.25%208.98606C15.25%209.03842%2015.2454%209.08983%2015.2365%209.13999L14.923%2015.5525C14.923%2015.9377%2014.569%2016.25%2014.1323%2016.25C13.6956%2016.25%2013.3416%2015.9377%2013.3416%2015.5525L13%208.92579L13.0167%208.92499C13.0524%208.40885%2013.5382%208%2014.1323%208ZM14.125%2020C14.7463%2020%2015.25%2019.4963%2015.25%2018.875C15.25%2018.2537%2014.7463%2017.75%2014.125%2017.75C13.5037%2017.75%2013%2018.2537%2013%2018.875C13%2019.4963%2013.5037%2020%2014.125%2020Z%22%2F%3E%3C%2Fsvg%3E");
+}
+
+.audit-confirm .bk-infobox-type:has(.danger) {
+  color: var(--bk-theme-color-danger-3);
+}
+
+.audit-confirm .bk-infobox-type:has(.danger)::before {
+  background: var(--bk-theme-color-danger-6);
+}
+
+.audit-confirm .bk-infobox-type:has(.danger)::after {
+  mask-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2028%2028%22%3E%3Cpath%20fill%3D%22black%22%20d%3D%22M10.276%209.15686L10.3657%209.23431L13.8%2012.669L17.2343%209.23431C17.5467%208.9219%2018.0533%208.9219%2018.3657%209.23431C18.6497%209.51833%2018.6755%209.96277%2018.4431%2010.276L18.3657%2010.3657L14.931%2013.8L18.3657%2017.2343C18.6781%2017.5467%2018.6781%2018.0533%2018.3657%2018.3657C18.0817%2018.6497%2017.6372%2018.6755%2017.324%2018.4431L17.2343%2018.3657L13.8%2014.931L10.3657%2018.3657C10.0533%2018.6781%209.54673%2018.6781%209.23431%2018.3657C8.9503%2018.0817%208.92448%2017.6372%209.15686%2017.324L9.23431%2017.2343L12.669%2013.8L9.23431%2010.3657C8.9219%2010.0533%208.9219%209.54673%209.23431%209.23431C9.51833%208.9503%209.96277%208.92448%2010.276%209.15686Z%22%2F%3E%3C%2Fsvg%3E");
+}
+
+.audit-confirm .bk-infobox-type:has(.success) {
+  color: var(--bk-theme-color-success-3);
+}
+
+.audit-confirm .bk-infobox-type:has(.success)::before {
+  background: var(--bk-theme-color-success-7);
+}
+
+.audit-confirm .bk-infobox-type:has(.success)::after {
+  mask-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2028%2028%22%3E%3Cpath%20fill%3D%22black%22%20d%3D%22M18.4343%2010.4343C18.7467%2010.1218%2019.2533%2010.1218%2019.5657%2010.4343C19.8497%2010.7183%2019.8755%2011.1627%2019.6432%2011.4759L19.5657%2011.5656L13.3179%2017.8134C13.0339%2018.0974%2012.5895%2018.1232%2012.2763%2017.8909L12.1866%2017.8134L8.43433%2014.0612C8.12191%2013.7488%208.12191%2013.2422%208.43433%2012.9298C8.71834%2012.6458%209.16279%2012.62%209.47597%2012.8523L9.5657%2012.9298L12.752%2016.116L18.4343%2010.4343Z%22%2F%3E%3C%2Fsvg%3E");
+}
+
+.audit-confirm .bk-infobox-title {
+  padding-right: 0;
+  padding-left: 0;
+  margin-top: var(--bk-theme-space-16);
+  font-size: var(--bk-theme-font-size-xl);
+  line-height: var(--bk-theme-line-height-xl);
+}
+
+.audit-confirm--leave .bk-infobox-title {
+  margin-top: 0;
+}
+
+.audit-confirm .bk-infobox-content {
+  padding-right: var(--bk-theme-space-32);
+  padding-left: var(--bk-theme-space-32);
+  margin-top: var(--bk-theme-space-16);
+}
+
+.audit-confirm .bk-infobox-footer {
+  padding-right: var(--bk-theme-space-32);
+  padding-left: var(--bk-theme-space-32);
+  margin-top: var(--bk-theme-space-24);
+}
+
+.audit-confirm-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--bk-theme-space-16);
+  font-size: var(--bk-theme-font-size-base);
+  line-height: var(--bk-theme-line-height-base);
+  color: var(--bk-theme-text-default);
+}
+
+.audit-confirm-metas {
+  display: grid;
+  grid-template-columns: max-content minmax(0, max-content);
+  column-gap: var(--bk-theme-space-8);
+  align-items: center;
+  width: fit-content;
+  max-width: 100%;
+  margin-right: auto;
+  margin-left: auto;
+}
+
+.audit-confirm-meta {
+  display: contents;
+}
+
+.audit-confirm-meta-label {
+  padding: var(--bk-theme-space-8) 0;
+  color: var(--bk-theme-text-default);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.audit-confirm-meta-value {
+  min-width: 0;
+  padding: var(--bk-theme-space-8) 0;
+  color: var(--bk-theme-text-strong);
+  text-align: left;
+  white-space: pre-line;
+}
+
+.audit-confirm-plain {
+  color: var(--bk-theme-text-default);
+  text-align: center;
+  white-space: pre-line;
+}
+
+.audit-confirm-desc,
+.audit-confirm-hint {
+  padding: var(--bk-theme-space-12) var(--bk-theme-space-16);
+  color: var(--bk-theme-text-default);
+  text-align: left;
+  white-space: pre-line;
+  background: var(--bk-theme-surface-muted);
+  border-radius: var(--bk-theme-radius-8);
+}
+
+.audit-confirm-hint {
+  padding: 0;
+  background: transparent;
+  border-radius: 0;
+}
+
+.audit-confirm-body .is-danger {
+  color: var(--bk-theme-color-danger-2);
+}
+
+.audit-confirm-body .is-link {
+  color: var(--bk-theme-color-brand-2);
+  cursor: pointer;
+}
+
+.audit-confirm-input {
+  box-sizing: border-box;
+  width: 100%;
+  height: var(--bk-theme-space-32);
+  padding: 0 var(--bk-theme-space-12);
+  font-size: var(--bk-theme-font-size-base);
+  line-height: var(--bk-theme-line-height-base);
+  color: var(--bk-theme-text-strong);
+  background: var(--bk-theme-surface-default);
+  border: 1px solid var(--bk-theme-border-strong);
+  border-radius: var(--bk-theme-control-radius);
+  outline: none;
+}
+
+.audit-confirm-actions {
+  display: flex;
+  gap: var(--bk-theme-space-8);
+  align-items: center;
+  justify-content: center;
+}
+
+.audit-confirm-actions .bk-button {
+  min-width: 88px;
+}

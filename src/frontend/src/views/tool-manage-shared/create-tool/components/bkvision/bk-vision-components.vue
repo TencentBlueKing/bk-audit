@@ -23,14 +23,50 @@
             disabled: tooltipsText === '',
             content: tooltipsText
           }">{{ config?.display_name }}({{ config?.raw_name }})</span>
-        <bk-checkbox
-          class="title-right"
-          :disabled="disabled"
-          :model-value="config.is_default_value"
-          size="small"
-          @change="handleDefaultValueToggle">
-          {{ t('使用默认值') }}
-        </bk-checkbox>
+        <bk-popover
+          ext-cls="default-value-confirm-pop"
+          :is-show="showDefaultConfirm"
+          :width="280"
+          placement="top"
+          theme="light"
+          trigger="manual">
+          <bk-checkbox
+            class="title-right"
+            :disabled="disabled"
+            :model-value="config.is_default_value"
+            size="small"
+            @change="handleDefaultValueToggle">
+            {{ t('使用默认值') }}
+          </bk-checkbox>
+          <template #content>
+            <div
+              class="default-value-confirm"
+              style="font-size: var(--bk-theme-font-size-sm); line-height: var(--bk-theme-line-height-sm); color: var(--bk-theme-text-default);">
+              <div style="display: flex; align-items: flex-start; gap: var(--bk-theme-space-8);">
+                <audit-icon
+                  style="flex: none; font-size: 14px; color: var(--bk-theme-border-strong);"
+                  type="info-fill" />
+                <span>{{ t('当启用「使用默认值」选项后，若在 BKVision 嵌入管理页面中对变量值进行修改，当前工具会有参数更新提示') }}</span>
+              </div>
+              <div
+                class="confirm-actions"
+                style="margin-top: var(--bk-theme-space-16); text-align: right;">
+                <bk-button
+                  size="small"
+                  theme="primary"
+                  @click="handleConfirmDefaultValue">
+                  {{ t('确认') }}
+                </bk-button>
+                <bk-button
+                  size="small"
+                  style="margin-left: var(--bk-theme-space-8)"
+                  @click="handleCancelDefaultValue">
+                  {{ t('取消') }}
+                </bk-button>
+              </div>
+            </div>
+          </template>
+        </bk-popover>
       </div>
       <div
         v-bk-tooltips="{
@@ -48,6 +84,7 @@
           :shortcuts="dateShortCut"
           type="datetime"
           use-shortcut-text
+          style="width: 100%;"
           @change="handlePickerChange" />
         <div
           v-else-if="config?.field_category === 'time-ranger'"
@@ -85,7 +122,6 @@
 </template>
 
 <script setup lang='ts'>
-  import { InfoBox } from 'bkui-vue';
   import { computed, ref, watch } from 'vue';
   import { useI18n } from 'vue-i18n';
 
@@ -105,16 +141,12 @@
       }>
     };
     disabled: boolean;
-    /** InfoBox 额外 class（侧滑内需抬高层级时传入） */
-    infoBoxClass?: string;
   }
   interface Emits {
     (e: 'change', value: any): void
     (e: 'changeIsDefaultValue', value: boolean): void
   }
-  const props = withDefaults(defineProps<Props>(), {
-    infoBoxClass: '',
-  });
+  const props = defineProps<Props>();
   const emits = defineEmits<Emits>();
   const { t } = useI18n();
   const now = new Date();
@@ -185,19 +217,17 @@
     selectorValue.value = val;
     emits('change', val);
   };
+  const showDefaultConfirm = ref(false);
+  // 勾选即时生效（输入框随之禁用），气泡只作说明与可撤销入口
   const handleDefaultValueToggle = (checked: boolean | string | number) => {
-    if (checked === true) {
-      InfoBox({
-        class: props.infoBoxClass || undefined,
-        title: t('提示'),
-        closeIcon: false,
-        content: t('当启用「使用默认值」选项后，若在 BKVision 嵌入管理页面中对变量值进行修改，当前工具会有参数更新提示'),
-        onConfirm() {
-          emits('changeIsDefaultValue', true);
-        },
-      });
-      return;
-    }
+    emits('changeIsDefaultValue', checked === true);
+    showDefaultConfirm.value = checked === true;
+  };
+  const handleConfirmDefaultValue = () => {
+    showDefaultConfirm.value = false;
+  };
+  const handleCancelDefaultValue = () => {
+    showDefaultConfirm.value = false;
     emits('changeIsDefaultValue', false);
   };
   // 监听 props.config.default_value 的变化
@@ -236,6 +266,10 @@
         :deep(.bk-checkbox-label) {
           font-size: var(--bk-theme-font-size-sm);
           color: var(--bk-theme-text-default);
+        }
+
+        :deep(.bk-checkbox-input) {
+          border-radius: var(--bk-theme-radius-4);
         }
       }
     }

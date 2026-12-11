@@ -100,6 +100,7 @@ jobs:
       REDIS_HOST: "127.0.0.1"
       REDIS_PORT: "6379"
       REDIS_DB: "0"
+      BKAPP_PYTEST_XDIST_REDIS_DBS: "0,1"
       REDIS_PASSWORD: ""
       REDIS_KEY_PREFIX: "bk_audit_${{ github.run_id }}_${{ github.run_attempt }}_${{ matrix.suite }}"
       BKAPP_CELERY_TEST_BROKER_URL: "amqp://guest:guest@127.0.0.1:5672//"
@@ -142,15 +143,12 @@ jobs:
       - name: Create DB
         run: |
           mysql -h"$MYSQL_HOST" -u"$MYSQL_USER" -p"$MYSQL_PASSWORD" -P"$MYSQL_PORT" -e "CREATE DATABASE $MYSQL_NAME CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
-      - name: Run migrations
-        run: |
-          cd src/backend
-          python manage.py migrate
       - name: Run tests
         run: |
           cd src/backend
           if [ "${{ matrix.suite }}" = "regular" ]; then
-            make test TEST_ARGS="--junitxml=test-results-regular.xml"
+            # loadfile 让同一文件留在同一个 worker，Celery 集成测试不会被拆开。
+            make test-cov TEST_ARGS="-n 2 --dist loadfile --junitxml=test-results-regular.xml"
           else
             make test-special TEST_ARGS="--junitxml=test-results-special.xml"
           fi

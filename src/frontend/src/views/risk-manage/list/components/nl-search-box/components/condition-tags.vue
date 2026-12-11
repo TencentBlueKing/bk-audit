@@ -113,7 +113,7 @@
   </div>
 </template>
 <script setup lang="ts">
-  import { InfoBox } from 'bkui-vue';
+  import { openAuditConfirm } from '@utils/assist/audit-confirm';
   import {
     computed,
     ref,
@@ -364,14 +364,12 @@
   };
 
   const handleClearAll = () => {
-    InfoBox({
+    openAuditConfirm({
+      kind: 'delete',
       title: t('确认清空所有搜索条件？'),
-      subTitle: t('清空后将恢复默认搜索条件'),
+      description: t('清空后将恢复默认搜索条件'),
       confirmText: t('确定'),
       cancelText: t('取消'),
-      headerAlign: 'center',
-      contentAlign: 'center',
-      footerAlign: 'center',
       onConfirm() {
         editingField.value = null;
         emit('clearAll');

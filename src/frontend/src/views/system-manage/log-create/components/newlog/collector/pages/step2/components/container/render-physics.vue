@@ -17,9 +17,9 @@
 <template>
   <div>
     <bk-form-item
-      class="is-required"
       :label="t('采集目标')"
-      property="target_nodes">
+      property="target_nodes"
+      required>
       <!-- <AuthComponent
         v-if="data.bk_biz_id"
         action-id="create_collection_v2_bk_log"
@@ -47,9 +47,9 @@
         @update:model-value="handeUpdate" />
     </bk-form-item>
     <bk-form-item
-      class="is-required"
       :label="t('日志字符集')"
-      property="data_encoding">
+      property="data_encoding"
+      required>
       <bk-loading
         class="form-item-common"
         :loading="isGlobalsLoading">

@@ -5,7 +5,7 @@ from unittest import mock
 
 import requests
 from django.db import connection
-from django.test import TransactionTestCase, override_settings
+from django.test import override_settings
 
 from services.web.analyze.controls.rule_audit import RuleAuditController
 from services.web.bkbase import flow_operation
@@ -16,13 +16,14 @@ from services.web.bkbase.exceptions import (
 from services.web.strategy_v2.constants import StrategyStatusChoices
 from services.web.strategy_v2.models import Strategy
 from services.web.strategy_v2.resources import DeleteStrategy, RetryStrategy
+from tests.base import FastTransactionTestCase
 from tests.test_bkbase.test_flow_pure_operation import FlowFixture
 
 
 @override_settings(
     BKBASE_API_VERSION="v4", BKBASE_V4_TENANT="tenant_a", BKBASE_V4_NAMESPACE="audit", BKBASE_V4_MCP_PROJECT_ID=11
 )
-class FlowRestartTests(FlowFixture, TransactionTestCase):
+class FlowRestartTests(FlowFixture, FastTransactionTestCase):
     def setUp(self):
         super().setUp()
         self.remote["status"] = {"phase": "Ok", "history_id": 10, "version": 10}
@@ -189,17 +190,46 @@ class FlowRestartTests(FlowFixture, TransactionTestCase):
         self.strategy.refresh_from_db()
         self.assertEqual(self.strategy.status, StrategyStatusChoices.RUNNING)
 
-    def test_annotation_only_update_does_not_use_old_target_or_changed_graph(self):
+    def test_restart_waits_for_stop_then_starts_using_latest_changed_graph(self):
         self.annotation_only = True
         self.remote["status"]["start_time"] = "2026-11-06 11:39:00.110 UTC"
         self.restart()
         self.complete_step()
         self.remote["metadata"]["annotations"]["task_stopped"] = "false"
         self.observe()
+        self.assert_write_targets("true")
         self.remote["metadata"]["annotations"]["task_stopped"] = "true"
         self.remote["spec"]["unmanaged"] = {"keep": False}
         self.observe()
-        self.assert_write_targets("true")
+        self.assert_write_targets("true", "false")
+        self.assertEqual(self.writes()[1][2]["json"]["spec"]["unmanaged"], {"keep": False})
+        self.assertTrue(self.binding()["pure_operation"]["stop_receipt"])
+        self.complete_step()
+        self.observe()
+        self.strategy.refresh_from_db()
+        self.assertEqual(self.strategy.status, StrategyStatusChoices.RUNNING)
+
+    def test_restart_start_readback_checks_position_and_keeps_one_write_per_step(self):
+        self.annotation_only = True
+        self.restart()
+        self.complete_step()
+        self.observe()
+        self.assert_write_targets("true", "false")
+        self.complete_step()
+        op = self.remote["spec"]["operation_config"]
+        expected_position = op["start_position"]
+        op["start_position"] = "from_tail" if expected_position != "from_tail" else "from_head"
+        self.observe()
+        self.strategy.refresh_from_db()
+        self.assertEqual(self.strategy.status, StrategyStatusChoices.UPDATING)
+
+        op["start_position"] = expected_position
+        self.remote["spec"]["unmanaged"] = {"different": True}
+        self.observe()
+
+        self.strategy.refresh_from_db()
+        self.assertEqual(self.strategy.status, StrategyStatusChoices.RUNNING)
+        self.assert_write_targets("true", "false")
 
     def test_user_can_retry_after_first_read_failed_before_any_write(self):
         self.read_error = True

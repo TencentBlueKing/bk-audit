@@ -150,7 +150,6 @@
 </template>
 
 <script setup lang="ts">
-  import { InfoBox } from 'bkui-vue';
   import { Search as SearchIcon } from 'bkui-vue/lib/icon';
   import {
     computed,
@@ -664,26 +663,15 @@
     };
     // 路由守卫不拦截同路径的 query 变化，切换场景的离开确认需在这里处理
     if (route.meta.changeSceneIsBackedList) {
-      InfoBox({
-        title: t('确认离开当前页？'),
-        subTitle: t('离开将会导致未保存信息丢失'),
-        cancelText: t('取消'),
-        confirmText: t('确定'),
-        headerAlign: 'center',
-        contentAlign: 'center',
-        footerAlign: 'center',
-        class: 'change-confirm-info-box',
-        onConfirm() {
-          window.changeConfirm = false;
+      changeConfirm()
+        .then(() => {
           applySelection();
           router.push({
             name: route.meta.ListPageName as string || 'strategyList',
             query: buildSceneQuery(item),
           });
-        },
-        onClose() {
-        },
-      });
+        })
+        .catch(() => {});
     } else if (window.changeConfirm === true) {
       changeConfirm()
         .then(applySelection)

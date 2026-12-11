@@ -622,9 +622,13 @@ class FlowUpdate(FlowGet):
             raise APIRequestError(module_name=self.module_name, url=self.action, result="Flow PUT redirected")
         payload = response.json()
         if not isinstance(payload, dict) or payload.get("result") is not True or payload.get("code") != "00":
-            raise APIRequestError(
+            error = APIRequestError(
                 module_name=self.module_name, url=self.action, result="Flow PUT receipt is not confirmed"
             )
+            if response.status_code == 200 and isinstance(payload, dict) and payload.get("result") is False:
+                code = str(payload.get("code") or "").strip()
+                error.flow_rejection_code = code or "rejected"
+            raise error
         return super().parse_response(response)
 
 

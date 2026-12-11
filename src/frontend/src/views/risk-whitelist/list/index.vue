@@ -16,7 +16,7 @@
 -->
 <template>
   <div class="risk-whitelist-page bk-theme-card">
-    <div class="page-toolbar bk-theme-list-toolbar">
+    <div class="page-toolbar">
       <bk-button
         class="risk-whitelist-create"
         theme="primary"

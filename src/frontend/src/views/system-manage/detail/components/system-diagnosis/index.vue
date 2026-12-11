@@ -398,8 +398,8 @@
 
   .system-diagnosis-container {
     padding: var(--bk-theme-space-24);
-    margin-top: var(--bk-theme-space-24);
     background: var(--bk-theme-surface-default);
+    border-radius: 0 var(--bk-theme-card-radius) var(--bk-theme-card-radius) var(--bk-theme-card-radius);
 
     .main-title {
       font-size: 24px;

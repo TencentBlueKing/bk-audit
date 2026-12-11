@@ -247,9 +247,9 @@
 .event-info {
   .tips-banner {
     display: flex;
-    width: 880px;
     height: 32px;
-    padding: 0 var(--bk-theme-space-8);margin: var(--bk-theme-space-24) 0 0 var(--bk-theme-space-32);
+    padding: 0 var(--bk-theme-space-8);
+    margin: var(--bk-theme-space-16) var(--bk-theme-space-40) 0;
     line-height: 32px;
     background: var(--bk-theme-select-banner-bg);
     border: 1px solid var(--bk-theme-color-brand-4);
@@ -270,7 +270,7 @@
 
   .search-input-box {
     position: relative;
-    width: 880px;margin: var(--bk-theme-space-12) 0 0 var(--bk-theme-space-32);
+    margin: var(--bk-theme-space-16) var(--bk-theme-space-40) 0;
   }
 
   .search-input-suffix {
@@ -289,15 +289,17 @@
     width: 100%;
   }
 
-  .event-info-table {margin: var(--bk-theme-space-24) var(--bk-theme-space-32);
+  .event-info-table {
+    margin: var(--bk-theme-space-16) var(--bk-theme-space-40);
     background: var(--bk-theme-surface-default);
-    border-bottom: 1px solid var(--bk-theme-border-default);
-    border-radius: var(--bk-theme-tag-radius);
+    border: var(--bk-theme-table-frame-border);
+    border-radius: var(--bk-theme-table-frame-radius);
 
     .table-header {
       display: flex;
       background: var(--bk-theme-surface-muted);
       border-bottom: 1px solid var(--bk-theme-border-default);
+      border-radius: var(--bk-theme-table-frame-radius) var(--bk-theme-table-frame-radius) 0 0;
     }
 
     .table-row {
@@ -320,6 +322,7 @@
       padding-left: var(--bk-theme-space-16);
       font-size: 12px;
       color: var(--bk-theme-text-default);
+      white-space: nowrap;
       align-items: center;
 
       .table-cell-text {
@@ -342,7 +345,7 @@
       }
 
       &.w1 {
-        width: 164px;
+        width: 320px;
       }
 
       &.w2 {
@@ -354,7 +357,8 @@
       }
 
       &.w5 {
-        width: 100px;
+        width: 60px;
+        flex-shrink: 0;
       }
 
       &.pn {
@@ -369,6 +373,7 @@
       }
 
       .copy-icon {
+        margin-right: var(--bk-theme-space-12);
         margin-left: var(--bk-theme-space-4);
         color: var(--bk-theme-text-default);
 

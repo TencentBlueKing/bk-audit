@@ -79,16 +79,19 @@
                 class="user-info">
                 <edit-tag
                   :data="row.rawValue"
-                  :max="5" />
-                <audit-icon
-                  v-if="canEdit && savingField !== row.key"
-                  class="edit-icon"
-                  type="edit-fill"
-                  @click="handleUserEdit(row.key, row.rawValue)" />
-                <audit-icon
-                  v-else-if="savingField === row.key"
-                  class="edit-loading"
-                  type="loading" />
+                  :max="5">
+                  <template #suffix>
+                    <audit-icon
+                      v-if="canEdit && savingField !== row.key"
+                      class="edit-icon"
+                      type="edit-fill"
+                      @click="handleUserEdit(row.key, row.rawValue)" />
+                    <audit-icon
+                      v-else-if="savingField === row.key"
+                      class="edit-loading"
+                      type="loading" />
+                  </template>
+                </edit-tag>
               </span>
             </template>
             <!-- 可编辑字段：编辑态 -->

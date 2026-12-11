@@ -4,6 +4,7 @@ from unittest import mock
 
 from django.test import SimpleTestCase
 
+from services.web.scene.constants import PanelStatus
 from services.web.tool.constants import ToolTypeEnum
 from services.web.tool.models import Tool
 from services.web.tool.resources import ExecuteTool, ExecuteToolAPIGW, MCPExecuteTool
@@ -65,6 +66,7 @@ class TestExecuteToolUsageSource(TestCase):
             version=1,
             tool_type=ToolTypeEnum.BK_VISION.value,
             config={"uid": "vision_uid"},
+            status=PanelStatus.PUBLISHED,
             permission_owner="owner",
         )
 

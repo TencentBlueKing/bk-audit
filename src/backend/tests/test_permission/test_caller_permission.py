@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 from unittest import mock
 
-from core.exceptions import PermissionException
+from core.exceptions import PermissionException, ValidationError
 from services.web.common.caller_permission import (
     extract_extra_variables,
     is_tool_related_to_risk,
@@ -130,8 +130,9 @@ class TestCallerPermission(TestCase):
             "current_type": "tool",
             "current_object_id": "UnRelatedTool",
         }
-        with self.assertRaises(PermissionException):
-            self.assertFalse(should_skip_permission_from(data, username="u1"))
+        # 工具与风险无关联：业务性不可用，应抛业务 400（ValidationError），而非空白权限弹窗
+        with self.assertRaises(ValidationError):
+            should_skip_permission_from(data, username="u1")
 
     def test_is_tool_related_to_risk_edge_cases(self):
         # 风险不存在
@@ -613,7 +614,7 @@ class TestCallerPermission(TestCase):
                     {"raw_name": "env", "value": "dev"},
                 ],
             }
-            with self.assertRaises(PermissionException):
+            with self.assertRaises(ValidationError):
                 should_skip_permission_from(data, username="u1")
 
 
@@ -733,7 +734,7 @@ class TestDrillSourceValidation(TestCase):
             }
         )
         data = self._build_request(risk, "operator", [{"raw_name": "username", "value": "wangwu"}])
-        with self.assertRaises(PermissionException):
+        with self.assertRaises(ValidationError):
             should_skip_permission_from(data, username="u1")
 
     @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
@@ -752,7 +753,7 @@ class TestDrillSourceValidation(TestCase):
         )
         # drill_field 传四份配置中都不存在的字段名（修复前此请求被静默放行）
         data = self._build_request(risk, "nonexistent_field", [{"raw_name": "username", "value": "anything"}])
-        with self.assertRaises(PermissionException):
+        with self.assertRaises(ValidationError):
             should_skip_permission_from(data, username="u1")
 
     @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
@@ -784,7 +785,7 @@ class TestDrillSourceValidation(TestCase):
         self.assertTrue(should_skip_permission_from(data, username="u1"))
         # 两个配置之外的值：拒绝
         data = self._build_request(risk, "operator", [{"raw_name": "username", "value": "wangwu"}])
-        with self.assertRaises(PermissionException):
+        with self.assertRaises(ValidationError):
             should_skip_permission_from(data, username="u1")
 
     @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
@@ -866,7 +867,7 @@ class TestDrillSourceValidation(TestCase):
         data = self._build_request(risk, "env", [{"raw_name": "env", "value": "prod"}])
         self.assertTrue(should_skip_permission_from(data, username="u1"))
         data = self._build_request(risk, "env", [{"raw_name": "env", "value": "dev"}])
-        with self.assertRaises(PermissionException):
+        with self.assertRaises(ValidationError):
             should_skip_permission_from(data, username="u1")
 
     @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
@@ -1084,7 +1085,7 @@ class TestDrillSourceValidation(TestCase):
             self.assertTrue(should_skip_permission_from(data, username="u1"))
             # 传风险快照旧值：拒绝（事件扩展已命中，快照旧值不参与该场景校验）
             data = self._build_request(risk, "client_ip", [{"raw_name": "ip", "value": "snap-old"}])
-            with self.assertRaises(PermissionException):
+            with self.assertRaises(ValidationError):
                 should_skip_permission_from(data, username="u1")
 
     @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
@@ -1125,7 +1126,7 @@ class TestDrillSourceValidation(TestCase):
             self.assertTrue(should_skip_permission_from(data, username="u1"))
             # 传事件扩展同名巧合值：拒绝
             data = self._build_request(risk, "risk_level", [{"raw_name": "level", "value": "LOW"}])
-            with self.assertRaises(PermissionException):
+            with self.assertRaises(ValidationError):
                 should_skip_permission_from(data, username="u1")
 
     @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
@@ -1173,8 +1174,165 @@ class TestDrillSourceValidation(TestCase):
             self.assertTrue(should_skip_permission_from(data, username="u1"))
             # 传事件扩展的巧合值：拒绝（不在期望集合内）
             data = self._build_request(risk, "risk_level", [{"raw_name": "level", "value": "LOW"}])
-            with self.assertRaises(PermissionException):
+            with self.assertRaises(ValidationError):
                 should_skip_permission_from(data, username="u1")
+
+    @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
+    def test_field_ref_empty_target_treated_as_unconstrained(self, _):
+        """字段引用未选择目标字段（target_value 为空）：视为未配置值约束，变量放行
+
+        配置端可保存 target_value_type=field 但 target_value 为空的残缺映射，
+        该变量按"未配置值约束"处理（与"绑定工具无变量映射放行"语义一致）；
+        线上实例：operator 为 input 类变量（用户自由输入的过滤条件），残缺引用导致任意值被拒。
+        """
+        _, risk = self._create_drill_env(
+            strategy_configs={
+                "risk_meta_field_config": [
+                    self._field_config(
+                        "risk_id",
+                        self.TOOL_UID,
+                        [
+                            {"source_field": "dtEventTime", "target_value_type": "fixed_value", "target_value": "v"},
+                            {"source_field": "operator", "target_value_type": "field", "target_value": ""},
+                        ],
+                    )
+                ]
+            },
+        )
+        # dtEventTime 配置了固定值约束（正常校验），operator 为残缺引用（放行）
+        variables = [
+            {"raw_name": "dtEventTime", "value": "v"},
+            {"raw_name": "operator", "value": "any-user-input"},
+        ]
+        data = self._build_request(risk, "risk_id", variables)
+        self.assertTrue(should_skip_permission_from(data, username="u1"))
+        # dtEventTime 的固定值约束不受残缺规则影响：传错值仍拒绝（下钻校验失败为业务性 400）
+        variables[0]["value"] = "hacked"
+        data = self._build_request(risk, "risk_id", variables)
+        with self.assertRaises(ValidationError):
+            should_skip_permission_from(data, username="u1")
+
+    def _create_time_ranger_env(self, mapping_config: dict):
+        """构造 time-ranger 时间变量工具的下钻环境（变量名 date_summary），返回 risk"""
+        from services.web.tool.models import Tool
+
+        _, risk = self._create_drill_env(
+            strategy_configs={
+                "risk_meta_field_config": [self._field_config("risk_id", self.TOOL_UID, [mapping_config])]
+            },
+        )
+        tool = Tool.objects.filter(uid=self.TOOL_UID, version=1).first()
+        tool.config = dict(tool.config, input_variable=[{"raw_name": "date_summary", "field_category": "time-ranger"}])
+        tool.save()
+        return risk
+
+    @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
+    def test_time_ranger_relative_default_not_checked(self, _):
+        """BKVision time-ranger 变量：相对时间表达式默认值（now-1y/now）不参与值校验
+
+        前端弹窗会把相对默认值展开为具体起止时刻传参，相对表达式属默认值声明而非硬约束。
+        """
+        risk = self._create_time_ranger_env(
+            {"source_field": "date_summary", "target_value": ["now-1y", "now"], "target_value_type": "fixed_value"}
+        )
+        data = self._build_request(
+            risk,
+            "risk_id",
+            [{"raw_name": "date_summary", "value": ["2026-12-02 08:24:21", "2026-12-02 14:24:21"]}],
+        )
+        self.assertTrue(should_skip_permission_from(data, username="u1"))
+
+    @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
+    def test_time_ranger_absolute_time_still_checked(self, _):
+        """BKVision time-ranger 变量：固定绝对时间范围是硬约束，不匹配拒绝"""
+        absolute = ["2026-01-01 00:00:00", "2026-01-31 23:59:59"]
+        risk = self._create_time_ranger_env(
+            {"source_field": "date_summary", "target_value": absolute, "target_value_type": "fixed_value"}
+        )
+
+        def _req(value):
+            return self._build_request(risk, "risk_id", [{"raw_name": "date_summary", "value": value}])
+
+        # 传配置的绝对时间：放行
+        self.assertTrue(should_skip_permission_from(_req(list(absolute)), username="u1"))
+        # 传其他时间范围：拒绝
+        with self.assertRaises(ValidationError):
+            should_skip_permission_from(_req(["2026-02-01 00:00:00", "2026-02-28 23:59:59"]), username="u1")
+
+    @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
+    def test_time_ranger_field_reference_still_checked(self, _):
+        """BKVision time-ranger 变量：字段引用规则（引用风险时间字段）照常校验，不因时间类别跳过"""
+        from django.utils import timezone
+
+        risk = self._create_time_ranger_env(
+            {
+                "source_field": "date_summary",
+                "target_value": "event_time",
+                "target_field_type": "basic",
+                "target_value_type": "field",
+            }
+        )
+        # 传风险事件时间（本地时区串）：放行
+        local_str = timezone.localtime(risk.event_time).strftime("%Y-%m-%d %H:%M:%S")
+        data = self._build_request(risk, "risk_id", [{"raw_name": "date_summary", "value": local_str}])
+        self.assertTrue(should_skip_permission_from(data, username="u1"))
+        # 传其他时间：拒绝
+        data = self._build_request(risk, "risk_id", [{"raw_name": "date_summary", "value": "2000-01-01 00:00:00"}])
+        with self.assertRaises(ValidationError):
+            should_skip_permission_from(data, username="u1")
+
+    def _time_env_request(self, config_value, passed):
+        """以固定值 config_value 配置 time-ranger 变量，返回传入 passed 的执行请求"""
+        risk = self._create_time_ranger_env(
+            {"source_field": "date_summary", "target_value": config_value, "target_value_type": "fixed_value"}
+        )
+        return self._build_request(risk, "risk_id", [{"raw_name": "date_summary", "value": passed}])
+
+    def test_time_fixed_value_matched_matrix(self):
+        """时间类变量固定值规则的按端比较矩阵：相对端不比较，固定端必须一致"""
+        from services.web.common.caller_permission import (
+            _time_fixed_value_matched as matched,
+        )
+
+        mixed = ["now-1y", "2026-12-31 23:59:59"]
+        # 相对端传任意时刻、固定端一致（含写法不同）→ 匹配
+        self.assertTrue(matched(["2026-12-03 08:00:00", "2026-12-31 23:59:59"], mixed))
+        self.assertTrue(matched(list(mixed), mixed))
+        # 固定端仅写法不同（分隔符不同、同一时刻）→ 匹配；差 1 秒 → 不匹配
+        self.assertTrue(matched(["2026-12-03 08:00:00", "2026/12/31 23:59:59"], mixed))
+        self.assertFalse(matched(["2026-12-03 08:00:00", "2026-12-31 23:59:58"], mixed))
+        # 固定端不一致 / 端数不一致 → 不匹配
+        self.assertFalse(matched(["2026-12-03 08:00:00", "2025-01-01 00:00:00"], mixed))
+        self.assertFalse(matched(["2026-12-03 08:00:00"], mixed))
+        # 左端固定
+        self.assertTrue(matched(["2026-01-01 00:00:00", "2026-12-03 08:00:00"], ["2026-01-01 00:00:00", "now"]))
+        self.assertFalse(matched(["2025-06-01 00:00:00", "2026-12-03 08:00:00"], ["2026-01-01 00:00:00", "now"]))
+        # 纯相对（范围 / 单值）：默认值声明，不做比较 → 匹配
+        self.assertTrue(matched(["2026-12-03 08:00:00", "2026-12-03 18:00:00"], ["now-6h", "now"]))
+        self.assertTrue(matched("2026-12-03 08:00:00", "now"))
+        # 纯绝对：整体一致才匹配
+        self.assertFalse(
+            matched(["2026-01-01 00:00:00", "2026-01-31 23:59:59"], ["2026-01-01 00:00:00", "2026-01-31 23:59:58"])
+        )
+
+    @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
+    def test_time_ranger_mixed_range_fixed_end_mismatch_rejected(self, _):
+        """BKVision time-ranger 变量：混合范围的固定端与配置不一致时拒绝（相对端不比较）"""
+        data = self._time_env_request(["now-1y", "2026-12-31 23:59:59"], ["2026-12-03 08:00:00", "2025-01-01 00:00:00"])
+        with self.assertRaises(ValidationError):
+            should_skip_permission_from(data, username="u1")
+
+    @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
+    def test_time_ranger_mixed_range_fixed_end_matched_allowed(self, _):
+        """BKVision time-ranger 变量：混合范围的相对端传任意时刻、固定端一致时放行"""
+        data = self._time_env_request(["now-1y", "2026-12-31 23:59:59"], ["2026-12-03 08:00:00", "2026/12/31 23:59:59"])
+        should_skip_permission_from(data, username="u1")
+
+    @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
+    def test_time_ranger_single_relative_value_not_checked(self, _):
+        """BKVision 时间变量单值为相对时间（now）：默认值声明，不做值校验"""
+        data = self._time_env_request("now", "2026-12-03 08:00:00")
+        should_skip_permission_from(data, username="u1")
 
     @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)
     def test_field_ref_missing_value_rejected_not_500(self, _):
@@ -1197,7 +1355,7 @@ class TestDrillSourceValidation(TestCase):
             return_value={"page": 1, "num_pages": 1, "total": 1, "results": [mocked_event]},
         ):
             data = self._build_request(risk, "client_ip", [{"raw_name": "ip", "value": "anything"}])
-            with self.assertRaises(PermissionException):
+            with self.assertRaises(ValidationError):
                 should_skip_permission_from(data, username="u1")
 
     @mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True)

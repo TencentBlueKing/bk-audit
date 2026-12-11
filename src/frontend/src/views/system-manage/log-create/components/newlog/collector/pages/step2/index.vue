@@ -24,7 +24,8 @@
       <audit-form
         ref="formRef"
         class="collector-form"
-        :model="localFormData">
+        :model="localFormData"
+        :rules="formRules">
         <div class="content-section">
           <div class="section-header">
             <span class="section-title">{{ t('前置：记录日志') }}</span>
@@ -32,9 +33,9 @@
             <span class="section-desc">{{ t('可用于在上报列表进行区分') }}</span>
           </div>
           <bk-form-item
-            class="is-required"
             :label="t('任务名称')"
-            property="collector_config_name">
+            property="collector_config_name"
+            required>
             <bk-input
               v-model="localFormData.collector_config_name"
               class="form-item-common"
@@ -44,9 +45,9 @@
           </bk-form-item>
 
           <bk-form-item
-            class="is-required"
             :label="t('英文名称')"
-            property="collector_config_name_en">
+            property="collector_config_name_en"
+            required>
             <bk-input
               v-model="localFormData.collector_config_name_en"
               class="form-item-common"
@@ -73,13 +74,14 @@
           </bk-form-item>
 
           <bk-form-item
-            class="is-required"
             :label="t('所属空间')"
-            property="bk_biz_id">
+            property="bk_biz_id"
+            required>
             <bk-loading
               class="form-item-common"
               :loading="isBizListLoading">
               <bk-select
+                ref="bizSelectRef"
                 v-model="localFormData.bk_biz_id"
                 :clearable="false"
                 :disabled="isEditMode"
@@ -97,24 +99,28 @@
                 :search-placeholder="t('请输入关键字')"
                 @change="handleBizIdChange">
                 <template #virtualScrollRender="{ item }">
-                  <auth-component
-                    action-id="view_business_v2_bk_log"
-                    :label="`${item.name}(${item.id})`"
-                    :permission="item.permission.view_business_v2_bk_log"
-                    :resource="item.id"
-                    :value="item.id">
-                    <div style="display: flex;">
-                      <span>{{ item.name }}({{ item.id }})</span>
-                      <bk-tag
-                        :style="{
-                          'margin-left': '12px',
-                          'background': item.space_type_id !== 'bkcc' ? '#f0f1f5' : ''
-                        }"
-                        theme="danger">
-                        {{ item.space_type_name }}
-                      </bk-tag>
-                    </div>
-                  </auth-component>
+                  <div
+                    class="biz-option-row"
+                    @click.capture="handleBizOptionClick">
+                    <auth-component
+                      action-id="create_collection_v2_bk_log"
+                      :label="`${item.name}(${item.id})`"
+                      :permission="item.hasCreatePermission"
+                      :resource="item.id"
+                      :value="item.id">
+                      <div style="display: flex;">
+                        <span>{{ item.name }}({{ item.id }})</span>
+                        <bk-tag
+                          :style="{
+                            'margin-left': '12px',
+                            'background': item.space_type_id !== 'bkcc' ? '#f0f1f5' : ''
+                          }"
+                          theme="danger">
+                          {{ item.space_type_name }}
+                        </bk-tag>
+                      </div>
+                    </auth-component>
+                  </div>
                 </template>
               </bk-select>
             </bk-loading>
@@ -151,6 +157,7 @@
       </bk-button>
       <bk-button
        
+        :disabled="!isFormValid"
         :loading="isSubmiting"
         theme="primary"
         @click="handleNext" style="margin-left: var(--bk-theme-space-8)">
@@ -172,6 +179,7 @@
 
   import BizService from '@service/biz-manage';
   import CollectorManageService from '@service/collector-manage';
+  import IamManageService from '@service/iam-manage';
 
   import type BizModel from '@model/biz/biz';
   import CollectorCreateResultModel from '@model/collector/collector-create-result';
@@ -200,6 +208,7 @@
   const props = defineProps<Props>();
   const emit = defineEmits<Emits>();
   const formRef = ref();
+  const bizSelectRef = ref();
   const { t } = useI18n();
   const route = useRoute();
   const router = useRouter();
@@ -223,6 +232,52 @@
   let editCollectorFormDataClone: typeof localFormData.value | undefined;
 
   const renderComponent = computed(() => comMap[renderCom.value as keyof typeof comMap]);
+
+  // 必填项规则：trigger 含 blur，激活并失焦后即触发前端校验并展示表单报错
+  const requiredRule = (message: string) => [{
+    required: true,
+    message,
+    trigger: ['change', 'blur'],
+  }];
+  const formRules = {
+    collector_config_name: requiredRule(t('任务名称不能为空')),
+    collector_config_name_en: [
+      ...requiredRule(t('英文名称不能为空')),
+      {
+        message: t('请确保这个字段至少包含 5 个字符'),
+        trigger: ['change', 'blur'],
+        validator: (value: string) => (value?.length ?? 0) >= 5,
+      },
+    ],
+    bk_biz_id: requiredRule(t('所属空间不能为空')),
+    environment: requiredRule(t('环境选择不能为空')),
+    target_nodes: requiredRule(t('采集目标不能为空')),
+    'params.paths': [{
+      required: true,
+      message: t('采集路径不能为空'),
+      trigger: ['change', 'blur'],
+      // 初始值为 ['']，需判断是否存在非空路径
+      validator: (value: string[]) => (value || []).some(path => !!String(path ?? '').trim()),
+    }],
+    data_encoding: requiredRule(t('日志字符集不能为空')),
+    bcs_cluster_id: requiredRule(t('集群选择不能为空')),
+    yaml_config: requiredRule(t('采集配置不能为空')),
+  };
+
+  // 与 bkui required 校验口径一致，必填项未完成时禁用下一步
+  const isFormValid = computed(() => {
+    const data = localFormData.value;
+    const filled = (value: any) => (typeof value === 'number' || typeof value === 'boolean' ? true : !_.isEmpty(value));
+    if (![data.collector_config_name, data.collector_config_name_en, data.bk_biz_id, data.environment].every(filled)) {
+      return false;
+    }
+    if (renderCom.value !== 'physics') {
+      return [data.bcs_cluster_id, data.yaml_config].every(filled);
+    }
+    return filled(data.target_nodes)
+      && (data.params?.paths || []).some((path: string) => !!String(path ?? '').trim())
+      && filled(data.data_encoding);
+  });
   const spaceTypeId = computed(() => {
     if (localFormData.value.bk_biz_id && bizList.value.length) {
       return bizList.value.filter(item => Number(item.id) === localFormData.value.bk_biz_id)[0].space_type_id;
@@ -293,6 +348,21 @@
     const unAuthList = bizList.value.filter(item => !item.permission.view_business_v2_bk_log); // 无权限
     bizList.value = onAuthList.concat(unAuthList);
     initBizList.value = _.cloneDeep(bizList.value);
+
+    // 与提交时权限校验同源：按「采集新建」权限判断空间能否选择
+    bizList.value.forEach((item) => {
+      const biz = item as Record<string, any>;
+      biz.hasCreatePermission = false;
+      biz.disabled = true;
+      IamManageService.getApplyData({
+        action_ids: 'create_collection_v2_bk_log',
+        resources: String(item.id),
+      }).then((data) => {
+        biz.hasCreatePermission = data.hasPermission;
+        biz.disabled = !data.hasPermission;
+        bizList.value = [...bizList.value];
+      }).catch(() => {});
+    });
   };
 
   const {
@@ -325,8 +395,21 @@
     },
   });
 
+  // 点击选项先收起下拉，避免权限申请弹窗弹出后浮层仍压在后面
+  const handleBizOptionClick = () => {
+    bizSelectRef.value?.hidePopover();
+  };
+
   // 切换业务时需要重置采集目标数据
+  let lastValidBizId = localFormData.value.bk_biz_id;
   const handleBizIdChange = () => {
+    const selected = bizList.value.find(item => item.id === localFormData.value.bk_biz_id);
+    // 兜底：键盘等绕过遮罩的路径也不允许选中无权限空间
+    if (selected && !(selected as Record<string, any>).hasCreatePermission) {
+      localFormData.value.bk_biz_id = lastValidBizId;
+      return;
+    }
+    lastValidBizId = localFormData.value.bk_biz_id;
     localFormData.value.target_node_type = '';
     localFormData.value.target_nodes = [];
   };
@@ -529,5 +612,22 @@
     flex-direction: column;
     gap: var(--bk-theme-space-6);
   }
+}
+</style>
+
+<!-- 下拉浮层由 popover 渲染，需用 extCls 限定的全局样式 -->
+<style lang="postcss">
+.bk-biz-id-select .biz-option-row {
+  width: 100%;
+}
+
+/* 无权限空间：权限遮罩撑满整行，hover 整行显示锁、点击整行申请权限且不触发选中 */
+.bk-biz-id-select .bk-select-option .permission-disable-component {
+  display: flex;
+  width: calc(100% + 24px);
+  min-height: 32px;
+  margin: 0 -12px;
+  padding: 0 12px;
+  align-items: center;
 }
 </style>

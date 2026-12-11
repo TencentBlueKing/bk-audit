@@ -119,8 +119,7 @@
 </template>
 
 <script setup lang="ts">
-  import { computed, h, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
-  import { InfoBox } from 'bkui-vue';
+  import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
   import { useI18n } from 'vue-i18n';
   import tippy, { type Instance } from 'tippy.js';
 
@@ -135,6 +134,8 @@
   import useMessage from '@/hooks/use-message';
 
   import { buildVisibilitySearchQuery } from '@views/platform-manage/tool-manage/create-tool/submit-payload';
+
+  import { openAuditConfirm } from '@utils/assist/audit-confirm';
 
   import ReportCreateSideslider, {
     type ReportFormData,
@@ -740,34 +741,6 @@
     refreshList();
   };
 
-  const getConfirmBtnStyle = (isMatch: boolean) => ({
-    height: '32px',
-    padding: '0 16px',
-    fontSize: '14px',
-    lineHeight: '32px',
-    borderRadius: '2px',
-    border: '1px solid',
-    outline: 'none',
-    marginRight: '8px',
-    backgroundColor: isMatch ? '#ea3636' : '#fff',
-    borderColor: isMatch ? '#ea3636' : '#dcdee5',
-    color: isMatch ? '#fff' : '#c4c6cc',
-    cursor: isMatch ? 'pointer' : 'not-allowed',
-  });
-
-  const cancelBtnStyle = {
-    height: '32px',
-    padding: '0 16px',
-    fontSize: '14px',
-    lineHeight: '32px',
-    borderRadius: '2px',
-    border: '1px solid #c4c6cc',
-    outline: 'none',
-    backgroundColor: '#fff',
-    color: '#63656e',
-    cursor: 'pointer',
-  };
-
   const handleCopyReportName = (name: string) => {
     if (!name) return;
     navigator.clipboard.writeText(name)
@@ -783,15 +756,12 @@
     const isPublish = report.status !== 'published';
 
     if (isPublish) {
-      InfoBox({
+      openAuditConfirm({
+        kind: 'danger',
         title: t('确认启用该报表？'),
-        subTitle: t('启用后，可见范围内的空间将可以查看和使用该报表，确认启用吗？'),
+        description: t('启用后，可见范围内的空间将可以查看和使用该报表，确认启用吗？'),
         confirmText: t('启用'),
         cancelText: t('取消'),
-        headerAlign: 'center',
-        contentAlign: 'center',
-        footerAlign: 'center',
-        confirmButtonTheme: 'primary',
         onConfirm: () => PanelModelService.publishPlatformPanel({
           panel_id: report.id,
           status: 'published',
@@ -819,86 +789,36 @@
   };
 
   const handleShowDeleteConfirm = (report: any) => {
-    const confirmName = ref('');
-    /* eslint-disable prefer-const -- 赋值在闭包定义之后，必须使用 let */
-    let deleteInfoInstance: any;
-    deleteInfoInstance = InfoBox({
-      /* eslint-enable prefer-const */
-      type: 'warning',
+    openAuditConfirm({
+      kind: 'delete-input',
       title: t('确定删除该报表？'),
-      subTitle: () => h('div', { style: { textAlign: 'left' } }, [
-        h('div', {
-          style: {
-            padding: '12px 16px',
-            marginBottom: '16px',
-            fontSize: '14px',
-            color: '#63656e',
-            textAlign: 'center',
-            backgroundColor: '#f5f7fa',
-            borderRadius: '2px',
-          },
-        }, [
-          t('此操作将'),
-          h('span', { style: { fontWeight: 600, color: '#ea3636' } }, t('永久删除该报表')),
-          t('，且不可恢复，请谨慎操作！'),
-        ]),
-        h('div', {
-          style: { marginBottom: '8px', fontSize: '14px', color: '#63656e', textAlign: 'left' },
-        }, [
-          t('请输入报表名称「'),
-          h('span', {
-            style: { color: '#3a84ff', cursor: 'pointer' },
-            onClick: () => handleCopyReportName(report.name),
-          }, report.name),
-          t('」以确认删除'),
-        ]),
-        h('input', {
-          value: confirmName.value,
-          placeholder: t('请输入报表名称'),
-          onInput: (e: Event) => {
-            confirmName.value = (e.target as HTMLInputElement).value;
-          },
-          style: {
-            width: '100%',
-            height: '32px',
-            padding: '0 10px',
-            fontSize: '14px',
-            border: '1px solid #c4c6cc',
-            borderRadius: '2px',
-            outline: 'none',
-            boxSizing: 'border-box',
-          },
-        }),
-      ]),
-      headerAlign: 'center',
-      contentAlign: 'center',
-      footerAlign: 'center',
-      footer: () => h('div', { style: { display: 'flex', justifyContent: 'center' } }, [
-        h('button', {
-          class: 'info-box-confirm-btn',
-          style: getConfirmBtnStyle(confirmName.value === report.name),
-          onClick: () => {
-            if (confirmName.value !== report.name) return;
-            PanelModelService.deletePlatformPanel({
-              panel_id: report.id,
-            }).then(() => {
-              messageSuccess(t('删除成功'));
-              deleteInfoInstance?.hide();
-              highlightReportId.value = null;
-              pinnedNewReport.value = null;
-              refreshList();
-              fetchStatusCounts();
-            });
-          },
-        }, t('删除')),
-        h('button', {
-          style: cancelBtnStyle,
-          onClick: () => deleteInfoInstance?.hide(),
-        }, t('取消')),
-      ]),
-      onClose() {
-        confirmName.value = '';
-      },
+      description: [
+        t('此操作将'),
+        { text: t('永久删除该报表'), tone: 'danger' },
+        t('，且不可恢复，请谨慎操作！'),
+      ],
+      inputHint: [
+        t('请输入报表名称「'),
+        {
+          text: report.name,
+          tone: 'link',
+          onClick: () => handleCopyReportName(report.name),
+        },
+        t('」以确认删除'),
+      ],
+      inputPlaceholder: t('请输入报表名称'),
+      expectedInput: report.name,
+      confirmText: t('删除'),
+      cancelText: t('取消'),
+      onConfirm: () => PanelModelService.deletePlatformPanel({
+        panel_id: report.id,
+      }).then(() => {
+        messageSuccess(t('删除成功'));
+        highlightReportId.value = null;
+        pinnedNewReport.value = null;
+        refreshList();
+        fetchStatusCounts();
+      }),
     });
   };
 

@@ -21,6 +21,7 @@ from rest_framework.exceptions import ValidationError
 from api.bk_base_v4.default import CleanCreateRejected
 from apps.meta.constants import ConfigLevelChoices
 from apps.meta.models import GlobalMetaConfig
+from apps.meta.utils.fields import EXTEND_DATA, INSTANCE_DATA, INSTANCE_ORIGIN_DATA
 from core.exceptions import LockError
 from services.web.bkbase import metadata as metadata_service
 from services.web.bkbase import source
@@ -62,6 +63,7 @@ from services.web.databus.models import CollectorConfig, CollectorPlugin
 
 PLUGIN_OPERATION_EXCEPTIONS = (APIRequestError, BKBaseException, LockError, DatabusException)
 PLUGIN_RETRY_STEPS = "plugin_retry_steps"
+NULLABLE_AUDIT_JSON_FIELDS = frozenset(field.field_name for field in (INSTANCE_DATA, INSTANCE_ORIGIN_DATA, EXTEND_DATA))
 
 
 def _convert_named_regex_groups(pattern):
@@ -134,6 +136,26 @@ def _v4_get_default(node):
     return str(value) if type(value) is int else value
 
 
+def _v4_json_decode_operator(node, nullable_fields):
+    operator = {"type": "json_de"}
+    if node.get("error_strategy") == "null":
+        operator["error_strategy"] = "null"
+        return operator
+    if not nullable_fields:
+        return operator
+
+    # 仅容错专用于可空字段的解码，保留整条日志和共享上游结构的校验。
+    successor = node.get("next")
+    if not isinstance(successor, dict) or successor.get("subtype") != "assign_json" or successor.get("next"):
+        return operator
+    assignments = successor["assign"]
+    if isinstance(assignments, dict):
+        assignments = [assignments]
+    if assignments and all(assignment["assign_to"] in nullable_fields for assignment in assignments):
+        operator["error_strategy"] = "null"
+    return operator
+
+
 def convert_rules(config, *, fields=()):
     """展开V3树式规则，保留扇出行为及业务字段的别名、维度定义。"""
     config = json.loads(config) if isinstance(config, str) else config
@@ -141,8 +163,11 @@ def convert_rules(config, *, fields=()):
     conf = config.get("conf", {})
     field_map = {field["field_name"]: field for field in fields}
     intermediate_name = _intermediate_name_mapper(config.get("extract"))
+    nullable_fields = (
+        NULLABLE_AUDIT_JSON_FIELDS - {conf.get("time_field_name")} if config.get("error_strategy") == "custom" else ()
+    )
 
-    def walk(node, input_id):
+    def walk(node, input_id, *, follows_access=False):
         if not node:
             return
         if isinstance(node, list):
@@ -160,7 +185,7 @@ def convert_rules(config, *, fields=()):
             method = node.get("method")
             args = node.get("args", [])
             if method == "from_json":
-                operator = {"type": "json_de"}
+                operator = _v4_json_decode_operator(node, nullable_fields if follows_access else ())
             elif method == "iterate":
                 operator = {
                     "type": "iter",
@@ -234,7 +259,7 @@ def convert_rules(config, *, fields=()):
             output_id = input_id
         else:
             raise BKBaseResourceMappingError(message=f"Unsupported legacy clean node: {kind}")
-        walk(node.get("next"), output_id)
+        walk(node.get("next"), output_id, follows_access=kind == "access")
 
     walk(config.get("extract"), "__raw_data")
     return rules
@@ -820,6 +845,8 @@ def build_clean_spec(params, *, data_ref, logical_id, rt_owner, _legacy_json_dec
         "result_table_alias": params.get("result_table_name_alias", ""),
         "rules": convert_rules(raw_config, fields=params.get("fields", ())),
     }
+    if raw_config.get("error_strategy") == "custom":
+        spec["error_strategy"] = "custom"
     if _legacy_json_decoders is not None:
         _legacy_json_decoders.update(
             (rule["input_id"], rule["output_id"]) for rule in spec["rules"] if rule["operator"]["type"] == "json_de"
@@ -1052,15 +1079,6 @@ def delete_collector(collector):
         else:
             type(collector)._objects.filter(pk=collector.pk).delete()
     return result
-
-
-def configured_collectors(queryset):
-    """结果表选择只暴露清洗已实际运行的V4来源。"""
-    return (
-        queryset.filter(bkbase_v4_resources__clean_ready=True)
-        if get_bkbase_version() == BKBaseVersion.V4
-        else queryset.filter(bkbase_table_id__isnull=False)
-    )
 
 
 def pending_plugins(queryset):

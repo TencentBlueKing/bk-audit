@@ -169,6 +169,15 @@
 
   .event-table td {
     color: var(--bk-theme-text-default);
+    word-break: break-all;
+  }
+
+  .type-cell {
+    white-space: nowrap;
+  }
+
+  .value-cell {
+    min-width: 0;
   }
 
   .name-cell,

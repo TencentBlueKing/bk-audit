@@ -7,7 +7,7 @@
   you may not use this file except in compliance with the License.
   You may obtain a copy of the License at http://opensource.org/licenses/MIT
   Unless required by applicable law or agreed to in writing,
-  software distributed under the License is distributed on
+    10|  software distributed under the License is distributed on
   an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
   either express or implied. See the License for the
   specific language governing permissions and limitations under the License.
@@ -283,6 +283,34 @@ export const isOnlyStrategyGroup = (group: MatchGroup) => (
 );
 
 export const hasStrategyOnlyGroup = (scope: MatchScope) => scope.groups.some(isOnlyStrategyGroup);
+
+/** 确认框里展示匹配范围。InfoBox 是独立应用，不能挂带 i18n 的组件。 */
+export const formatMatchScopeText = (scope?: MatchScope | Record<string, any> | null) => {
+  const input = (scope || {}) as Record<string, any>;
+  const rawGroups = Array.isArray(input.groups) ? input.groups : [];
+  const groupLogic = input.groupLogic || input.group_logic || 'and';
+  const lines: string[] = [];
+  rawGroups.forEach((group: Record<string, any>, groupIndex: number) => {
+    const rows = group.conditions || group.rows || [];
+    const rowLogic = group.logic || 'and';
+    rows.forEach((row: Record<string, any>, conditionIndex: number) => {
+      const operator = row.operator === 'ne' ? 'neq' : (row.operator || 'eq');
+      const field = row.field || '';
+      const meta = FALLBACK_CONDITION_FIELDS.find(item => item.field === field);
+      const fieldName = field === 'strategy_id'
+        ? (row.field_name || '风险命中策略(ID)')
+        : (row.field_label || row.field_name || meta?.label || field);
+      const symbol = OPERATOR_LABEL_MAP[operator as CompareOperator] || OPERATOR_LABEL_MAP.eq;
+      const value = row.value_display || row.value_label || row.value || '--';
+      const text = isValuelessOperator(operator) ? `${fieldName} ${symbol}` : `${fieldName} ${symbol} ${value}`;
+      const connector = conditionIndex === 0 ? (group.connector || (groupIndex === 0 ? 'and' : groupLogic)) : (row.connector || rowLogic);
+      const op = groupIndex === 0 && conditionIndex === 0 ? '' : String(connector || 'and').toUpperCase();
+      lines.push(op ? `${op} ${text}` : text);
+    });
+  });
+  return lines.join('\n') || '--';
+};
+
 
 export const everyGroupHasStrategy = (scope: MatchScope) => scope.groups.every(group => (
   group.conditions.some(item => item.field === 'strategy_id' && item.value)

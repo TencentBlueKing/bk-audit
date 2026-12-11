@@ -41,6 +41,9 @@ export default {
   meta: {
     navName: 'nweSystemManage',
     isGroup: true,
+    // 二级导航只有「系统列表」一项，隐藏侧栏但保留页面标题
+    hideSidebar: true,
+    keepPageTitle: true,
     sideMenus,
   },
   children: [

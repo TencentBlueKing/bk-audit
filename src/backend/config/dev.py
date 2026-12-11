@@ -16,6 +16,9 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
+import os
+import sys
+
 from blueapps.conf.log import get_logging_config_dict
 from blueapps.conf.validators import EnvValidator
 
@@ -101,3 +104,53 @@ try:
     from config.local_settings import *  # noqa
 except ImportError:
     pass
+
+
+def _running_under_test_runner():
+    """pytest 与 manage.py test 都走这里。开发服务进程不要套用测试配置。"""
+    if os.getenv("PYTEST_CURRENT_TEST") or os.getenv("PYTEST_XDIST_WORKER"):
+        return True
+    argv0 = sys.argv[0] if sys.argv else ""
+    if os.path.basename(argv0) in {"pytest", "py.test"} or argv0.endswith(f"{os.sep}pytest{os.sep}__main__.py"):
+        return True
+    return len(sys.argv) > 1 and sys.argv[1] == "test"
+
+
+def _disable_test_trace_export():
+    """测试期不要向 Jaeger / OTLP 发 span。
+
+    dev 下只要 settings 里有 BKAPP_OTEL_BK_DATA_TOKEN，blueapps 就会打开 UDP Jaeger。
+    大 span 会刷 OSError: Message too long。ENABLE_TRACE 设成字符串 "False" 在 Python 里仍为真，
+    所以这里直接删掉环境变量，并清掉已经缓存的 blueapps 配置。
+    """
+    global ENABLE_OTEL_TRACE, ENABLE_OTEL_METRICS, BKAPP_OTEL_BK_DATA_TOKEN
+    ENABLE_OTEL_TRACE = False
+    ENABLE_OTEL_METRICS = False
+    BKAPP_OTEL_BK_DATA_TOKEN = ""
+    os.environ.pop("ENABLE_TRACE", None)
+    os.environ.pop("ENABLE_METRICS", None)
+    os.environ["BKAPP_OTEL_BK_DATA_TOKEN"] = ""
+    os.environ["BKAPP_ENABLE_OTEL_TRACE"] = "False"
+    blueapps_settings_module = sys.modules.get("blueapps.settings")
+    blueapps_settings = getattr(blueapps_settings_module, "blueapps_settings", None)
+    if blueapps_settings is None:
+        return
+    blueapps_settings.project_settings["ENABLE_OTEL_TRACE"] = False
+    blueapps_settings.project_settings["ENABLE_OTEL_METRICS"] = False
+    blueapps_settings.project_settings["BKAPP_OTEL_BK_DATA_TOKEN"] = ""
+    for key in ("ENABLE_OTEL_TRACE", "ENABLE_OTEL_METRICS", "BKAPP_OTEL_BK_DATA_TOKEN"):
+        blueapps_settings.__dict__.pop(key, None)
+
+
+def _apply_test_runtime_settings():
+    """轻量哈希、关闭 Jaeger / OTLP 导出，并在 local_settings 之后隔离 xdist worker 的 Celery 队列。"""
+    global PASSWORD_HASHERS, CELERY_TEST_QUEUE_PREFIX
+    _disable_test_trace_export()
+    PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
+    worker = os.getenv("PYTEST_XDIST_WORKER", "")
+    if worker and not CELERY_TEST_QUEUE_PREFIX.endswith(f"_{worker}"):
+        CELERY_TEST_QUEUE_PREFIX = f"{CELERY_TEST_QUEUE_PREFIX}_{worker}"
+
+
+if _running_under_test_runner():
+    _apply_test_runtime_settings()

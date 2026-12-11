@@ -23,6 +23,8 @@ export default class DatabaseTableField {
   remark: string; // 备注
   spec_field_type: string;
   from?: string;
+  /** 嵌套/Map 字段路径（如 object 子字段） */
+  keys?: string[];
   property: Record<string, any>;
   constructor(payload = {} as DatabaseTableField) {
     this.table = payload.table || '';
@@ -33,6 +35,7 @@ export default class DatabaseTableField {
     this.remark = payload.remark || '';
     this.spec_field_type = payload.spec_field_type || '';
     this.from = payload.from || '';
+    this.keys = payload.keys || [];
     this.property = payload.property || {};
   }
 }

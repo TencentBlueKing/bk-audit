@@ -5,7 +5,7 @@ from unittest import mock
 
 import requests
 from django.db import connection
-from django.test import SimpleTestCase, TransactionTestCase, override_settings
+from django.test import SimpleTestCase, override_settings
 
 from api.bk_base_v4.default import BkBaseV4Resource
 from services.web.analyze.controls.rule_audit import RuleAuditController
@@ -28,6 +28,7 @@ from services.web.databus.constants import (
 from services.web.databus.models import CollectorPlugin
 from services.web.strategy_v2.constants import StrategyStatusChoices, StrategyType
 from services.web.strategy_v2.models import Strategy
+from tests.base import FastTransactionTestCase
 
 
 class EventDorisJsonCompatibilityTests(SimpleTestCase):
@@ -88,7 +89,7 @@ class EventDorisJsonCompatibilityTests(SimpleTestCase):
     BKBASE_V4_STREAM_CLUSTER="synthetic_stream",
     DEFAULT_BK_BIZ_ID=1,
 )
-class EventDorisJsonRequestTests(TransactionTestCase):
+class EventDorisJsonRequestTests(FastTransactionTestCase):
     def setUp(self):
         self.logical = "1_bklog_events"
         self.rt_ref = {"kind": "ResultTable", "tenant": "tenant_a", "namespace": "inputs", "name": "native_events"}
@@ -213,8 +214,12 @@ class EventDorisJsonRequestTests(TransactionTestCase):
         for index, value in enumerate(values):
             raw_json = json.dumps(value, ensure_ascii=False)
             sql = f"SELECT '{raw_json}' AS event_data, '{raw_json}' AS event_evidence FROM {self.logical}"
+            self.strategy.refresh_from_db()
             self.strategy.sql = sql
-            self.strategy.save(update_record=False, update_fields=["sql"])
+            backend = deepcopy(self.strategy.backend_data)
+            backend["bkbase_v4"]["operation_id"] = f"json_operation_{index}"
+            self.strategy.backend_data = backend
+            self.strategy.save(update_record=False, update_fields=["sql", "backend_data"])
             if self.flow_resource:
                 self.flow_resource["status"] = {"phase": "Ok"}
                 self.flow_resource["metadata"]["annotations"]["task_stopped"] = "true"

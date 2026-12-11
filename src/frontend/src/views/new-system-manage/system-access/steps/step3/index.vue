@@ -19,14 +19,9 @@
     class="step3"
     :class="{ 'with-sidebar': route.params?.isShowSideBar === 'true' }">
     <div :class="route.params?.isShowSideBar === 'true' ? 'step3-box-with-sidebar' :'step3-box'">
-      <div class="step3-icon-card bk-theme-card bk-theme-card--flush">
-        <system-info :data="systemDetail" />
-      </div>
-      <div class="step3-report-card bk-theme-card bk-theme-card--flush">
-        <data-report
-          ref="dataReportRef"
-          @data-enabled="handleGetDataEnabled" />
-      </div>
+      <data-report
+        show-create-form
+        @data-enabled="handleGetDataEnabled" />
     </div>
   </div>
 </template>
@@ -36,7 +31,6 @@
   import SystemModel from '@model/meta/system';
 
   import DataReport from '@views/system-manage/detail/components/data-report/index.vue';
-  import SystemInfo from '@views/system-manage/detail/components/system-info/index.vue';
 
   interface Props {
     systemDetail: SystemModel;
@@ -79,24 +73,8 @@
       margin-top: var(--bk-theme-space-32);
     }
 
-    .step3-box-with-sidebar {
-      margin-top: var(--bk-theme-space-32);
-      padding-bottom: var(--bk-theme-space-24);
-    }
-
-    /* 与系统详情预览的头像卡片同一套内边距，侧栏模式原来把这块内边距清成 0 */
-    .step3-icon-card :deep(.system-detail-box),
-    .step3-icon-card :deep(.system-detail-box.is-with-sidebar) {
-      padding: var(--bk-theme-space-24);
-    }
-
-    .step3-report-card {
-      overflow: hidden;
-    }
-
-    /* 和第二步操作卡片同一套内边距 */
-    .step3-report-card :deep(.log-report-list) {
-      padding: var(--bk-theme-space-16) var(--bk-theme-space-24);
+    :deep(.log-report-list) {
+      margin-bottom: var(--bk-theme-space-16);
     }
   }
 </style>

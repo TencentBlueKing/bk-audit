@@ -3,7 +3,7 @@ from copy import deepcopy
 from types import SimpleNamespace
 from unittest import mock
 
-from django.test import TransactionTestCase, override_settings
+from django.test import override_settings
 
 from services.web.bkbase import clean
 from services.web.bkbase.common import update_owner_binding
@@ -12,10 +12,11 @@ from services.web.databus import tasks
 from services.web.databus.constants import PluginSceneChoices
 from services.web.databus.exceptions import MultiOrNoneRawDataError
 from services.web.databus.models import CollectorPlugin
+from tests.base import FastTransactionTestCase
 
 
 @override_settings(BKBASE_API_VERSION="v4", BKBASE_V4_TENANT="tenant_a", BKBASE_V4_NAMESPACE="audit")
-class PluginErrorIsolationTests(TransactionTestCase):
+class PluginErrorIsolationTests(FastTransactionTestCase):
     def setUp(self):
         self.plugin = CollectorPlugin.objects.create(
             namespace="audit",

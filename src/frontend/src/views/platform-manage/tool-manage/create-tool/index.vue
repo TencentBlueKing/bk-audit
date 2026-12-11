@@ -179,6 +179,7 @@
                 ref="sceneParamConfigRef"
                 :form-data="formData"
                 :input-variables="formData.config.input_variable"
+                override-select-full-width
                 :selected-scenes="selectedSceneItems"
                 :selected-systems="selectedSystemItems"
                 :tool-uid="formData.uid || ''"
@@ -967,11 +968,13 @@
 
 <style lang="postcss" scoped>
   .tool-create-step {
+    position: absolute;
+    top: 50%;
+    left: 50%;
     display: flex;
-    width: 100%;
     align-items: center;
-    justify-content: center;
     gap: var(--bk-theme-space-16);
+    transform: translate(-50%, -50%);
   }
 
   .tool-step-item {

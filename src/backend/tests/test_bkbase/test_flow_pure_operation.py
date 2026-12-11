@@ -16,7 +16,7 @@ from bk_resource.exceptions import APIRequestError
 from django.conf import settings
 from django.core.cache import cache
 from django.db import connection, connections, transaction
-from django.test import TransactionTestCase, override_settings
+from django.test import override_settings
 
 from api.bk_base_v4.default import BkBaseV4Resource
 from core.exceptions import LockError
@@ -38,6 +38,7 @@ from services.web.strategy_v2.resources import (
     UpdateStrategy,
 )
 from services.web.strategy_v2.tasks import check_strategy_status_anomalies
+from tests.base import FastTransactionTestCase
 
 
 class FlowFixture:
@@ -148,7 +149,7 @@ class FlowFixture:
 @override_settings(
     BKBASE_API_VERSION="v4", BKBASE_V4_TENANT="tenant_a", BKBASE_V4_NAMESPACE="audit", BKBASE_V4_MCP_PROJECT_ID=11
 )
-class FlowPureOperationTests(FlowFixture, TransactionTestCase):
+class FlowPureOperationTests(FlowFixture, FastTransactionTestCase):
     def test_timeout_after_put_finishes_failed_and_user_may_retry(self):
         self.write_error = requests.Timeout("synthetic timeout")
         self.stop()
@@ -208,6 +209,57 @@ class FlowPureOperationTests(FlowFixture, TransactionTestCase):
         self.observe()
         self.assertFalse(self.binding()["pure_operation"]["write_fence"])
         self.assertEqual(self.strategy.status, StrategyStatusChoices.DISABLED)
+        self.assertEqual(len(self.writes()), 1)
+
+    def test_newly_accepted_stop_observes_target_without_recomparing_the_entire_graph(self):
+        self.stop()
+        self.remote["status"] = {"phase": "Pending", "version": 10}
+        self.observe()
+        self.assertEqual(self.strategy.status, StrategyStatusChoices.STOPPING)
+        self.remote["spec"]["unmanaged"] = {"different": True}
+        self.remote["status"]["phase"] = "Ok"
+
+        self.observe()
+
+        self.assertTrue(self.binding()["pure_operation"]["goal_observed"])
+        self.assertEqual(self.strategy.status, StrategyStatusChoices.DISABLED)
+        self.assertEqual(len(self.writes()), 1)
+
+    def test_legacy_stop_ignores_unrelated_remote_graph_changes(self):
+        self.stop()
+        previous = self.binding()
+        previous["pure_operation"].pop("readback_target", None)
+        self.strategy.save(update_record=False, update_fields=["backend_data"])
+        self.remote["spec"]["unmanaged"] = {"different": True}
+
+        self.observe()
+
+        self.assertTrue(self.binding()["pure_operation"]["goal_observed"])
+        self.assertEqual(self.strategy.status, StrategyStatusChoices.DISABLED)
+        self.assertEqual(len(self.writes()), 1)
+
+    def test_new_start_requires_the_same_ref_and_written_consumption_position(self):
+        Strategy.objects.filter(pk=self.strategy.pk).update(status=StrategyStatusChoices.DISABLED)
+        self.remote["metadata"]["annotations"]["task_stopped"] = "true"
+        RuleAuditController(self.strategy.pk).enable()
+        self.remote["metadata"]["name"] = "other_flow"
+        self.observe()
+        self.strategy.refresh_from_db()
+        self.assertEqual(self.strategy.status, StrategyStatusChoices.STARTING)
+
+        self.remote["metadata"]["name"] = self.ref["name"]
+        config = self.remote["spec"]["operation_config"]
+        expected = config["start_position"]
+        config["start_position"] = "from_tail" if expected != "from_tail" else "from_head"
+        self.observe()
+        self.strategy.refresh_from_db()
+        self.assertEqual(self.strategy.status, StrategyStatusChoices.STARTING)
+
+        config["start_position"] = expected
+        self.remote["spec"]["unmanaged"] = {"different": True}
+        self.observe()
+        self.strategy.refresh_from_db()
+        self.assertEqual(self.strategy.status, StrategyStatusChoices.RUNNING)
         self.assertEqual(len(self.writes()), 1)
 
     def test_stop_receipt_accepts_null_inactive_deployment_omitted_by_get(self):
@@ -631,7 +683,7 @@ class FlowPureOperationTests(FlowFixture, TransactionTestCase):
 @override_settings(
     BKBASE_API_VERSION="v4", BKBASE_V4_TENANT="tenant_a", BKBASE_V4_NAMESPACE="audit", BKBASE_V4_MCP_PROJECT_ID=11
 )
-class FlowMonitorProducerTests(FlowFixture, TransactionTestCase):
+class FlowMonitorProducerTests(FlowFixture, FastTransactionTestCase):
     """真实策略启停入口仅在受理回执提交后调度通知，网络/队列只替换边界。"""
 
     def setUp(self):
@@ -878,7 +930,7 @@ class FlowMonitorProducerTests(FlowFixture, TransactionTestCase):
 @override_settings(
     BKBASE_API_VERSION="v4", BKBASE_V4_TENANT="tenant_a", BKBASE_V4_NAMESPACE="audit", BKBASE_V4_MCP_PROJECT_ID=11
 )
-class FlowPureConcurrencyTests(FlowFixture, TransactionTestCase):
+class FlowPureConcurrencyTests(FlowFixture, FastTransactionTestCase):
     def setUp(self):
         configuration = deepcopy(settings.CACHES)
         self.redis_location = urlsplit(configuration["default"]["LOCATION"])

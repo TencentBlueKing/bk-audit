@@ -148,31 +148,6 @@
   const { t } = useI18n();
 
   const raw = computed(() => props.data.whitelist || props.data.extra || props.data);
-
-  const MISREPORT_ACTIONS = ['MisReport', 'ConfirmAsMisreport', 'ConfirmAsMisReport'];
-  /** 标记误报并同时加白仍会误报关单，info 需保留「已按误报关闭」 */
-  const withMisreport = computed(() => {
-    const source = raw.value || {};
-    if (
-      source.with_misreport
-      || source.from_misreport
-      || source.source === 'misreport'
-      || source.trigger === 'misreport'
-      || props.data.with_misreport
-    ) {
-      return true;
-    }
-    if (props.detailData?.risk_label === 'misreport') return true;
-    const history = props.detailData?.ticket_history || [];
-    const time = props.data.time;
-    const timestamp = props.data.timestamp;
-    return history.some((item) => {
-      if (!MISREPORT_ACTIONS.includes(String(item?.action || ''))) return false;
-      if (time && item.time === time) return true;
-      if (timestamp !== undefined && item.timestamp === timestamp) return true;
-      return false;
-    });
-  });
   const ticket = computed(() => {
     const source = raw.value || {};
     return source.process_result?.ticket
@@ -202,6 +177,31 @@
       })
       .join(', ');
   };
+
+  const MISREPORT_ACTIONS = ['MisReport', 'ConfirmAsMisreport', 'ConfirmAsMisReport'];
+  /** 标记误报并同时加白仍会误报关单，info 需保留「已按误报关闭」 */
+  const withMisreport = computed(() => {
+    const source = raw.value || {};
+    if (
+      source.with_misreport
+      || source.from_misreport
+      || source.source === 'misreport'
+      || source.trigger === 'misreport'
+      || props.data.with_misreport
+    ) {
+      return true;
+    }
+    if (props.detailData?.risk_label === 'misreport') return true;
+    const history = props.detailData?.ticket_history || [];
+    const time = props.data.time;
+    const timestamp = props.data.timestamp;
+    return history.some((item) => {
+      if (!MISREPORT_ACTIONS.includes(String(item?.action || ''))) return false;
+      if (time && item.time === time) return true;
+      if (timestamp !== undefined && item.timestamp === timestamp) return true;
+      return false;
+    });
+  });
 
   const normalizeScope = (value: any): MatchScope => {
     const groups = value?.groups || value?.match_scope?.groups;
@@ -297,7 +297,7 @@
   const isPending = computed(() => statusKind.value === 'pending');
   const isRejected = computed(() => statusKind.value === 'rejected');
   const statusText = computed(() => {
-    if (isPending.value) return '审批中';
+    if (isPending.value) return '待审批';
     if (isRejected.value) return '已驳回';
     if (statusKind.value === 'approved') return '已通过';
     const display = String(record.value.statusDisplay ?? '').trim();

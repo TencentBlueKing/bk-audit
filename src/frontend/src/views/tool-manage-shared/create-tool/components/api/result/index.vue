@@ -62,12 +62,13 @@
     </template>
   </card-part-vue>
 </template>
-<script setup lang='tsx'>
-  import { InfoBox } from 'bkui-vue';
+<script setup lang="ts">
   import { nextTick, ref } from 'vue';
   import { useI18n } from 'vue-i18n';
 
   import resultDataModel from '@model/tool/api';
+
+  import { openAuditConfirm } from '@utils/assist/audit-confirm';
 
   import CardPartVue from '../../card-part.vue';
 
@@ -113,10 +114,9 @@
       const groupContentRefData =  groupContentRef.value?.handleGetResultConfig(); // 分组后的配置信息
 
       if (groupContentRefData.length > 1) {
-        InfoBox({
+        openAuditConfirm({
+          kind: 'danger',
           title: t('当前存在多个分组，请先合并至一个分组后再关闭'),
-          contentAlign: 'left',
-          content: '',
           cancelText: t('取消'),
           confirmText: t('确定'),
           onConfirm() {

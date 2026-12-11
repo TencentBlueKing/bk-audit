@@ -544,7 +544,7 @@
 </script>
 
 <style lang="postcss" scoped>
-.create-scene-content {padding: var(--bk-theme-space-24) var(--bk-theme-space-32) 0;
+.create-scene-content {padding: var(--bk-theme-space-24) var(--bk-theme-space-40) 0;
 
   :deep(.bk-form > .bk-form-item:last-child) {
     margin-bottom: 0;
@@ -582,6 +582,7 @@
 }
 
 :deep(.bk-sideslider-footer) {
+  padding-left: var(--bk-theme-space-40);
   margin-top: var(--bk-theme-space-32);
 
   .bk-button {

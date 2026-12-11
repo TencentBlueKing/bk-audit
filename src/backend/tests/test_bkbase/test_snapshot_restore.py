@@ -33,9 +33,19 @@ from tests.test_bkbase.system_snapshot_fixtures import seed_ready_system_snapsho
 from tests.test_databus.collector.constants import CREATE_COLLECTOR_ETL_DATA
 
 
+def old_connection_digest(resource, *, public=False):
+    normalized = deepcopy(resource)
+    for field in ("updated_at", "updated_by"):
+        normalized["spec"].pop(field, None)
+    if public:
+        normalized["spec"]["conn_info"]["headers"].pop("Authorization", None)
+        normalized["metadata"].get("annotations", {}).pop("conn_info_encrypted", None)
+    return source._replay_digest([source._replay_resource_digest(normalized), normalized["metadata"].get("labels", {})])
+
+
 class HistoryObservationContractTests(SimpleTestCase):
     def resource(self, kind):
-        return {
+        resource = {
             "kind": kind,
             "metadata": {"tenant": "default", "namespace": "audit", "name": "synthetic"},
             "spec": {
@@ -46,6 +56,9 @@ class HistoryObservationContractTests(SimpleTestCase):
             },
             "status": {"phase": "Ok", "history_id": 22, "start_time": "new_lifecycle"},
         }
+        if kind == "DataSource":
+            resource["spec"]["report_config"] = {"type": "rest_api", "period": 1}
+        return resource
 
     def test_clean_and_source_history_changes_do_not_mask_the_matching_running_target(self):
         for kind in ("Clean", "DataSource"):
@@ -60,7 +73,10 @@ class HistoryObservationContractTests(SimpleTestCase):
             with self.subTest(kind=kind):
                 current = self.resource(kind)
                 plan = {"baseline": "previous_config", "target": snapshot_restore._digest(current)}
-                current["spec"]["deploy_revision"] += 1
+                if kind == "Clean":
+                    current["spec"]["deploy_revision"] += 1
+                else:
+                    current["spec"]["report_config"]["period"] += 1
                 with self.assertRaises(BKBaseResourceMappingError):
                     snapshot_restore._observed(current, plan, {"accepted": True, "history_id": 21})
 
@@ -74,6 +90,113 @@ class HistoryObservationContractTests(SimpleTestCase):
         current["status"]["start_time"] = "new_lifecycle"
         self.assertEqual(snapshot_restore._observed(current, plan, {**write, "accepted": None}), "pending")
         self.assertEqual(snapshot_restore._observed(current, plan, write), "running")
+
+    def test_dataconn_and_initial_datasource_ignore_platform_annotations_but_reject_business_drift(self):
+        connection = {
+            "kind": "DataConn",
+            "metadata": {
+                "tenant": "default",
+                "namespace": "audit",
+                "name": "synthetic",
+                "annotations": {"bk_username": "before", "custom": "before", "conn_info_encrypted": "false"},
+                "labels": {"controller": "before"},
+            },
+            "spec": {
+                "conn_info": {"url": "https://source.test", "headers": {"Authorization": "cipher", "X-Mode": "a"}},
+                "data_conn_alias": "alias-a",
+                "updated_at": "before",
+                "updated_by": "before",
+            },
+            "status": {"phase": "Ok"},
+        }
+        connection_digest = snapshot_restore._digest(connection)
+        connection["metadata"]["annotations"].update(bk_username="after", custom="after")
+        connection["metadata"]["labels"]["controller"] = "after"
+        connection["spec"].update(updated_at="after", updated_by="after")
+        self.assertEqual(snapshot_restore._digest(connection), connection_digest)
+        connection["spec"]["conn_info"]["url"] = "https://changed.test"
+        self.assertNotEqual(snapshot_restore._digest(connection), connection_digest)
+
+        data_source = self.resource("DataSource")
+        data_source["spec"].update(
+            data_id={"kind": "DataId", "tenant": "default", "namespace": "audit", "name": "data"},
+            data_conn={"kind": "DataConn", "tenant": "default", "namespace": "audit", "name": "conn"},
+            report_config={"type": "rest_api", "period": 1, "path": "/objects"},
+        )
+        data_source["metadata"]["annotations"] = {"bk_username": "before", "custom": "before"}
+        source_digest = snapshot_restore._digest(data_source)
+        data_source["metadata"]["annotations"].update(bk_username="after", custom="after")
+        data_source["metadata"]["labels"] = {"controller": "after"}
+        data_source["spec"].update(updated_at="after", updated_by="after")
+        self.assertEqual(snapshot_restore._digest(data_source), source_digest)
+        data_source["spec"]["report_config"]["period"] = 2
+        self.assertNotEqual(snapshot_restore._digest(data_source), source_digest)
+
+    def test_pre_upgrade_dataconn_plan_continues_across_unattempted_accepted_and_retry(self):
+        connection = {
+            "kind": "DataConn",
+            "metadata": {
+                "tenant": "default",
+                "namespace": "audit",
+                "name": "synthetic",
+                "annotations": {"bk_username": "legacy", "conn_info_encrypted": "false"},
+                "labels": {"controller": "stable"},
+            },
+            "spec": {
+                "conn_info": {"url": "https://source.test", "headers": {"Authorization": "cipher"}},
+                "data_conn_alias": "alias-a",
+            },
+            "status": {"phase": "Ok", "start_time": "old"},
+        }
+        legacy_baseline = old_connection_digest(connection)
+        legacy_public_target = old_connection_digest(connection, public=True)
+        plan = {"baseline": legacy_baseline, "target": legacy_baseline, "public_target": legacy_public_target}
+        self.assertEqual(snapshot_restore._observed(connection, plan, {}), "pending")
+
+        accepted = deepcopy(connection)
+        accepted["status"]["phase"] = "Pending"
+        self.assertEqual(
+            snapshot_restore._observed(accepted, plan, {"accepted": True, "connection_digest": legacy_baseline}),
+            "pending",
+        )
+
+        retry = deepcopy(connection)
+        retry["status"].update(phase="Failed", start_time="new")
+        self.assertEqual(
+            snapshot_restore._observed(
+                retry,
+                {**plan, "retry_failed": True, "start_time": "old"},
+                {"accepted": True, "connection_digest": legacy_baseline},
+            ),
+            "failed",
+        )
+
+        connection_target = deepcopy(connection)
+        connection_target["spec"]["data_conn_alias"] = "new-alias"
+        connection_step = snapshot_restore._plan_step(connection, configured=connection_target, initial_start=False)
+        # The old Worker uses these keys to validate GET and the calculated PUT target.
+        self.assertEqual(connection_step["baseline"], old_connection_digest(connection))
+        self.assertEqual(connection_step["target"], old_connection_digest(connection_target))
+
+    def test_initial_source_plan_uses_one_config_digest_and_observes_new_start(self):
+        initial = self.resource("DataSource")
+        initial["metadata"]["annotations"] = {"bk_username": "submitter", "custom": "kept"}
+        initial["spec"].update(report_config={"period": 1}, desired_status="Created")
+        initial["status"].update(phase="Stopped", start_time="old")
+        plan = snapshot_restore._plan_step(initial, configured=None, initial_start=True)
+        digest = source._replay_digest({"report_config": {"period": 1}, "desired_status": "running"})
+        self.assertEqual(plan, {"baseline": digest, "target": digest})
+        plan["start_time"] = "old"
+        target = deepcopy(initial)
+        target["spec"]["desired_status"] = "running"
+        self.assertEqual(snapshot_restore._observed(target, plan, {"accepted": True}), "pending")
+
+        target["status"].update(phase="Ok", start_time="new")
+        target["metadata"]["annotations"]["bk_username"] = "controller"
+        self.assertEqual(snapshot_restore._observed(target, plan, {"accepted": True}), "running")
+        target["spec"]["report_config"]["period"] = 2
+        with self.assertRaises(BKBaseResourceMappingError):
+            snapshot_restore._observed(target, plan, {"accepted": True})
 
 
 @override_settings(BKBASE_API_VERSION="v4", BKBASE_V4_TENANT="default", BKBASE_V4_NAMESPACE="audit")
@@ -251,6 +374,57 @@ class SnapshotRestoreTests(TestCase):
         for key in self.binding["storages"]:
             self.resources[key]["metadata"]["annotations"]["task_stopped"] = "false"
 
+    def prepare_running_split_prefix_source(self, connection_url="https://source.test"):
+        self.system.callback_url = "https://source.test/prod"
+        self.system.save(update_fields=["callback_url"])
+        resource = ResourceType.objects.get(system_id=self.system.system_id, resource_type_id="asset")
+        resource.path = "/v1/assets/"
+        resource.save(update_fields=["path"])
+        self.resources["conn"]["spec"]["conn_info"]["url"] = connection_url
+        self.resources["source"]["spec"]["report_config"]["path"] = "/prod/v1/assets/"
+        self.ready("source")
+        self.downstream_running()
+
+    def test_restore_running_source_accepts_equivalent_full_url_with_split_prefix(self):
+        self.prepare_running_split_prefix_source()
+
+        self.assertEqual(self.page_toggle()["status"], SnapshotRunningStatus.PREPARING)
+        self.assertEqual(self.puts(), [])
+        self.advance()
+        self.assertEqual([name for name, _ in self.puts()], ["source"])
+        self.assertEqual(self.puts()[0][1]["spec"]["report_config"]["path"], "/prod/v1/assets/")
+        self.ready("source")
+        self.advance(SnapshotRunningStatus.RUNNING)
+        self.assertEqual(self.resources["source"]["spec"]["report_config"]["path"], "/prod/v1/assets/")
+
+    def test_restore_rejects_double_slash_or_actual_url_change_when_source_running(self):
+        self.prepare_running_split_prefix_source()
+
+        for scenario in ("double_slash", "callback_changed"):
+            with self.subTest(scenario=scenario):
+                if scenario == "double_slash":
+                    self.resources["conn"]["spec"]["conn_info"]["url"] = "https://source.test/"
+                else:
+                    self.resources["conn"]["spec"]["conn_info"]["url"] = "https://source.test"
+                    self.system.callback_url = "https://source.test/v2"
+                    self.system.save(update_fields=["callback_url"])
+
+                with self.assertRaisesRegex(
+                    BKBaseResourceMappingError, "Callback update requires the matching stopped DataSource"
+                ):
+                    self.page_toggle()
+                self.assertEqual(self.puts(), [])
+
+    def test_restore_equivalent_full_url_still_rejects_unmarked_mismatched_authorization(self):
+        self.prepare_running_split_prefix_source()
+        self.resources["conn"]["spec"]["conn_info"]["headers"]["Authorization"] = "different-auth"
+
+        with self.assertRaisesRegex(
+            BKBaseResourceMappingError, "Replay cannot change the existing PULL endpoint or configuration"
+        ):
+            self.page_toggle()
+        self.assertEqual(self.puts(), [])
+
     def advance(self, expected=SnapshotRunningStatus.PREPARING):
         tasks.start_snapshot.run()
         self.snapshot.refresh_from_db()
@@ -420,7 +594,7 @@ class SnapshotRestoreTests(TestCase):
         self.advance()
         self.assertEqual([key for key, _ in self.puts()], ["source"])
 
-    def test_unknown_applied_source_can_be_confirmed_without_another_write(self):
+    def test_unknown_source_replay_stays_unconfirmed_even_if_target_is_observed(self):
         self.downstream_running()
         self.enable()
         self.timeout = "source"
@@ -428,11 +602,14 @@ class SnapshotRestoreTests(TestCase):
         self.advance()
         self.assertTrue(self.operation()["outcome_unknown"])
         self.advance()
+        self.resources["source"]["status"]["phase"] = "Failed"
+        self.advance()
+        self.assertTrue(self.operation()["outcome_unknown"])
         self.ready("source")
-        self.advance(SnapshotRunningStatus.RUNNING)
-        self.assertFalse(self.operation()["outcome_unknown"])
+        self.advance()
+        self.assertTrue(self.operation()["outcome_unknown"])
         self.assertIsNone(self.operation()["writes"]["data_source"]["accepted"])
-        self.assertEqual(self.operation()["writes"]["data_source"]["observed"], "running")
+        self.assertEqual(self.operation()["writes"]["data_source"]["observed"], "pending")
         self.assertEqual(len(self.puts()), 1)
 
     def test_snapshot_lock_busy_skips_tick_without_spending_observation_budget(self):
@@ -461,7 +638,7 @@ class SnapshotRestoreTests(TestCase):
 
     def test_remote_drift_or_local_shared_writer_prevents_any_restore_write(self):
         self.enable()
-        self.resources["doris"]["spec"]["tableInfo"]["expire"] = 99
+        self.resources["doris"]["spec"]["tableInfo"]["source"] = self.ref("ResultTable", "other_rt")
         self.advance(SnapshotRunningStatus.FAILED)
         self.assertEqual(self.puts(), [])
         Snapshot.objects.create(
@@ -474,6 +651,20 @@ class SnapshotRestoreTests(TestCase):
             self.enable()
         self.assertEqual(Snapshot.objects.values().get(pk=self.snapshot.pk), before)
         self.assertEqual(self.puts(), [])
+
+    def test_restore_state_steps_preserve_latest_clean_rules_and_storage_configuration(self):
+        self.enable()
+        self.resources["clean"]["spec"]["rules"] = [{"change": True}]
+        self.resources["doris"]["spec"]["tableInfo"]["expire"] = 99
+        self.resources["data"]["spec"]["unmanaged"] = {"changed": True}
+        self.advance()
+        self.advance()
+        self.assertEqual([name for name, _ in self.puts()], ["clean"])
+        self.assertEqual(self.puts()[0][1]["spec"]["rules"], [{"change": True}])
+        self.ready("clean")
+        self.advance()
+        self.assertEqual([name for name, _ in self.puts()], ["clean", "doris"])
+        self.assertEqual(self.puts()[1][1]["spec"]["tableInfo"]["expire"], 99)
 
     def basic_collector(self):
         self.snapshot.join_data_type = "basic"
@@ -637,6 +828,7 @@ class SnapshotRestoreTests(TestCase):
         self.downstream_running()
         callback = self.update_stopped_callback()
         self.assertNotIn("source_provision", self.snapshot.bkbase_v4_resources)
+        baseline = deepcopy(self.resources["conn"])
         self.assertEqual(self.page_toggle()["status"], SnapshotRunningStatus.PREPARING)
         self.on_put = self.encrypt_connection_write
         self.advance()
@@ -645,6 +837,15 @@ class SnapshotRestoreTests(TestCase):
         self.assertEqual(name, "conn")
         self.assertEqual(payload["spec"]["conn_info"]["url"], callback)
         self.assertEqual(payload["spec"]["conn_info"]["headers"]["Authorization"], self.system.base64_token)
+        operation = self.operation()
+        plan = operation["plan"]["connection"]
+        self.assertEqual(plan["baseline"], old_connection_digest(baseline))
+        self.assertEqual(plan["target"], old_connection_digest({"kind": "DataConn", **payload}))
+        self.assertEqual(plan["public_target"], old_connection_digest({"kind": "DataConn", **payload}, public=True))
+        self.assertEqual(
+            operation["writes"]["connection"]["connection_digest"], old_connection_digest(self.resources["conn"])
+        )
+        self.resources["conn"]["metadata"]["annotations"]["bk_username"] = "controller"
         self.advance()
         self.assertEqual([name for name, _ in self.puts()], ["conn"])
         self.resources["conn"]["status"]["phase"] = "Ok"
@@ -809,18 +1010,30 @@ class SnapshotRestoreTests(TestCase):
         return callback
 
     def test_running_refresh_updates_self_provisioned_basic_connection(self):
+        self.resources["source"]["metadata"]["annotations"]["bk_username"] = "existing_operator"
+        baseline = deepcopy(self.resources["conn"])
         callback = self.configure_running_basic()
         self.on_put = self.encrypt_connection_write
         self.advance()
         self.on_put = None
         self.assertEqual([name for name, _ in self.puts()], ["conn"])
-        self.assertEqual(self.puts()[0][1]["spec"]["conn_info"]["url"], callback)
+        payload = self.puts()[0][1]
+        self.assertEqual(payload["spec"]["conn_info"]["url"], callback)
+        operation = self.operation()
+        self.assertEqual(operation["connection_plan"]["baseline"], old_connection_digest(baseline))
+        self.assertEqual(
+            operation["connection_plan"]["public_target"],
+            old_connection_digest({"kind": "DataConn", **payload}, public=True),
+        )
+        self.assertEqual(operation["connection_digest"], old_connection_digest(self.resources["conn"]))
+        self.resources["conn"]["metadata"]["annotations"]["bk_username"] = "controller"
         self.advance()
         self.assertEqual([name for name, _ in self.puts()], ["conn"])
         self.ready("conn")
         self.advance()
         self.assertEqual([name for name, _ in self.puts()], ["conn", "source"])
         self.ready("source")
+        self.resources["source"]["metadata"]["annotations"]["bk_username"] = "different_operator"
         self.advance(SnapshotRunningStatus.RUNNING)
         self.assertEqual(self.snapshot.bkbase_v4_resources["clean_role"], "existing")
 
@@ -935,11 +1148,96 @@ class SnapshotRestoreTests(TestCase):
         self.assertIn('"start_time": 0', payload["spec"]["report_config"]["body"])
         self.assertEqual(payload["spec"]["report_config"]["history_data"]["start_time"], "0")
         self.assertEqual(self.snapshot.pull_type, "partial")
+        self.advance()
         self.ready("source")
         self.resources["source"]["status"]["history_id"] = 22
         self.advance(SnapshotRunningStatus.RUNNING)
         self.assertEqual(self.snapshot.pull_type, "full")
         self.assertEqual(self.resources["conn"], old_connection)
+
+    def save_legacy_running_mode_change(self, *, already_at_target=False, saw_transition=False):
+        """保存旧 Worker 已受理后使用的 JSON 形态，直接从新 Worker 回读。"""
+        self.downstream_running()
+        self.ready("source")
+        self.snapshot.pull_config = {"sensitivity": "public"}
+        self.snapshot.storages.update(status=SnapshotRunningStatus.RUNNING)
+        resource_type = ResourceType.objects.get(system_id=self.system.system_id, resource_type_id="asset")
+        handler = HttpPullHandler(self.system, resource_type, self.snapshot, self.snapshot.join_data_type)
+        handler.pull_type = "full"
+        params = handler.config
+        context = source.get_bkbase_context()
+        current, desired, _, _, observed_connection = source._replay_preflight(
+            self.snapshot, params, context, configure=True, source_only=True
+        )
+        if already_at_target:
+            current = desired
+        legacy_digest = source._replay_inputs(self.snapshot, params, context, legacy=True)
+        self.assertNotEqual(legacy_digest, source._replay_inputs(self.snapshot, params, context))
+        operation = {
+            "operation_id": "synthetic_legacy_replay",
+            "mode": "configure",
+            "connection_required": False,
+            "active": True,
+            "input_digest": legacy_digest,
+            "source_digest": source._replay_resource_digest(current),
+            "desired_digest": source._replay_resource_digest(desired),
+            "baseline": {
+                "connection": source._replay_resource_digest(observed_connection),
+                **{key: source._replay_resource_digest(self.resources[key]) for key in ("clean", "doris", "hdfs")},
+            },
+            "attempted": True,
+            "accepted": True,
+            "outcome_unknown": False,
+            "source_state": None,
+            "data_completed": None,
+            "poll_count": int(saw_transition),
+            "target_pull_type": "full",
+            "start_time": current["status"].get("start_time"),
+            "history_id": 21,
+        }
+        if saw_transition:
+            operation.update(saw_transition=True, config_observed=True)
+        self.snapshot.bkbase_v4_resources = {**self.binding, "source_replay": operation}
+        self.snapshot.status = SnapshotRunningStatus.PREPARING
+        self.snapshot.save(update_fields=["bkbase_v4_resources", "status", "pull_config"])
+        self.resources["source"] = deepcopy(desired)
+        self.resources["source"]["status"].update(phase="Ok", history_id=21)
+        return operation
+
+    def test_legacy_running_mode_change_resumes_when_readback_proves_changed_target(self):
+        operation = self.save_legacy_running_mode_change()
+        self.assertNotEqual(operation["source_digest"], operation["desired_digest"])
+        self.assertEqual(self.resources["source"]["status"]["start_time"], operation["start_time"])
+        self.advance(SnapshotRunningStatus.RUNNING)
+        self.assertEqual(self.snapshot.pull_type, "full")
+        self.assertTrue(self.operation()["config_observed"])
+        self.assertIsNone(self.operation()["data_completed"])
+        self.assertEqual(self.puts(), [])
+
+    def test_legacy_running_mode_change_resumes_when_transition_and_history_correlate(self):
+        operation = self.save_legacy_running_mode_change(already_at_target=True, saw_transition=True)
+        self.assertEqual(operation["source_digest"], operation["desired_digest"])
+        self.resources["source"]["status"].pop("start_time")
+        self.advance(SnapshotRunningStatus.RUNNING)
+        self.assertEqual(self.snapshot.pull_type, "full")
+        self.assertEqual(self.puts(), [])
+
+    def test_legacy_running_mode_change_waits_without_authoritative_write_evidence(self):
+        operation = self.save_legacy_running_mode_change(already_at_target=True, saw_transition=True)
+        for changes in (
+            {"saw_transition": False},
+            {"history_id": 23},
+            {"history_id": None},
+            {"accepted": None, "outcome_unknown": True},
+            {"accepted": False},
+        ):
+            with self.subTest(changes=changes):
+                self.snapshot.bkbase_v4_resources = {**self.binding, "source_replay": {**operation, **changes}}
+                self.snapshot.save(update_fields=["bkbase_v4_resources"])
+                self.advance()
+                self.assertEqual(self.snapshot.pull_type, "partial")
+                self.assertTrue(self.operation()["config_observed"])
+                self.assertEqual(self.puts(), [])
 
     def configure_basic_collector_etl(self, collector):
         plugin_clean = self.ref("Clean", "plugin_clean")
@@ -1222,7 +1520,7 @@ class SnapshotRestoreTests(TestCase):
         self.assertEqual(collector.join_data_rt, "11_legacy_logical")
         self.assertEqual([name for name, _ in self.puts()], ["source", "log_clean", "second_clean"])
 
-    def test_basic_observes_unknown_source_before_adding_new_collector(self):
+    def test_basic_observes_unknown_source_without_writing_new_collector(self):
         first = self.basic_collector()
         self.enable_basic()
         self.timeout = "source"
@@ -1234,9 +1532,10 @@ class SnapshotRestoreTests(TestCase):
         self.assertEqual([name for name, _ in self.puts()], ["source"])
         self.ready("source")
         self.advance()
-        self.resources["log_clean"]["status"]["phase"] = "Ok"
-        self.advance()
-        self.finish_added_collector(second)
+        second.refresh_from_db()
+        self.assertFalse(second.join_data_rt)
+        self.assertEqual([name for name, _ in self.puts()], ["source"])
+        self.assertTrue(self.operation()["outcome_unknown"])
 
     def test_basic_retries_added_collector_preflight_without_replaying_source(self):
         first = self.basic_collector()
@@ -1277,12 +1576,11 @@ class SnapshotRestoreTests(TestCase):
         self.assertEqual(first.join_data_rt, "11_legacy_logical")
         self.finish_added_collector(added[0])
 
-    def test_basic_reentry_observes_old_source_and_replans_unclaimed_collector_after_etl(self):
+    def test_basic_reentry_observes_accepted_source_and_replans_unclaimed_collector_after_etl(self):
         collector = self.basic_collector()
         self.enable_basic()
-        self.timeout = "source"
-        self.apply_then_timeout = True
         self.advance()
+        self.assertTrue(self.operation()["writes"]["data_source"]["accepted"])
         self.configure_basic_collector_etl(collector)
         edited = deepcopy(self.resources["log_clean"]["spec"]["rules"])
         with mock.patch.object(snapshot_restore, "BKBASE_V4_MAX_POLLS", 1):
@@ -1565,11 +1863,74 @@ class SnapshotRestoreTests(TestCase):
     def test_restore_accepts_server_rewritten_source_updater(self):
         self.downstream_running()
         self.resources["source"]["spec"]["updated_by"] = "initial_operator"
+        self.resources["source"]["metadata"]["annotations"]["bk_username"] = "initial_operator"
         self.enable()
+        self.resources["source"]["metadata"]["annotations"]["bk_username"] = "latest_operator"
         self.on_put = lambda: self.resources["source"]["spec"].update(updated_by="restore_operator")
         self.advance()
+        self.assertEqual(self.puts()[0][1]["metadata"]["annotations"]["bk_username"], "latest_operator")
         self.ready("source")
+        self.resources["source"]["metadata"]["annotations"]["bk_username"] = "restore_operator"
         self.advance(SnapshotRunningStatus.RUNNING)
+        self.assertEqual(len(self.puts()), 1)
+
+    def test_asset_restore_accepts_operator_annotation_added_by_get_without_resending(self):
+        self.downstream_running()
+        before = deepcopy(self.resources["source"])
+        self.enable()
+        self.advance()
+        ((name, payload),) = self.puts()
+        self.assertEqual(name, "source")
+        self.assertEqual(payload["metadata"]["annotations"], before["metadata"]["annotations"])
+        self.assertEqual(payload["spec"]["report_config"]["history_data"]["start_time"], "0")
+        write = self.operation()["writes"]["data_source"]
+        self.assertTrue(write["accepted"])
+        self.ready("source")
+        self.resources["source"]["metadata"]["annotations"]["bk_username"] = "platform_operator"
+        self.assertEqual(self.resources["source"]["status"]["history_id"], write["history_id"])
+
+        self.advance(SnapshotRunningStatus.RUNNING)
+
+        self.assertEqual(len(self.puts()), 1)
+        self.assertEqual(self.operation()["writes"]["data_source"]["observed"], "running")
+
+    def test_retry_with_an_old_accepted_source_plan_refuses_to_resend(self):
+        self.downstream_running()
+        old_source = deepcopy(self.resources["source"])
+        old_target = snapshot_restore._desired(old_source)
+        old_source["spec"]["desired_status"] = "stopped"
+        old_target["spec"]["desired_status"] = "running"
+        self.enable()
+        self.advance()
+        self.assertEqual([name for name, _ in self.puts()], ["source"])
+
+        operation = self.operation()
+        operation["plan"]["data_source"] = {
+            "baseline": source._replay_resource_digest(old_source),
+            "target": source._replay_resource_digest(old_target),
+        }
+        self.snapshot.save(update_fields=["bkbase_v4_resources"])
+        self.ready("source")
+
+        self.advance(SnapshotRunningStatus.FAILED)
+        with self.assertRaisesRegex(BKBaseResourceMappingError, "DataSource configuration drifted"):
+            self.enable()
+        self.assertEqual([name for name, _ in self.puts()], ["source"])
+
+    def test_asset_restore_rejects_a_changed_replay_window_even_if_the_operator_changed(self):
+        self.downstream_running()
+        self.resources["source"]["metadata"]["annotations"]["bk_username"] = "previous_operator"
+        self.enable()
+        self.advance()
+        ((_, payload),) = self.puts()
+        self.assertEqual(payload["metadata"]["annotations"]["bk_username"], "previous_operator")
+        self.ready("source")
+        self.resources["source"]["metadata"]["annotations"]["bk_username"] = "different_operator"
+        self.resources["source"]["spec"]["report_config"]["history_data"]["start_time"] = "456"
+
+        self.advance(SnapshotRunningStatus.FAILED)
+
+        self.assertEqual(len(self.puts()), 1)
 
     def test_restore_still_detects_changed_nested_source_field(self):
         self.downstream_running()
@@ -1577,8 +1938,20 @@ class SnapshotRestoreTests(TestCase):
         self.enable()
         self.advance()
         self.ready("source")
+        self.resources["source"]["metadata"]["annotations"]["bk_username"] = "platform_operator"
         self.resources["source"]["spec"]["report_config"]["updated_by"] = "changed_value"
         self.advance(SnapshotRunningStatus.FAILED)
+
+    def test_asset_restore_ignores_changes_to_unrelated_source_annotations(self):
+        self.downstream_running()
+        self.enable()
+        self.advance()
+        self.ready("source")
+        self.resources["source"]["metadata"]["annotations"].update(bk_username="operator", keep="changed")
+
+        self.advance(SnapshotRunningStatus.RUNNING)
+
+        self.assertEqual([name for name, _ in self.puts()], ["source"])
 
     @override_settings(BKBASE_API_VERSION="v3")
     def test_v3_toggle_and_task_retain_legacy_storage_start(self):
@@ -1598,11 +1971,43 @@ class SnapshotRestoreTests(TestCase):
         self.assertEqual([key for key, _ in self.puts()], ["source"])
         updated_status = self.resources["source"]["status"]
         self.resources["source"]["status"] = baseline_status
+        self.resources["source"]["metadata"]["annotations"]["bk_username"] = "platform_operator"
         self.advance()
         self.resources["source"]["status"] = updated_status
         self.ready("source")
         self.advance(SnapshotRunningStatus.RUNNING)
         self.assertEqual(len(self.puts()), 1)
+
+    def test_changed_replay_window_and_old_running_state_need_new_source_generation(self):
+        self.downstream_running()
+        self.ready("source")
+        current = self.resources["source"]
+        current["spec"]["report_config"]["history_data"]["start_time"] = "previous_window"
+        baseline = deepcopy(current["status"])
+        self.enable()
+        self.advance()
+        submitted = deepcopy(current["status"])
+        current["status"] = baseline
+        self.advance()
+        self.assertEqual(self.operation()["writes"]["data_source"]["observed"], "pending")
+        current["status"] = submitted
+        self.ready("source")
+        self.advance(SnapshotRunningStatus.RUNNING)
+        self.assertEqual([key for key, _ in self.puts()], ["source"])
+
+    def test_stopped_source_direct_ok_receipt_needs_matching_new_get(self):
+        self.downstream_running()
+        current = self.resources["source"]
+        baseline = deepcopy(current["status"])
+        self.on_put = lambda: self.ready("source")
+        self.enable()
+        self.advance()
+        submitted = deepcopy(current["status"])
+        current["status"] = baseline
+        self.advance()
+        current["status"] = submitted
+        self.advance(SnapshotRunningStatus.RUNNING)
+        self.assertEqual([key for key, _ in self.puts()], ["source"])
 
     def test_unknown_same_configuration_replay_is_not_inferred_from_old_running_source(self):
         self.downstream_running()
@@ -1611,6 +2016,7 @@ class SnapshotRestoreTests(TestCase):
         self.timeout = "source"
         self.enable()
         self.advance()
+        self.resources["source"]["metadata"]["annotations"]["bk_username"] = "platform_operator"
         self.advance()
         self.assertEqual([key for key, _ in self.puts()], ["source"])
         self.assertTrue(self.operation()["outcome_unknown"])
@@ -1771,7 +2177,7 @@ class SnapshotRestoreTests(TestCase):
         resource_type = ResourceType.objects.get(system_id=self.system.system_id, resource_type_id="asset")
         handler = HttpPullHandler(self.system, resource_type, self.snapshot, "basic")
         self.assertTrue(source.prepare_snapshot_replay(self.snapshot, handler.config))
-        self.resources["redis"]["spec"]["tableInfo"]["expire"] = 99
+        self.resources["redis"]["spec"]["tableInfo"]["storage"] = self.ref("Redis", "other_cluster")
         self.advance(SnapshotRunningStatus.FAILED)
         self.assertEqual(self.puts(), [])
         self.assertIsNone(self.snapshot.bkbase_processing_id)
@@ -1801,7 +2207,7 @@ class SnapshotRestoreTests(TestCase):
         self.snapshot.save(update_fields=["bkbase_processing_id"])
         self.resources["clean"]["metadata"]["labels"] = {}
         self.enable()
-        self.resources["doris"]["spec"]["tableInfo"]["expire"] = 99
+        self.resources["doris"]["spec"]["tableInfo"]["storage"] = self.ref("Doris", "other_cluster")
         self.advance(SnapshotRunningStatus.FAILED)
         self.assertEqual(self.puts(), [])
         self.assertIsNone(self.snapshot.bkbase_processing_id)

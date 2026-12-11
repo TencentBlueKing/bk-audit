@@ -103,7 +103,7 @@
 </template>
 
 <script setup lang='ts'>
-  import { InfoBox } from 'bkui-vue';
+  import { openAuditConfirm } from '@utils/assist/audit-confirm';
   import _ from 'lodash';
   import {
     computed,
@@ -532,18 +532,16 @@
       // 常规策略
       if (controlTypeId.value === 'BKM' && (treatAsCreate || !(formData.value.status === 'running'))) {
         isSwitchSuccess = false;
-        InfoBox({
+        openAuditConfirm({
+          kind: 'danger',
           title: t('是否启用该策略'),
-          subTitle: t('启用策略将开始按照策略进行审计并输出异常事件，请确认是否启用该策略'),
+          description: t('启用策略将开始按照策略进行审计并输出异常事件，请确认是否启用该策略'),
           confirmText: t('启用'),
           cancelText: t('暂不启用'),
-          headerAlign: 'center',
-          contentAlign: 'center',
-          footerAlign: 'center',
           onConfirm() {
             SendSwitchStrategy(true);
           },
-          onClose() {
+          onCancel() {
             SendSwitchStrategy(false);
           },
         });
@@ -640,16 +638,14 @@
     const submitAsCreate = !isEditMode;
     // ai策略
     if (controlTypeId.value !== 'BKM') {
-      InfoBox({
+      openAuditConfirm({
+        kind: 'danger',
         title: t('策略提交确认'),
-        subTitle: submitAsCreate
+        description: submitAsCreate
           ? t('策略一旦提交，审计中心会开启策略配置的相关检测，若有风险命中策略会立即输出风险，请仔细检查策略配置是否正确以免输出错误风险。')
           : t('本次将提交所有已修改的内容'),
         confirmText: t('提交'),
         cancelText: t('取消'),
-        headerAlign: 'center',
-        contentAlign: 'center',
-        footerAlign: 'center',
         onConfirm() {
           doSave();
         },

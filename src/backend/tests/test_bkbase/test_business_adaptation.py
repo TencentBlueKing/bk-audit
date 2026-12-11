@@ -7,7 +7,7 @@ from copy import deepcopy
 from types import SimpleNamespace
 from unittest import mock
 
-from django.test import TestCase, TransactionTestCase, override_settings
+from django.test import TestCase, override_settings
 
 from core.exceptions import LockError
 from services.web.analyze.controls.base import BkbaseFlowController
@@ -22,6 +22,7 @@ from services.web.databus.collector_plugin.handlers import (
 from services.web.databus.models import CollectorConfig, CollectorPlugin
 from services.web.strategy_v2.constants import StrategyStatusChoices
 from services.web.strategy_v2.models import Strategy
+from tests.base import FastTransactionTestCase
 from tests.test_bkbase.test_flow_pure_operation import FlowFixture
 
 
@@ -280,7 +281,7 @@ class BusinessAdaptationTests(TestCase):
 @override_settings(
     BKBASE_API_VERSION="v4", BKBASE_V4_TENANT="tenant_a", BKBASE_V4_NAMESPACE="audit", BKBASE_V4_MCP_PROJECT_ID=11
 )
-class BusinessFlowGenerationTests(FlowFixture, TransactionTestCase):
+class BusinessFlowGenerationTests(FlowFixture, FastTransactionTestCase):
     def setUp(self):
         super().setUp()
         Strategy.objects.filter(pk=self.strategy.pk).update(status=StrategyStatusChoices.DISABLED)

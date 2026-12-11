@@ -258,7 +258,11 @@ class SqlDataSearchExecutor(
         for rt in bulk_resp:
             if rt.get("result"):
                 continue
-            raise DataSearchTablePermission(rt.get("user_id"), rt.get("object_id"))
+            raise DataSearchTablePermission(
+                rt.get("user_id"),
+                rt.get("object_id"),
+                note=gettext("请联系场景管理员处理"),
+            )
 
     def render_value(self, var: SQLDataSearchInputVariable, value: Any) -> Any:
         """
@@ -553,6 +557,8 @@ class ApiToolExecutor(BaseToolExecutor[ApiToolConfig, APIToolExecuteParams, ApiT
                 err_type=ApiToolErrorType.REQUEST_ERROR,
                 message=str(e),
             )
+        except ApiToolExecuteError:
+            raise
         except Exception as e:  # NOCC:broad-except(需要处理所有错误)
             logger.error(f"[{self.__class__.__name__}] Request Failed: {e}", exc_info=True)
             raise ApiToolExecuteError(status_code=500, detail=gettext("请求异常，请联系系统管理员"))

@@ -20,7 +20,7 @@ from unittest import mock
 from django.test import TestCase
 from pydantic import ValidationError
 
-from core.exceptions import PermissionException
+from core.exceptions import ValidationError as BusinessValidationError
 from services.web.tool.constants import (
     PROFILE_ACCOUNT_TYPES,
     SmartPageToolConfig,
@@ -275,13 +275,18 @@ class ValidateUsageLimitsTest(TestCase):
 
     @mock.patch("services.web.common.default_value_validator.DefaultValueValidator")
     def test_disallowed_account_type_raises(self, mock_validator_cls):
-        """使用的账号类型不在允许集合内，抛权限异常"""
+        """使用的账号类型不在允许集合内，抛普通业务异常（400，不触发权限弹窗）"""
         tool = self._make_tool(usage_limits={"scenes": {"1001": {"account_type": ["form_ctx"]}}})
         resource = self._make_resource()
         mock_validator_cls.return_value.get_accessible_scopes.return_value = ({"1001"}, set())
         params = {"params": {"form_openid": "xxx"}}
-        with self.assertRaises(PermissionException):
+        with self.assertRaises(BusinessValidationError) as cm:
             resource._validate_usage_limits(tool, params, "user1")
+        # 账号类型限制不可申请：必须是普通业务错误（400），且不带 IAM 申请信息（无 apply_url / 9900403）
+        self.assertEqual(cm.exception.STATUS_CODE, 400)
+        self.assertNotEqual(getattr(cm.exception, "code", None), "9900403")
+        self.assertNotIn("apply_url", str(getattr(cm.exception, "data", "") or ""))
+        self.assertIn("账号类型", str(cm.exception))
 
     @mock.patch("services.web.common.default_value_validator.DefaultValueValidator")
     def test_no_account_type_param_used(self, mock_validator_cls):

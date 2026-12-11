@@ -31,13 +31,15 @@
           :steps-title="stepsTitle" />
       </div>
     </div>
-    <div
-      v-else
-      class="cur-step-with-sidebar">
-      <header-steps
-        :cur-step="Number(curStep)"
-        :steps-title="stepsTitle" />
-    </div>
+    <teleport
+      v-else-if="isHeaderSlotActive"
+      to="#teleport-nav-step">
+      <div class="cur-step-with-sidebar">
+        <header-steps
+          :cur-step="Number(curStep)"
+          :steps-title="stepsTitle" />
+      </div>
+    </teleport>
 
     <div :class="route.params?.isShowSideBar !== 'true' ? 'step-content' : 'step-content-with-sidebar'">
       <component
@@ -79,6 +81,11 @@
           @click="handlerStep2Submit">
           {{ t("提交并下一步") }}
         </bk-button>
+        <bk-button
+          class="ml10"
+          @click="handlerCancel">
+          {{ t("取消") }}
+        </bk-button>
       </div>
       <div
         v-if="Number(curStep) === 2"
@@ -97,6 +104,11 @@
           @click="handlerStep2Submit">
           {{ t("提交并下一步") }}
         </bk-button>
+        <bk-button
+          class="ml10"
+          @click="handlerCancel">
+          {{ t("取消") }}
+        </bk-button>
       </div>
       <div
         v-if="Number(curStep) === 3"
@@ -108,16 +120,20 @@
           class="ml10"
           :disabled="isStep3Disabled"
           theme="primary"
-          @click="handlerStep3Submit">
-          {{ t("完成并下一步") }}
+          @click="handlerStep3Finish">
+          {{ t("完成并接入系统") }}
+        </bk-button>
+        <bk-button
+          class="ml10"
+          @click="handlerCancel">
+          {{ t("取消") }}
         </bk-button>
       </div>
     </div>
   </div>
 </template>
 
-<script setup lang="tsx">
-  import { InfoBox } from 'bkui-vue';
+<script setup lang="ts">
   import { computed, onMounted, ref, watch } from 'vue';
   import { useI18n } from 'vue-i18n';
   import { useRoute, useRouter } from 'vue-router';
@@ -134,7 +150,10 @@
 
   import useEventBus from '@/hooks/use-event-bus';
   import useMessage from '@/hooks/use-message';
+  import usePageHeaderSlot from '@/hooks/use-page-header-slot';
   import useRequest from '@/hooks/use-request';
+
+  import { openAuditConfirm } from '@utils/assist/audit-confirm';
 
   interface FormData {
     name: string;
@@ -146,6 +165,7 @@
   const route = useRoute();
   const router = useRouter();
   const { on: onEvent } = useEventBus();
+  const { isActive: isHeaderSlotActive } = usePageHeaderSlot();
 
   // 是否在带侧边栏模式
   const withSidebar = computed(() => route.params?.isShowSideBar === 'true');
@@ -261,21 +281,14 @@
         fetchSystemCreated(formData);
       }
     } else {
-      InfoBox({
-        type: 'warning',
+      openAuditConfirm({
+        kind: 'danger',
         title: t('确认接入该系统?'),
-        contentAlign: 'left',
-        content: (
-        <div>
-          <div>
-            <span>{t('系统')}：</span>
-            <span style="color: #313238;">{`${formData.name}(${formData.instance_id})`}</span>
-          </div>
-          <div style="background: #F5F6FA; border-radius: 2px;padding:16px;margin-top: 10px;font-size: 12px;color: #4D4F56;line-height: 22px;letter-spacing: 0;">
-            {t('当前系统为从“审计中心”接入，在审计中心所做的变更将会完全同步至权限中心，请确认后操作')}
-          </div>
-        </div>
-      ),
+        metas: [{
+          label: t('系统'),
+          value: `${formData.name}(${formData.instance_id})`,
+        }],
+        description: t('当前系统为从“审计中心”接入，在审计中心所做的变更将会完全同步至权限中心，请确认后操作'),
         cancelText: t('取消'),
         confirmText: t('确定接入'),
         onConfirm() {
@@ -296,7 +309,6 @@
             }
           }
         },
-        onCancel() { },
       });
     }
   };
@@ -341,7 +353,7 @@
     });
   };
 
-  const handlerStep3Submit = () => {
+  const handlerStep3Finish = () => {
     window.changeConfirm = false;
     router.push({
       query: {
@@ -354,9 +366,10 @@
   // 取消 - 从引导页返回引导页，从列表进入返回列表，其他返回 systemAccess
   const handlerCancel = () => {
     window.changeConfirm = false;
-    InfoBox({
+    openAuditConfirm({
+      kind: 'leave',
       title: t('确认取消当前操作?'),
-      content: t('已填写的内容将会丢失，请谨慎操作！'),
+      description: t('已填写的内容将会丢失，请谨慎操作！'),
       cancelText: t('留在当前页'),
       confirmText: t('确认取消'),
       onConfirm() {
@@ -378,7 +391,6 @@
           });
         }
       },
-      onCancel() { },
     });
   };
 
@@ -535,12 +547,9 @@
 }
 
 .cur-step-with-sidebar {
-  position: relative;
   display: flex;
-  width: 60%;
-  height: auto;
-  padding-bottom: var(--bk-theme-space-16);
-  margin: 0 auto;
+  width: 100%;
+  height: 100%;
   align-items: center;
   justify-content: center;
 }

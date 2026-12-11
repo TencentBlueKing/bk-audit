@@ -23,7 +23,7 @@ from blueapps.utils.logger import logger
 
 from apps.permission.handlers.actions import ActionEnum
 from apps.permission.handlers.resource_types import ResourceEnum
-from core.exceptions import PermissionException
+from core.exceptions import PermissionException, ValidationError
 from services.web.common.constants import CallerResourceType
 from services.web.scene.constants import ResourceVisibilityType, SceneStatus
 from services.web.scene.filters import CompositeScopeFilter
@@ -68,13 +68,14 @@ class RiskCallerPermission(BaseCallerPermission):
         try:
             ct = CurrentType(current_type)
         except ValueError:
-            return False
+            raise ValidationError("下钻上下文类型非法")
         if ct == CurrentType.STRATEGY:
             return is_risk_related_to_strategy(instance_id, current_object_id)
         if ct == CurrentType.TOOL:
-            # 先校验工具与风险所属策略是否建立关联，且当前场景仍具备该工具可见性
+            # 工具与风险「非关联 / 变量不匹配」属于业务性不可用，非越权：
+            # 直接抛 ValidationError（400），绕开 should_skip_permission 的统一 403 包装
             if not is_tool_related_to_risk(instance_id, current_object_id):
-                return False
+                raise ValidationError("该工具与当前风险无关联，无法下钻")
             # 如调用方传入了工具变量值，则基于策略字段 drill_config 与风险事件进行值校验
             tool_variable_items = kwargs.get("tool_variables") or []
             variable_values = {item["raw_name"]: item["value"] for item in tool_variable_items}
@@ -102,7 +103,7 @@ class RiskCallerPermission(BaseCallerPermission):
                         event_end_time,
                         list(variable_values.keys()),
                     )
-                return valid
+                    raise ValidationError("下钻参数与当前风险不匹配，无法下钻")
             return True
 
 
@@ -324,7 +325,12 @@ def validate_tool_variables_with_risk(
         match_result = []
         for rule in rules:
             if rule["type"] == TargetValueTypeEnum.FIXED_VALUE.value:
-                if value != rule["target"]:
+                # 时间类变量按端比较：相对时间端不比较，固定端必须一致；其他变量整体比较
+                if rule.get("is_time"):
+                    matched = _time_fixed_value_matched(value, rule["target"])
+                else:
+                    matched = value == rule["target"]
+                if not matched:
                     match_result.append(False)
                     continue
             elif rule["type"] == TargetValueTypeEnum.FIELD.value:
@@ -395,6 +401,65 @@ def validate_tool_variables_with_risk(
     return True
 
 
+def _is_relative_time_item(value: Any) -> bool:
+    """时间（范围）选择器的单个相对时间表达式（如 now / now-6h / now-1y / now-3M / now-93d）。
+
+    相对表达式随当前时刻变化，属选择器的默认值声明而非固定约束：前端初始化时会将其
+    展开为具体时刻传参，无法也不应与配置字符串直接比对。
+    """
+    return isinstance(value, str) and value.strip().lower().startswith("now")
+
+
+def _is_relative_time_value(value: Any) -> bool:
+    """时间范围中是否含相对时间端（任一端为相对表达式即为真）。"""
+    items = value if isinstance(value, list) else [value]
+    return any(_is_relative_time_item(v) for v in items)
+
+
+_FIXED_TIME_FORMATS = (
+    "%Y-%m-%d %H:%M:%S",
+    "%Y-%m-%d %H:%M",
+    "%Y-%m-%d",
+    "%Y/%m/%d %H:%M:%S",
+    "%Y/%m/%d %H:%M",
+    "%Y/%m/%d",
+)
+
+
+def _parse_fixed_time(value: Any) -> Optional[datetime]:
+    """按常见时间格式解析固定时间端，无法解析返回 None。"""
+    for fmt in _FIXED_TIME_FORMATS:
+        with suppress(TypeError, ValueError):
+            return datetime.strptime(str(value).strip(), fmt)
+    return None
+
+
+def _is_same_fixed_time(expected: Any, actual: Any) -> bool:
+    """时间变量固定端的等值比较：先按原值比较，写法不同时各自解析为时刻后比较。"""
+    if expected == actual:
+        return True
+    expected_time, actual_time = _parse_fixed_time(expected), _parse_fixed_time(actual)
+    return expected_time is not None and expected_time == actual_time
+
+
+def _time_fixed_value_matched(value: Any, target: Any) -> bool:
+    """时间类变量固定值规则的匹配：相对时间端不比较，固定端必须与传入值一致。
+
+    - 全部为相对时间（如 ['now-1y', 'now']）：默认值声明，不做值校验
+    - 含固定端（如 ['now-1y', '2026-12-31 23:59:59']）：固定端逐一比较，相对端跳过
+    - 传入值与配置的端数不一致，或任一固定端不一致：不匹配
+    """
+    expected = target if isinstance(target, list) else [target]
+    actual = value if isinstance(value, list) else [value]
+    if expected and all(_is_relative_time_item(item) for item in expected):
+        return True
+    if len(expected) != len(actual):
+        return False
+    return all(
+        _is_relative_time_item(item) or _is_same_fixed_time(item, passed) for item, passed in zip(expected, actual)
+    )
+
+
 def _collect_check_rules(risk, tool_uid: str, drill_field: Optional[str] = None):
     """生成检查规则
 
@@ -404,7 +469,11 @@ def _collect_check_rules(risk, tool_uid: str, drill_field: Optional[str] = None)
         False 表示 drill_field 与该工具无绑定（字段名编造或配置已删除），调用方应拒绝。
     """
     from services.web.strategy_v2.models import Strategy
-    from services.web.tool.constants import FieldCategory
+    from services.web.tool.constants import (
+        BKVisionFieldCategory,
+        FieldCategory,
+        TargetValueTypeEnum,
+    )
     from services.web.tool.models import Tool
 
     strategy = (
@@ -422,14 +491,27 @@ def _collect_check_rules(risk, tool_uid: str, drill_field: Optional[str] = None)
 
     # 某些字段类型不检查值，比如时间范围选择器常会有NOW等非具体值
     uncheck_field = set()
+    # 全部时间类变量（含 BKVision 报表工具的两类）：其固定值规则按端比较
+    time_fields = set()
 
     tool = Tool.last_version_tool(tool_uid)
     cfg = (tool.config if tool else {}) or {}
+    all_time_categories = {
+        FieldCategory.TIME_RANGE_SELECT,
+        FieldCategory.TIME_SELECT,
+        BKVisionFieldCategory.TIME_RANGER,
+        BKVisionFieldCategory.TIME_PICKER,
+    }
     for item in cfg.get("input_variable") or []:
         name = (item or {}).get("raw_name")
         ftype = (item or {}).get("field_category")
+        if ftype in all_time_categories:
+            time_fields.add(name)
+        # 数据查询类工具的时间（范围）选择器变量按原设计整体豁免值校验
         if ftype in [FieldCategory.TIME_RANGE_SELECT, FieldCategory.TIME_SELECT]:
             uncheck_field.add(name)
+    # BKVision 工具的时间变量不做整体豁免：固定值规则按端比较——相对时间端为默认值声明
+    # 不比较，固定端（含混合范围的固定端）与字段引用规则照常校验
 
     # 收集所有字段的 drill_config 中与 tool_uid 匹配的映射（source_field -> (type, target, source_field_type)）
     # 遍历范围含四份字段配置：风险详情字段（risk_meta）+ 三组事件字段；
@@ -465,7 +547,27 @@ def _collect_check_rules(risk, tool_uid: str, drill_field: Optional[str] = None)
                 target_field_type = item.get("target_field_type")
                 if not src or not tv_type:
                     continue
-                mapping[src].append({"type": tv_type, "target": target_value, "target_field_type": target_field_type})
+                if tv_type == TargetValueTypeEnum.FIELD.value and not target_value:
+                    # 字段引用未选择目标字段（配置端可保存的残缺映射）：视为未配置值约束，
+                    # 不参与校验（与"绑定工具无变量映射"的放行语义一致），避免空目标字段
+                    # 取值落空导致该变量任意值均被拒绝
+                    logger.warning(
+                        "[drill_perm_diag] skip incomplete field mapping: risk=%s tool=%s source_field=%s",
+                        risk.risk_id,
+                        tool_uid,
+                        src,
+                    )
+                    continue
+                mapping[src].append(
+                    {
+                        "type": tv_type,
+                        "target": target_value,
+                        "target_field_type": target_field_type,
+                        # 时间类变量的固定值规则按端比较（见 _time_fixed_value_matched）：
+                        # 相对时间端视为默认值声明不比较，固定端必须一致
+                        "is_time": src in time_fields,
+                    }
+                )
     # 返回顺序需与调用方保持一致：(uncheck_field, mapping, has_binding)
     return uncheck_field, mapping, has_binding
 

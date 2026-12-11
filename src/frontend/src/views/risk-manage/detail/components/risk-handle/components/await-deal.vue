@@ -234,7 +234,7 @@
     type Ref,
   } from 'vue';
   import { useI18n } from 'vue-i18n';
-  import { onBeforeRouteLeave } from 'vue-router';
+  import { onBeforeRouteLeave, useRouter } from 'vue-router';
 
   import MetaManageService from '@service/meta-manage';
   import ProcessApplicationManageService from '@service/process-application-manage';
@@ -261,6 +261,7 @@
     isUserInput,
     syncPaParamVisibility,
   } from '@/utils/assist/pa-param-submit';
+  import { getSceneSystemParams } from '@/utils/assist/scene-system-params';
 
   interface Props {
     riskId: string,
@@ -303,6 +304,7 @@
 
   const props = defineProps<Props>();
   const emits = defineEmits<Emits>();
+  const router = useRouter();
   const dockEditorExpand = inject<(expanded: boolean) => void>('dockEditorExpand', () => {});
   const dockBoostState = inject<{
     isEditorBoosted: Ref<boolean>;
@@ -494,7 +496,21 @@
     formRef.value?.clearValidate?.();
   };
 
-  const handleSubmitSuccess = (message: string, shouldCollapse = false) => {
+  const goWhitelistList = () => {
+    const sceneId = String(props.detailData.scene_id || getSceneSystemParams().scope_id || '');
+    router.push({
+      name: 'riskWhitelistList',
+      query: sceneId
+        ? {
+          scene_id: sceneId,
+          scope_id: sceneId,
+          scope_type: 'scene',
+        }
+        : {},
+    });
+  };
+
+  const handleSubmitSuccess = (message: string, shouldCollapse = false, jumpWhitelist = false) => {
     handleEditorExpandChange(false);
     resetForm();
     if (shouldCollapse) {
@@ -502,6 +518,9 @@
     }
     emits('update');
     messageSuccess(message);
+    if (jumpWhitelist) {
+      goWhitelistList();
+    }
   };
 
   // 标记误报

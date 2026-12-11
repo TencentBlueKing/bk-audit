@@ -3,7 +3,7 @@ from copy import deepcopy
 from unittest import mock
 
 import requests
-from django.test import TransactionTestCase, override_settings
+from django.test import override_settings
 
 from services.web.analyze.controls.rule_audit import RuleAuditController
 from services.web.bkbase import flow
@@ -11,13 +11,14 @@ from services.web.bkbase.common import get_bkbase_context
 from services.web.bkbase.exceptions import BKBaseOperationSuperseded
 from services.web.strategy_v2.constants import StrategyStatusChoices
 from services.web.strategy_v2.models import Strategy
+from tests.base import FastTransactionTestCase
 from tests.test_bkbase.test_flow_pure_operation import FlowFixture
 
 
 @override_settings(
     BKBASE_API_VERSION="v4", BKBASE_V4_TENANT="tenant_a", BKBASE_V4_NAMESPACE="audit", BKBASE_V4_MCP_PROJECT_ID=11
 )
-class FlowOperationSafetyTests(FlowFixture, TransactionTestCase):
+class FlowOperationSafetyTests(FlowFixture, FastTransactionTestCase):
     def old_context(self):
         data = deepcopy(self.strategy.backend_data)
         data["bkbase_v4"]["operation_id"] = "old"

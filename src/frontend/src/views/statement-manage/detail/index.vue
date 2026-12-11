@@ -624,6 +624,8 @@
         route.params.id,
         {
           apiPrefix: `${window.PROJECT_CONFIG.AJAX_URL_PREFIX}/bkvision/`,
+          // 未配置仪表盘底色时不要单独铺一块背景，跟随页面
+          dashboardBgColor: 'transparent',
           chartToolMenu: [
             { type: 'tool', id: 'fullscreen', build_in: true },
             { type: 'tool', id: 'refresh', build_in: true },

@@ -639,7 +639,7 @@
 
 .param-section {
   & + .param-section {
-    margin-top: var(--bk-theme-space-8);
+    margin-top: var(--bk-theme-space-24);
   }
 }
 
@@ -647,7 +647,6 @@
   display: flex;
   align-items: center;
   width: 100%;
-  min-height: 32px;
   gap: var(--bk-theme-space-6);
   cursor: pointer;
 

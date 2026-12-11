@@ -4,7 +4,7 @@ from copy import deepcopy
 
 import requests
 from django.conf import settings
-from django.test import SimpleTestCase, TransactionTestCase, override_settings
+from django.test import SimpleTestCase, override_settings
 
 from apps.meta.constants import ConfigLevelChoices
 from apps.meta.models import GlobalMetaConfig
@@ -16,6 +16,7 @@ from services.web.databus.constants import (
     DEFAULT_REPLICA_WRITE_STORAGE_CONFIG_KEY,
     SnapshotRunningStatus,
 )
+from tests.base import FastTransactionTestCase
 from tests.test_bkbase.test_snapshot_clean_provision import (
     SnapshotCleanProvisionFixture,
 )
@@ -100,7 +101,7 @@ class CleanTargetComparisonTests(SimpleTestCase):
 @override_settings(
     BKBASE_API_VERSION="v4", BKBASE_V4_TENANT="default", BKBASE_V4_NAMESPACE="project_a", HIGH_RISK_PORTS=[]
 )
-class SnapshotCleanRuleEchoTests(SnapshotCleanProvisionFixture, TransactionTestCase):
+class SnapshotCleanRuleEchoTests(SnapshotCleanProvisionFixture, FastTransactionTestCase):
     def setUp(self):
         SnapshotCleanProvisionFixture.setUp(self)
         cluster = {"kind": "Doris", "tenant": "default", "namespace": "clusters", "name": "doris_a"}

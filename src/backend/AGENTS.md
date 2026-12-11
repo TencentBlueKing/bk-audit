@@ -15,7 +15,8 @@ Python 相关操作使用当前项目的 `.venv`，包括启动服务、管理�
 | 任务 | 入口 |
 | --- | --- |
 | 检查本次暂存文件 | `make quality` |
-| 常规测试 | `make test` |
+| 常规测试（快速，不收集覆盖率） | `make test`（本地复用测试库加 `TEST_ARGS=--reuse-db`） |
+| 常规测试（含覆盖率 `coverage.xml`） | `make test-cov` |
 | 常规及专项完整验证 | `make test-all` |
 
 - 测试所需中间件及运行方式见[测试指南](docs/testing.md)。按改动范围选择验证，分别记录常规与专项结果。

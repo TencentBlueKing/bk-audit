@@ -17,9 +17,9 @@
 <template>
   <div>
     <bk-form-item
-      class="is-required"
       :label="t('集群选择')"
-      property="bcs_cluster_id">
+      property="bcs_cluster_id"
+      required>
       <bk-loading
         class="form-item-common"
         :loading="isClustersListLoading">

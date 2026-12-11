@@ -188,8 +188,7 @@
     :rt-id="currentViewRtId" />
 </template>
 <script setup lang="ts">
-  import { InfoBox } from 'bkui-vue';
-  import { computed, type Directive, h, inject, nextTick, type Ref, ref, watch } from 'vue';
+  import { computed, type Directive, inject, nextTick, type Ref, ref, watch } from 'vue';
   import { useI18n } from 'vue-i18n';
 
   import StrategyManageService from '@service/strategy-manage';
@@ -201,6 +200,8 @@
   import EventLogComponent from './components/scheme-input/event-log.vue';
   import StructurePreview from './components/structure-preview.vue';
   import TableField from './components/table-field.vue';
+
+  import { openAuditConfirm } from '@utils/assist/audit-confirm';
 
   import useRequest from '@/hooks/use-request';
   import useProjectTable, { encodeProjectNamespace, isProjectTableLazyEnabled, isProjectTableType } from '@/hooks/use-project-table';
@@ -687,27 +688,6 @@
       || node.data.value.toLowerCase().includes(lowercaseSearchKey));
   };
 
-  const createInfoBoxConfig = (overrides: {onConfirm: () => void, onClose: () => void}): any => ({
-    type: 'warning',
-    title: t('切换数据源请注意'),
-    subTitle: () => h('div', {
-      style: {
-        color: '#4D4F56',
-        backgroundColor: '#f5f6fa',
-        padding: '12px 16px',
-        borderRadius: '2px',
-        fontSize: '14px',
-        textAlign: 'left',
-      },
-    }, t('切换后，已配置的数据将被清空。是否继续？')),
-    confirmText: t('继续切换'),
-    cancelText: t('取消'),
-    headerAlign: 'center',
-    contentAlign: 'center',
-    footerAlign: 'center',
-    ...overrides,
-  });
-
   /**
    * 重置链接的字段和表信息
    * @param link 链接对象
@@ -753,21 +733,26 @@
     );
 
     if (shouldShowConfirm) {
-      InfoBox(createInfoBoxConfig({
+      openAuditConfirm({
+        kind: 'danger',
+        title: t('切换数据源请注意'),
+        description: t('切换后，已配置的数据将被清空。是否继续？'),
+        confirmText: t('继续切换'),
+        cancelText: t('取消'),
         onConfirm() {
           const newLinks = links.value.map(item => resetLink(item));
           newLinks[0].left_table.table_type = configType;
           newLinks[0].left_table.rt_id = value;
           links.value = newLinks;
         },
-        onClose() {
+        onCancel() {
           // 恢复旧的左表数据（包括rt_id和table_type）
           const newLinks = [...links.value];
           newLinks[0].left_table.rt_id = oldFirstLefTable.value;
           newLinks[0].left_table.table_type = oldFirstLefTable.value[0] || '';
           links.value = newLinks;
         },
-      }));
+      });
       return;
     }
 
@@ -1036,6 +1021,7 @@
 }
 
 .add-link {
+  font-size: var(--bk-theme-font-size-sm);
   color: var(--bk-theme-color-brand-2);
   cursor: pointer;
 }

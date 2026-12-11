@@ -58,10 +58,14 @@
             </bk-form-item>
             <a
               v-if="soapUrl"
+              class="view-action-link"
               :href="soapUrl"
               style="padding-top: 8px;margin-left: 8px;"
               target="_blank">
               {{ t("查看动作详情") }}
+              <audit-icon
+                class="view-action-jump-icon"
+                type="jump-link" />
             </a>
           </div>
           <bk-form-item
@@ -453,5 +457,13 @@
 
     /* margin-right: var(--bk-theme-space-8); */
   }
+}
+
+.view-action-link {
+  font-size: var(--bk-theme-font-size-sm);
+}
+
+.view-action-jump-icon {
+  margin-left: var(--bk-theme-space-4);
 }
 </style>

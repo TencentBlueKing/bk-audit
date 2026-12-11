@@ -3,7 +3,7 @@ import json
 from copy import deepcopy
 from unittest import mock
 
-from django.test import TransactionTestCase, override_settings
+from django.test import override_settings
 
 from services.web.analyze.controls.rule_audit import RuleAuditController
 from services.web.bkbase import flow
@@ -11,11 +11,12 @@ from services.web.strategy_v2.constants import StrategyStatusChoices
 from services.web.strategy_v2.models import Strategy
 from services.web.strategy_v2.resources import ToggleStrategy
 from services.web.strategy_v2.tasks import StrategyStatusChecker
+from tests.base import FastTransactionTestCase
 from tests.test_bkbase.test_flow_pure_operation import FlowFixture
 
 
 @override_settings(BKBASE_API_VERSION="v4", BKBASE_V4_TENANT="tenant_a", BKBASE_V4_NAMESPACE="audit")
-class FlowNativeToggleTests(FlowFixture, TransactionTestCase):
+class FlowNativeToggleTests(FlowFixture, FastTransactionTestCase):
     def setUp(self):
         super().setUp()
         self.bad_receipt = None
@@ -68,15 +69,27 @@ class FlowNativeToggleTests(FlowFixture, TransactionTestCase):
         self.assertEqual(self.strategy.status, StrategyStatusChoices.RUNNING)
         self.assertEqual(len(self.writes()), 1)
 
-    def test_start_receipt_with_a_different_spec_is_unknown(self):
+    def test_start_receipt_with_wrong_start_position_is_unknown(self):
         Strategy.objects.filter(pk=self.strategy.pk).update(status=StrategyStatusChoices.DISABLED)
-        self.bad_receipt = lambda resource: resource["spec"].update(unmanaged={"foreign": True})
+        self.bad_receipt = lambda resource: resource["spec"]["operation_config"].update(start_position="from_head")
         self.toggle_from_product(True)
         self.observe()
         pure = self.binding()["pure_operation"]
         self.assertTrue(pure["outcome_unknown"])
         self.assertFalse(pure["goal_observed"])
         self.assertEqual(self.strategy.status, StrategyStatusChoices.START_FAILED)
+        self.assertEqual(len(self.writes()), 1)
+
+    def test_start_receipt_and_readback_accept_unrelated_remote_graph_changes(self):
+        Strategy.objects.filter(pk=self.strategy.pk).update(status=StrategyStatusChoices.DISABLED)
+        self.bad_receipt = lambda resource: resource["spec"].update(unmanaged={"receipt": True})
+        self.toggle_from_product(True)
+        self.remote["spec"]["unmanaged"] = {"observed": True}
+        self.observe()
+        pure = self.binding()["pure_operation"]
+        self.assertTrue(pure["accepted"])
+        self.assertTrue(pure["goal_observed"])
+        self.assertEqual(self.strategy.status, StrategyStatusChoices.RUNNING)
         self.assertEqual(len(self.writes()), 1)
 
     def test_wrong_target_does_not_terminate_as_new_failure(self):

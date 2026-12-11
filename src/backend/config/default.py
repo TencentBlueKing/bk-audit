@@ -370,10 +370,44 @@ DATABASES["default"]['POOL_OPTIONS'] = {
     'RECYCLE': 60 * 60,
 }
 
+
+def _pytest_xdist_worker_index(worker_id: str) -> int:
+    """gw0、gw1… 映射到互不重叠的 Redis 逻辑库。未并行时偏移为 0。"""
+    if worker_id.startswith("gw") and worker_id[2:].isdigit():
+        return int(worker_id[2:])
+    return 0
+
+
+def _resolve_redis_db(worker_id: str) -> str:
+    """单进程直接用 REDIS_DB；xdist 并行必须显式声明各 worker 专享的 Redis 逻辑库，避免越界撞上其他 worktree。"""
+    if not worker_id:
+        return os.getenv("REDIS_DB", "0")
+    worker_index = _pytest_xdist_worker_index(worker_id)
+    raw = os.getenv("BKAPP_PYTEST_XDIST_REDIS_DBS", "")
+    reserved = [item.strip() for item in raw.split(",") if item.strip()]
+    if len(reserved) <= worker_index or len(set(reserved)) != len(reserved):
+        raise RuntimeError(
+            f"xdist worker {worker_id} 缺少独立的 Redis DB 分配。"
+            "请显式设置互不重复的 BKAPP_PYTEST_XDIST_REDIS_DBS（例如 0,1），"
+            "且不要与其他 worktree 的 REDIS_DB 重叠。"
+        )
+    selected = reserved[worker_index]
+    if not selected.isdigit() or not 0 <= int(selected) <= 15:
+        raise RuntimeError(f"BKAPP_PYTEST_XDIST_REDIS_DBS 包含非法 Redis DB：{selected!r}（需为 0-15 的整数）")
+    return selected
+
+
+# pytest-xdist 的每个 worker 是独立进程，会在导入 settings 前设置该变量。
+# 直接 Redis 客户端不走 cache key prefix，必须换显式分配的逻辑库；前缀只作额外隔离。
+_PYTEST_XDIST_WORKER = os.getenv("PYTEST_XDIST_WORKER", "")
+
 REDIS_HOST = get_env_or_raise("REDIS_HOST")
 REDIS_PORT = os.getenv("REDIS_PORT", "6379")
 REDIS_PASSWORD = get_secret("REDIS_PASSWORD", "")
-REDIS_DB = os.getenv("REDIS_DB", "0")
+REDIS_DB = _resolve_redis_db(_PYTEST_XDIST_WORKER)
+_REDIS_KEY_PREFIX = os.getenv("REDIS_KEY_PREFIX", "")
+if _PYTEST_XDIST_WORKER:
+    _REDIS_KEY_PREFIX = f"{_REDIS_KEY_PREFIX}:{_PYTEST_XDIST_WORKER}" if _REDIS_KEY_PREFIX else _PYTEST_XDIST_WORKER
 
 CACHES["db"] = {
     "BACKEND": "django.core.cache.backends.db.DatabaseCache",
@@ -385,7 +419,7 @@ CACHES["redis"] = {
     "BACKEND": "django_redis.cache.RedisCache",
     "LOCATION": f"redis://{REDIS_HOST}:{REDIS_PORT}/{REDIS_DB}",
     "OPTIONS": {"CLIENT_CLASS": "django_redis.client.DefaultClient", "PASSWORD": REDIS_PASSWORD},
-    "KEY_PREFIX": os.getenv("REDIS_KEY_PREFIX", ""),
+    "KEY_PREFIX": _REDIS_KEY_PREFIX,
     "TIMEOUT": 3600,
 }
 CACHES["default"] = CACHES["redis"]
@@ -469,6 +503,19 @@ BKBASE_V4_SYSTEM_SNAPSHOT_CREATE = os.getenv("BKAPP_BKBASE_V4_SYSTEM_SNAPSHOT_CR
 BKBASE_V4_TENANT = os.getenv("BKAPP_BKBASE_V4_TENANT", "default")
 BKBASE_V4_NAMESPACE = os.getenv("BKAPP_BKBASE_V4_NAMESPACE", "")
 BKBASE_V4_DATA_SOURCE_NAMESPACE = os.getenv("BKAPP_BKBASE_V4_DATA_SOURCE_NAMESPACE", "").strip() or BKBASE_V4_NAMESPACE
+# API Push 默认查询审计和 BKLog 的项目，环境变量可追加同步项目。
+BKBASE_V4_API_PUSH_SOURCE_PROJECTS = tuple(
+    dict.fromkeys(
+        project.strip()
+        for project in (
+            BKBASE_V4_NAMESPACE,
+            BKBASE_V4_DATA_SOURCE_NAMESPACE,
+            "bklog",
+            *os.getenv("BKAPP_BKBASE_V4_API_PUSH_SOURCE_PROJECTS", "").split(","),
+        )
+        if project.strip()
+    )
+)
 BKBASE_V4_MCP_PROJECT_ID = os.getenv("BKAPP_BKBASE_V4_MCP_PROJECT_ID", "")
 BKBASE_V4_RESULT_TABLE_NAMESPACES = os.getenv("BKAPP_BKBASE_V4_RESULT_TABLE_NAMESPACES", "{}")
 BKBASE_V4_LIST_READ_WORKERS = int(os.getenv("BKAPP_BKBASE_V4_LIST_READ_WORKERS", "16"))

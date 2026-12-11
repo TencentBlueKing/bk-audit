@@ -263,11 +263,9 @@
   </div>
 </template>
 <script setup lang="ts">
-  import { InfoBox } from 'bkui-vue';
   import _ from 'lodash';
   import {
     computed,
-    h,
     nextTick,
     onActivated,
     onDeactivated,
@@ -277,6 +275,8 @@
     watchEffect } from 'vue';
   import { useI18n } from 'vue-i18n';
   import { useRoute } from 'vue-router';
+
+  import { openAuditConfirm } from '@utils/assist/audit-confirm';
 
   import LinkDataManageService from '@service/link-data-manage';
   import CollectorManageService from '@service/collector-manage';
@@ -1127,42 +1127,6 @@
     sessionStorage.removeItem('storage-tree-data');
     sessionStorage.removeItem('rule-tree-data');
   };
-  const createInfoBoxConfig = (overrides: {
-    onConfirm: () => void
-    onClose: () => void
-  }): any => ({
-    type: 'warning',
-    title: t('切换数据源请注意'),
-    subTitle: () => h(
-      'div',
-      {
-        style: {
-          color: '#4D4F56',
-          backgroundColor: '#f5f6fa',
-          padding: '12px 16px',
-          borderRadius: '2px',
-          fontSize: '14px',
-          textAlign: 'left',
-        },
-      },
-      t('切换后，已配置的数据将被清空。是否继续？'),
-    ),
-    confirmText: t('继续切换'),
-    cancelText: t('取消'),
-    headerAlign: 'center',
-    contentAlign: 'center',
-    footerAlign: 'center',
-    ...overrides,
-    onConfirm: () => {
-      removeTreeData(); // 无论外部是否传入 onConfirm，都先执行 removeTreeData
-      overrides.onConfirm?.(); // 如果外部传入了 onConfirm，再执行它
-    },
-    onClose: () => {
-      removeTreeData(); // 无论外部是否传入 onClose，都先执行 removeTreeData
-      overrides.onClose?.(); // 如果外部传入了 onClose，再执行它
-    },
-  });
-
   // 重置数据源和表单
   const resetDataSource = () => {
     formData.value.configs.data_source = {
@@ -1289,19 +1253,22 @@
       applyChange();
       return;
     }
-    // 已有配置时弹窗确认；确认后 onClose 也会触发，需跳过回退
-    let switchConfirmed = false;
-    InfoBox(createInfoBoxConfig({
-      onConfirm: () => {
-        switchConfirmed = true;
+    openAuditConfirm({
+      kind: 'danger',
+      title: t('切换数据源请注意'),
+      description: t('切换后，已配置的数据将被清空。是否继续？'),
+      confirmText: t('继续切换'),
+      cancelText: t('取消'),
+      onConfirm() {
+        removeTreeData();
         applyChange();
       },
-      onClose: () => {
-        if (switchConfirmed) return;
+      onCancel() {
+        removeTreeData();
         tableId.value = [...previousTableId.value];
         formData.value.configs.data_source.system_ids = systemIdsBackup;
       },
-    }));
+    });
   };
 
   // 操作日志系统多选即时回写（防止只靠关面板提交时被空值冲掉）

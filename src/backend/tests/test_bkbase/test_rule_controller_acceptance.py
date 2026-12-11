@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import requests
-from django.test import TransactionTestCase, override_settings
+from django.test import override_settings
 
 from api.bk_base_v4.default import BkBaseV4Resource
 from services.web.analyze.constants import (
@@ -26,6 +26,7 @@ from services.web.databus.constants import (
 from services.web.databus.models import Snapshot
 from services.web.strategy_v2.constants import StrategyStatusChoices
 from services.web.strategy_v2.models import Strategy
+from tests.base import FastTransactionTestCase
 
 
 @override_settings(
@@ -35,7 +36,7 @@ from services.web.strategy_v2.models import Strategy
     BKBASE_V4_STREAM_CLUSTER="synthetic_stream",
     BKBASE_V4_RESULT_TABLE_NAMESPACES={"1_input_rt": "inputs"},
 )
-class RuleControllerAcceptanceTests(TransactionTestCase):
+class RuleControllerAcceptanceTests(FastTransactionTestCase):
     def test_realtime_rule_is_submitted_as_graph_but_not_reported_running(self):
         self._assert_realtime_rule_submission()
 

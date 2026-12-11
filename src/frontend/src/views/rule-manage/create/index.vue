@@ -46,12 +46,6 @@
               :key="index"
               class="condition-item">
               <div style="display: flex; width: 200px;flex: 1;">
-                <span
-                  v-if="index"
-                  class="condition-equation bold"
-                  style="width: 43px;margin-left: 0;border: 1px solid #c4c6cc;">
-                  AND
-                </span>
                 <div
                   style="position: relative;flex: 1;">
                   <bk-form-item
@@ -168,6 +162,7 @@
               style="width: 78px;"
               @click="handleAddCondition()">
               <bk-button
+                class="add-condition-btn"
                 text
                 theme="primary">
                 <audit-icon type="add" />
@@ -788,8 +783,11 @@
   });
 </script>
 <style scoped  lang="postcss">
-.create-strategy-page {padding: var(--bk-theme-space-32) var(--bk-theme-space-24);
+.create-strategy-page {
+  padding: var(--bk-theme-space-32) var(--bk-theme-space-24);
   background-color: var(--bk-theme-surface-default);
+  border-radius: var(--bk-theme-card-radius);
+  box-shadow: var(--bk-theme-card-shadow);
 
   .condition-item {
     display: flex;
@@ -811,10 +809,6 @@
 
     .mb0 {
       margin-bottom: 0;
-    }
-
-    .bold {
-      font-weight: bold;
     }
 
     .condition-equation {
@@ -878,6 +872,15 @@
 .line-down {
   font-size: 12px;
   cursor: pointer;
+}
+
+.add-condition-btn {
+  font-size: var(--bk-theme-font-size-sm);
+}
+
+:deep(input::placeholder),
+:deep(.bk-tag-input-trigger .placeholder) {
+  font-size: var(--bk-theme-font-size-sm);
 }
 
 .label-text {

@@ -16,10 +16,17 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
+from django.utils.translation import gettext_lazy
 from rest_framework import status
 from rest_framework.renderers import JSONRenderer
 from rest_framework.settings import api_settings
 from rest_framework.status import is_success
+
+# 第三方接口异常时按 status_code 分桶，外层 message 走固定文案，原文留在 data.data。
+_TOOL_EXECUTE_FORBIDDEN_MESSAGE = gettext_lazy("无数据权限，请联系场景管理员")
+_TOOL_EXECUTE_BAD_REQUEST_MESSAGE = gettext_lazy("参数异常，联系场景管理员")
+_TOOL_EXECUTE_SERVER_ERROR_MESSAGE = gettext_lazy("请求异常，联系场景管理员")
+_TOOL_EXECUTE_GENERIC_MESSAGE = gettext_lazy("调用接口错误，请联系场景管理员")
 
 
 class APIRenderer(JSONRenderer):
@@ -52,6 +59,9 @@ class APIRenderer(JSONRenderer):
             response.status_code = status.HTTP_200_OK
             res_data["data"] = data
             res_data["code"] = self.SUCCESS_CODE
+            message = self._extract_tool_execute_message(data)
+            if message:
+                res_data["message"] = message
             return super(APIRenderer, self).render(res_data, accepted_media_type, renderer_context)
 
         code = response.status_code
@@ -73,6 +83,29 @@ class APIRenderer(JSONRenderer):
             res_data["errors"] = errors
 
         return super(APIRenderer, self).render(res_data, accepted_media_type, renderer_context)
+
+    @staticmethod
+    def _extract_tool_execute_message(data):
+        """第三方失败时按 status_code 返回固定文案，原文留在 data.data；HTTP 200 不改写。"""
+        if not isinstance(data, dict) or "tool_type" not in data:
+            return None
+        inner = data.get("data")
+        if not isinstance(inner, dict):
+            return None
+        status_code = inner.get("status_code")
+        if not isinstance(status_code, int):
+            return None
+        if status_code == 200:
+            return None
+        if status_code == 403:
+            return _TOOL_EXECUTE_FORBIDDEN_MESSAGE
+        if status_code == 400:
+            return _TOOL_EXECUTE_BAD_REQUEST_MESSAGE
+        if status_code == 500:
+            return _TOOL_EXECUTE_SERVER_ERROR_MESSAGE
+        if status_code >= 400:
+            return _TOOL_EXECUTE_GENERIC_MESSAGE
+        return None
 
     def format_error_message(self, error):  # pylint: disable=no-self-use
         """

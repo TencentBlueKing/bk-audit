@@ -15,9 +15,11 @@
   to the current version of the project delivered to anyone in the future.
 -->
 <template>
-  <div class="statement-sidebar">
+  <div ref="sidebarRef" class="statement-sidebar">
     <!-- 固定顶部区域 -->
-    <div class="sidebar-header">
+    <div
+      class="sidebar-header"
+      :class="{ 'is-stuck': sidebarStuck }">
       <!-- 场景系统选择器 -->
       <div class="scene-selector-wrapper">
         <scene-system-selector
@@ -67,6 +69,8 @@
               :data="child.name"
               :line="1"
               placement="right"
+              reference-selector=".statement-sidebar"
+              :flip="false"
               theme="dark"
               :tip="isAggregateMode && getItemSource(child.id)
                 ? `${child.name}\n${getItemSource(child.id)}`
@@ -112,6 +116,8 @@
               :data="`${side.name}(${side.id})`"
               :line="1"
               placement="right"
+              reference-selector=".statement-sidebar"
+              :flip="false"
               style="display: inline-block;max-width: 200px; vertical-align: middle;"
               theme="dark" />
           </span>
@@ -133,6 +139,8 @@
                 :data="group.name"
                 :line="1"
                 placement="right"
+                reference-selector=".statement-sidebar"
+                :flip="false"
                 theme="dark" />
             </span>
             <audit-icon
@@ -161,6 +169,8 @@
                 :data="child.name"
                 :line="1"
                 placement="right"
+                reference-selector=".statement-sidebar"
+                :flip="false"
                 theme="dark" />
               <!-- 已收藏：常量显示实心星 -->
               <img
@@ -384,6 +394,18 @@
   const collapsed = computed(() => sidebarWidth.value < COLLAPSED_WIDTH_THRESHOLD);
   // ResizeObserver 实例
   let resizeObserver: ResizeObserver | null = null;
+  // 吸顶区：滚动容器滚动时给顶部三项加阴影示意
+  const sidebarRef = ref<HTMLElement>();
+  const sidebarStuck = ref(false);
+  let sidebarScroller: HTMLElement | null = null;
+  const syncSidebarStuck = () => {
+    sidebarStuck.value = !!sidebarScroller && sidebarScroller.scrollTop > 0;
+  };
+  const initStuckScrollListener = () => {
+    sidebarScroller = sidebarRef.value?.closest('.scroll-faker-content') as HTMLElement | null;
+    sidebarScroller?.addEventListener('scroll', syncSidebarStuck, { passive: true });
+    syncSidebarStuck();
+  };
 
   // 监听侧边栏宽度变化
   const initResizeObserver = () => {
@@ -898,6 +920,7 @@
   onMounted(() => {
     // 初始化侧边栏宽度监听
     initResizeObserver();
+    initStuckScrollListener();
     // 组件挂载时先获取用户偏好，再获取分组数据
     setTimeout(() => {
       fetchPanelPreference();
@@ -910,6 +933,7 @@
       resizeObserver.disconnect();
       resizeObserver = null;
     }
+    sidebarScroller?.removeEventListener('scroll', syncSidebarStuck);
   });
 
 </script>
@@ -921,12 +945,20 @@
     width: 100%;
     height: 100%;
     max-height: 100%;
-    overflow: hidden;
   }
 
+  /* 侧栏整体在 scroll-faker 内滚动时，顶部三项（场景选择器 / 我的收藏 / 搜索框）吸顶 */
   .sidebar-header {
+    position: sticky;
+    top: 0;
+    z-index: 1;
     flex-shrink: 0;
     background-color: var(--bk-theme-surface-default);
+
+    /* 吸住后才加阴影示意，未滚动时保持无阴影 */
+    &.is-stuck {
+      box-shadow: var(--bk-theme-card-shadow-hover);
+    }
   }
 
   .sidebar-list {
@@ -1035,7 +1067,7 @@
   .side-pentagram {
     position: absolute;
     top: 50%;
-    right: 10px;
+    right: var(--bk-theme-space-4);
     width: 16px;
     height: 16px;
     cursor: pointer;
@@ -1043,6 +1075,8 @@
   }
 
   .side-pentagram-title {
+    position: relative;
+    left: var(--bk-theme-space-2);
     width: 14px;
     height: 14px;
     margin-right: var(--bk-theme-space-12);
@@ -1052,7 +1086,7 @@
   .side-pentagram-close {
     position: absolute;
     top: 50%;
-    right: var(--bk-theme-space-8);
+    right: var(--bk-theme-space-4);
     width: 16px;
     height: 16px;
     margin-right: 0;
@@ -1063,7 +1097,7 @@
   .side-pentagram-fill {
     position: absolute;
     top: 50%;
-    right: 10px;
+    right: var(--bk-theme-space-4);
     width: 16px;
     height: 16px;
     cursor: pointer;
@@ -1207,7 +1241,7 @@
     display: flex;
     padding: var(--bk-theme-space-12) var(--bk-theme-space-16);
     font-size: 13px;
-    border-top: 2px solid var(--bk-theme-nav-side-border);
+    border-top: 1px solid var(--bk-theme-nav-side-border);
     align-items: center;
   }
 
@@ -1220,11 +1254,11 @@
 
   .type-tag {
     flex-shrink: 0;
-    height: 22px;
-    padding: 0 var(--bk-theme-space-8);
+    height: 18px;
+    padding: 0 var(--bk-theme-space-4);
     margin-right: var(--bk-theme-space-8);
-    font-size: 12px;
-    line-height: 20px;
+    font-size: var(--bk-theme-font-size-sm);
+    line-height: 18px;
     color: var(--bk-theme-text-inverse);
     border: none;
     border-radius: var(--bk-theme-tag-radius);

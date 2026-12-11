@@ -68,10 +68,33 @@
     display: flex;
 
     .info-label {
-      min-width: 80px;
+      min-width: 96px;
       color: var(--bk-theme-text-weak);
       text-align: right;
-      flex: 0 0 80px;
+      white-space: nowrap;
+      flex: 0 0 auto;
+    }
+
+    .info-label.is-limit {
+      display: inline-flex;
+      align-items: center;
+      justify-content: flex-end;
+      width: calc(5.5em + 1em);
+      min-width: calc(5.5em + 1em);
+      white-space: nowrap;
+      flex: 0 0 calc(5.5em + 1em);
+    }
+
+    .info-label.is-limit .info-label-text {
+      min-width: 0;
+      max-width: 5.5em;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .info-label-colon {
+      flex: none;
     }
 
     .info-label.is-limit {

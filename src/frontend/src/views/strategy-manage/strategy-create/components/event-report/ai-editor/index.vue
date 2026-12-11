@@ -795,8 +795,18 @@
   display: flex;
   overflow: hidden;
   background: white;border: 1px solid var(--bk-theme-border-default);
-  border-radius: var(--bk-theme-tag-radius);
+  border-radius: var(--bk-theme-radius-8);
   flex-direction: column;
+
+  /* quill snow 自带 1px 外框，与容器边框叠加会看成 2px；只留工具栏分隔线 */
+  :deep(.ql-toolbar.ql-snow) {
+    border: none;
+    border-bottom: 1px solid var(--bk-theme-border-default);
+  }
+
+  :deep(.ql-container.ql-snow) {
+    border: none;
+  }
 }
 
 :deep(body.ai-editor-fullscreen-open) {
@@ -837,7 +847,7 @@
   z-index: 1000;
   width: 100%;
   height: 100%;
-  background-color: rgb(250 251 253 / 40%)
+  background-color: rgb(250 251 253 / 40%);
 }
 
 .editor-wrapper :deep(.quill-editor) {
@@ -935,11 +945,13 @@
 :deep(.ql-editor) {
   min-height: 400px;padding: var(--bk-theme-space-12) var(--bk-theme-space-16);
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
-  font-size: 14px;
+  font-size: var(--bk-theme-font-size-sm);
 }
 
 :deep(.ql-editor.ql-blank::before) {
-  font-style: normal;color: var(--bk-theme-text-weak);
+  font-style: normal;
+  font-size: var(--bk-theme-font-size-sm);
+  color: var(--bk-theme-text-weak);
 }
 
 /* 移除AI智能体块周围的默认间距 */
@@ -980,7 +992,7 @@
 :deep(.ql-editor table) {
   width: 100%;
   margin: 0 0 var(--bk-theme-space-16);
-  font-size: 14px;
+  font-size: var(--bk-theme-font-size-sm);
   border-collapse: collapse;
   table-layout: auto;
 }
@@ -1006,7 +1018,7 @@
   width: auto !important;
   padding: 0 var(--bk-theme-space-8) !important;
   margin: 0 var(--bk-theme-space-4);
-  font-size: 14px !important;
+  font-size: var(--bk-theme-font-size-sm) !important;
   line-height: 24px !important;
   color: var(--bk-theme-color-brand-2) !important;
   cursor: pointer;

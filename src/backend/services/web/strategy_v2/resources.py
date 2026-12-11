@@ -867,6 +867,8 @@ class UpdateStrategy(StrategyV2Base):
         # 不允许修改策略类型（草稿保存允许变更：草稿期类型未锁定，提交时再锁定）
         if not draft_save and validated_request_data["strategy_type"] != strategy.strategy_type:
             raise StrategyTypeCanNotChange()
+        if not draft_save:
+            bkbase_flow.ensure_unresolved_edit_not_applying(strategy)
         # save origin data
         instance_origin_data = StrategyInfoSerializer(strategy).data
         # 策略更新和 BKSEC 同步放在同一事务。启用配置同步失败时整次保存回滚，不继续部署。
@@ -1555,7 +1557,7 @@ class RetryStrategy(StrategyV2Base):
         # 草稿未部署无远端资源，无重试语义
         if strategy.status == StrategyStatusChoices.DRAFT:
             raise serializers.ValidationError(gettext("草稿策略未部署，无需重试；请在编辑页提交部署"))
-        if bkbase_flow.retry_failed_pure(strategy):
+        if bkbase_flow.retry_unresolved_edit(strategy) or bkbase_flow.retry_failed_pure(strategy):
             strategy.updated_by = get_request_username()
             strategy.save(update_fields=["updated_by"])
             return
