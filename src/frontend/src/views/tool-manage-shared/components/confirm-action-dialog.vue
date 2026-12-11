@@ -17,7 +17,7 @@
 <script setup lang="ts">
   import { useI18n } from 'vue-i18n';
 
-  import { openAuditConfirm } from '@utils/assist/audit-confirm';
+  import { buildDeleteInputHint, openAuditConfirm } from '@utils/assist/audit-confirm';
 
   import useMessage from '@hooks/use-message';
 
@@ -60,15 +60,12 @@
         { text: t('永久删除该工具'), tone: 'danger' },
         t('，且不可恢复，请谨慎操作！'),
       ],
-      inputHint: [
-        t('请输入工具名称「'),
-        {
-          text: currentTarget.name,
-          tone: 'link',
-          onClick: () => handleCopyToolName(currentTarget.name),
-        },
-        t('」以确认删除'),
-      ],
+      inputHint: buildDeleteInputHint({
+        label: t('请输入工具名称'),
+        name: currentTarget.name,
+        suffix: t('以确认删除'),
+        onCopy: () => handleCopyToolName(currentTarget.name),
+      }),
       inputPlaceholder: t('请输入工具名称'),
       expectedInput: currentTarget.name,
       confirmText: t('删除'),

@@ -297,7 +297,7 @@
   import {
     execCopy,
   } from '@utils/assist';
-  import { openAuditConfirm } from '@utils/assist/audit-confirm';
+  import { buildDeleteInputHint, openAuditConfirm } from '@utils/assist/audit-confirm';
   import getAssetsFile from '@utils/getAssetsFile';
 
   import ReportJumpScopeMenu, {
@@ -1713,15 +1713,12 @@
         { text: t('无法找回'), tone: 'danger' },
         `，${t('请谨慎操作')} !`,
       ],
-      inputHint: [
-        `${t('请输入策略名称')} `,
-        {
-          text: name,
-          tone: 'link',
-          onClick: () => execCopy(name, t('复制成功')),
-        },
-        ` ${t('以确认删除')}`,
-      ],
+      inputHint: buildDeleteInputHint({
+        label: t('请输入策略名称'),
+        name,
+        suffix: t('以确认删除'),
+        onCopy: () => execCopy(name, t('复制成功')),
+      }),
       inputPlaceholder: t('请输入待删除的策略名称'),
       expectedInput: name,
       confirmText: t('删除'),

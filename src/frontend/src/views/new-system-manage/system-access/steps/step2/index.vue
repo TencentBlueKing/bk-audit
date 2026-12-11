@@ -196,7 +196,7 @@
         kind: 'danger',
         title: t('确认设置权限模型?'),
         metas: [{
-          label: t('系统'),
+          label: t('系统名称'),
           value: `${systemDetail.value.name}(${systemDetail.value.system_id})`,
         }],
         cancelText: t('取消'),

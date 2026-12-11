@@ -37,7 +37,7 @@ export function showReportDisableConfirm(options: ShowReportDisableConfirmOption
   return openAuditConfirm({
     kind: 'danger',
     title: t('确定停用该报表？'),
-    metas: [{ label: t('报表：'), value: name }],
+    metas: [{ label: t('报表名称'), value: name }],
     description: t('停用后，可见范围内的空间将无法查看和使用该报表，请谨慎操作！'),
     confirmText: t('停用'),
     cancelText: t('取消'),

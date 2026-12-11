@@ -44,7 +44,7 @@
     openAuditConfirm({
       kind: 'delete',
       title: t('是否删除该智能体?'),
-      metas: [{ label: t('名称'), value: props.agentName }],
+      metas: [{ label: t('智能体名称'), value: props.agentName }],
       description: t('删除该智能体后将无法恢复,请谨慎操作'),
       confirmText: t('删除'),
       cancelText: t('取消'),
