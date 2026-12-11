@@ -65,7 +65,7 @@ class TestToolViewPermissions(TestCase):
     def test_scene_scope_tool_create_permission_uses_request_scene_id(self):
         view = SceneScopeToolViewSet()
         view.action = "create"
-        view.request = SimpleNamespace(query_params={}, data={"scene_id": "11"})
+        view.request = SimpleNamespace(method="POST", query_params={}, data={"scene_id": "11"})
         view.kwargs = {}
 
         permission = view.get_permissions()[0]
@@ -73,7 +73,7 @@ class TestToolViewPermissions(TestCase):
         self.assertIsInstance(permission, InstanceActionPermission)
         self.assertEqual(permission._get_instance_id(view.request, view), "11")
 
-    def test_scene_scope_tool_destroy_permission_uses_tool_scene_id(self):
+    def test_scene_scope_tool_destroy_rejects_conflicting_scene_id(self):
         scene = Scene.objects.create(name="工具归属场景")
         other_scene = Scene.objects.create(name="伪造请求场景")
         tool = Tool.objects.create(
@@ -104,7 +104,8 @@ class TestToolViewPermissions(TestCase):
         permission = view.get_permissions()[0]
 
         self.assertIsInstance(permission, InstanceActionPermission)
-        self.assertEqual(permission._get_instance_id(view.request, view), str(scene.scene_id))
+        with self.assertRaises(ValidationError):
+            permission._get_instance_id(view.request, view)
 
     def test_use_tool_permission_ignores_square_display_status(self):
         """广场展示关闭（unpublished）的工具，使用权限不校验 published 状态（防回归）"""

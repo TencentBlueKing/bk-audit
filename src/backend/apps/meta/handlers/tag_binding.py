@@ -124,11 +124,16 @@ class TagBindingHandler:
     def resolve(cls, resource_type: str, resource_id: str, namespace: str) -> Tuple[Type[models.Model], str, str]:
         if resource_type == TagBindingResourceType.STRATEGY:
             from services.web.strategy_v2.models import Strategy, StrategyTag
+            from services.web.strategy_v2.permissions import (
+                get_strategy_binding_type,
+                require_platform_strategy_permission,
+            )
 
-            strategy_id = int(resource_id)
-            if not Strategy.objects.filter(strategy_id=strategy_id, namespace=namespace).exists():
+            strategy = Strategy.objects.filter(strategy_id=int(resource_id), namespace=namespace).first()
+            if strategy is None:
                 raise Http404
-            return StrategyTag, "strategy_id", str(strategy_id)
+            require_platform_strategy_permission(get_strategy_binding_type(strategy))
+            return StrategyTag, "strategy_id", str(strategy.strategy_id)
 
         if resource_type == TagBindingResourceType.LINK_TABLE:
             from services.web.strategy_v2.models import LinkTable, LinkTableTag

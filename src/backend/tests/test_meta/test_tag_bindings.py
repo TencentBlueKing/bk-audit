@@ -20,13 +20,13 @@ import uuid
 from types import SimpleNamespace
 
 from django.http import Http404
-from rest_framework.permissions import IsAuthenticated
 
 from apps.meta.exceptions import TagNameInValid
 from apps.meta.models import Tag
 from apps.meta.views.tag_views import TagBindingsViewSet
 from apps.permission.handlers.actions import ActionEnum
 from apps.permission.handlers.drf import IAMPermission, InstanceActionPermission
+from core.exceptions import ValidationError
 from services.web.scene.constants import BindingType, ResourceVisibilityType
 from services.web.scene.models import ResourceBinding, ResourceBindingScene, Scene
 from services.web.strategy_v2.models import (
@@ -231,6 +231,7 @@ class TagBindingsViewPermissionsTest(TestCase):
         view.action = "bindings"
         view.kwargs = {"namespace": self.namespace}
         view.request = SimpleNamespace(
+            method="PUT",
             query_params={},
             data={"resource_type": resource_type, "resource_id": resource_id},
             parser_context={"kwargs": {"namespace": self.namespace}},
@@ -238,13 +239,14 @@ class TagBindingsViewPermissionsTest(TestCase):
         return view
 
     def test_strategy_permission_uses_edit_strategy(self):
-        view = self.build_view("strategy", "123")
+        strategy = Strategy.objects.create(namespace=self.namespace, strategy_name="tag permission strategy")
+        view = self.build_view("strategy", str(strategy.strategy_id))
 
         permission = view.get_permissions()[0]
 
         self.assertIsInstance(permission, InstanceActionPermission)
         self.assertEqual(permission.actions, [ActionEnum.EDIT_STRATEGY])
-        self.assertEqual(permission._get_instance_id(view.request, view), "123")
+        self.assertEqual(permission._get_instance_id(view.request, view), strategy.strategy_id)
 
     def test_link_table_permission_uses_edit_link_table(self):
         view = self.build_view("link_table", str(uuid.uuid4()))
@@ -282,9 +284,8 @@ class TagBindingsViewPermissionsTest(TestCase):
         self.assertIsInstance(permission, IAMPermission)
         self.assertEqual(permission.actions, [ActionEnum.MANAGE_PLATFORM])
 
-    def test_unknown_resource_type_requires_authentication(self):
+    def test_unknown_resource_type_is_rejected(self):
         view = self.build_view("unknown", "123")
 
-        permission = view.get_permissions()[0]
-
-        self.assertIsInstance(permission, IsAuthenticated)
+        with self.assertRaises(ValidationError):
+            view.get_permissions()

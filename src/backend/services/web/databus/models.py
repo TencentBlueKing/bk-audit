@@ -99,18 +99,18 @@ class CollectorPlugin(OperateRecordModel):
         return self.build_result_table_id(self.bkdata_biz_id, self.collector_plugin_name_en)
 
     @classmethod
-    def build_collector_rt(cls, namespace: str):
-        """
-        根据namespace获取采集插件的result_table_id
-        """
-
+    def get_namespace_collector(cls, namespace: str):
         collector_plugin_id = GlobalMetaConfig.get(
             config_key=COLLECTOR_PLUGIN_ID,
             config_level=ConfigLevelChoices.NAMESPACE.value,
             instance_key=namespace,
         )
-        plugin = CollectorPlugin.objects.get(collector_plugin_id=collector_plugin_id)
-        return plugin.result_table_id
+        return cls.objects.get(collector_plugin_id=collector_plugin_id)
+
+    @classmethod
+    def build_collector_rt(cls, namespace: str) -> str:
+        """根据命名空间的采集配置获取操作日志结果表 ID。"""
+        return cls.get_namespace_collector(namespace).result_table_id
 
 
 class CollectorConfig(SoftDeleteModel):

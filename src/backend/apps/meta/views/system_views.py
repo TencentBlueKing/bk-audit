@@ -18,14 +18,20 @@ to the current version of the project delivered to anyone in the future.
 
 from bk_resource import resource
 from bk_resource.viewsets import ResourceRoute, ResourceViewSet
+from django.shortcuts import get_object_or_404
 
 from apps.meta.constants import SYSTEM_INSTANCE_SEPARATOR
+from apps.meta.models import ResourceType
 from apps.meta.permissions import (
     SearchLogSystemSearchPermission,
     SystemPermissionHandler,
 )
 from apps.permission.handlers.actions import ActionEnum
-from apps.permission.handlers.drf import insert_action_permission_field
+from apps.permission.handlers.drf import IAMPermission, insert_action_permission_field
+from core.utils.data import (
+    get_request_permission_value,
+    validate_request_permission_targets,
+)
 
 
 class SystemsViewSet(ResourceViewSet):
@@ -34,14 +40,18 @@ class SystemsViewSet(ResourceViewSet):
     def get_permissions(self):
         if self.action in ["retrieve", "resource_types", "resource_type_schema", "actions"]:
             return SystemPermissionHandler.system_view_permissions()
-        if self.action in ["update"]:
+        if self.action == "create":
+            return [IAMPermission(actions=[ActionEnum.MANAGE_PLATFORM])]
+        if self.action in {"update", "audit_status", "favorite"} and not getattr(self, "swagger_fake_view", False):
+            validate_request_permission_targets(self.request, system_id=self.kwargs["system_id"])
+        if self.action == "update":
             return SystemPermissionHandler.system_edit_permissions()
         if self.action in ["audit_status"]:
             # 审计状态允许任意来源系统更新，但仍需要系统管理员/系统编辑权限。
             return [SystemPermissionHandler.generate_permission([ActionEnum.EDIT_SYSTEM])]
         if self.action in ["search", "resource_type_schema_search"]:
             return [SearchLogSystemSearchPermission()]
-        # create,all,favorite,resource_type_search,action_search,list
+        # all,favorite,resource_type_search,action_search,list
         return []
 
     resource_routes = [
@@ -107,19 +117,25 @@ class ResourceTypesViewSet(ResourceViewSet):
     lookup_field = "unique_id"
 
     def get_system_id(self):
-        return (
-            self.request.query_params.get('system_id')
-            or self.request.data.get('system_id')
-            or self.kwargs.get('unique_id', '').split(':')[0]
-        )
+        return get_request_permission_value(self.request, "system_id")
+
+    def get_system_id_by_unique_id(self):
+        unique_id = self.kwargs["unique_id"]
+        system_id = get_object_or_404(ResourceType, unique_id=unique_id).system_id
+        if self.action != "retrieve":
+            validate_request_permission_targets(self.request, unique_id=unique_id, system_id=system_id)
+        return system_id
 
     def get_permissions(self):
-        if self.action in ["create", "update", "destroy"]:
+        if self.action == "create":
             return SystemPermissionHandler.system_edit_permissions(self.get_system_id)
-        elif self.action in ["list", "retrieve", "tree"]:
+        if self.action in {"update", "destroy"}:
+            return SystemPermissionHandler.system_edit_permissions(self.get_system_id_by_unique_id)
+        if self.action == "retrieve":
+            return SystemPermissionHandler.system_view_permissions(self.get_system_id_by_unique_id)
+        if self.action in {"list", "tree"}:
             return SystemPermissionHandler.system_view_permissions(self.get_system_id)
-        else:
-            return []
+        return []
 
     resource_routes = [
         ResourceRoute("GET", resource.meta.list_resource_type),

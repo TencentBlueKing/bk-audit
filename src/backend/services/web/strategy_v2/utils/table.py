@@ -166,20 +166,8 @@ class EventLogTableHandler(TableHandler):
             # 如果检查失败，抛出异常
             raise Exception(f"检查场景授权系统失败: {str(e)}")
 
-        collector_plugin_id = GlobalMetaConfig.get(
-            config_key=COLLECTOR_PLUGIN_ID,
-            config_level=ConfigLevelChoices.NAMESPACE.value,
-            instance_key=self.namespace,
-        )
-        plugin = CollectorPlugin.objects.get(collector_plugin_id=collector_plugin_id)
-        return [
-            {
-                "label": plugin.collector_plugin_name,
-                "value": CollectorPlugin.make_table_id(
-                    settings.DEFAULT_BK_BIZ_ID, plugin.collector_plugin_name_en
-                ).replace(".", "_"),
-            }
-        ]
+        plugin = CollectorPlugin.get_namespace_collector(self.namespace)
+        return [{"label": plugin.collector_plugin_name, "value": plugin.result_table_id}]
 
 
 class BuildInTableHandler(TableHandler):

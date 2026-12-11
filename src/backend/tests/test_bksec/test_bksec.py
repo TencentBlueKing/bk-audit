@@ -1101,6 +1101,9 @@ class TestBkSecRules:
 
     def test_draft_submit_prepares_bksec_rule_before_deploy(self):
         """草稿以 is_draft=False 提交时，部署前只预检，不提前启用规则"""
+        from services.web.scene.constants import ResourceVisibilityType
+        from services.web.scene.filters import BindingMetadataHelper
+        from services.web.scene.models import Scene
         from services.web.strategy_v2.constants import StrategyStatusChoices
         from services.web.strategy_v2.models import Strategy
         from services.web.strategy_v2.resources import UpdateStrategy
@@ -1110,6 +1113,12 @@ class TestBkSecRules:
             strategy_name="bksec_draft_submit",
             status=StrategyStatusChoices.DRAFT.value,
             bksec_config=BKSEC_CONFIG_DATA,
+        )
+        scene = Scene.objects.create(name="bksec-draft-scene")
+        BindingMetadataHelper.create_resource_binding(
+            resource_id=str(strategy.strategy_id),
+            resource_type=ResourceVisibilityType.STRATEGY,
+            scene_id=scene.scene_id,
         )
         updater = UpdateStrategy()
         with mock.patch.object(updater, "ensure_active_scene_binding_or_404"), mock.patch.object(
