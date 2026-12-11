@@ -353,7 +353,7 @@
   import useRequest from '@hooks/use-request';
 
   import ToolTipText from '@/components/show-tooltips-text/index.vue';
-  import { openAuditConfirm } from '@utils/assist/audit-confirm';
+  import { buildDeleteInputHint, openAuditConfirm } from '@utils/assist/audit-confirm';
   import { getSceneSystemParams } from '@/utils/assist/scene-system-params';
 
   export interface Report {
@@ -698,15 +698,12 @@
         { text: t('无法找回'), tone: 'danger' },
         t('，请谨慎操作！'),
       ],
-      inputHint: [
-        `${t('请输入报表名称')} `,
-        {
-          text: report.name,
-          tone: 'link',
-          onClick: () => handleCopyReportName(report.name),
-        },
-        t(' 以确认删除'),
-      ],
+      inputHint: buildDeleteInputHint({
+        label: t('请输入报表名称'),
+        name: report.name,
+        suffix: t('以确认删除'),
+        onCopy: () => handleCopyReportName(report.name),
+      }),
       inputPlaceholder: t('请输入待删除的报表名称'),
       expectedInput: report.name,
       confirmText: t('删除'),
@@ -822,7 +819,7 @@
     openAuditConfirm({
       kind: 'delete',
       title: t('是否删除该分组？'),
-      metas: [{ label: t('分组'), value: group.name }],
+      metas: [{ label: t('分组名称'), value: group.name }],
       confirmText: t('删除'),
       cancelText: t('取消'),
       onConfirm() {

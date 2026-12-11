@@ -703,7 +703,7 @@
   import huihuaIcon from '@images/huihua.svg';
   import searchIcon from '@images/search.svg';
 
-  import { openAuditConfirm } from '@utils/assist/audit-confirm';
+  import { buildDeleteInputHint, openAuditConfirm } from '@utils/assist/audit-confirm';
 
   import { useSecChatStore } from '../composables/use-sec-chat-store';
   import type { RootSidebarItem } from '../types';
@@ -2169,11 +2169,12 @@
         { text: '个会话', tone: 'danger' },
         '，请谨慎操作！',
       ],
-      inputHint: [
-        '请输入分组名称「',
-        { text: groupName, tone: 'link', onClick: copyGroupName },
-        '」以继续',
-      ],
+      inputHint: buildDeleteInputHint({
+        label: '请输入分组名称',
+        name: groupName,
+        suffix: '以继续',
+        onCopy: copyGroupName,
+      }),
       inputPlaceholder: `请输入分组名称：${groupName}`,
       expectedInput: groupName,
       confirmText: '删除',
@@ -2341,11 +2342,12 @@
         { text: '永久删除该会话及消息记录', tone: 'danger' },
         '，不可恢复，请谨慎操作！',
       ],
-      inputHint: [
-        '请输入会话名称「',
-        { text: conv.title, tone: 'link', onClick: () => copyConfirmName(conv.title) },
-        '」以确认删除',
-      ],
+      inputHint: buildDeleteInputHint({
+        label: '请输入会话名称',
+        name: conv.title,
+        suffix: '以确认删除',
+        onCopy: () => copyConfirmName(conv.title),
+      }),
       inputPlaceholder: '请输入待删除的会话名称',
       expectedInput: conv.title,
       confirmText: '删除',
