@@ -66,7 +66,8 @@ class ToolExecutionAutoSchema(BKResourceAutoSchema):
         ),
         "ToolExecuteDebug": (
             "调试 API 工具",
-            "提交试调、轮询试调各发一次请求且不记历史。轮询试调用 poll_params 数组按 position 和 name 各填写一次。" "完整调试复用执行协议并记录结果。",
+            "提交试调、轮询试调各发一次请求且不记历史。轮询试调用 poll_params 数组按 position 和 name 各填写一次。"
+            "完整调试复用执行协议并记录结果。同步完整调试返回 execution_id 时，通过执行详情的 status 和 message 判断最终结果。",
         ),
         "ListToolExecutions": (
             "查询执行历史",

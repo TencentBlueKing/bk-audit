@@ -357,10 +357,13 @@ def submit_async(executor, params, *, namespace, tool_uid, username, scope, sour
         next_poll_at=min(deadline_at, now + timedelta(seconds=timeout + settings.API_TOOL_POLL_SCAN_INTERVAL)),
         deadline_at=deadline_at,
     )
+    stage = "request"
+    http_status = None
     try:
         body_deadline = time.monotonic() + timeout
         with executor.request_stream(request, timeout=timeout) as response:
             http_status = response.status_code
+            stage = "response"
             payload = parse_http_payload(response, deadline=body_deadline)
         if not 200 <= http_status < 300:
             finish_execution(
@@ -370,11 +373,17 @@ def submit_async(executor, params, *, namespace, tool_uid, username, scope, sour
                 expected=ToolExecutionStatus.SUBMITTING,
             )
             return _async_response(execution, ToolExecutionStatus.SUBMIT_UNKNOWN)
+        stage = "receipt"
         snapshot = _poll_snapshot(executor.config, payload.result, request, username)
         encrypted = cipher.encrypt(json.dumps(snapshot, ensure_ascii=False, allow_nan=False))
     except Exception as error:
+        # 部署环境可能只索引日志正文，在正文保留可检索的阶段和异常类。
         logger.warning(
-            "API tool submit receipt unavailable",
+            "API tool submit receipt unavailable: execution_uid=%s stage=%s error_type=%s upstream_http_status=%s",
+            execution.uid,
+            stage,
+            type(error).__name__,
+            http_status if http_status is not None else "-",
             extra={"execution_uid": str(execution.uid), "api_tool_stage": "submit", "error_type": type(error).__name__},
         )
         # 读取回执失败时远端可能已受理，重发有创建第二个任务的风险。

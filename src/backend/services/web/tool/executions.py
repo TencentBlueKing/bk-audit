@@ -24,6 +24,8 @@ from services.web.tool.constants import (
     ToolExecutionSource,
     ToolExecutionStatus,
 )
+
+# 兼容历史模块拆分前从这里导入鉴权和附件响应的调用方。
 from services.web.tool.execution_history import (  # noqa: F401
     PREVIEW_CONTENT_TYPES,
     ToolExecutionAccess,
@@ -234,7 +236,7 @@ def execute_sync(executor, params, *, namespace, tool_uid, username, scope, sour
     # 关闭历史时，仍为文件分配父记录以校验下载权限，纯 JSON 则沿用无历史执行。
     pending = PendingAttachments(ensure_execution)
     deadline = time.monotonic() + settings.API_TOOL_EXECUTE_DEFAULT_TIMEOUT
-    status_code = 500
+    status_code = None
     published = False
     try:
         # 同步接口允许同源重定向，并沿用 Requests 字符集及非 JSON 的响应契约。
@@ -265,6 +267,15 @@ def execute_sync(executor, params, *, namespace, tool_uid, username, scope, sour
             }
         return legacy_sync_result(status_code, payload).model_dump()
     except (requests.RequestException, ApiHttpPayloadError) as error:
+        # 日志正文要能区分未取得响应和后续处理失败，异常正文和请求内容可能携带凭据。
+        logger.warning(
+            "API tool sync failed: execution_uid=%s stage=%s error_type=%s upstream_http_status=%s",
+            execution.uid if execution is not None else "-",
+            "request" if status_code is None else "response",
+            type(error).__name__,
+            status_code if status_code is not None else "-",
+        )
+        status_code = status_code if status_code is not None else 500
         message = str(error) if isinstance(error, ApiHttpPayloadError) else gettext("调用上游接口失败")
         if execution is not None:
             finish_execution(execution, ToolExecutionStatus.FAILED, message=message)

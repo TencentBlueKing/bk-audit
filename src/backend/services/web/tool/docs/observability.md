@@ -6,6 +6,7 @@ MySQL 保存执行状态和下一次到期时间。Celery Beat 定期派发扫�
 
 | 配置 | 默认值 | 作用 |
 | --- | --- | --- |
+| `BKAPP_API_TOOL_EXECUTE_DEFAULT_TIMEOUT` | 120 秒 | 同步执行和完整同步调试的上游 HTTP 请求与读体预算。 |
 | `BKAPP_API_TOOL_POLL_SCAN_INTERVAL` | 10 秒 | Beat 扫描周期。Redis 降重键默认保留 9 秒，数据库派发租约最长 30 秒。 |
 | `BKAPP_API_TOOL_POLL_SCAN_BATCH` | 100 条 | 单轮派发的候选上限，也是遗留回执与到期执行单次事务的条数上限。 |
 | `BKAPP_API_TOOL_SUBMIT_HTTP_TIMEOUT` | 10 秒 | 异步提交和单步试调请求与读体预算。 |
@@ -23,6 +24,14 @@ MySQL 保存执行状态和下一次到期时间。Celery Beat 定期派发扫�
 Redis 降重键到期后自动释放。缓存故障时扫描仍使用 MySQL 原到期时间和状态领取租约。异常投递只回退仍匹配当前租约的记录。Worker 收到仅含执行主键的消息后可立即认领新租约，旧 Worker 在滚动升级中可能跳过提前到达的消息，租约失效后可重派。单执行锁仍限制同一条轮询的并发。
 
 扫描和单条轮询沿用 Celery 默认早 ACK 与共享默认队列。常规 Worker 消费 `celery,default`，扫描本身和指标投递也可能排队。遗留提交在到期后按批收敛为 `submit_unknown`。达到总截止时间仍在处理的记录收敛为 `timed_out`，排队消息由 Worker 检查状态后退出。每次重派仍查询第一次提交返回的上游任务 ID。
+
+## 单次执行排障
+
+用 `execution_id` 回读执行详情，并按失败请求的 `trace_id` 或 `request_id` 检索应用日志。同步执行异常搜索 `API tool sync failed`，异步提交回执异常搜索 `API tool submit receipt unavailable`。日志正文包含 `execution_uid`、`stage`、`error_type` 和 `upstream_http_status`，凭据、请求参数和异常正文留在日志之外。
+
+- `stage=request` 表示上游请求尚未返回可用响应。`upstream_http_status=-` 表示应用尚未取得上游 HTTP 状态。
+- `stage=response` 表示已取得上游 HTTP 状态。结合执行详情的失败信息和附件转存日志区分读体、解析及转存等后续原因。
+- `stage=receipt` 表示异步提交已读取响应，异常发生在提取受理字段或保存前生成轮询快照的过程中。
 
 ## 附件缓冲与对账
 
@@ -47,7 +56,7 @@ for orphan in reconcile_attachment_orphans(older_than=timezone.now() - timedelta
 
 ## BKM 指标和事件
 
-共用监控层为 Metric 和 Event 增加 `job` 维度，取当前服务名。上线时以实际上报值划分环境和服务。指标和事件载荷不带工具、用户、执行或上游任务标识，也不带业务正文。监控异步投递是尽力而为，需通过数据库记录确认单次执行状态。
+共用监控层为 Metric 和 Event 增加 `job` 维度，取当前服务名，默认值为 `bk-audit`。配置告警前先按环境核对接收端的数据源和实际 `job`。多个环境共用数据源时，确认其 `BKAPP_OTEL_SERVICE_NAME` 可区分，并核对已有看板和告警的筛选条件。指标和事件载荷不带工具、用户、执行或上游任务标识，也不带业务正文。监控异步投递是尽力而为，需通过数据库记录确认单次执行状态。
 
 | Metric | 维度 | 口径 |
 | --- | --- | --- |

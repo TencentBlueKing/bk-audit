@@ -21,7 +21,7 @@
 - 审计 Web JSON 成功均为 HTTP 200。执行和调试保持 `data.tool_type = "api"`。同步结果通过 `data.data.status_code` 返回上游状态或请求异常状态，单步试调使用 `data.data.http_status`。登录人由服务端识别。
 - `execution_id` 和 `attachment_id` 是审计侧 UUID。详情用 `execution_id`，文件用详情或同步响应中的 `attachment_id`。试调可以展示上游样例中的任务 ID。
 - 扩展执行、扩展调试、历史、附件及候选接口拒绝 `X-Async-Task` 请求头。
-- `time_range_select` 接收 `[开始毫秒时间戳, 结束毫秒时间戳]`，起止均为整数。`split_config` 指定传给上游的两个参数，`output_format` 默认且仅支持 `epoch_ms`。已有的 `time_select` 是单时间组件。历史的 `submitted_at`、`updated_at`、`finished_at` 是独立的 ISO 8601 字段。
+- `time_range_select` 接收 `[开始毫秒时间戳, 结束毫秒时间戳]`，起止均为整数。`split_config` 指定传给上游的两个参数名，上游请求体中的值仍为毫秒整数。`output_format` 默认且仅支持 `epoch_ms`。已有的 `time_select` 是单时间组件。历史的 `submitted_at`、`updated_at`、`finished_at` 是独立的 ISO 8601 字段。
 - 工具详情对普通使用者提供 `config.output_config.response_mode` 和渲染配置，旧配置默认为 `sync`。管理端按现有管理权限读取请求认证、轮询配置和 `config.output_config.last_debug_execution_id`。
 
 ## 从正式执行到结果
@@ -411,7 +411,9 @@ sequenceDiagram
 }
 ```
 
-完整调试用提交响应中的 `status` 和 `message` 处理即时终态，进行中则按原 ID 查询详情。同步调试还返回当次结果，其中的 `status_code` 是上游 HTTP 状态。首次调试可由实际响应识别文件，`config.output_config.result_schema.kind` 可以先省略。采纳时使用实际结果类型 `json`、`files` 或 `mixed`，JSON 字段树保存到 `config.output_config.result_schema.tree_data`。存量调用在省略调试阶段、范围及工具 UID 且使用普通同步配置时，继续返回旧同步 JSON。
+异步完整调试用提交响应中的 `status` 和 `message` 处理即时终态，进行中则按原 ID 查询详情。扩展同步完整调试返回当次结果和 `execution_id`，用执行详情的 `status` 和 `message` 判断本次调试是否成功，并据此启用样例采纳。`status_code` 记录已取得的上游 HTTP 状态，未取得响应时为 500。上游返回 200 后，读体或附件转存仍可能失败；成功的 JSON 结果也可能是 `null`。
+
+首次调试可由实际响应识别文件，`config.output_config.result_schema.kind` 可以先省略。采纳时使用实际结果类型 `json`、`files` 或 `mixed`，JSON 字段树保存到 `config.output_config.result_schema.tree_data`。存量调用在省略调试阶段、范围及工具 UID 且使用普通同步配置时，继续返回旧同步 JSON。
 
 保存工具时用 `config.output_config.last_debug_execution_id` 引用成功的完整调试。服务端核对创建人、命名空间、工具 UID、范围和执行配置。创建时使用未关联工具的草稿样例，采纳成功后记录会关联新工具。编辑时使用该工具自己的调试样例。执行配置变更后，需要重新完整调试以采纳新样例。
 

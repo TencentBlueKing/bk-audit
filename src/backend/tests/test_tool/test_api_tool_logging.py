@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 import requests
 from bk_resource.exceptions import APIRequestError
+from blueapps.utils.logger import logger as application_logger
 from django.urls import resolve
 from opentelemetry.instrumentation.requests import RequestsInstrumentor
 from opentelemetry.sdk.trace import TracerProvider
@@ -112,6 +113,72 @@ def test_debug_route_does_not_log_headers_hidden_values_or_upstream_result(
     assert all(
         marker not in captured_resource_logs.text for marker in (SYNTHETIC_TOKEN, HIDDEN_VALUE, TASK_ID, POLL_LITERAL)
     )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("mode", "stage", "error_type", "upstream_status"),
+    [
+        ("sync", "request", "ReadTimeout", "-"),
+        ("sync", "response", "ApiHttpPayloadError", "200"),
+        ("async", "request", "ReadTimeout", "-"),
+        ("async", "response", "ApiHttpPayloadError", "200"),
+        ("async", "receipt", "ValueError", "200"),
+    ],
+)
+def test_full_debug_failure_is_diagnosable_from_safe_log_message(
+    file_tool, tool_management_permission, caplog, mode, stage, error_type, upstream_status
+):
+    tool, _ = file_tool
+    config = _private_config(tool)
+    if mode == "async":
+        config["output_config"].update({"response_mode": mode, "polling": _polling()})
+    upstream = UpstreamResponse(
+        "application/json", json.dumps({"value": TASK_ID}).encode(), fail_after=0 if stage == "response" else None
+    )
+    request_error = requests.exceptions.ReadTimeout(SYNTHETIC_TOKEN) if stage == "request" else None
+    application_logger.addHandler(caplog.handler)
+    try:
+        with patch(
+            "services.web.tool.executor.tool.requests.request", return_value=upstream, side_effect=request_error
+        ):
+            response = _call(
+                "post",
+                f"/api/v1/namespaces/{NAMESPACE}/tool/tool_execute_debug/",
+                {
+                    "tool_type": "api",
+                    "config": config,
+                    "params": {
+                        "debug_stage": "full",
+                        "tool_variables": [{"raw_name": "condition", "value": HIDDEN_VALUE}],
+                    },
+                },
+            )
+    finally:
+        application_logger.removeHandler(caplog.handler)
+
+    assert response.status_code == 200, response.data
+    result = response.data["data"]
+    execution_id = result["execution_id"]
+    if mode == "sync":
+        assert result["status_code"] == (500 if upstream_status == "-" else int(upstream_status))
+        assert result["result"] is None
+        assert result["attachments"] == []
+    else:
+        assert result["status"] == "submit_unknown"
+    assert any(
+        all(
+            part in record.getMessage()
+            for part in (
+                f"execution_uid={execution_id}",
+                f"stage={stage}",
+                f"error_type={error_type}",
+                f"upstream_http_status={upstream_status}",
+            )
+        )
+        for record in caplog.records
+    )
+    assert all(marker not in caplog.text for marker in (SYNTHETIC_TOKEN, HIDDEN_VALUE, TASK_ID))
 
 
 @pytest.mark.django_db
