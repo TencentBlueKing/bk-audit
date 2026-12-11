@@ -27,7 +27,7 @@
   import useMessage from '@hooks/use-message';
   import useRequest from '@hooks/use-request';
 
-  import { openAuditConfirm } from '@utils/assist/audit-confirm';
+  import { buildDeleteInputHint, openAuditConfirm } from '@utils/assist/audit-confirm';
   import { getSceneSystemParams } from '@/utils/assist/scene-system-params';
 
   interface ToolItem {
@@ -74,23 +74,20 @@
         { text: t('永久删除该工具'), tone: 'danger' },
         t('，且不可恢复，请谨慎操作！'),
       ],
-      inputHint: [
-        `${t('请输入工具名称')}「`,
-        {
-          text: target.name,
-          tone: 'link',
-          onClick: () => {
-            navigator.clipboard.writeText(target.name)
-              .then(() => {
-                messageSuccess(t('复制成功'));
-              })
-              .catch((err) => {
-                console.error('复制失败:', err);
-              });
-          },
+      inputHint: buildDeleteInputHint({
+        label: t('请输入工具名称'),
+        name: target.name,
+        suffix: t('以确认删除'),
+        onCopy: () => {
+          navigator.clipboard.writeText(target.name)
+            .then(() => {
+              messageSuccess(t('复制成功'));
+            })
+            .catch((err) => {
+              console.error('复制失败:', err);
+            });
         },
-        `」${t('以确认删除')}`,
-      ],
+      }),
       inputPlaceholder: t('请输入工具名称'),
       expectedInput: target.name,
       confirmText: t('删除'),

@@ -285,7 +285,7 @@
         kind: 'danger',
         title: t('确认接入该系统?'),
         metas: [{
-          label: t('系统'),
+          label: t('系统名称'),
           value: `${formData.name}(${formData.instance_id})`,
         }],
         description: t('当前系统为从“审计中心”接入，在审计中心所做的变更将会完全同步至权限中心，请确认后操作'),

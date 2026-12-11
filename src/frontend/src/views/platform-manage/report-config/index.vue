@@ -135,7 +135,7 @@
 
   import { buildVisibilitySearchQuery } from '@views/platform-manage/tool-manage/create-tool/submit-payload';
 
-  import { openAuditConfirm } from '@utils/assist/audit-confirm';
+  import { buildDeleteInputHint, openAuditConfirm } from '@utils/assist/audit-confirm';
 
   import ReportCreateSideslider, {
     type ReportFormData,
@@ -797,15 +797,12 @@
         { text: t('永久删除该报表'), tone: 'danger' },
         t('，且不可恢复，请谨慎操作！'),
       ],
-      inputHint: [
-        t('请输入报表名称「'),
-        {
-          text: report.name,
-          tone: 'link',
-          onClick: () => handleCopyReportName(report.name),
-        },
-        t('」以确认删除'),
-      ],
+      inputHint: buildDeleteInputHint({
+        label: t('请输入报表名称'),
+        name: report.name,
+        suffix: t('以确认删除'),
+        onCopy: () => handleCopyReportName(report.name),
+      }),
       inputPlaceholder: t('请输入报表名称'),
       expectedInput: report.name,
       confirmText: t('删除'),
