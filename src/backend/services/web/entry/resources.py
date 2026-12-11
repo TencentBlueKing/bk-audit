@@ -22,6 +22,7 @@ from bk_resource import api
 from blueapps.utils.request_provider import get_local_request, get_request_username
 from django.conf import settings
 from django.contrib import auth
+from django.middleware.csrf import get_token
 from django.utils.translation import gettext_lazy
 from django.views.i18n import LANGUAGE_QUERY_PARAMETER
 from rest_framework import serializers
@@ -42,7 +43,8 @@ class HomeResource(RedactedRequestLogMixin, EntryMeta):
     serializer_class = HomeResponseSerializer
 
     def perform_request(self, validated_request_data):
-        return EntryHandler.entry(get_local_request())
+        request = get_local_request()
+        return {**EntryHandler.entry(request), "csrf_token": get_token(request)}
 
 
 class PingResource(EntryMeta):

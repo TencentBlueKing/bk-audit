@@ -21,7 +21,7 @@ from unittest import mock
 from uuid import uuid1
 
 from bkcrypto.contrib.django.ciphers import get_asymmetric_cipher
-from django.test import SimpleTestCase, override_settings
+from django.test import RequestFactory, SimpleTestCase, override_settings
 
 from apps.bk_crypto.crypto import FakeAsymmetricCipher, asymmetric_cipher
 from services.web.entry.handler.entry import EntryHandler
@@ -32,7 +32,9 @@ from tests.base import TestCase
 class EntryHandlerTest(SimpleTestCase):
     @staticmethod
     def _build_request(username="admin"):
-        return SimpleNamespace(user=SimpleNamespace(username=username))
+        request = RequestFactory().get("/")
+        request.user = SimpleNamespace(username=username)
+        return request
 
     @staticmethod
     def _get_global_meta_config(configs=None):
