@@ -17,6 +17,12 @@ class QueryServiceTests(SimpleTestCase):
             self.assertEqual(query.query_sync("SELECT COUNT(*)"), {"list": [{"count": 100}]})
             call.assert_called_once_with(sql="SELECT COUNT(*)")
 
+    @override_settings(BKBASE_API_VERSION="v3")
+    def test_request_timeout_is_optional_passthrough(self):
+        with mock.patch("services.web.bkbase.query.api.bk_base.query_sync", return_value={}) as call:
+            query.query_sync("SELECT 1", prefer_storage="doris", request_timeout=2.5)
+            call.assert_called_once_with(sql="SELECT 1", prefer_storage="doris", request_timeout=2.5)
+
     @override_settings(BKBASE_API_VERSION="invalid")
     def test_invalid_version_rejected(self):
         with self.assertRaises(ImproperlyConfigured):

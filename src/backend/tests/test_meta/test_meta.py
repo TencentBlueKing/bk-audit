@@ -21,6 +21,7 @@ from unittest import mock
 from django.conf import settings
 from rest_framework.test import APIRequestFactory
 
+from apps.meta.constants import SystemAuditStatusEnum
 from apps.meta.exceptions import ActionHasExist, BKAppNotExists, SystemHasExist
 from apps.meta.handlers.system_diagnosis import SystemDiagnosisPushHandler
 from apps.meta.models import (
@@ -34,10 +35,12 @@ from apps.meta.models import (
 )
 from apps.meta.serializers import SystemListRequestSerializer
 from apps.meta.views.system_views import SystemsViewSet
+from apps.permission.handlers.actions import ActionEnum
 from core.testing import assert_dict_contains, assert_list_contains
 from core.utils.data import ordered_dict_to_json, trans_object_local
 from services.web.common.constants import ScopeType
 from services.web.databus.models import Snapshot
+from services.web.scene.models import Scene, SceneSystem
 from tests.base import TestCase
 from tests.test_meta.constants import (
     BIZS_LIST_API_RESP,
@@ -459,6 +462,67 @@ class MetaTest(TestCase):
         self.resource.meta.delete_resource_type(unique_id=root_unique_id)
         result = self.resource.meta.get_resource_type(unique_id=created_3["unique_id"])
         self.assertEqual(result["ancestors"], [RESOURCE_TYPE_SON_DATA["resource_type_id"]])
+
+
+class TestScopedLogSearchOptions(TestCase):
+    def setUp(self):
+        self.first_scene = Scene.objects.create(name="First search scope")
+        self.second_scene = Scene.objects.create(name="Second search scope")
+        for system_id, scene, namespace, status in [
+            ("first", self.first_scene, self.namespace, SystemAuditStatusEnum.ACCESSED),
+            ("second", self.first_scene, self.namespace, SystemAuditStatusEnum.ACCESSED),
+            ("third", self.second_scene, self.namespace, SystemAuditStatusEnum.ACCESSED),
+            ("pending", self.first_scene, self.namespace, SystemAuditStatusEnum.PENDING),
+            ("other-namespace", self.first_scene, "other-namespace", SystemAuditStatusEnum.ACCESSED),
+        ]:
+            System.objects.create(system_id=system_id, instance_id=system_id, namespace=namespace, audit_status=status)
+            SceneSystem.objects.create(scene=scene, system_id=system_id)
+            Action.objects.create(
+                system_id=system_id, action_id=system_id, name=system_id, unique_id=f"{system_id}:action"
+            )
+            ResourceType.objects.create(
+                system_id=system_id, resource_type_id=system_id, name=system_id, unique_id=f"{system_id}:{system_id}"
+            )
+
+    @mock.patch("services.web.common.scope_permission.Permission")
+    def test_options_follow_scene_and_selected_system(self, permission_cls):
+        permission_cls.return_value.get_authorized_resource_ids.side_effect = (
+            lambda action, resource_type: [str(self.first_scene.pk), str(self.second_scene.pk)]
+            if action == ActionEnum.VIEW_SCENE
+            else []
+        )
+        permission_cls.return_value.is_allowed.side_effect = (
+            lambda action, resources, **kwargs: action == ActionEnum.VIEW_SCENE
+        )
+
+        for lookup in (self.resource.meta.action_search_list, self.resource.meta.resource_type_search_list):
+            for scene, system_ids, expected_ids in [
+                (self.first_scene, "", ["first", "second"]),
+                (self.first_scene, "second", ["second"]),
+                (self.first_scene, "second,third", ["second"]),
+                (self.first_scene, "third", []),
+                (self.second_scene, "", ["third"]),
+            ]:
+                with self.subTest(lookup=lookup, scene=scene.pk, system_ids=system_ids):
+                    options = lookup.request(
+                        namespace=self.namespace, scope_type=ScopeType.SCENE, scope_id=scene.pk, system_ids=system_ids
+                    )
+                    self.assertEqual(options, [{"id": item, "name": f"{item} ({item})"} for item in expected_ids])
+
+    @mock.patch("services.web.common.scope_permission.Permission")
+    def test_denied_scene_does_not_fall_back_to_other_authorized_systems(self, permission_cls):
+        permission_cls.return_value.get_authorized_resource_ids.side_effect = (
+            lambda action, resource_type: [str(self.second_scene.pk)] if action == ActionEnum.VIEW_SCENE else []
+        )
+        permission_cls.return_value.is_allowed.return_value = False
+
+        for lookup in (self.resource.meta.action_search_list, self.resource.meta.resource_type_search_list):
+            with self.subTest(lookup=lookup):
+                self.assertEqual(
+                    lookup.request(namespace=self.namespace, scope_type=ScopeType.SCENE, scope_id=self.first_scene.pk),
+                    [],
+                )
+                self.assertEqual(lookup.request(namespace=self.namespace), [{"id": "third", "name": "third (third)"}])
 
 
 class TestChangeSystemDiagnosisPushResource(TestCase):

@@ -15,8 +15,8 @@
   to the current version of the project delivered to anyone in the future.
 -->
 <template>
-  <div class="risk-whitelist-page">
-    <div class="page-toolbar">
+  <div class="risk-whitelist-page bk-theme-card">
+    <div class="page-toolbar bk-theme-list-toolbar">
       <bk-button
         class="risk-whitelist-create"
         theme="primary"
@@ -769,7 +769,6 @@
 <style lang="postcss" scoped>
   .risk-whitelist-page {
     padding: var(--bk-theme-space-24);
-    background: var(--bk-theme-surface-default);
   }
 
   .risk-whitelist-create {

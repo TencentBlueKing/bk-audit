@@ -26,7 +26,6 @@ from django.http import Http404
 from rest_framework import serializers
 
 from apps.permission.handlers.actions import ActionEnum
-from apps.permission.handlers.drf import InstanceActionPermission
 from apps.permission.handlers.resource_types import ResourceEnum
 from core.exceptions import PermissionException, ValidationError
 from services.web.risk.bksec import sync_bksec_rule
@@ -38,7 +37,6 @@ from services.web.risk.bksec.contract import (
     build_plugin_constants,
 )
 from services.web.risk.bksec.render import build_render_context, render_value
-from services.web.risk.bksec.service import has_bksec_ticket_sent
 from services.web.risk.constants import TicketNodeStatus
 from services.web.risk.models import ProcessApplication, RiskRule, TicketNode
 from services.web.risk.permissions import (
@@ -1591,7 +1589,7 @@ class TestBkSecResources:
             create_task.assert_called_once()
 
     def test_preview_permission_binds_sample_risk_strategy(self):
-        """预览按请求体里的样例风险做策略编辑和风险查看鉴权，查询参数不参与。"""
+        """预览只需风险查看权限；测试发送仍需策略编辑 + 风险查看。"""
         from services.web.risk.models import Risk
         from services.web.strategy_v2.models import Strategy
         from tests.test_risk.test_tickets.constants import RISK_INFO
@@ -1608,16 +1606,22 @@ class TestBkSecResources:
             assert view.get_sample_risk_id() == risk_b.risk_id
             assert view.get_sample_strategy_id() == risk_b.strategy_id
             permissions = view.get_permissions()
-            assert len(permissions) == 2
-            strategy_permission, risk_permission = permissions
-            assert isinstance(strategy_permission, InstanceActionPermission)
-            assert strategy_permission.actions == [ActionEnum.EDIT_STRATEGY]
-            assert strategy_permission.resource_meta is ResourceEnum.STRATEGY
-            assert strategy_permission.get_instance_id() == risk_b.strategy_id
+            assert len(permissions) == 1
+            (risk_permission,) = permissions
             assert isinstance(risk_permission, RiskViewPermission)
             assert risk_permission.actions == [ActionEnum.LIST_RISK]
             assert risk_permission.resource_meta is ResourceEnum.RISK
             assert risk_permission.get_instance_id() == risk_b.risk_id
+            # 带 bksec_config（策略页保存前预览）恢复策略编辑 + 风险查看
+            from apps.permission.handlers.drf import InstanceActionPermission
+
+            view.request = mock.Mock(
+                query_params={},
+                data={"risk_id": risk_b.risk_id, "bksec_config": {"enabled": True}},
+            )
+            permissions = view.get_permissions()
+            assert len(permissions) == 2
+            assert isinstance(permissions[0], InstanceActionPermission)
             view.action = "test_send"
             assert view.get_sample_risk_id() == risk_b.risk_id
             assert len(view.get_permissions()) == 2
@@ -1784,7 +1788,56 @@ class TestBkSecPushStatus:
                 {"risk_id": risk.risk_id, "event_id": "evt-1", "trace_id": "trace-1"}
             )
             assert second["updated"] is False
-            assert has_bksec_ticket_sent(risk) is True
+
+    def test_stale_sent_does_not_overwrite_current_ticket(self):
+        """A 已办结后 B 已发单，A 的旧 sent/空 trace sent 不能覆盖 B。"""
+        from services.web.risk.constants import BkSecPushStatus
+
+        with RiskContext() as risk:
+            risk.bksec_push_status = BkSecPushStatus.SUCCESS
+            risk.bksec_push_trace_id = "trace-a"
+            risk.bksec_ticket_finished = True
+            risk.save(update_fields=["bksec_push_status", "bksec_push_trace_id", "bksec_ticket_finished"])
+
+            b_sent = resource.risk.report_bk_sec_ticket_sent.perform_request(
+                {"risk_id": risk.risk_id, "event_id": "evt-b", "trace_id": "trace-b"}
+            )
+            assert b_sent["updated"] is True
+            risk.refresh_from_db()
+            assert risk.bksec_push_trace_id == "trace-b"
+            assert risk.bksec_ticket_finished is False
+
+            stale_a = resource.risk.report_bk_sec_ticket_sent.perform_request(
+                {"risk_id": risk.risk_id, "event_id": "evt-a", "trace_id": "trace-a"}
+            )
+            assert stale_a["updated"] is False
+            risk.refresh_from_db()
+            assert risk.bksec_push_trace_id == "trace-b"
+            assert risk.bksec_ticket_finished is False
+
+            empty_trace = resource.risk.report_bk_sec_ticket_sent.perform_request(
+                {"risk_id": risk.risk_id, "event_id": "evt-empty", "trace_id": ""}
+            )
+            assert empty_trace["updated"] is False
+            risk.refresh_from_db()
+            assert risk.bksec_push_trace_id == "trace-b"
+            assert risk.bksec_ticket_finished is False
+
+            b_finished = resource.risk.report_bk_sec_ticket_sent.perform_request(
+                {"risk_id": risk.risk_id, "trace_id": "trace-b", "stage": "finished"}
+            )
+            assert b_finished["updated"] is True
+            risk.refresh_from_db()
+            assert risk.bksec_ticket_finished is True
+            assert "trace-a" in risk.bksec_retired_trace_ids
+
+            stale_a_after_finished = resource.risk.report_bk_sec_ticket_sent.perform_request(
+                {"risk_id": risk.risk_id, "event_id": "evt-a-replay", "trace_id": "trace-a"}
+            )
+            assert stale_a_after_finished["updated"] is False
+            risk.refresh_from_db()
+            assert risk.bksec_push_trace_id == "trace-b"
+            assert risk.bksec_ticket_finished is True
 
     def test_push_failure_only_for_builtin_pa_and_keeps_success(self):
         """只有内置发单套餐失败才记推送失败，已成功不被其他套餐失败盖掉。"""

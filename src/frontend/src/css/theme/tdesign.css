@@ -137,8 +137,7 @@
 }
 
 /* 空数据行不是数据行：不要行高、单元格内边距和行 hover。
-   横向超出时 tdesign 用 tableWidth 给空态定宽，首帧是 0，会先挤在左侧。
-   改成跟可见表格同宽。 */
+   空态跟着单元格（表格实际宽度）走，不另写宽度，避免把表横向撑开。 */
 .t-table tbody tr.t-table__empty-row > td {
   height: auto;
   padding: 0;
@@ -149,7 +148,8 @@
   container-type: inline-size;
 }
 
-.t-table__empty {
+/* 列表横向滚动时，空态贴在可见区域，宽度用列表容器而不是再写死像素。 */
+.audit-tdesign-list .t-table__empty {
   position: sticky;
   left: 0;
   width: 100cqi !important;
@@ -180,9 +180,27 @@
   background-color: var(--bk-theme-table-row-bg);
 }
 
+/* 库样式是 0 0 10px 2px、12% 黑，会盖过同优先级的主题规则。
+   沿用这组写法，只把 10px 模糊收到 4px。td/th 提高优先级，避免被后加载的库样式盖回。 */
+.t-table.t-table__content--scrollable-to-left td.t-table__cell--fixed-left-last::after,
+.t-table.t-table__content--scrollable-to-left th.t-table__cell--fixed-left-last::after,
+.t-table.t-table__content--scrollable-to-right td.t-table__cell--fixed-right-first::after,
+.t-table.t-table__content--scrollable-to-right th.t-table__cell--fixed-right-first::after {
+  box-shadow: var(--bk-theme-table-fixed-shadow);
+}
+
 .t-table--hoverable tbody tr:hover:not(.t-table__empty-row) > td.t-table__cell--fixed-left,
 .t-table--hoverable tbody tr:hover:not(.t-table__empty-row) > td.t-table__cell--fixed-right {
   background-color: var(--bk-theme-table-row-hover);
+}
+
+/* tdesign-vue-next@1.21+ 给固定列 ::after 加了 width:24px，叠上 @blueking/tdesign-ui 外阴影会出现分段重阴影。
+   清掉伪元素宽度，保留库侧影，不依赖依赖版本是否漂移。 */
+.t-table__cell--fixed .t-table__cell--fixed-left-last::after,
+.t-table__cell--fixed .t-table__cell--fixed-right-first::after,
+.t-table--column-fixed .t-table__cell--fixed-left-last::after,
+.t-table--column-fixed .t-table__cell--fixed-right-first::after {
+  width: 0;
 }
 
 /* 筛选浮层挂在表头旁。库默认把投影和四边 inset 细线叠在一起，圆角处会被表头盖成断边。

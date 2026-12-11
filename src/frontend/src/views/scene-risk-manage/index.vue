@@ -79,6 +79,9 @@
   <add-risk
     ref="addRiskRef"
     @add-success="handleAddRiskSuccess" />
+  <bksec-dispatch-dialog
+    ref="bksecDispatchRef"
+    @success="fetchList" />
 </template>
 
 <script setup lang='tsx'>
@@ -116,6 +119,12 @@
   import TdesignList from '@components/tdesign-list/index.vue';
 
   import BatchHandleEntry from '@views/risk-manage/batch-handle/components/batch-handle-entry.vue';
+  import {
+    bksecEntryTip,
+    isBksecEntryEnabled,
+    shouldShowBksecEntry,
+  } from '@views/risk-manage/bksec-dispatch/availability';
+  import BksecDispatchDialog from '@views/risk-manage/bksec-dispatch/dispatch-dialog.vue';
   import addRisk from '@views/risk-manage/list/add-risk/index.vue';
   import MarkRiskLabel from '@views/risk-manage/list/components/mark-risk-label.vue';
   import NlSearchBox from '@views/risk-manage/list/components/nl-search-box/index.vue';
@@ -215,6 +224,32 @@
                   {t('套餐执行记录')}
                 </bk-button>
               </bk-dropdown-item>
+              {
+                shouldShowBksecEntry(row)
+                  ? (
+                    <bk-dropdown-item>
+                      <span
+                        v-bk-tooltips={{
+                          content: t(bksecEntryTip(row)),
+                          disabled: isBksecEntryEnabled(row),
+                        }}
+                        style="display: block; width: 100%;">
+                        <auth-button
+                          style="width: 100%;"
+                          text
+                          action-id="process_risk"
+                          disabled={!isBksecEntryEnabled(row)}
+                          permission={row.permission.process_risk
+                            || row.current_operator.includes(userInfo.value.username)}
+                          resource={row.risk_id}
+                          onClick={() => handleBksecDispatch(row)}>
+                          {t('BKSEC发单')}
+                        </auth-button>
+                      </span>
+                    </bk-dropdown-item>
+                  )
+                  : null
+              }
             </bk-dropdown-menu>
           ),
         }}
@@ -360,6 +395,14 @@
       },
     });
     window.open(resolved.href, '_blank');
+  };
+
+  const bksecDispatchRef = ref<InstanceType<typeof BksecDispatchDialog>>();
+  const handleBksecDispatch = (row: RiskManageModel) => {
+    if (!isBksecEntryEnabled(row)) {
+      return;
+    }
+    bksecDispatchRef.value?.open(String(row.risk_id));
   };
 
   const handleToDetail = (data: RiskManageModel, needToRiskContent = false) => {

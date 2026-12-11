@@ -42,8 +42,7 @@
 
       <div
         class="content-section"
-        style="width: 460px; padding-left: 24px; border-left: 1px solid rgb(0 0 0 / 16%);"
-        v-bk-tooltips="t('输入数据')">
+        style="width: 460px; padding-left: 24px; border-left: 1px solid var(--bk-theme-border-weak);">
         <div class="section-header">
           <span class="section-title">{{ t('原始日志') }}</span>
           <span class="section-divider" />
@@ -379,7 +378,7 @@
         width: 1px;
         height: 12px;
         margin: 0 var(--bk-theme-space-12);
-        background: var(--bk-theme-text-weak);
+        background: var(--bk-theme-border-weak);
       }
 
       .section-desc {

@@ -221,6 +221,55 @@ def _blocking_unresolved_edit(strategy):
     return receipt if getattr(strategy, "status", None) in in_progress else {}
 
 
+def _expired_edit_recovery_allowed(strategy, receipt):
+    """认领过期表示写者失联，只允许回读确认，无法据此认定 PUT 未被执行。"""
+    if not receipt or receipt.get("accepted") is not None or receipt.get("confirmed"):
+        return False
+    saved = flow_operation.binding(strategy)
+    if receipt.get("operation_id") != saved.get("operation_id"):
+        return False
+    writer = saved.get("flow_write")
+    if writer:
+        if writer.get("operation_id") != receipt.get("operation_id") or not flow_operation.is_claim_expired(writer):
+            return False
+    return flow_operation.is_claim_expired(receipt) or bool(writer)
+
+
+def _assert_expired_edit_recovery_safe(strategy, receipt):
+    """仅跳过同一过期编辑的写认领，并继续保护其他操作和别名。"""
+    with flow_operation.locked_rows(strategy) as (current, rows):
+        flow_operation.assert_active(current)
+        saved = flow_operation.binding(current)
+        current_receipt = _current_edit_receipt(saved)
+        if (
+            current_receipt.get("operation_id") != receipt.get("operation_id")
+            or current_receipt.get("ref") != receipt.get("ref")
+            or current_receipt.get("before") != receipt.get("before")
+            or not _expired_edit_recovery_allowed(current, current_receipt)
+        ):
+            raise BKBaseFlowOperationPending(message="Flow 编辑记录已变化，请刷新后重试")
+        for row in rows:
+            row_saved = flow_operation.binding(row)
+            pure = row_saved.get("pure_operation") or {}
+            delete = row_saved.get("delete_operation") or {}
+            writer = row_saved.get("flow_write")
+            if row.pk == current.pk and writer:
+                if writer.get("operation_id") != current_receipt.get(
+                    "operation_id"
+                ) or not flow_operation.is_claim_expired(writer):
+                    raise BKBaseFlowOperationPending()
+            elif writer:
+                raise BKBaseFlowOperationPending()
+            if (
+                pure.get("writer")
+                or pure.get("write_fence")
+                or delete.get("pending")
+                or delete.get("writer")
+                or (row.pk != current.pk and _unresolved_edit(row_saved))
+            ):
+                raise BKBaseFlowOperationPending()
+
+
 def _save_binding(strategy, patch, *, remove=(), expected_operation_id=None, before_flow_edit=False):
     """短事务合并V4绑定并校验原操作身份，保留旧ID和其他backend_data。"""
     with flow_operation.locked_rows(strategy) as (current, rows):
@@ -476,8 +525,18 @@ def _same_flow_spec(before, after):
     return compared[0] == compared[1]
 
 
-def _edit_waiting(message="", *, resource_phase=None):
-    return {"task_state": None, "message": message, "resource_phase": resource_phase}
+def _edit_waiting(
+    message="", *, resource_phase=None, stale_pending=False, get_failed=False, related=False, same_as_before=False
+):
+    return {
+        "task_state": None,
+        "message": message,
+        "resource_phase": resource_phase,
+        "stale_pending": stale_pending,
+        "get_failed": get_failed,
+        "related": related,
+        "same_as_before": same_as_before,
+    }
 
 
 def _edit_generation(status):
@@ -509,6 +568,18 @@ def _stale_edit_generation(generation, before):
         return True
 
 
+def _same_edit_generation(generation, before):
+    """只有至少一个history/start锚点相同且无冲突时，才认作同一代次。"""
+    shared = False
+    for key in ("history_id", "start_time"):
+        actual, previous = generation.get(key), before.get(key)
+        if actual and previous:
+            if actual != previous:
+                return False
+            shared = True
+    return shared
+
+
 def _write_flow_edit(context, strategy, current, spec, binding, ref, params, *, desired=None):
     """同一编辑只认领一次整图 PUT，由后续 GET 确认终态。"""
     receipt = {
@@ -516,6 +587,7 @@ def _write_flow_edit(context, strategy, current, spec, binding, ref, params, *, 
         "ref": ref,
         "accepted": None,
         "before": _edit_generation(current["status"]),
+        **flow_operation.new_claim_lease(),
     }
     pending_target = deepcopy(desired if desired is not None else spec)
     _save_operation_binding(
@@ -550,12 +622,67 @@ def _write_flow_edit(context, strategy, current, spec, binding, ref, params, *, 
     return {**operation_result(result, ref, "update"), "task_state": None}
 
 
-def _record_edit_readback(strategy, receipt, **readback):
-    """回读证据和终态确认只写回尚未变化的编辑记录。"""
+def _shared_edit_generation_anchor(left, right):
+    """共同history/start锚点相同且不存在冲突时，才认为属于同一平台代次。"""
+    shared = False
+    for key in ("history_id", "start_time"):
+        left_value, right_value = left.get(key), right.get(key)
+        if left_value and right_value:
+            if left_value != right_value:
+                return False
+            shared = True
+    return shared
+
+
+def _edit_receipt_generation(receipt):
+    """合并PUT与GET已留存的代次字段，供并发回读核验。"""
+    pending = receipt.get("pending") or {}
+    return {
+        "history_id": receipt.get("history_id") or pending.get("history_id"),
+        "start_time": receipt.get("start_time") or pending.get("start_time"),
+    }
+
+
+def _record_edit_readback(strategy, receipt, *, generation=None, **readback):
+    """同一编辑代次的回读字段单调合并，旧操作晚到时直接丢弃。"""
     with flow_operation.locked_rows(strategy) as (current, _):
         saved = flow_operation.binding(current)
-        if _current_edit_receipt(saved) == receipt and not current.is_deleted:
-            flow_operation._save(current, strategy, {**saved, "edit_receipt": {**receipt, **readback}})
+        current_receipt = _current_edit_receipt(saved)
+        same_generation = all(current_receipt.get(key) == receipt.get(key) for key in ("operation_id", "ref", "before"))
+        if same_generation and not current.is_deleted:
+            current_generation = _edit_receipt_generation(current_receipt)
+            snapshot_pending = receipt.get("pending") or {}
+            if any(current_generation.values()):
+                if not _shared_edit_generation_anchor(current_generation, generation or {}):
+                    return False
+            elif readback.get("pending"):
+                if not _new_edit_evidence(generation or {}, receipt["before"]):
+                    return False
+                if snapshot_pending and not _shared_edit_generation_anchor(snapshot_pending, generation or {}):
+                    return False
+            else:
+                return False
+            # 并发 GET 可能各自只拿到一部分同代次证据。只补缺失字段，保留已落库的确认。
+            merged = deepcopy(current_receipt)
+            for key, value in readback.items():
+                if key == "pending" and isinstance(value, dict):
+                    pending = deepcopy(merged.get("pending") or {})
+                    for field, field_value in value.items():
+                        pending.setdefault(field, field_value)
+                    merged[key] = pending
+                else:
+                    merged.setdefault(key, value)
+            updated = {**saved, "edit_receipt": merged}
+            writer = updated.get("flow_write")
+            if (
+                readback.get("confirmed") is True
+                and writer
+                and writer.get("operation_id") == merged.get("operation_id")
+                and flow_operation.is_claim_expired(writer)
+            ):
+                # 终态回执与过期写认领同事务落盘，避免确认后、状态收敛前崩溃留下永久写锁。
+                updated.pop("flow_write", None)
+            flow_operation._save(current, strategy, updated)
             return True
     return False
 
@@ -563,43 +690,47 @@ def _record_edit_readback(strategy, receipt, **readback):
 def _observe_flow_edit(context, strategy, receipt):
     """优先使用 PUT 代次；字段缺省时只采信可关联的时间或目标 Pending。"""
     if receipt["ref"] != flow_operation.binding(strategy).get("flow"):
-        return _edit_waiting()
+        return _edit_waiting("Flow 引用已变化，无法核实上一笔编辑", get_failed=True)
     if receipt.get("confirmed_failure"):
         return {"task_state": TaskState.FAILED, "message": receipt["confirmed_failure"]}
     if receipt["accepted"] is False:
         return {"task_state": TaskState.FAILED, "message": receipt.get("message", "")}
     unresolved = receipt["accepted"] is None and not receipt.get("confirmed")
     waiting = receipt.get("message", "Flow 编辑受理结果未知，需先核实原操作") if unresolved else ""
-    if unresolved and "message" not in receipt:
+    if unresolved and "message" not in receipt and not _expired_edit_recovery_allowed(strategy, receipt):
         # 发送者仍持有认领时，由它先记录回执或未知结果。
         return _edit_waiting(waiting)
     try:
         observed = get_rule_flow_status(context, strategy)
-    except BKBaseResourceMappingError as error:
-        return _edit_waiting(waiting or str(error))
+    except (APIRequestError, LockError, BKBaseResourceMappingError) as error:
+        return _edit_waiting(waiting or f"无法核实 Flow 状态：{error}", get_failed=True)
     resource = observed["resource"]
     status = resource.get("status") or {}
     target = (resource["metadata"].get("annotations") or {}).get("task_stopped") == "false"
     phase = observed["resource_phase"]
+    if not phase:
+        return _edit_waiting(waiting or "无法核实 Flow 状态", get_failed=True)
     actual = _edit_generation(status)
     pending = receipt.get("pending") or {}
     expected_history = receipt.get("history_id") or pending.get("history_id")
-    if (
+    stale_pending = (
         phase in ("Pending", "Reconciling")
-        and target
-        and (not expected_history or expected_history == actual["history_id"])
-    ):
-        same_pending = (
-            not pending.get("start_time") or expected_history or actual["start_time"] == pending["start_time"]
-        )
-        if same_pending and not _stale_edit_generation(actual, receipt["before"]):
-            evidence = _new_edit_evidence(actual, receipt["before"])
-            if expected_history:
-                evidence.pop("history_id", None)
-            missing = {key: value for key, value in evidence.items() if key not in pending}
-            if missing:
-                _record_edit_readback(strategy, receipt, pending={**pending, **missing})
-        return _edit_waiting(waiting, resource_phase=phase)
+        and receipt.get("accepted") is not True
+        and (_stale_edit_generation(actual, receipt["before"]) or not _new_edit_evidence(actual, receipt["before"]))
+    )
+    if phase in ("Pending", "Reconciling"):
+        if target and (not expected_history or expected_history == actual["history_id"]):
+            same_pending = (
+                not pending.get("start_time") or expected_history or actual["start_time"] == pending["start_time"]
+            )
+            if same_pending and not _stale_edit_generation(actual, receipt["before"]):
+                evidence = _new_edit_evidence(actual, receipt["before"])
+                if expected_history:
+                    evidence.pop("history_id", None)
+                missing = {key: value for key, value in evidence.items() if key not in pending}
+                if missing:
+                    _record_edit_readback(strategy, receipt, generation=actual, pending={**pending, **missing})
+        return _edit_waiting(waiting, resource_phase=phase, stale_pending=stale_pending)
     if expected_history and actual["history_id"]:
         related = expected_history == actual["history_id"]
     else:
@@ -614,10 +745,15 @@ def _observe_flow_edit(context, strategy, receipt):
             readback = {"confirmed": True}
             if phase == "Failed":
                 readback["confirmed_failure"] = str(observed["message"])
-            if not _record_edit_readback(strategy, receipt, **readback):
+            if not _record_edit_readback(strategy, receipt, generation=actual, **readback):
                 return _edit_waiting(waiting, resource_phase=phase)
-        return observed
-    return _edit_waiting(waiting, resource_phase=phase)
+        return {**observed, "related": True}
+    return _edit_waiting(
+        waiting,
+        resource_phase=phase,
+        related=related,
+        same_as_before=_same_edit_generation(actual, receipt["before"]),
+    )
 
 
 def apply_rule_flow(context, strategy, spec):
@@ -1412,9 +1548,11 @@ def update_or_create_controller(controller, status):
         controller.check_flow_status(
             strategy_id=controller.strategy.strategy_id,
             success_status=StrategyStatusChoices.RUNNING,
-            failed_status=StrategyStatusChoices.UPDATE_FAILED
-            if status == StrategyStatusChoices.UPDATING
-            else StrategyStatusChoices.START_FAILED,
+            failed_status=(
+                StrategyStatusChoices.UPDATE_FAILED
+                if status == StrategyStatusChoices.UPDATING
+                else StrategyStatusChoices.START_FAILED
+            ),
             other_status=status,
             operation_id=operation_id,
         )
@@ -1554,11 +1692,21 @@ def persist_operation_status(strategy, operation_id, status, message=None):
             return False
         saved = flow_operation.binding(current)
         receipt = _current_edit_receipt(saved)
+        writer = saved.get("flow_write")
+        clear_expired_edit_writer = (
+            receipt.get("confirmed")
+            and receipt.get("operation_id") == operation_id
+            and isinstance(writer, dict)
+            and writer.get("operation_id") == operation_id
+            and flow_operation.is_claim_expired(writer)
+        )
         # 同代的较慢轮询可能仍拿到 Pending 或已耗尽预算。
         failure = receipt.get("confirmed_failure")
         if failure:
             failed_statuses = (StrategyStatusChoices.START_FAILED, StrategyStatusChoices.UPDATE_FAILED)
-            if status not in failed_statuses or (current.status in failed_statuses and current.status_msg == failure):
+            if status not in failed_statuses or (
+                current.status in failed_statuses and current.status_msg == failure and not clear_expired_edit_writer
+            ):
                 return False
             message = failure
         elif receipt.get("confirmed") and current.status == StrategyStatusChoices.RUNNING and status != current.status:
@@ -1573,21 +1721,29 @@ def persist_operation_status(strategy, operation_id, status, message=None):
         if message is not None:
             current.status_msg = message
             fields.append("status_msg")
+        updated_v4 = deepcopy(saved)
+        backend_changed = False
         if status == StrategyStatusChoices.RUNNING and (
             (receipt.get("accepted") is True and not receipt.get("confirmed")) or (receipt and "pending_spec" in saved)
         ):
-            updated_v4 = {key: value for key, value in saved.items() if key != "pending_spec"}
+            updated_v4.pop("pending_spec", None)
             if receipt.get("accepted") is True and not receipt.get("confirmed"):
                 updated_v4["edit_receipt"] = {**receipt, "confirmed": True}
+            backend_changed = True
+        if clear_expired_edit_writer:
+            updated_v4.pop("flow_write", None)
+            backend_changed = True
+        if backend_changed:
             current.backend_data = {**current.backend_data, "bkbase_v4": updated_v4}
             fields.append("backend_data")
         current.save(update_record=False, update_fields=fields)
         if graph_became_running:
+            # 旧对象可能还带着已清理的 pending_spec，拿它校验会跳过本次监控入队。
             flow_operation.enqueue_monitor_after_commit(
-                strategy,
+                current,
                 operation_id,
                 is_active=True,
-                expected_configuration=flow_operation._configuration(strategy),
+                expected_configuration=flow_operation._configuration(current),
                 expected_status=StrategyStatusChoices.RUNNING,
             )
     strategy.status = current.status
@@ -1621,7 +1777,16 @@ def strategy_deploy_data(strategy):
             ],
         }
     count = (strategy.backend_data or {}).get("bkbase_v4", {}).get("poll_count", 0) + 1
-    operation_id = (strategy.backend_data or {}).get("bkbase_v4", {}).get("operation_id")
+    saved = flow_operation.binding(strategy)
+    operation_id = saved.get("operation_id")
+    edit_receipt = _unresolved_edit(saved)
+    edit_writer = saved.get("flow_write")
+    stop_expired_edit_poll = (
+        _expired_edit_recovery_allowed(strategy, edit_receipt)
+        and isinstance(edit_writer, dict)
+        and edit_writer.get("operation_id") == edit_receipt.get("operation_id")
+        and flow_operation.is_claim_expired(edit_writer)
+    )
     context = get_bkbase_context()
     context["operation_id"] = operation_id
     try:
@@ -1634,6 +1799,12 @@ def strategy_deploy_data(strategy):
         observed = {"task_state": None, "message": str(error)}
     except BKBaseResourceMappingError as error:
         observed = {"task_state": TaskState.FAILED, "message": str(error)}
+    if stop_expired_edit_poll:
+        state = observed.get("task_state")
+        if state == TaskState.RUNNING:
+            return {"status": "success", "flow_status": state, "logs": []}
+        message = observed.get("message") or "Flow 编辑状态仍未确认；后台停止轮询，请显式重试核实"
+        return {"status": "failure", "flow_status": "failure", "logs": [{"level": "ERROR", "message": message}]}
     try:
         _save_operation_binding(context, strategy, {"poll_count": count, "message": observed.get("message", "")})
     except BKBaseOperationSuperseded:
@@ -1779,37 +1950,104 @@ def route_pure_toggle(controller, target):
     return False
 
 
-def _clear_unresolved_edit(strategy, receipt):
-    """远端确认未在应用中时清理未决编辑回执，放行用户显式重试重发整图 PUT。"""
+def _clear_unresolved_edit(strategy, receipt, *, invalidate_operation=False):
+    """远端稳定时清理未决回执，保留用户显式重试重发整图PUT的能力。"""
     with flow_operation.locked_rows(strategy) as (current, _):
         saved = flow_operation.binding(current)
-        if _current_edit_receipt(saved) != receipt or current.is_deleted:
+        current_receipt = _current_edit_receipt(saved)
+        if (
+            any(current_receipt.get(key) != receipt.get(key) for key in ("operation_id", "ref", "before"))
+            or current_receipt.get("accepted") is not None
+            or current_receipt.get("confirmed")
+            or current.is_deleted
+        ):
             return False
+        # 旧Ok只说明本次GET未见变化；声明式PUT不保证跨次提交顺序，保留同Ref人工重试能力。
         updated = {key: value for key, value in saved.items() if key != "edit_receipt"}
-        flow_operation._save(current, strategy, updated)
+        writer = updated.get("flow_write")
+        if writer:
+            if writer.get("operation_id") != receipt.get("operation_id") or not flow_operation.is_claim_expired(writer):
+                return False
+            updated.pop("flow_write", None)
+        if invalidate_operation:
+            updated["operation_id"] = uuid4().hex
+        flow_operation._save(current, strategy, updated, edit_recovery=invalidate_operation)
         return True
 
 
-def ensure_unresolved_edit_not_applying(strategy):
+def _converge_recovered_edit(strategy, receipt, observed):
+    """在状态事务中持久化租约恢复读到的终态并清理过期同代写认领。"""
+    status = (
+        StrategyStatusChoices.RUNNING
+        if observed["task_state"] == TaskState.RUNNING
+        else StrategyStatusChoices.UPDATE_FAILED
+    )
+    persisted = persist_operation_status(strategy, receipt["operation_id"], status, observed.get("message"))
+    if not persisted:
+        current = Strategy.objects.filter(pk=strategy.pk).first()
+        current_receipt = _current_edit_receipt(flow_operation.binding(current)) if current else {}
+        if (
+            not current
+            or not is_current_operation(current, receipt["operation_id"])
+            or current.status != status
+            or not current_receipt.get("confirmed")
+        ):
+            return False
+        strategy.status = current.status
+        strategy.status_msg = current.status_msg
+        strategy.backend_data = current.backend_data
+        return True
+    from services.web.analyze.tasks import _sync_bksec_rule_after_status_change
+
+    _sync_bksec_rule_after_status_change(strategy)
+    return True
+
+
+def _ensure_unresolved_edit_not_applying_locked(holder, receipt, context, recovery):
+    """调用方已持有同一Ref资源锁时，执行编辑核对与收敛。"""
+    if recovery:
+        _assert_expired_edit_recovery_safe(holder, receipt)
+    else:
+        flow_operation.check_writable(holder)
+    observed = _observe_flow_edit(context, holder, receipt)
+    if observed.get("get_failed"):
+        raise BKBaseFlowOperationPending(message="无法核实 Flow 状态，请稍后重试")
+    phase = observed.get("resource_phase")
+    if phase in ("Pending", "Reconciling"):
+        message = "Flow 仍为旧代次 Pending/Reconciling，请等待平台状态更新后重试" if observed.get("stale_pending") else "Flow 正在应用中，请稍后再试"
+        raise BKBaseFlowOperationPending(message=message)
+    if observed["task_state"] is None:
+        if phase is None:
+            raise BKBaseFlowOperationPending(message="无法核实 Flow 状态，请稍后重试")
+        if recovery:
+            if phase == "Ok" and not observed.get("related") and observed.get("same_as_before"):
+                if not _clear_unresolved_edit(holder, receipt, invalidate_operation=True):
+                    raise BKBaseFlowOperationPending(message="Flow 状态已变更，请刷新后重试")
+            else:
+                raise BKBaseFlowOperationPending(message="无法确认上一笔 Flow 编辑结果，请稍后重试")
+    elif recovery and not _converge_recovered_edit(holder, receipt, observed):
+        raise BKBaseFlowOperationPending(message="Flow 编辑状态已变化，请刷新后重试")
+
+
+def ensure_unresolved_edit_not_applying(strategy, *, resource_lock_held=False):
     """停用或删除在换代前核对远端：未决编辑仍在发送、处理中或远端仍在 Pending/Reconciling 时拒绝换代。"""
     if get_bkbase_version() != BKBaseVersion.V4:
         return
     holder, receipt = flow_operation.unresolved_edit_holder(strategy)
     if not receipt:
         return
-    if _blocking_unresolved_edit(holder):
+    recovery = _expired_edit_recovery_allowed(holder, receipt)
+    if _blocking_unresolved_edit(holder) and not recovery:
         raise BKBaseFlowOperationPending(message="上一笔 Flow 编辑受理结果未知，请先核实原操作")
     context = {**get_bkbase_context(), "operation_id": receipt["operation_id"]}
     try:
-        observed = _observe_flow_edit(context, holder, receipt)
+        if resource_lock_held:
+            _ensure_unresolved_edit_not_applying_locked(holder, receipt, context, recovery)
+        else:
+            with resource_lock(context, receipt["ref"]):
+                _ensure_unresolved_edit_not_applying_locked(holder, receipt, context, recovery)
     except (APIRequestError, LockError):
         raise BKBaseFlowOperationPending(message="无法核实 Flow 状态，请稍后重试")
-    if observed["task_state"] is None:
-        phase = observed.get("resource_phase")
-        if phase in ("Pending", "Reconciling"):
-            raise BKBaseFlowOperationPending(message="Flow 正在应用中，请稍后再试")
-        if phase is None:
-            raise BKBaseFlowOperationPending(message="无法核实 Flow 状态，请稍后重试")
 
 
 def retry_unresolved_edit(strategy):
@@ -1817,25 +2055,46 @@ def retry_unresolved_edit(strategy):
     receipt = _unresolved_edit(flow_operation.binding(strategy))
     if not receipt or get_bkbase_version() != BKBaseVersion.V4:
         return False
-    if "message" not in receipt:
+    recovery = _expired_edit_recovery_allowed(strategy, receipt)
+    if "message" not in receipt and not recovery:
         raise BKBaseFlowOperationPending(message="上一笔 Flow 编辑仍在发送中，请稍后再试")
     context = {**get_bkbase_context(), "operation_id": receipt["operation_id"]}
     try:
         with resource_lock(context, receipt["ref"]):
-            flow_operation.check_writable(strategy)
+            if recovery:
+                _assert_expired_edit_recovery_safe(strategy, receipt)
+            else:
+                flow_operation.check_writable(strategy)
             observed = _observe_flow_edit(context, strategy, receipt)
+            if observed.get("get_failed"):
+                raise BKBaseFlowOperationPending(message="无法核实 Flow 状态，请稍后重试")
+            state = observed["task_state"]
+            phase = observed.get("resource_phase")
+            if phase in ("Pending", "Reconciling"):
+                message = (
+                    "Flow 仍为旧代次 Pending/Reconciling，请等待平台状态更新后重试"
+                    if observed.get("stale_pending")
+                    else "Flow 正在应用中，请稍后再试"
+                )
+                raise BKBaseFlowOperationPending(message=message)
+            if state is None:
+                if phase is None:
+                    raise BKBaseFlowOperationPending(message="无法核实 Flow 状态，请稍后重试")
+                if recovery:
+                    if phase == "Ok" and not observed.get("related") and observed.get("same_as_before"):
+                        if not _clear_unresolved_edit(strategy, receipt, invalidate_operation=True):
+                            raise BKBaseFlowOperationPending(message="Flow 状态已变更，请刷新后重试")
+                        return False
+                    raise BKBaseFlowOperationPending(message="无法确认上一笔 Flow 编辑结果，请稍后重试")
+                if not _clear_unresolved_edit(strategy, receipt):
+                    raise BKBaseFlowOperationPending(message="Flow 状态已变更，请刷新后重试")
+                return False
+            if recovery:
+                if not _converge_recovered_edit(strategy, receipt, observed):
+                    raise BKBaseFlowOperationPending(message="Flow 编辑状态已变化，请刷新后重试")
+                return True
     except (APIRequestError, LockError):
         raise BKBaseFlowOperationPending(message="无法核实 Flow 状态，请稍后重试")
-    state = observed["task_state"]
-    if state is None:
-        phase = observed.get("resource_phase")
-        if phase in ("Pending", "Reconciling"):
-            raise BKBaseFlowOperationPending(message="Flow 正在应用中，请稍后再试")
-        if phase is None:
-            raise BKBaseFlowOperationPending(message="无法核实 Flow 状态，请稍后重试")
-        if not _clear_unresolved_edit(strategy, receipt):
-            raise BKBaseFlowOperationPending(message="Flow 状态已变更，请刷新后重试")
-        return False
     status = StrategyStatusChoices.RUNNING if state == TaskState.RUNNING else StrategyStatusChoices.UPDATE_FAILED
     if persist_operation_status(strategy, receipt["operation_id"], status, observed.get("message")):
         from services.web.analyze.tasks import _sync_bksec_rule_after_status_change

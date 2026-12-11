@@ -12,7 +12,6 @@ from django.db import transaction
 from django.db.models import Q
 
 from apps.exceptions import SnapshotPreparingException
-from apps.meta.models import System
 from core.exceptions import LockError
 from services.web.bkbase import basic_snapshot_link, metadata, source
 from services.web.bkbase.asset_etl_maintenance import _canonical_spec
@@ -126,9 +125,8 @@ def _read(context, snapshot, params, *, configure_source=False, reconnect=None):
         raise BKBaseResourceMappingError(message="Snapshot DataSource input or connection changed")
     connection = _get(context, conn_ref, api.bk_base_v4.data_conn_get)
     if reconnect is None:
-        base = System.objects.get(system_id=snapshot.system_id).callback_url.rstrip("/")
-        conn_info = connection["spec"].get("conn_info")
-        reconnect = isinstance(conn_info, dict) and conn_info.get("url") != base
+        # 迁移后的前缀可能在连接地址或采集路径中。完整回调相同时直接沿用原连接。
+        reconnect = not source.pull_url_matches(connection, spec, params)
         if reconnect:
             _check_stopped_source(snapshot, source_value, conn_ref)
     conn_target = src_target = None
@@ -250,48 +248,21 @@ def _desired(resource, *, configured=None):
     return desired
 
 
-def _is_asset_restore(snapshot, *, initial_start):
-    return snapshot.join_data_type == JoinDataType.ASSET and not initial_start
-
-
-def _digest(resource, *, ignore_source_operator=False):
+def _digest(resource):
     """比较业务配置，忽略服务器观测字段和启动时 Created→Running 的转换。"""
     kind = resource["kind"]
     if kind == "DataConn":
         return source.pull_connection_digest(resource)
-    if kind not in ("Clean", "DataStorage", "DataSource"):
+    if kind == "DataSource":
+        return _source_restore_digest(resource)
+    if kind not in ("Clean", "DataStorage"):
         return source._replay_resource_digest(resource)
     normalized = deepcopy(resource)
     normalized["spec"] = _canonical_spec(normalized["spec"], kind)
-    if kind == "DataSource":
-        desired = str(normalized["spec"].get("desired_status")).lower()
-        normalized["spec"]["desired_status"] = "running" if desired == "created" else desired
-        annotations = normalized["metadata"].get("annotations")
-        if ignore_source_operator and isinstance(annotations, dict):
-            annotations.pop("bk_username", None)
-    elif kind == "DataStorage":
+    if kind == "DataStorage":
         # GET 反映本次操作者，其他入库注解仍属于业务配置。
         normalized["metadata"].get("annotations", {}).pop("bk_username", None)
     return source._replay_resource_digest(normalized)
-
-
-def _digest_candidates(resource, *, ignore_source_operator=False):
-    """保留旧原样 SHA；旧计划未带操作者注解时也可匹配规范 SHA。"""
-    exact = _digest(resource)
-    annotations = resource["metadata"].get("annotations")
-    if (
-        ignore_source_operator
-        and resource["kind"] == "DataSource"
-        and isinstance(annotations, dict)
-        and "bk_username" in annotations
-    ):
-        return exact, _digest(resource, ignore_source_operator=True)
-    return (exact,)
-
-
-def _public_connection_digest(resource):
-    """连接回执只允许 Authorization 及其加密标记发生正式转换。"""
-    return source.pull_connection_digest(resource, public=True)
 
 
 def _relationship(resource):
@@ -345,13 +316,22 @@ def _source_restore_digest(resource):
     )
 
 
-def _step_digests(resource, step, *, ignore_source_operator=False):
-    if step.get("source_digest_scope") == "pull":
-        return (_source_restore_digest(resource),)
-    return _digest_candidates(resource, ignore_source_operator=ignore_source_operator)
+def _step_matches(resource, step, key):
+    if resource["kind"] == "DataConn":
+        return source.pull_connection_matches_digest(resource, step, key)
+    return step[key] == _digest(resource)
 
 
-def _plan_step(value, *, configured, initial_start, ignore_source_operator):
+def _step_changes(step):
+    """在同一摘要口径下判断计划是否改变配置。"""
+    baseline = source.managed_digest(step, "baseline")
+    target = source.managed_digest(step, "target")
+    if baseline and target:
+        return baseline != target
+    return step["baseline"] != step["target"]
+
+
+def _plan_step(value, *, configured, initial_start):
     desired = _start_target(value, initial_start=initial_start, configured=configured)
     if not initial_start and value["kind"] != "DataSource" and configured is None:
         return {
@@ -360,6 +340,7 @@ def _plan_step(value, *, configured, initial_start, ignore_source_operator):
             "relationship": _relationship(value),
         }
     if value["kind"] == "DataSource" and not initial_start:
+        # 重拉与首次启动共用采集配置摘要。重拉还需确认本次窗口及代次确实生效。
         return {
             "source_digest_scope": "pull",
             "baseline": _source_restore_digest(value),
@@ -368,9 +349,14 @@ def _plan_step(value, *, configured, initial_start, ignore_source_operator):
             "source_generation": source._source_generation(value["status"]),
             "source_was_stopped": _state(value) == TaskState.STOPPED,
         }
+    if value["kind"] == "DataConn":
+        return {
+            **source.pull_connection_digest_fields(value, "baseline"),
+            **source.pull_connection_digest_fields(desired, "target"),
+        }
     return {
-        "baseline": _digest(value, ignore_source_operator=ignore_source_operator),
-        "target": _digest(desired, ignore_source_operator=ignore_source_operator),
+        "baseline": _digest(value),
+        "target": _digest(desired),
     }
 
 
@@ -430,7 +416,6 @@ def _prepare(snapshot, request_data, params, pre_check, *, initial_start=False):
     ):
         raise BKBaseResourceMappingError(message="Initial Snapshot start requires its verified provision generation")
     context = get_bkbase_context()
-    ignore_source_operator = _is_asset_restore(snapshot, initial_start=initial_start)
     fingerprint = _input_digest(snapshot, params, context)
     if initial_start and previous.get("initial_start") and previous.get("input_digest") != fingerprint:
         raise BKBaseResourceMappingError(message="Initial Snapshot retry inputs changed")
@@ -472,11 +457,12 @@ def _prepare(snapshot, request_data, params, pre_check, *, initial_start=False):
         else:
             conn_ref = source._binding_resource_ref(context, resources["connection"], "DataConn")
             _check_stopped_source(snapshot, resources["data_source"], conn_ref)
-            if _public_connection_digest(conn_target) != old_conn["public_target"]:
+            if not source.pull_connection_matches_digest(conn_target, old_conn, "public_target", public=True):
                 raise BKBaseResourceMappingError(message="Failed DataConn retry requires the previous target")
     if unresolved:
         if previous["input_digest"] != fingerprint:
             raise BKBaseResourceMappingError(message="Unresolved Snapshot restore input has changed")
+        # 启动或重拉可能已在平台执行。再次启用要接着核对原计划，避免重复发送。
         plan = old_plan
         writes = {key: write for key, write in old_writes.items() if key not in failed_collectors}
         for key, value in resources.items():
@@ -484,7 +470,6 @@ def _prepare(snapshot, request_data, params, pre_check, *, initial_start=False):
                 value,
                 plan[key],
                 writes.get(key, {}),
-                ignore_source_operator=ignore_source_operator,
                 state_only=_state_only(value, plan[key], initial_start),
                 require_source_receipt=not initial_start,
             )
@@ -495,12 +480,11 @@ def _prepare(snapshot, request_data, params, pre_check, *, initial_start=False):
                 value,
                 configured=configured.get(key),
                 initial_start=initial_start,
-                ignore_source_operator=ignore_source_operator,
             )
             for key, value in resources.items()
         }
         if conn_target is not None:
-            plan["connection"]["public_target"] = _public_connection_digest(conn_target)
+            plan["connection"].update(source.pull_connection_digest_fields(conn_target, "public_target", public=True))
         if retry_conn:
             plan["connection"].update(retry_failed=True, start_time=resources["connection"]["status"].get("start_time"))
         plan["data_source"]["start_time"] = resources["data_source"]["status"].get("start_time")
@@ -636,21 +620,20 @@ def _source_replay_generation(resource, plan, write):
     )
 
 
-def _observed(resource, plan, write, *, ignore_source_operator=False, state_only=False, require_source_receipt=False):
+def _observed(resource, plan, write, *, state_only=False, require_source_receipt=False):
     """按已登记摘要及回执确认，受理及旧状态不能代替当前 GET。"""
     _check_relationship(resource, plan)
-    digests = () if state_only else _step_digests(resource, plan, ignore_source_operator=ignore_source_operator)
     if plan.get("public_target"):
         accepted_digest = write.get("connection_digest")
         history = write.get("history_id")
-        if accepted_digest and accepted_digest in digests:
+        if accepted_digest and _step_matches(resource, write, "connection_digest"):
             if (history is None or resource["status"].get("history_id") == history) and (
                 not plan.get("retry_failed") or _new_generation(resource, plan, write)
             ):
                 return _state(resource) or TaskState.PENDING
             return TaskState.PENDING
-        if plan["baseline"] in digests or (
-            not accepted_digest and _public_connection_digest(resource) == plan["public_target"]
+        if _step_matches(resource, plan, "baseline") or (
+            not accepted_digest and source.pull_connection_matches_digest(resource, plan, "public_target", public=True)
         ):
             return TaskState.PENDING
         raise BKBaseResourceMappingError(message="Snapshot DataConn configuration drifted")
@@ -661,8 +644,8 @@ def _observed(resource, plan, write, *, ignore_source_operator=False, state_only
             and spec.get("config_revision", 0) == spec.get("deploy_revision", 0)
         )
     else:
-        target_matches = plan["target"] in digests
-        if not target_matches and plan["baseline"] not in digests:
+        target_matches = _step_matches(resource, plan, "target")
+        if not target_matches and not _step_matches(resource, plan, "baseline"):
             raise BKBaseResourceMappingError(message=f"Snapshot {resource['kind']} configuration drifted")
     state = _state(resource)
     history = write.get("history_id")
@@ -703,11 +686,7 @@ def _observed(resource, plan, write, *, ignore_source_operator=False, state_only
             stopped_transition = plan.get("source_was_stopped") and not write.get("source_receipt_ok")
             if not (stopped_transition or _source_replay_generation(resource, plan, write)[0]):
                 return TaskState.PENDING
-    if (
-        resource["kind"] == "DataSource"
-        and plan.get("source_digest_scope") != "pull"
-        and plan["baseline"] == plan["target"]
-    ):
+    if resource["kind"] == "DataSource" and plan.get("source_digest_scope") != "pull" and not _step_changes(plan):
         # 相同配置可能复用历史编号；必须确认受理并观察到新一代状态。
         if not _new_generation(resource, plan, write):
             return TaskState.PENDING
@@ -717,12 +696,10 @@ def _observed(resource, plan, write, *, ignore_source_operator=False, state_only
     return TaskState.PENDING
 
 
-def _can_submit(resource, step, *, ignore_source_operator=False, state_only=False):
+def _can_submit(resource, step, *, state_only=False):
     _check_relationship(resource, step)
     state = _state(resource)
-    baseline_matches = state_only or step["baseline"] in _step_digests(
-        resource, step, ignore_source_operator=ignore_source_operator
-    )
+    baseline_matches = state_only or _step_matches(resource, step, "baseline")
     if "collector" in step:
         return baseline_matches and state == TaskState.RUNNING
     return baseline_matches and (
@@ -739,7 +716,6 @@ def _can_submit(resource, step, *, ignore_source_operator=False, state_only=Fals
 
 def _submit(snapshot, params, context, operation, key, current, storages, writes, *, collector=None, join=None):
     """持资源锁重新 GET 并认领唯一发送；写回只记录是否受理。"""
-    ignore_source_operator = _is_asset_restore(snapshot, initial_start=operation.get("initial_start"))
     getter, updater = {
         "DataConn": (api.bk_base_v4.data_conn_get, api.bk_base_v4.data_conn_update),
         "Clean": (api.bk_base_v4.clean_get, api.bk_base_v4.clean_update),
@@ -753,7 +729,7 @@ def _submit(snapshot, params, context, operation, key, current, storages, writes
         state_only = _state_only(latest, step, operation.get("initial_start"))
         if _relationship(latest) != _relationship(current):
             raise BKBaseResourceMappingError(message="Snapshot restore relationship changed before write")
-        if not _can_submit(latest, step, ignore_source_operator=ignore_source_operator, state_only=state_only):
+        if not _can_submit(latest, step, state_only=state_only):
             return
         configured = None
         conn_step = operation["plan"]["connection"]
@@ -784,9 +760,7 @@ def _submit(snapshot, params, context, operation, key, current, storages, writes
             if collector
             else _start_target(latest, initial_start=operation.get("initial_start", False), configured=configured)
         )
-        if not state_only and step["target"] not in _step_digests(
-            desired, step, ignore_source_operator=ignore_source_operator
-        ):
+        if not state_only and not _step_matches(desired, step, "target"):
             raise BKBaseResourceMappingError(message="Snapshot restore target changed")
         writes = {**writes, key: {"accepted": None, "observed": TaskState.PENDING}}
         claimed = _save(
@@ -830,10 +804,10 @@ def _submit(snapshot, params, context, operation, key, current, storages, writes
             if phase in ("Pending", "Reconciling", "Ok"):
                 receipt["source_receipt_start_time"] = source._source_generation(result["status"])[1]
         if step.get("public_target"):
-            digest = source.accepted_pull_connection_digest(context, ref, result, desired, step["public_target"])
-            if not digest:
+            digests = source.accepted_pull_connection_digests(context, ref, result, desired, step)
+            if not digests:
                 return
-            receipt["connection_digest"] = digest
+            receipt.update(digests)
         _save(snapshot, params, context, claimed, {"writes": {**writes, key: receipt}, "outcome_unknown": False})
 
 
@@ -868,7 +842,6 @@ def _advance(snapshot, params, context, operation):
         raise BKBaseResourceMappingError(message="Snapshot restore inputs changed")
     _check_ownership(snapshot)
     plan, writes = operation["plan"], operation["writes"]
-    ignore_source_operator = _is_asset_restore(snapshot, initial_start=operation.get("initial_start"))
     resources, _, _ = _read(
         context,
         snapshot,
@@ -883,7 +856,6 @@ def _advance(snapshot, params, context, operation):
             value,
             plan[key],
             writes.get(key, {}),
-            ignore_source_operator=ignore_source_operator,
             state_only=key in state_only,
             require_source_receipt=not initial_start,
         )
@@ -915,7 +887,14 @@ def _advance(snapshot, params, context, operation):
             and (write.get("history_id") is None or current["status"].get("history_id") == write["history_id"])
             and (
                 (key in state_only and _state_goal(current) is False)
-                or (key not in state_only and _digest(current) == write.get("connection_digest", plan[key]["target"]))
+                or (
+                    key not in state_only
+                    and (
+                        _step_matches(current, write, "connection_digest")
+                        if "connection_digest" in write
+                        else _step_matches(current, plan[key], "target")
+                    )
+                )
             )
         ):
             write["saw_transition"] = True
@@ -928,12 +907,8 @@ def _advance(snapshot, params, context, operation):
             and not (
                 write["observed"] == TaskState.FAILED
                 and key not in state_only
-                and plan[key]["baseline"] != plan[key]["target"]
-                and (
-                    key not in states
-                    or plan[key]["target"]
-                    in _step_digests(resources[key], plan[key], ignore_source_operator=ignore_source_operator)
-                )
+                and _step_changes(plan[key])
+                and (key not in states or _step_matches(resources[key], plan[key], "target"))
             )
             for key, write in writes.items()
         ),
@@ -982,8 +957,8 @@ def _advance(snapshot, params, context, operation):
     step = plan[key]
     if (
         key not in writes
-        and (key == "data_source" or step.get("retry_failed") or step["baseline"] != step["target"])
-        and _can_submit(current, step, ignore_source_operator=ignore_source_operator, state_only=key in state_only)
+        and (key == "data_source" or step.get("retry_failed") or _step_changes(step))
+        and _can_submit(current, step, state_only=key in state_only)
     ):
         _submit(snapshot, params, context, operation, key, current, storage_statuses, writes)
         return

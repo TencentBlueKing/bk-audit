@@ -1057,3 +1057,32 @@ class NL2RiskFilterLogStatus(TextChoices):
 # 通过环境变量 FETCH_INSTANCE_LIST_FIELD_LIMIT_BYTES 覆盖，便于后续无需发版即可调整。
 # 实测：123 万行中仅 <0.1% 的记录超 100KB，99.9%+ 正常数据不受影响。
 FETCH_INSTANCE_LIST_LARGE_FIELD_LIMIT_BYTES = int(os.environ.get("FETCH_INSTANCE_LIST_FIELD_LIMIT_BYTES", 100 * 1024))
+
+
+class RiskEventProcessResult(TextChoices):
+    """风险事件建单的处理结果，作为监控指标维度"""
+
+    CREATED = "CREATED", gettext_lazy("新增")
+    UPDATED = "UPDATED", gettext_lazy("更新")
+    DROPPED = "DROPPED", gettext_lazy("丢弃")
+    SKIPPED = "SKIPPED", gettext_lazy("跳过")
+    FAILED = "FAILED", gettext_lazy("异常")
+
+
+class RiskEventDropReason(TextChoices):
+    """风险事件被丢弃或处理异常的原因，作为监控指标维度
+
+    维度取值必须固定且数量有限，不能放报错原文或事件内容。
+    """
+
+    INVALID_EVENT = "invalid_event", gettext_lazy("事件校验失败")
+    RULE_MISMATCH = "rule_mismatch", gettext_lazy("规则不属于该策略")
+    RULE_DELETED = "rule_deleted", gettext_lazy("规则已删除")
+    WHITELIST_HIT = "whitelist_hit", gettext_lazy("命中白名单")
+    EXCEPTION = "exception", gettext_lazy("处理异常")
+
+
+# 事件校验失败且能定位到字段时，原因写成「前缀 + 字段名」
+RISK_EVENT_INVALID_FIELD_PREFIX = "invalid_field."
+# 事件里取不到策略 ID 时，指标维度的填充值
+RISK_EVENT_UNKNOWN_STRATEGY = "unknown"

@@ -339,6 +339,44 @@ class SnapshotReplayTests(TestCase):
         self.assertEqual(len(self.puts()), 1)
         self.assertIsNone(self.snapshot.bkbase_v4_resources["source_replay"]["data_completed"])
 
+    def test_pre_upgrade_dataconn_without_history_id_keeps_observing_when_operator_changed_and_start_time_unchanged(
+        self,
+    ):
+        def legacy_digest(resource):
+            normalized = deepcopy(resource)
+            for field in ("updated_at", "updated_by"):
+                normalized["spec"].pop(field, None)
+            return source._replay_digest(
+                [source._replay_resource_digest(normalized), normalized["metadata"].get("labels", {})]
+            )
+
+        baseline = deepcopy(self.resources["connection_a"])
+        baseline["status"].update(phase="Ok", start_time="same_lifecycle")
+        accepted = deepcopy(baseline)
+        accepted["metadata"]["annotations"]["bk_username"] = "platform_operator"
+        accepted["status"].pop("history_id", None)
+        operation = {
+            "connection_plan": {"baseline": legacy_digest(baseline)},
+            "connection_digest": legacy_digest(accepted),
+            "connection_start_time": "same_lifecycle",
+        }
+
+        self.assertIsNone(source._confirmed_pull_connection_phase(operation, accepted))
+
+        changed = deepcopy(baseline)
+        changed["spec"]["conn_info"]["url"] = "https://changed.test"
+        changed["status"].pop("history_id", None)
+        managed_operation = {
+            "connection_plan": {
+                "baseline": legacy_digest(baseline),
+                "managed_baseline": source.pull_connection_digest(baseline),
+            },
+            "connection_digest": legacy_digest(changed),
+            "managed_connection_digest": source.pull_connection_digest(changed),
+            "connection_start_time": "same_lifecycle",
+        }
+        self.assertEqual(source._confirmed_pull_connection_phase(managed_operation, changed), "Ok")
+
     def test_another_source_receipt_cannot_confirm_the_same_target_replay(self):
         current = self.resources["source_a"]
         current["spec"]["report_config"]["history_data"] = {"start_time": "0"}
@@ -637,6 +675,47 @@ class SnapshotReplayTests(TestCase):
         self.assertTrue(url.endswith("/datasources/source_a/"))
         self.assertEqual(payload["spec"]["report_config"]["history_data"]["start_time"], "0")
         self.assertEqual(self.resources["connection_a"], original)
+
+    def test_pure_replay_accepts_split_prefix_url_and_explicit_configure_keeps_auth_update(self):
+        callback = "https://source.test/prod"
+        self.system.callback_url = callback
+        self.system.save(update_fields=["callback_url"])
+        self.resource_type.path = "/v1/assets/"
+        self.resource_type.save(update_fields=["path"])
+        self.resources["source_a"]["spec"]["report_config"]["path"] = "/prod/v1/assets/"
+        connection = self.encrypted_connection()
+        connection["spec"]["conn_info"]["url"] = "https://source.test"
+        original_connection = deepcopy(connection)
+
+        self.schedule()
+        tasks.start_snapshot.run()
+        self.resources["source_a"]["status"]["history_id"] = 21
+        tasks.start_snapshot.run()
+        self.snapshot.refresh_from_db()
+        self.assertEqual(self.snapshot.status, SnapshotRunningStatus.RUNNING)
+        self.assertEqual(self.resources["connection_a"], original_connection)
+        self.assertEqual(
+            [
+                url
+                for method, url, _ in self.requests
+                if method.upper() == "PUT" and url.endswith("/dataconns/connection_a/")
+            ],
+            [],
+        )
+        self.assertEqual(self.resources["source_a"]["spec"]["report_config"]["path"], "/prod/v1/assets/")
+
+        self.system.auth_token = "changed-synthetic-token"
+        self.system.save(update_fields=["auth_token"])
+        with mock.patch.object(
+            source, "check_pull_connection_writer", wraps=source.check_pull_connection_writer
+        ) as owner_check:
+            _, _, _, changed_connection, _ = source._replay_preflight(
+                self.snapshot, self.handler().config, source.get_bkbase_context(), configure=True
+            )
+        owner_check.assert_called_once()
+        self.assertIsNotNone(changed_connection)
+        self.assertEqual(changed_connection["spec"]["conn_info"]["headers"]["Authorization"], self.system.base64_token)
+        self.assertEqual(changed_connection["spec"]["conn_info"]["url"], callback)
 
     def test_encrypted_replay_still_requires_marker_value_and_matching_request(self):
         baseline = deepcopy(self.encrypted_connection())
