@@ -29,7 +29,7 @@ class Root extends ModuleBase {
   }
 
   config(params = {}, payload = {} as IRequestPayload) {
-    return Request.get<ConfigModel>(`${this.module}`, {
+    return Request.get<ConfigModel & { csrf_token?: string }>(`${this.module}`, {
       params,
       payload,
     });

@@ -17,6 +17,8 @@
 import ConfigModel from '@model/root/config';
 import userPermissionConfig from '@model/root/user-permission';
 
+import { setCsrfToken } from '@utils/request/lib/csrf';
+
 import RootManageSource from '../source/root-manage';
 
 
@@ -28,7 +30,10 @@ export default {
     return RootManageSource.config({}, {
       cache: true,
     })
-      .then(({ data }) => new ConfigModel(data));
+      .then(({ data }) => {
+        setCsrfToken(data.csrf_token);
+        return new ConfigModel(data);
+      });
   },
   /**
    *  @desc 获取当前语言
