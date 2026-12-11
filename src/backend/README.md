@@ -48,3 +48,14 @@ python manage.py celery worker -O fair -l info -Q celery,default -P gevent -c 4 
 - **Python 版本**：见 `runtime.txt`
 - **依赖管理**：`pyproject.toml` + `pdm.lock`（生产依赖见 `requirements.txt`）
 - **部署描述**：`app_desc.yaml`（详见 [进程架构设计](docs/app_desc_design.md)）
+
+## 浏览器会话与跨域
+
+审计使用 Django 会话保存 CSRF 密钥。页面初始化时调用 `GET /` 获取 `data.csrf_token`，在页面内存中保存令牌。浏览器后续用会话 Cookie 和 `X-CSRFToken` 发送受保护的请求。独立的 CSRF Cookie 不参与这条链路。会话更新后，旧页面遇到 CSRF 校验失败（HTTP 403）时可以刷新页面重新获取令牌。
+
+| 环境变量 | 用途 |
+| --- | --- |
+| `BKAPP_CORS_ALLOWED_ORIGINS` | 允许哪些 Web 来源从浏览器跨域读取 API 响应，包括携带会话凭据的请求 |
+| `BKAPP_CSRF_TRUSTED_ORIGINS` | 允许哪些跨源 Web 页面发起受 CSRF 保护的会话请求，Django 仍会校验令牌 |
+
+两项都用逗号分隔的完整 Origin，包括协议、主机和非默认端口，例如 `https://web.example.com,https://dev.example.com:8082`。跨源发起会话请求的 Web 入口应同时出现在两项配置中。正式环境只配置实际使用的 Web 来源，联调环境可额外配置本地调试来源。
