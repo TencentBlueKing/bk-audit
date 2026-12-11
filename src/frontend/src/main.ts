@@ -53,6 +53,7 @@ import SearchBox from '@components/search-box/index.vue';
 import { warmAgents } from '@utils/assist/ping-agent';
 import { installTagOverflowTips } from '@utils/assist/tag-overflow-tips';
 import WaterMark from '@utils/assist/water-mark';
+import { installBkVisionCsrf } from '@utils/request/lib/csrf';
 
 import cursor from '@directives/cursor';
 
@@ -82,8 +83,11 @@ import '@/css/theme/index.css';
 
 window.changeConfirm = false;
 
-Promise.all([RootManageService.config(), EntryManageService.watermark(), RootManageService.getUserPermission()])
-  .then(([config, data]) => {
+RootManageService.config()
+  .then(async (config) => {
+    // Establish the login session before starting other requests that also use it.
+    const [data] = await Promise.all([EntryManageService.watermark(), RootManageService.getUserPermission()]);
+    installBkVisionCsrf();
     const BKApp = createApp(App);
     sessionStorage.setItem('BK_AUDIT_CONFIG', JSON.stringify(config));
     BKApp.use(BkuiVue);
