@@ -65,7 +65,6 @@ LOG_LARGE_REQUEST_BODY = os.getenv("BKAPP_LOG_LARGE_REQUEST_BODY", "true").strip
 
 MIDDLEWARE = (
     "core.middleware.request_size.RequestSizeLoggingMiddleware",
-    "core.middleware.csrf.CSRFExemptMiddleware",
     "corsheaders.middleware.CorsMiddleware",
     "core.middleware.login_exempt.LoginExemptMiddleware",
 ) + MIDDLEWARE
@@ -162,7 +161,7 @@ REST_FRAMEWORK = {
     "DEFAULT_PAGINATION_CLASS": "blueapps.contrib.drf.utils.pagination.CustomPageNumberPagination",
     "PAGE_SIZE": 100,
     "TEST_REQUEST_DEFAULT_FORMAT": "json",
-    "DEFAULT_AUTHENTICATION_CLASSES": ("rest_framework.authentication.SessionAuthentication",),
+    "DEFAULT_AUTHENTICATION_CLASSES": ("core.authentication.SessionAuthentication",),
     "DEFAULT_FILTER_BACKENDS": ("django_filters.rest_framework.DjangoFilterBackend",),
     "DATETIME_FORMAT": "%Y-%m-%d %H:%M:%S",
     "NON_FIELD_ERRORS_KEY": "params_error",
@@ -347,6 +346,7 @@ DEFAULT_NAMESPACE = os.getenv("BKAPP_DEFAULT_NAMESPACE", "default")
 DEFAULT_BK_BIZ_ID = int(os.getenv("BKAPP_DEFAULT_BK_BIZ_ID", 2))
 
 SESSION_COOKIE_DOMAIN = os.getenv("BKAPP_SESSION_COOKIE_DOMAIN", os.getenv("BKPAAS_BK_DOMAIN"))
+CSRF_USE_SESSIONS = True
 CSRF_COOKIE_DOMAIN = SESSION_COOKIE_DOMAIN
 LANGUAGE_COOKIE_DOMAIN = SESSION_COOKIE_DOMAIN
 
