@@ -4,7 +4,7 @@
 
 | 文档 | 说明 |
 |------|------|
-| [进程架构设计](docs/app_desc_design.md) | Worker 分层策略、Queue 设计决策、新任务接入规则 |
+| [进程架构设计](docs/app_desc_design.md) | Worker 分层、队列设计、新任务接入和 RabbitMQ 连接规划 |
 | [AI 助手可观测性](docs/ai_assistant_observability.md) | AI 助手的监控、日志、指标设计 |
 | [API 接口与环境配置](docs/api_endpoints_env.md) | 接口地址、环境变量说明 |
 | [测试指南](docs/testing.md) | 单元测试运行方式与规范 |
