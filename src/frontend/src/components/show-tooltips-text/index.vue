@@ -194,14 +194,7 @@
       ? () => {
         const row = root.getBoundingClientRect();
         const side = referenceEl.getBoundingClientRect();
-        return {
-          width: 0,
-          height: row.height,
-          top: row.top,
-          right: side.right,
-          bottom: row.bottom,
-          left: side.right,
-        };
+        return new DOMRect(side.right, row.top, 0, row.height);
       }
       : null;
     tippyIns = tippy(root as SingleTarget, {

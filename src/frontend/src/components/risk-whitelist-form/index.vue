@@ -362,6 +362,7 @@
 
   import type RiskWhitelist from '@model/risk-whitelist/whitelist';
   import type {
+    CompareOperator,
     LogicConnector,
     MatchCondition,
     MatchGroup,
