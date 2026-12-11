@@ -22,8 +22,10 @@ from django.db import transaction
 from django.db.models import Q
 
 from apps.meta.models import ResourceType, System
+from apps.meta.utils.builtin_assets import is_audit_asset_system
 from core.exceptions import LockError
 from core.models import get_request_username
+from core.tenant import TENANT_ID_HEADER, use_multi_tenant_mode
 from services.web.bkbase.common import (
     build_resource_name,
     data_source_projects,
@@ -841,7 +843,24 @@ def check_pull_connection_writer(snapshot, context, conn_ref):
         raise BKBaseResourceMappingError(message="DataConn has another local writer")
 
 
-def _configured_pull_connection(snapshot, connection, params):
+def _observed_pull_tenant_headers(headers: dict) -> list:
+    return [value for key, value in headers.items() if key.lower() == TENANT_ID_HEADER.lower()]
+
+
+def _existing_pull_expected_headers(expected: dict, observed: dict) -> dict:
+    """验证可信回调的存量租户头，其缺省或实际序列化形式由原连接保留。"""
+    if TENANT_ID_HEADER not in expected:
+        return expected
+    tenant_headers = _observed_pull_tenant_headers(observed)
+    if tenant_headers and (not tenant_headers[0] or tenant_headers != [expected[TENANT_ID_HEADER]]):
+        raise BKBaseResourceMappingError(message="Existing DataConn tenant header is invalid or ambiguous")
+    # 不修改生成配置（仍参与意图摘要），也不补写或替换原连接上的租户头。
+    remaining = expected.copy()
+    remaining.pop(TENANT_ID_HEADER)
+    return remaining
+
+
+def _configured_pull_connection(snapshot, connection, params, *, current_source):
     """使用当前系统配置，保留GET返回的其余完整字段。
 
     Authorization来自系统可信配置，明文相同则平台沿用原密文，变化则重新加密。
@@ -851,7 +870,8 @@ def _configured_pull_connection(snapshot, connection, params):
     try:
         (scope,) = params["access_conf_info"]["resource"]["scope"]
         conn = desired["spec"]["conn_info"]
-        if conn["type"] != "rest_api" or not isinstance(scope["headers"], dict):
+        scope_headers = scope["headers"]
+        if conn["type"] != "rest_api" or not isinstance(scope_headers, dict):
             raise BKBaseResourceMappingError(message="PULL maintenance requires a REST API connection")
         base = System.objects.get(system_id=snapshot.system_id).callback_url.rstrip("/")
         if not base or not scope["url"].startswith(base + "/"):
@@ -859,7 +879,18 @@ def _configured_pull_connection(snapshot, connection, params):
         headers = deepcopy(conn.get("headers") or {})
         if not isinstance(headers, dict):
             raise BKBaseResourceMappingError(message="Invalid existing REST API headers")
-        headers.update(scope["headers"])
+        # 存量头可以沿用，但不能随地址变更被带到新的非可信入口。
+        if (
+            use_multi_tenant_mode()
+            and TENANT_ID_HEADER not in scope_headers
+            and is_audit_asset_system(snapshot.system_id)
+            and _observed_pull_tenant_headers(headers)
+            and conn["url"] + current_source["spec"]["report_config"]["path"] != scope["url"]
+        ):
+            raise BKBaseResourceMappingError(
+                message="Cannot carry a DataConn tenant header to a new untrusted callback"
+            )
+        headers.update(_existing_pull_expected_headers(scope_headers, headers))
         conn.update(url=base, headers=headers)
     except (KeyError, TypeError, ValueError, AttributeError) as error:
         raise BKBaseResourceMappingError(message="Incomplete PULL connection configuration") from error
@@ -867,8 +898,9 @@ def _configured_pull_connection(snapshot, connection, params):
 
 
 def _pull_headers_match(expected, connection, *, preserve_encrypted_auth=False):
-    """只对正式标记的 Authorization 密文允许沿用已保存值。"""
+    """匹配存量连接头，正式标记的 Authorization 密文可沿用已保存值。"""
     headers = connection["spec"]["conn_info"]["headers"]
+    expected = _existing_pull_expected_headers(expected, headers)
     auth = headers.get("Authorization")
     keep_ciphertext = (
         preserve_encrypted_auth
@@ -1020,7 +1052,7 @@ def _configured_pull_mode(current, connection, params):
 
 def _configure_replay_pull(snapshot, params, context, current, connection, conn_ref):
     """Basic 无独占连接时只允许原连接可直接表达的 Source 配置。"""
-    desired_connection = _configured_pull_connection(snapshot, connection, params)
+    desired_connection = _configured_pull_connection(snapshot, connection, params, current_source=current)
     if desired_connection != connection:
         try:
             check_pull_connection_writer(snapshot, context, conn_ref)

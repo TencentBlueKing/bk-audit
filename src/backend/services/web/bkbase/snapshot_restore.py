@@ -140,7 +140,7 @@ def _read(context, snapshot, params, *, configure_source=False, reconnect=None):
     conn_target = src_target = None
     if reconnect:
         source.check_pull_connection_writer(snapshot, context, conn_ref)
-        conn_target = source._configured_pull_connection(snapshot, connection, params)
+        conn_target = source._configured_pull_connection(snapshot, connection, params, current_source=source_value)
         src_target = source._configured_pull_source(source_value, conn_target, params)
         source._validate_replay_pull(params, src_target["spec"], conn_target)
     elif configure_source:
@@ -781,7 +781,7 @@ def _submit(snapshot, params, context, operation, key, current, storages, writes
             source.check_pull_connection_writer(snapshot, context, ref)
             source_value = _get(context, snapshot.bkbase_v4_resources["data_source"], api.bk_base_v4.data_source_get)
             _check_stopped_source(snapshot, source_value, ref)
-            configured = source._configured_pull_connection(snapshot, latest, params)
+            configured = source._configured_pull_connection(snapshot, latest, params, current_source=source_value)
         elif latest["kind"] == "DataSource" and (reconnect or operation.get("target_pull_type") is not None):
             conn_ref = source._replay_ref(context, latest["spec"].get("data_conn"), "DataConn")
             connection = _get(context, conn_ref, api.bk_base_v4.data_conn_get)
@@ -794,7 +794,7 @@ def _submit(snapshot, params, context, operation, key, current, storages, writes
             if connection_state != TaskState.RUNNING:
                 return
             if reconnect:
-                connection = source._configured_pull_connection(snapshot, connection, params)
+                connection = source._configured_pull_connection(snapshot, connection, params, current_source=latest)
                 configured = source._configured_pull_source(latest, connection, params)
             else:
                 configured = source._configured_pull_mode(latest, connection, params)

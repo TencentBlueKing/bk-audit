@@ -644,6 +644,120 @@ class SnapshotReplayTests(TestCase):
                 self.assertNotIn("source_replay", self.snapshot.bkbase_v4_resources)
                 self.assertEqual(self.puts(), [])
 
+    def use_trusted_audit_callback(self):
+        self.enterContext(
+            override_settings(
+                BKPAAS_MULTI_TENANT_MODE=True,
+                BK_TENANT_ID="tenant_a",
+                BK_IAM_RESOURCE_API_HOST="https://source.test",
+                BUILTIN_ASSET_SYSTEM_ID=self.system.system_id,
+            )
+        )
+        path = "/api/v1/iam/resources/"
+        self.resource_type.path = path
+        self.resource_type.save(update_fields=["path"])
+        self.resources["source_a"]["spec"]["report_config"]["path"] = path
+
+    def test_trusted_legacy_connection_can_replay_without_adding_tenant_header(self):
+        self.use_trusted_audit_callback()
+        original = deepcopy(self.resources["connection_a"])
+        for source_only in (False, True):
+            with self.subTest(source_only=source_only):
+                _, desired, _, planned, observed = source._replay_preflight(
+                    self.snapshot, self.handler().config, source.get_bkbase_context(), source_only=source_only
+                )
+                self.assertIsNone(planned)
+                self.assertEqual(original, observed)
+                self.assertEqual(desired["spec"]["report_config"]["history_data"]["start_time"], "0")
+        self.schedule()
+        self.assertIn("source_replay", self.snapshot.bkbase_v4_resources)
+        tasks.start_snapshot.run()
+        [(method, url, _)] = self.puts()
+        self.assertEqual(method, "PUT")
+        self.assertTrue(url.endswith("/datasources/source_a/"))
+        self.assertEqual(self.resources["connection_a"], original)
+
+    def test_trusted_connection_rejects_wrong_empty_or_ambiguous_tenant_header(self):
+        self.use_trusted_audit_callback()
+        connection = self.resources["connection_a"]["spec"]["conn_info"]
+        original = connection["headers"]
+        for invalid in (
+            {"x-bk-tenant-id": "other-tenant"},
+            {"X-Bk-Tenant-Id": ""},
+            {"X-Bk-Tenant-Id": "tenant_a", "x-bk-tenant-id": "tenant_a"},
+        ):
+            connection["headers"] = {**original, **invalid}
+            for configure in (False, True):
+                with self.subTest(invalid=invalid, configure=configure), self.assertRaises(BKBaseResourceMappingError):
+                    source._replay_preflight(
+                        self.snapshot, self.handler().config, source.get_bkbase_context(), configure=configure
+                    )
+        self.assertEqual(self.puts(), [])
+
+    def test_trusted_connection_configure_preserves_missing_or_existing_tenant_header(self):
+        self.use_trusted_audit_callback()
+        connection = self.resources["connection_a"]["spec"]["conn_info"]
+        original = connection["headers"]
+        self.system.auth_token = "rotated-synthetic-token"
+        self.system.save(update_fields=["auth_token"])
+        self.system = System.objects.get(pk=self.system.pk)
+        self.assertNotEqual(original["Authorization"], self.system.base64_token)
+        for stored in ({}, {"x-bk-tenant-id": "tenant_a"}, {"X-Bk-Tenant-Id": "tenant_a"}):
+            with self.subTest(stored=stored):
+                connection["headers"] = {**original, **stored}
+                _, _, _, planned, observed = source._replay_preflight(
+                    self.snapshot, self.handler().config, source.get_bkbase_context(), configure=True
+                )
+                self.assertEqual(
+                    planned["spec"]["conn_info"]["headers"],
+                    {**original, **stored, "Authorization": self.system.base64_token},
+                )
+                self.assertEqual(observed["spec"]["conn_info"]["headers"], {**original, **stored})
+        self.assertEqual(self.puts(), [])
+
+    def test_other_callbacks_keep_existing_header_policy(self):
+        connection = self.resources["connection_a"]
+        connection["spec"]["conn_info"]["headers"]["X-Bk-Tenant-Id"] = "outside-audit"
+        _, _, _, planned, observed = source._replay_preflight(
+            self.snapshot, self.handler().config, source.get_bkbase_context(), configure=True
+        )
+        self.assertIsNone(planned)
+        self.assertEqual(observed, connection)
+
+    def assert_owned_connection_rejects_untrusted_retarget(self, base, path):
+        self.use_trusted_audit_callback()
+        connection = self.resources["connection_a"]
+        connection["spec"]["conn_info"]["headers"]["x-bk-tenant-id"] = "tenant_a"
+        original = deepcopy(connection)
+        self.system.callback_url = base
+        self.system.save(update_fields=["callback_url"])
+        self.resource_type.path = path
+        self.resource_type.save(update_fields=["path"])
+        with self.assertRaisesRegex(BKBaseResourceMappingError, "tenant header"):
+            source._replay_preflight(self.snapshot, self.handler().config, source.get_bkbase_context(), configure=True)
+        self.assertEqual(self.puts(), [])
+        self.assertEqual(connection, original)
+
+    def test_retarget_to_untrusted_host_rejects_existing_tenant_header(self):
+        self.assert_owned_connection_rejects_untrusted_retarget("https://other.test", "/api/v1/iam/resources/")
+
+    def test_retarget_to_untrusted_path_rejects_existing_tenant_header(self):
+        self.assert_owned_connection_rejects_untrusted_retarget("https://source.test", "/separate/callback/")
+
+    @override_settings(BKPAAS_MULTI_TENANT_MODE=False, BUILTIN_ASSET_SYSTEM_ID="synthetic_system")
+    def test_single_tenant_owned_connection_keeps_existing_retarget_behavior(self):
+        connection = self.resources["connection_a"]
+        original_conn = connection["spec"]["conn_info"]
+        original_conn["headers"]["X-Bk-Tenant-Id"] = "custom-upstream-tenant"
+        self.system.callback_url = "https://other.test"
+        self.system.save(update_fields=["callback_url"])
+        _, _, _, planned, observed = source._replay_preflight(
+            self.snapshot, self.handler().config, source.get_bkbase_context(), configure=True
+        )
+        self.assertEqual(planned["spec"]["conn_info"], {**original_conn, "url": "https://other.test"})
+        self.assertEqual(observed, connection)
+        self.assertEqual(self.puts(), [])
+
     def encrypted_connection(self):
         """模拟正式 GET 返回的加密标记和值，不使用真实凭据。"""
         connection = self.resources["connection_a"]

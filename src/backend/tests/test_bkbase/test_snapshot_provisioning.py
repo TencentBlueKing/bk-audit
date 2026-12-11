@@ -438,12 +438,21 @@ class SnapshotProvisioningTests(FastTransactionTestCase):
             post.assert_called_once()
             clean.assert_not_called()
 
+    @override_settings(
+        BKPAAS_MULTI_TENANT_MODE=True,
+        BK_TENANT_ID="default",
+        BK_IAM_RESOURCE_API_HOST="https://source.test",
+        BUILTIN_ASSET_SYSTEM_ID="provision_test",
+    )
     def test_pull_handler_records_connection_intent_before_waiting_for_data_id(self):
         system = System.objects.create(
             system_id="provision_test", namespace="audit", callback_url="https://source.test", auth_token="synthetic"
         )
         resource_type = ResourceType.objects.create(
-            system_id=system.system_id, resource_type_id="asset", unique_id="provision_test:asset", path="/resources"
+            system_id=system.system_id,
+            resource_type_id="asset",
+            unique_id="provision_test:asset",
+            path="/api/v1/iam/resources/",
         )
         snapshot = Snapshot.objects.create(
             system_id=system.system_id,
@@ -470,6 +479,10 @@ class SnapshotProvisioningTests(FastTransactionTestCase):
             conn_post.assert_not_called()
             handler.advance_provision()
             conn_post.assert_called_once()
+            self.assertEqual(
+                conn_post.call_args.kwargs["spec"]["conn_info"]["headers"]["X-Bk-Tenant-Id"],
+                "default",
+            )
             source_post.assert_not_called()
             operation = snapshot.bkbase_v4_resources["source_provision"]
             conn_ref = {

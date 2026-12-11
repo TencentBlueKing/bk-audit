@@ -24,6 +24,10 @@ from tests.base import TestCase
 
 ASSET_IDS = ("risk", "strategy", "strategy_tag", "ticket_permission", "ticket_node", "manual_event")
 V4_SYSTEM_ID = "iam_v4_bk-audit"
+CALLBACK_BASE = "https://shared.example.test"
+CALLBACK_PATH = "/api/v1/iam/resources/"
+CALLBACK_URL = CALLBACK_BASE + CALLBACK_PATH
+INSTANCE_TENANT_HEADER = {"X-Bk-Tenant-Id": "runtime-tenant"}
 
 
 @override_settings(BKAPP_INIT_SYSTEM="True")
@@ -177,9 +181,16 @@ class BuiltinAssetInitTests(TestCase):
         build.assert_called_once_with("new_manual_event_rt")
 
 
-@override_settings(BUILTIN_ASSET_SYSTEM_ID=V4_SYSTEM_ID, BKPAAS_MULTI_TENANT_MODE=True, BK_TENANT_ID="runtime-tenant")
+@override_settings(
+    BUILTIN_ASSET_SYSTEM_ID=V4_SYSTEM_ID,
+    BK_IAM_SYSTEM_ID="bk-audit",
+    BK_IAM_RESOURCE_API_HOST=CALLBACK_BASE,
+    BKPAAS_MULTI_TENANT_MODE=True,
+    BK_TENANT_ID="runtime-tenant",
+    SYSTEM_TENANT_ID="registration-tenant",
+)
 class BuiltinAssetCallbackTests(TestCase):
-    """只给审计自身内置资产的三路回调传部署租户，不读取请求用户。"""
+    """三路回调只向审计自有入口传实例租户，不使用 IAM 注册租户。"""
 
     def _metadata(self, system_id=V4_SYSTEM_ID, resource_id="manual_event"):
         system, _ = System.objects.get_or_create(
@@ -188,7 +199,7 @@ class BuiltinAssetCallbackTests(TestCase):
                 "instance_id": system_id,
                 "source_type": "iam_v4",
                 "namespace": self.namespace,
-                "callback_url": "https://shared.example.test/api/v1/iam/resources/",
+                "callback_url": CALLBACK_URL,
                 "auth_token": "synthetic-callback-token",
             },
         )
@@ -200,59 +211,109 @@ class BuiltinAssetCallbackTests(TestCase):
         )
         return system, resource_type
 
-    def _assert_three_routes(self, system_id, resource_id, expected_headers, join_data_type=JoinDataType.ASSET):
+    def _assert_three_routes(
+        self, system, resource_type, expected_headers, *, expected_url=CALLBACK_URL, join_data_type=JoinDataType.ASSET
+    ):
         """观察真实预检/Schema/PULL 产物，只隔离外部 HTTP 和缓存。"""
-        system, resource_type = self._metadata(system_id, resource_id)
         response = mock.Mock(status_code=200)
         response.json.return_value = {"result": True, "data": {"properties": {"id": {"type": "string"}}}}
         with mock.patch("services.web.databus.collector.resources.requests.session") as session:
-            session.return_value.post.return_value = response
-            ToggleJoinDataResource().pre_check(system_id, resource_id, join_data_type)
-            self.assertEqual(
-                session.return_value.post.call_args.kwargs["headers"],
-                {"Authorization": system.base64_token, "X-Bk-Audit-Resource-Precheck": "1", **expected_headers},
-            )
-            if expected_headers:
-                self.assertIs(session.return_value.post.call_args.kwargs.get("allow_redirects", True), False)
-            else:
-                self.assertNotIn("allow_redirects", session.return_value.post.call_args.kwargs)
+            post = session.return_value.post
+            post.return_value = response
+            ToggleJoinDataResource().pre_check(system.system_id, resource_type.resource_type_id, join_data_type)
+            precheck_request = post.call_args
         schema_resource = ResourceTypeSchema()
-        schema_expected = (
-            expected_headers if join_data_type == JoinDataType.ASSET else {"X-Bk-Tenant-Id": "runtime-tenant"}
-        )
         with mock.patch.object(schema_resource, "get_cache", return_value=None), mock.patch.object(
             schema_resource, "set_cache"
         ), mock.patch("apps.meta.resources.requests.session") as session:
-            session.return_value.post.return_value = response
+            post = session.return_value.post
+            post.return_value = response
             self.assertEqual(schema_resource.get_schema(system, resource_type)[0]["id"], "id")
-            self.assertEqual(
-                session.return_value.post.call_args.kwargs["headers"],
-                {"Authorization": system.base64_token, **schema_expected},
-            )
+            schema_request = post.call_args
         handler = HttpPullHandler(system, resource_type, Snapshot(), join_data_type)
-        headers = handler.config["access_conf_info"]["resource"]["scope"][0]["headers"]
+        scope = handler.config["access_conf_info"]["resource"]["scope"][0]
+        self.assertEqual((precheck_request.args[0], schema_request.kwargs["url"], scope["url"]), (expected_url,) * 3)
+        authorization = {"Authorization": system.base64_token}
         self.assertEqual(
-            headers, {"Content-type": "application/json", "Authorization": system.base64_token, **expected_headers}
+            {
+                "precheck": precheck_request.kwargs["headers"],
+                "schema": schema_request.kwargs["headers"],
+                "pull": scope["headers"],
+            },
+            {
+                "precheck": {**authorization, "X-Bk-Audit-Resource-Precheck": "1", **expected_headers},
+                "schema": {**authorization, **expected_headers},
+                "pull": {"Content-type": "application/json", **authorization, **expected_headers},
+            },
         )
+        self.assertIs(schema_request.kwargs["allow_redirects"], False)
+        if expected_headers:
+            self.assertIs(precheck_request.kwargs["allow_redirects"], False)
+        else:
+            self.assertNotIn("allow_redirects", precheck_request.kwargs)
 
     def test_builtin_asset_three_routes_use_runtime_tenant(self):
         for asset_id in ASSET_IDS:
             with self.subTest(asset_id=asset_id):
-                self._assert_three_routes(V4_SYSTEM_ID, asset_id, {"X-Bk-Tenant-Id": "runtime-tenant"})
+                self._assert_three_routes(*self._metadata(resource_id=asset_id), INSTANCE_TENANT_HEADER)
+
+    def test_own_v3_system_receives_header_even_when_initialization_selects_v4_id(self):
+        self._assert_three_routes(*self._metadata("bk-audit", "risk"), INSTANCE_TENANT_HEADER)
 
     @override_settings(BUILTIN_ASSET_SYSTEM_ID="")
-    def test_retained_legacy_asset_also_uses_runtime_tenant_after_backend_switch(self):
-        self._assert_three_routes("bk-audit", "risk", {"X-Bk-Tenant-Id": "runtime-tenant"})
+    def test_own_v4_system_receives_header_even_when_initialization_retains_legacy_id(self):
+        self._assert_three_routes(*self._metadata(), INSTANCE_TENANT_HEADER)
+
+    @override_settings(BUILTIN_ASSET_SYSTEM_ID="deployment-local-audit")
+    def test_explicitly_configured_own_system_receives_header(self):
+        self._assert_three_routes(*self._metadata("deployment-local-audit"), INSTANCE_TENANT_HEADER)
 
     def test_third_party_system_does_not_receive_tenant_header(self):
-        self._assert_three_routes("iam_v4_external", "risk", {})
+        metadata = self._metadata("iam_v4_external", "risk")
+        self._assert_three_routes(*metadata, {})
+        self._assert_three_routes(*metadata, {}, join_data_type=JoinDataType.BASIC)
 
-    def test_non_builtin_resource_does_not_receive_tenant_header(self):
-        self._assert_three_routes(V4_SYSTEM_ID, "host", {})
+    def test_other_resource_on_own_callback_receives_tenant_header(self):
+        self._assert_three_routes(*self._metadata(resource_id="system"), INSTANCE_TENANT_HEADER)
 
     @override_settings(BKPAAS_MULTI_TENANT_MODE=False)
     def test_single_tenant_callbacks_keep_original_headers(self):
-        self._assert_three_routes(V4_SYSTEM_ID, "manual_event", {})
+        self._assert_three_routes(*self._metadata(), {})
 
-    def test_non_asset_precheck_and_pull_keep_original_headers(self):
-        self._assert_three_routes(V4_SYSTEM_ID, "manual_event", {}, join_data_type=JoinDataType.BASIC)
+    def test_basic_on_own_callback_receives_tenant_header(self):
+        self._assert_three_routes(*self._metadata(), INSTANCE_TENANT_HEADER, join_data_type=JoinDataType.BASIC)
+
+    @override_settings(BK_IAM_RESOURCE_API_HOST="https://shared.example.test:8443/deployment/")
+    def test_own_endpoint_matches_final_url_with_deployment_prefix_and_resource_path(self):
+        system, resource_type = self._metadata()
+        system.callback_url = "https://shared.example.test:8443/deployment/"
+        system.save(update_fields=["callback_url"])
+        resource_type.path = CALLBACK_PATH
+        resource_type.save(update_fields=["path"])
+        self._assert_three_routes(
+            system,
+            resource_type,
+            INSTANCE_TENANT_HEADER,
+            expected_url="https://shared.example.test:8443/deployment/api/v1/iam/resources/",
+        )
+
+    def test_own_system_does_not_send_tenant_header_to_other_endpoints(self):
+        system, resource_type = self._metadata()
+        for base, path in (
+            ("https://shared.example.test.other.example.test", CALLBACK_PATH),
+            ("http://shared.example.test", CALLBACK_PATH),
+            ("https://shared.example.test:8443", CALLBACK_PATH),
+            (CALLBACK_BASE, "/api/v1/iam/resources"),
+            (CALLBACK_BASE, "/api/v1/iam/resources/preview/"),
+            (CALLBACK_BASE, "/api/v1/iam/resources/?mode=preview"),
+        ):
+            with self.subTest(base=base, path=path):
+                system.callback_url = base
+                system.save(update_fields=["callback_url"])
+                resource_type.path = path
+                resource_type.save(update_fields=["path"])
+                self._assert_three_routes(system, resource_type, {}, expected_url=base + path)
+
+    @override_settings(BK_IAM_RESOURCE_API_HOST="", BK_BACKEND_URL=CALLBACK_BASE)
+    def test_unconfigured_callback_base_does_not_imply_trust(self):
+        self._assert_three_routes(*self._metadata(), {})

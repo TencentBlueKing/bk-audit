@@ -56,5 +56,14 @@ IAM V4 并不保证所有 V3 授权都可撤掉；兼容入口和影子对比以
 | Elasticsearch              | 部分查询或运维操作由 Elasticsearch 客户端直连，使用存储实例的权限和网络策略，不走 BKLog API 授权。                                                       | [ES 客户端](../../services/web/query/utils/elastic.py)                                                            |
 | 登录与 KMS                 | 登录／会话跟随部署的 PaaS 和登录 SDK，按部署环境确认；当前审计 KMS 是本地解密注入，不是需要申请的 HTTP 网关 API。                                        | [租户中间件](../../core/middleware/tenant_router.py) · [KMS](../../core/kms.py)                                   |
 
+多租户下，只有审计自身系统且最终回调 URL 匹配部署声明的 `BKAPP_BK_IAM_RESOURCE_API_HOST` 加
+`/api/v1/iam/resources/`，Schema、取数预检和正式 HTTP Pull 才在原 Basic 认证外附上部署实例的
+`X-Bk-Tenant-Id`。若登记模型时使用 `iam_v4_migrate --callback-url`，其目标仍需与运行配置推导出的
+正式入口一致；仅有数据库回调地址或模型登记覆盖不能建立运行时信任。单租户和其他回调保持原请求头。
+
+可信回调新建 BKBase V4 DataConn 时保存该头；存量连接不自动补写，既有操作保留原头或缺省状态。
+若存量已有错值、空值或同名重复头，操作会拒绝，需单独核对连接。多租户下，带有该头的自有连接不能迁至
+新的非可信回调地址。发布前先让受影响的在途快照操作按原版本完成，避免新增请求头导致旧操作摘要不匹配。
+
 仓库还附带 [旧版组件 SDK](../../blueking/component/collections.py)
 和 [评测用 LLM 访问客户端](../../evals/providers/bk_llm_provider.py)。本次没有将前者的未确认运行态调用、后者的评测环境依赖纳入常驻审计服务授权。
