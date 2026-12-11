@@ -56,11 +56,6 @@ class ObjectResponseSerializer(serializers.BaseSerializer):
         return instance
 
 
-class ResultTableRequestSerializer(serializers.Serializer):
-    result_table_id = serializers.CharField()
-    related = serializers.ListField(child=serializers.CharField(), required=False)
-
-
 class ResultTableInfoRequestSerializer(serializers.Serializer):
     """租户进入请求头，逻辑结果表 ID 仅作为路径参数。"""
 
@@ -99,31 +94,12 @@ class DatasetListRequestSerializer(serializers.Serializer):
 
 
 class PayloadResponseSerializer(ObjectResponseSerializer):
-    """部分MCP及列表API直接返回数组；不猜测未定义包装字段。"""
+    """兼容接口直接返回的列表或布尔值，不猜测未定义的包装字段。"""
 
     def to_internal_value(self, data):
         if not isinstance(data, (dict, list, bool)):
             raise serializers.ValidationError("Unexpected response structure")
         return data
-
-
-class UserTablesRequestSerializer(serializers.Serializer):
-    bk_biz_id = serializers.ListField(child=serializers.IntegerField(), required=False)
-    need_storage_detail = serializers.IntegerField(default=1)
-    result_table_ids = serializers.ListField(child=serializers.CharField(), required=False)
-
-
-class UserScopesRequestSerializer(serializers.Serializer):
-    action_id = serializers.CharField(default="result_table.query_data")
-    show_display = serializers.BooleanField(default=True)
-    show_admin_scopes = serializers.BooleanField(default=False)
-    page = serializers.IntegerField(default=0, min_value=0)
-
-
-class UserCheckRequestSerializer(serializers.Serializer):
-    action_id = serializers.CharField(default="result_table.query_data")
-    object_id = serializers.CharField()
-    display_detail = serializers.BooleanField(default=False)
 
 
 class ResourceRefRequestSerializer(serializers.Serializer):
@@ -218,19 +194,3 @@ class NotifyUpdateRequestSerializer(serializers.Serializer):
 class DataIdTailRequestSerializer(serializers.Serializer):
     namespace = serializers.CharField()
     name = serializers.CharField()
-
-
-class FlowListRequestSerializer(serializers.Serializer):
-    project_id = serializers.IntegerField(min_value=1)
-    search = serializers.CharField()
-    page = serializers.IntegerField(default=1, min_value=1)
-    page_size = serializers.IntegerField(default=100, min_value=1)
-
-
-class FlowIdRequestSerializer(serializers.Serializer):
-    flow_id = serializers.IntegerField(min_value=1)
-    process_logs = serializers.IntegerField(required=False)
-
-
-class FlowRestartRequestSerializer(FlowIdRequestSerializer):
-    consuming_mode = serializers.ChoiceField(choices=["continue", "from_head", "from_tail"], default="continue")

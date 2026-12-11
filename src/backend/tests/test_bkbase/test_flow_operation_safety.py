@@ -44,15 +44,15 @@ class FlowOperationSafetyTests(FlowFixture, FastTransactionTestCase):
         update.assert_not_called()
         self.assertEqual(self.writes(), [])
 
-    def test_superseded_restart_cannot_send_remote_restart(self):
+    def test_superseded_restart_cannot_update_remote_flow(self):
         context = self.old_context()
         observed = {"task_state": "running", "engine_flow_id": 1, "deployment": {"status": "success"}}
         with mock.patch.object(flow, "get_rule_flow_status", return_value=observed), mock.patch.object(
-            flow.api.bk_base_v4, "flow_restart"
-        ) as restart:
+            flow.api.bk_base_v4, "flow_update"
+        ) as update:
             with self.assertRaises(BKBaseOperationSuperseded):
                 flow.operate_rule_flow(context, self.strategy, action="restart")
-        restart.assert_not_called()
+        update.assert_not_called()
         self.assertEqual(self.writes(), [])
 
     def test_toggle_transport_error_records_failure_without_automatic_retry(self):

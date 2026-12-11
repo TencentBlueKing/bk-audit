@@ -30,7 +30,7 @@ ROUTES = {
     "DataId": "/v4/namespaces/{namespace}/dataids/{name}/",
     "ResultTable": "/v4/namespaces/{namespace}/resulttables/{name}/",
 }
-# 多租户下 namespace 资源类接口带租户层级；result_table_info 按逻辑 ID 查询，不参与该路由调整。
+# 多租户下这两个详情接口额外带租户层级，所有回执均来自 /system 应用态路径。
 MULTI_TENANT_ROUTE_OVERRIDES = {
     "DataId": "/v4/tenants/{tenant}/namespaces/{namespace}/dataids/{name}/",
     "ResultTable": "/v4/tenants/{tenant}/namespaces/{namespace}/resulttables/{name}/",
@@ -237,6 +237,8 @@ class Inspector:
                     if self.context.get("multi_tenant_mode", False):
                         routes = {**ROUTES, **MULTI_TENANT_ROUTE_OVERRIDES}
                     path = routes[ref["kind"]].format(**{k: quote(v, safe="") for k, v in ref.items()})
+                if self.context.get("multi_tenant_mode", False):
+                    path = "/system" + path
                 self.require(item.get("url") == self.context["api_origin"].rstrip("/") + path, "RECEIPT_URL")
                 age = (self.now - timestamp(item["collected_at"])).total_seconds()
                 self.require(0 <= age <= self.context.get("max_evidence_age_seconds", 14400), "RECEIPT_TIME")

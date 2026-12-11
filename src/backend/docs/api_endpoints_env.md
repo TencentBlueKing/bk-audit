@@ -59,6 +59,7 @@
 - 用户管理、CMSI、SOPS、ITSM V4 和 BKSEC：见下表的租户选路。
 - BkBase：`BK_BASE_API_URL`：
     - 多租户固定 APIGW `api_name`=`BKAPP_BK_BASE_APIGW_NAME`，`stage="prod"`（忽略 `BKAPP_BASE_API_URL`）
+    - 多租户 V4 应用态走 `/system/v4/...`，路径和授权清单见 [BKBase V4](../api/docs/data-platform.md#bk_base_v4)。
     - 单租户优先 `BKAPP_BASE_API_URL`；否则 APIGW `api_name`=`BKAPP_BK_BASE_APIGW_NAME`，`stag="test"`
 - 监控：`BK_MONITOR_API_URL`：
     - 多租户固定 APIGW `api_name`=`BKAPP_BK_MONITOR_APIGW_NAME`，`stage="prod"`（不走 ESB）

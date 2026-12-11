@@ -2,7 +2,7 @@
 
 返回：[API 明细索引](README.md) · [授权总览](../../docs/api_authorization.md)
 
-以下是代码声明的 HTTP 方法与相对路径，未拼接网关环境地址。身份、状态的读法见索引。
+以下列出 HTTP 方法和网关路径，不含网关环境地址。身份和状态的读法见索引。
 
 模块：[BKBase V3](#bk_base) · [BKBase V4](#bk_base_v4) · [BKLog 日志平台](#bk_log)
 
@@ -70,47 +70,42 @@ V3 平台 Resource 仍可能在业务参数中附带平台用户名，即使多�
 
 **BKBase V4** · [接口定义](../bk_base_v4/default.py)
 
-与 V3 共用 BKBase 网关配置；多租户走 `prod`，URL／请求体中的租户与实例绑定值校验一致。项目、Dataset 和数据源的个人列表／详情有独立
-`User*` 封装；同路径的服务端操作仍可能用平台身份。`DirectAuthByResources` 用应用凭据查指定负责人权限，不是使用该负责人的凭据。
+多租户走 `BKAPP_BK_BASE_APIGW_NAME`（默认 `bk-base`）的 `prod`。BKBase 发布后，运维按表中多租户的应用态路径和方法给审计应用申请权限，不用改环境变量。
 
-单租户一律使用下表旧路径。多租户下 `DataIdTail`、`DataIdGet`、`ResultTableResourceGet` 这三个 namespace 资源类接口统一在 `/v4/` 后插入 `/tenants/{tenant}`。`ResultTableInfo`、`Dataset*`、存储资产与通知配置按本次约定不参与路由调整。
+表中路径从网关阶段之后开始。`{tenant}` 是当前租户，`{namespace}` 是 BKBase 项目名。标为「用户态」的用当前登录用户，其余为应用态。
 
-| Resource                   | 方法     | 相对路径或配置项                                                   | 审计侧身份               | 已见引用                                                   |
-|----------------------------|----------|--------------------------------------------------------------------|--------------------------|------------------------------------------------------------|
-| `DirectAuthByResources`    | `POST`   | `/v4/auth/users/direct_auth_by_resources/`                         | 应用                     | [代码](../../services/web/bkbase/permissions.py)           |
-| `BatchStatusList`          | `GET`    | `/v4/dataflow/batch/jobs/{job_id}/status_list/`                    | 多：租户管理员；单：平台 | [代码](../../services/web/bkbase/flow.py)                  |
-| `ResultTableInfo`          | `GET`    | `/v4/result_tables/{result_table_id}/`                             | 多：租户管理员；单：平台 | [代码](../../services/web/bkbase/metadata.py)              |
-| `DatasetDetail`            | `GET`    | `/v4/databus/dataset/{namespace}/detail/{dataset_name}/`           | 多：租户管理员；单：平台 | [代码](../../services/web/bkbase/metadata.py)              |
-| `DatasetList` / `UserDatasetList` | `GET` | `/v4/databus/dataset/{namespace}/dataset_list/` | 普通：平台（多租户用租户管理员）；个人：当前用户 | [Dataset 查询](../../services/web/bkbase/metadata.py#L424) |
-| `StorageAssetCreate`       | `POST`   | `/v4/res_manage/assets/storage/`                                   | 多：租户管理员；单：平台 | [代码](../../services/web/bkbase/storage.py)               |
-| `StorageAssetGet`          | `GET`    | `/v4/res_manage/assets/{project_name}/{sub_type}/{asset_name}/`    | 多：租户管理员；单：平台 | [代码](../../services/web/bkbase/storage.py)               |
-| `StorageAssetList`         | `GET`    | `/v4/res_manage/assets/`                                           | 多：租户管理员；单：平台 | [代码](../../services/web/bkbase/storage.py)               |
-| `NamespacesList` / `UserNamespacesList` | `GET` | `/v4/tenants/{tenant}/namespaces` | 普通：平台（多租户用租户管理员）；个人：当前用户 | [项目查询](../../services/web/bkbase/permissions.py#L45) |
-| `DataSourceList` / `UserDataSourceList` | `GET` | `/v4/tenants/{tenant}/namespaces/{namespace}/datasources/` | 普通：平台（多租户用租户管理员）；个人：当前用户 | [数据源查询](../../services/web/bkbase/source.py) |
-| `DataSourceGet` / `UserDataSourceGet` | `GET` | `/v4/tenants/{tenant}/namespaces/{namespace}/datasources/{name}/` | 普通：平台（多租户用租户管理员）；个人：当前用户 | [数据源详情](../../services/web/bkbase/source.py) |
-| `DataSourceCreate`         | `POST`   | `/v4/tenants/{tenant}/namespaces/{namespace}/datasources/`         | 多：租户管理员；单：平台 | [代码](../../services/web/bkbase/source.py)                |
-| `DataConnCreate`           | `POST`   | `/v4/tenants/{tenant}/namespaces/{namespace}/dataconns/`           | 多：租户管理员；单：平台 | [代码](../../services/web/bkbase/source.py)                |
-| `DataSourceUpdate`         | `PUT`    | `/v4/tenants/{tenant}/namespaces/{namespace}/datasources/{name}/`  | 多：租户管理员；单：平台 | [代码](../../services/web/bkbase/snapshot_restore.py)      |
-| `DataConnGet`              | `GET`    | `/v4/tenants/{tenant}/namespaces/{namespace}/dataconns/{name}/`    | 多：租户管理员；单：平台 | [代码](../../services/web/bkbase/snapshot_restore.py)      |
-| `DataConnUpdate`           | `PUT`    | `/v4/tenants/{tenant}/namespaces/{namespace}/dataconns/{name}/`    | 多：租户管理员；单：平台 | [代码](../../services/web/bkbase/snapshot_restore.py)      |
-| `DataSourceNotifies`       | `GET`    | `/v4/databus/data_source/notifies/`                                | 多：租户管理员；单：平台 | [代码](../../services/web/bkbase/flow.py)                  |
-| `DataSourceNotifiesUpdate` | `PUT`    | `/v4/databus/data_source/notifies/`                                | 多：租户管理员；单：平台 | [代码](../../services/web/bkbase/flow.py)                  |
-| `DataIdTail`               | `GET`    | `/v4/namespaces/{namespace}/dataids/{name}/tail_kafka/`（多租户：`/v4/tenants/{tenant}/namespaces/{namespace}/dataids/{name}/tail_kafka/`） | 多：租户管理员；单：平台 | [代码](../../services/web/bkbase/source.py)                |
-| `DataIdGet`                | `GET`    | `/v4/namespaces/{namespace}/dataids/{name}/`（多租户：`/v4/tenants/{tenant}/namespaces/{namespace}/dataids/{name}/`） | 多：租户管理员；单：平台 | [代码](../../services/web/bkbase/asset_etl_maintenance.py) |
-| `ResultTableResourceGet`   | `GET`    | `/v4/namespaces/{namespace}/resulttables/{name}/`（多租户：`/v4/tenants/{tenant}/namespaces/{namespace}/resulttables/{name}/`） | 多：租户管理员；单：平台 | [代码](../../services/web/bkbase/asset_etl_maintenance.py) |
-| `CleanDebug`               | `POST`   | `/v4/databus/clean/debug/`                                         | 多：租户管理员；单：平台 | [代码](../../services/web/bkbase/clean.py)                 |
-| `CleanGet`                 | `GET`    | `/v4/tenants/{tenant}/namespaces/{namespace}/cleans/{name}/`       | 多：租户管理员；单：平台 | [代码](../../services/web/bkbase/asset_etl_maintenance.py) |
-| `CleanList`                | `GET`    | `/v4/tenants/{tenant}/namespaces/{namespace}/cleans/`              | 多：租户管理员；单：平台 | [代码](../../services/web/bkbase/source.py)                |
-| `CleanCreate`              | `POST`   | `/v4/tenants/{tenant}/namespaces/{namespace}/cleans/`              | 多：租户管理员；单：平台 | [代码](../../services/web/bkbase/clean.py)                 |
-| `CleanUpdate`              | `PUT`    | `/v4/tenants/{tenant}/namespaces/{namespace}/cleans/{name}/`       | 多：租户管理员；单：平台 | [代码](../../services/web/bkbase/asset_etl_maintenance.py) |
-| `CleanDelete`              | `DELETE` | `/v4/tenants/{tenant}/namespaces/{namespace}/cleans/{name}/`       | 多：租户管理员；单：平台 | [代码](../../services/web/bkbase/clean.py)                 |
-| `DataStorageGet`           | `GET`    | `/v4/tenants/{tenant}/namespaces/{namespace}/datastorages/{name}/` | 多：租户管理员；单：平台 | [代码](../../services/web/bkbase/asset_etl_maintenance.py) |
-| `DataStorageList`          | `GET`    | `/v4/tenants/{tenant}/namespaces/{namespace}/datastorages/`        | 多：租户管理员；单：平台 | [代码](../../services/web/bkbase/source.py)                |
-| `DataStorageCreate`        | `POST`   | `/v4/tenants/{tenant}/namespaces/{namespace}/datastorages/`        | 多：租户管理员；单：平台 | [代码](../../services/web/bkbase/storage.py)               |
-| `DataStorageUpdate`        | `PUT`    | `/v4/tenants/{tenant}/namespaces/{namespace}/datastorages/{name}/` | 多：租户管理员；单：平台 | [代码](../../services/web/bkbase/asset_etl_maintenance.py) |
-| `FlowGet`                  | `GET`    | `/v4/tenants/{tenant}/namespaces/{namespace}/flows/{name}/`        | 多：租户管理员；单：平台 | [代码](../../services/web/bkbase/flow.py)                  |
-| `FlowCreate`               | `POST`   | `/v4/tenants/{tenant}/namespaces/{namespace}/flows/`               | 多：租户管理员；单：平台 | [代码](../../services/web/bkbase/flow.py)                  |
-| `FlowUpdate`               | `PUT`    | `/v4/tenants/{tenant}/namespaces/{namespace}/flows/{name}/`        | 多：租户管理员；单：平台 | [代码](../../services/web/bkbase/flow.py)                  |
+| 用途 | 方法 | 单租户完整路径 | 多租户完整路径 | 审计 Resource |
+| --- | --- | --- | --- | --- |
+| 查看项目 | `GET` | `/v4/tenants/{tenant}/namespaces` | `/system/v4/tenants/{tenant}/namespaces/` | [`NamespacesList`](../../services/web/bkbase/permissions.py#L45) |
+| 列出数据集 | `GET` | `/v4/databus/dataset/{namespace}/dataset_list/` | `/system/v4/databus/dataset/{namespace}/dataset_list/` | [`DatasetList`](../../services/web/bkbase/metadata.py#L424) |
+| 查看数据集 | `GET` | `/v4/databus/dataset/{namespace}/detail/{dataset_name}/` | `/system/v4/databus/dataset/{namespace}/detail/{dataset_name}/` | [`DatasetDetail`](../../services/web/bkbase/metadata.py) |
+| 核验用户的数据权限 | `POST` | `/v4/auth/users/direct_auth_by_resources/` | `/system/v4/auth/users/direct_auth_by_resources/` | [`DirectAuthByResources`](../../services/web/bkbase/permissions.py) |
+| 按逻辑表 ID 查结果表 | `GET` | `/v4/result_tables/{result_table_id}/` | `/system/v4/result_tables/{result_table_id}/` | [`ResultTableInfo`](../../services/web/bkbase/metadata.py) |
+| 按资源名查结果表 | `GET` | `/v4/namespaces/{namespace}/resulttables/{name}/` | `/system/v4/tenants/{tenant}/namespaces/{namespace}/resulttables/{name}/` | [`ResultTableResourceGet`](../../services/web/bkbase/asset_etl_maintenance.py) |
+| 列出、新建数据源 | `GET`、`POST` | `/v4/tenants/{tenant}/namespaces/{namespace}/datasources/` | `/system/v4/tenants/{tenant}/namespaces/{namespace}/datasources/` | [`DataSourceList` / `DataSourceCreate`](../../services/web/bkbase/source.py) |
+| 查看、更新数据源 | `GET`、`PUT` | `/v4/tenants/{tenant}/namespaces/{namespace}/datasources/{name}/` | `/system/v4/tenants/{tenant}/namespaces/{namespace}/datasources/{name}/` | [`DataSourceGet`](../../services/web/bkbase/source.py) / [`DataSourceUpdate`](../../services/web/bkbase/snapshot_restore.py) |
+| 新建数据连接 | `POST` | `/v4/tenants/{tenant}/namespaces/{namespace}/dataconns/` | `/system/v4/tenants/{tenant}/namespaces/{namespace}/dataconns/` | [`DataConnCreate`](../../services/web/bkbase/source.py) |
+| 查看、更新数据连接 | `GET`、`PUT` | `/v4/tenants/{tenant}/namespaces/{namespace}/dataconns/{name}/` | `/system/v4/tenants/{tenant}/namespaces/{namespace}/dataconns/{name}/` | [`DataConnGet` / `DataConnUpdate`](../../services/web/bkbase/snapshot_restore.py) |
+| 查看 DataID | `GET` | `/v4/namespaces/{namespace}/dataids/{name}/` | `/system/v4/tenants/{tenant}/namespaces/{namespace}/dataids/{name}/` | [`DataIdGet`](../../services/web/bkbase/asset_etl_maintenance.py) |
+| 查看 DataID 最新数据 | `GET` | `/v4/namespaces/{namespace}/dataids/{name}/tail_kafka/` | `/system/v4/tenants/{tenant}/namespaces/{namespace}/dataids/{name}/tail_kafka/` | [`DataIdTail`](../../services/web/bkbase/source.py) |
+| 预览清洗结果 | `POST` | `/v4/databus/clean/debug/` | `/system/v4/databus/clean/debug/` | [`CleanDebug`](../../services/web/bkbase/clean.py) |
+| 列出、新建清洗 | `GET`、`POST` | `/v4/tenants/{tenant}/namespaces/{namespace}/cleans/` | `/system/v4/tenants/{tenant}/namespaces/{namespace}/cleans/` | [`CleanList`](../../services/web/bkbase/source.py) / [`CleanCreate`](../../services/web/bkbase/clean.py) |
+| 查看、更新、删除清洗 | `GET`、`PUT`、`DELETE` | `/v4/tenants/{tenant}/namespaces/{namespace}/cleans/{name}/` | `/system/v4/tenants/{tenant}/namespaces/{namespace}/cleans/{name}/` | [`CleanGet` / `CleanUpdate`](../../services/web/bkbase/asset_etl_maintenance.py) / [`CleanDelete`](../../services/web/bkbase/clean.py) |
+| 列出、新建入库 | `GET`、`POST` | `/v4/tenants/{tenant}/namespaces/{namespace}/datastorages/` | `/system/v4/tenants/{tenant}/namespaces/{namespace}/datastorages/` | [`DataStorageList`](../../services/web/bkbase/source.py) / [`DataStorageCreate`](../../services/web/bkbase/storage.py) |
+| 查看、更新入库 | `GET`、`PUT` | `/v4/tenants/{tenant}/namespaces/{namespace}/datastorages/{name}/` | `/system/v4/tenants/{tenant}/namespaces/{namespace}/datastorages/{name}/` | [`DataStorageGet` / `DataStorageUpdate`](../../services/web/bkbase/asset_etl_maintenance.py) |
+| 列出存储资源 | `GET` | `/v4/res_manage/assets/` | `/system/v4/res_manage/assets/` | [`StorageAssetList`](../../services/web/bkbase/storage.py) |
+| 查看存储资源 | `GET` | `/v4/res_manage/assets/{project_name}/{sub_type}/{asset_name}/` | `/system/v4/res_manage/assets/{project_name}/{sub_type}/{asset_name}/` | [`StorageAssetGet`](../../services/web/bkbase/storage.py) |
+| 注册存储资源 | `POST` | `/v4/res_manage/assets/storage/` | `/system/v4/res_manage/assets/storage/` | [`StorageAssetCreate`](../../services/web/bkbase/storage.py) |
+| 新建 Flow | `POST` | `/v4/tenants/{tenant}/namespaces/{namespace}/flows/` | `/system/v4/tenants/{tenant}/namespaces/{namespace}/flows/` | [`FlowCreate`](../../services/web/bkbase/flow.py) |
+| 查看、更新 Flow | `GET`、`PUT` | `/v4/tenants/{tenant}/namespaces/{namespace}/flows/{name}/` | `/system/v4/tenants/{tenant}/namespaces/{namespace}/flows/{name}/` | [`FlowGet` / `FlowUpdate`](../../services/web/bkbase/flow.py) |
+| 查看离线任务状态 | `GET` | `/v4/dataflow/batch/jobs/{job_id}/status_list/` | `/system/v4/dataflow/batch/jobs/{job_id}/status_list/` | [`BatchStatusList`](../../services/web/bkbase/flow.py) |
+| 查看、更新通知配置 | `GET`、`PUT` | `/v4/databus/data_source/notifies/` | `/system/v4/databus/data_source/notifies/` | [`DataSourceNotifies` / `DataSourceNotifiesUpdate`](../../services/web/bkbase/flow.py) |
+| 可见项目（用户态） | `GET` | `/v4/tenants/{tenant}/namespaces` | `/v4/tenants/{tenant}/namespaces` | [`UserNamespacesList`](../../services/web/bkbase/permissions.py#L45) |
+| 可见数据集（用户态） | `GET` | `/v4/databus/dataset/{namespace}/dataset_list/` | `/v4/databus/dataset/{namespace}/dataset_list/` | [`UserDatasetList`](../../services/web/bkbase/metadata.py#L424) |
+| 可见数据源（用户态） | `GET` | `/v4/tenants/{tenant}/namespaces/{namespace}/datasources/` | `/v4/tenants/{tenant}/namespaces/{namespace}/datasources/` | [`UserDataSourceList`](../../services/web/bkbase/source.py) |
+| 数据源详情（用户态） | `GET` | `/v4/tenants/{tenant}/namespaces/{namespace}/datasources/{name}/` | `/v4/tenants/{tenant}/namespaces/{namespace}/datasources/{name}/` | [`UserDataSourceGet`](../../services/web/bkbase/source.py) |
+
+多租户应用态使用审计应用 + 当前租户 `bk_admin`，`DirectAuthByResources` 只用应用身份。项目列表的应用态网关资源名是 `system_namespaces_list_get`。
 
 ## bk_log
 

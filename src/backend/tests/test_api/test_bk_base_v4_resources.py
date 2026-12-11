@@ -11,7 +11,7 @@ from api.bk_base_v4.default import (
     CleanGet,
     CleanUpdate,
     DataStorageCreate,
-    ResultTable,
+    ResultTableInfo,
     UserDataSourceList,
 )
 
@@ -86,12 +86,14 @@ class V4ResourceContractTests(SimpleTestCase):
         self.assertTrue(resource.session.request.call_args.kwargs["url"].endswith("/datastorages/"))
 
     def test_metadata_preserves_extra_fields(self):
-        resource = ResultTable()
-        data = {"result_table_id": "rt_a", "fields": [{"field_name": "x", "extra": True}], "new_field": "value"}
+        resource = ResultTableInfo()
+        data = {"result_table_id": "7_rt_a", "fields": [{"field_name": "x", "extra": True}], "new_field": "value"}
         resource.session.get = mock.Mock(return_value=self.response(data))
-        with mock.patch.object(resource, "build_header", return_value={}):
-            self.assertEqual(resource.request({"result_table_id": "rt_a", "related": ["fields"]}), data)
-        self.assertEqual(resource.session.get.call_args.kwargs["params"], {"related": ["fields"]})
+        self.assertEqual(resource.request(tenant="tenant_a", result_table_id="7_rt_a"), data)
+        sent = resource.session.get.call_args
+        self.assertTrue(sent.args[0].endswith("/v4/result_tables/7_rt_a/"))
+        self.assertEqual(sent.kwargs["params"], {})
+        self.assertEqual(sent.kwargs["headers"]["X-Bk-Tenant-Id"], "tenant_a")
 
     @override_settings(
         BK_RESOURCE={

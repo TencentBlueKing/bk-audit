@@ -29,9 +29,9 @@
 
 `api_origin` 是真实 API base URL（可包含网关前缀），不允许用户信息、查询参数或 fragment。旧 tenant 是明确的旧来源范围标识，工具不会向 V3 查询其真实性；旧项目号必须为正整数。context 的本地 SHA 同时写入导出 manifest 和校验报告，以识别使用了哪份声明。
 
-`multi_tenant_mode` 是可选布尔值，缺省为 `false`，表示按单租户客户端校验回执路径；发布环境开启多租户时必须显式设为 `true`。非布尔值报 `TARGET_CONTEXT`。该开关只影响 `DataId`、`ResultTable` 回执：`true` 时两者都改为 `/v4/tenants/{tenant}/namespaces/{namespace}/{plural}/{name}/`；`result_table_info` 按逻辑 ID 查询，两种模式都用 `/v4/result_tables/{logical_id}/`。Flow/Clean/DataSource/DataStorage 两种模式都使用表中带租户的路径。
+`multi_tenant_mode` 是可选布尔值，缺省为 `false`，表示按单租户客户端校验回执路径；发布环境开启多租户时必须显式设为 `true`。非布尔值报 `TARGET_CONTEXT`。为 `true` 时所有回执都要使用 `/system/v4/...` 应用态路径，且 `DataId`、`ResultTable` 的正式资源详情仍带 `/tenants/{tenant}`。`api_origin` 不包含 `/system`。
 
-多租户部署若漏设 `multi_tenant_mode=true`，带租户前缀的 200 回执会被判 `RECEIPT_URL`；单租户即使把 `tenant` 配成非 `default` 值也保持 `false`，旧路径回执通过、带租户前缀的回执被拒。模式由该字段决定，不从 `tenant` 字符串推断。
+多租户部署若漏设 `multi_tenant_mode=true`，新应用态路径的 200 回执会被判 `RECEIPT_URL`；单租户即使把 `tenant` 配成非 `default` 值也保持 `false`，不接受 `/system` 路径。模式由该字段决定，不从 `tenant` 字符串推断。
 
 迁移前 `before` 的有效期取 `max_baseline_age_seconds`，未设置时沿用 `max_evidence_age_seconds`。V4 GET、部署回执和 `after` 仍使用 `max_evidence_age_seconds`。在首次导出前按发布窗口确定上下文。
 
@@ -151,7 +151,7 @@ IAM后置绑定必须实际 `ready=true`；清单可省略ready但不能声明fa
 | ResultTable | `/v4/namespaces/{namespace}/resulttables/{name}/` |
 | ResultTable、operation=result_table_info | `/v4/result_tables/{logical_id}/`，item 另给 `logical_id` |
 
-上表是 `multi_tenant_mode=false`（缺省）的路径。`multi_tenant_mode=true` 时 `DataId` 改为 `/v4/tenants/{tenant}/namespaces/{namespace}/dataids/{name}/`，`ResultTable` 改为 `/v4/tenants/{tenant}/namespaces/{namespace}/resulttables/{name}/`；`result_table_info` 保持表中旧路径。
+上表是 `multi_tenant_mode=false`（缺省）的路径。为 `true` 时所有路径前加 `/system`；其中 `DataId` 和 `ResultTable` 详情用 `/system/v4/tenants/{tenant}/namespaces/{namespace}/{plural}/{name}/`，按逻辑 ID 读取的 `result_table_info` 用 `/system/v4/result_tables/{logical_id}/`。多租户旧路径的历史回执须按新路径重采，不能只改回执 URL。
 
 ResultTableInfo 与原生 ResultTable 可分别保留各一份；所用 Ref 仍须对应响应 metadata 的 tenant/namespace/name。缺 GET、缺状态/逻辑身份/版本/范围、无对应断言报 `NOT_CHECKED`；错 HTTP、错误 API code、错路径/租户/身份、过期或未来时间、重复回执报 `FAIL`。缺资源不当不存在后自动创建。DataStorage `phase=Ok` 只表示配置生效，不解释为任务运行或非空；元数据缺 `physical_table_name` 不直接判失败，原配置/正式清单的目标仍用于后置存储目标对账（C30）。不从 `spec.bizId` 猜旧业务身份。
 

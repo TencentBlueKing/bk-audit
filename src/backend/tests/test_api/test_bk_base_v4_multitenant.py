@@ -42,7 +42,7 @@ class V4MultitenantTests(SimpleTestCase):
         self.assertEqual(endpoint.request(tenant="tencent"), {"results": []})
         url = endpoint.session.get.call_args.args[0]
         sent = endpoint.session.get.call_args.kwargs
-        self.assertEqual(url, "https://tenant-bkbase.invalid/prod/v4/tenants/tencent/namespaces")
+        self.assertEqual(url, "https://tenant-bkbase.invalid/prod/system/v4/tenants/tencent/namespaces/")
         self.assertEqual(sent["params"], {})
         self.assertEqual(sent["headers"]["X-Bk-Tenant-Id"], "tencent")
         self.assertNotIn("cookie", sent["headers"])
@@ -85,6 +85,9 @@ class V4MultitenantTests(SimpleTestCase):
         with mock.patch("bk_resource.contrib.bk_api.is_backend", return_value=False):
             self.assertEqual(endpoint.request(tenant="tencent", _request=web_request), {"results": []})
 
+        self.assertEqual(
+            endpoint.session.get.call_args.args[0], "https://tenant-bkbase.invalid/prod/v4/tenants/tencent/namespaces"
+        )
         sent = endpoint.session.get.call_args.kwargs
         auth = json.loads(sent["headers"]["x-bkapi-authorization"])
         self.assertEqual(auth["bk_username"], "fixture_user")
@@ -99,6 +102,10 @@ class V4MultitenantTests(SimpleTestCase):
         request.user = SimpleNamespace(bk_username="fixture_user", is_authenticated=True, tenant_id="tencent")
         request.COOKIES = {"bk_token": "fixture_user_token"}
         self.assertEqual(endpoint.request(tenant="tencent", namespace="audit", _request=request), {"results": []})
+        self.assertEqual(
+            endpoint.session.get.call_args.args[0],
+            "https://tenant-bkbase.invalid/prod/v4/databus/dataset/audit/dataset_list/",
+        )
         sent = endpoint.session.get.call_args.kwargs
         self.assertEqual(sent["headers"]["X-Bk-Tenant-Id"], "tencent")
         self.assertNotIn("tenant", sent["params"])
@@ -120,6 +127,9 @@ class V4MultitenantTests(SimpleTestCase):
             endpoint.request(user_id="owner", resource_ids=["7_test"]), [{"resource_id": "7_test", "allowed": True}]
         )
         sent = endpoint.session.request.call_args.kwargs
+        self.assertEqual(
+            sent["url"], "https://tenant-bkbase.invalid/prod/system/v4/auth/users/direct_auth_by_resources/"
+        )
         self.assertEqual(sent["headers"]["X-Bk-Tenant-Id"], "tencent")
         self.assertEqual(sent["json"]["tenant"], "tencent")
         self.assertIsNone(sent["json"]["namespace"])
@@ -145,9 +155,9 @@ class V4MultitenantTests(SimpleTestCase):
 
     @override_settings(BKBASE_V4_TENANT="system")
     def test_mismatched_config_stops_context_and_http(self):
-        endpoint = sdk.ResultTable()
+        endpoint = sdk.ResultTableInfo()
         endpoint.session.get = mock.Mock()
-        for request in (get_bkbase_context, lambda: endpoint.request(result_table_id="7_test")):
+        for request in (get_bkbase_context, lambda: endpoint.request(tenant="tencent", result_table_id="7_test")):
             with self.assertRaises(ImproperlyConfigured):
                 request()
         endpoint.session.get.assert_not_called()
@@ -163,9 +173,13 @@ class V4MultitenantTests(SimpleTestCase):
         },
     )
     def test_unscoped_platform_endpoint_uses_system_instance_tenant(self):
-        endpoint = sdk.ResultTable()
+        endpoint = sdk.ResultTableInfo()
         endpoint.session.get = mock.Mock(return_value=self.response({"result_table_id": "7_test"}))
-        self.assertEqual(endpoint.request(result_table_id="7_test"), {"result_table_id": "7_test"})
+        self.assertEqual(endpoint.request(tenant="system", result_table_id="7_test"), {"result_table_id": "7_test"})
+        self.assertEqual(
+            endpoint.session.get.call_args.args[0],
+            "https://tenant-bkbase.invalid/prod/system/v4/result_tables/7_test/",
+        )
         headers = endpoint.session.get.call_args.kwargs["headers"]
         self.assertEqual(headers["X-Bk-Tenant-Id"], "system")
         self.assertEqual(

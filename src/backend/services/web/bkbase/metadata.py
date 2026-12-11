@@ -532,6 +532,6 @@ def list_project_datasets(context, namespaces, *, dataset_name=None, user_reques
 
 
 def metadata_cache_scope():
-    """完整MCP元数据含全部存储视角，Dataset个人状态不放共享缓存。"""
+    """正式结果表元数据按租户隔离，个人 Dataset 权限不放共享缓存。"""
     context = get_bkbase_context()
     return f"v4:{context['tenant']}" if context["version"] == BKBaseVersion.V4 else ""

@@ -25,9 +25,6 @@ from api.bk_base_v4.serializers import (
     DatasetListRequestSerializer,
     DirectAuthByResourcesRequestSerializer,
     DirectAuthByResourcesResponseSerializer,
-    FlowIdRequestSerializer,
-    FlowListRequestSerializer,
-    FlowRestartRequestSerializer,
     NamedResourceRequestSerializer,
     NamedResourceWriteRequestSerializer,
     NotifyGetRequestSerializer,
@@ -38,13 +35,9 @@ from api.bk_base_v4.serializers import (
     ResourceRefRequestSerializer,
     ResourceWriteRequestSerializer,
     ResultTableInfoRequestSerializer,
-    ResultTableRequestSerializer,
     StorageAssetGetRequestSerializer,
     StorageAssetListRequestSerializer,
     TenantRequestSerializer,
-    UserCheckRequestSerializer,
-    UserScopesRequestSerializer,
-    UserTablesRequestSerializer,
 )
 from api.bk_base_v4.tenant import get_bkbase_v4_tenant
 from api.constants import APIProvider
@@ -89,6 +82,7 @@ class BkBaseV4Resource(AuditBkApiResource, abc.ABC):
     module_name = "bkbase_v4"
     platform_authorization = True
     requires_platform_auth = False
+    application_route = True
     IS_STANDARD_FORMAT = False
 
     @property
@@ -100,6 +94,14 @@ class BkBaseV4Resource(AuditBkApiResource, abc.ABC):
     @property
     def use_admin_username(self):
         return self.platform_authorization
+
+    def build_url(self, validated_request_data):
+        url = super().build_url(validated_request_data)
+        if self.use_multi_tenant_mode() and self.application_route:
+            # 路由与是否携带 bk_admin 分开；纯应用鉴权也走 /system。
+            gateway = self.base_url.rstrip("/")
+            return f"{gateway}/system{url.removeprefix(gateway)}"
+        return url
 
     def build_request_data(self, validated_request_data):
         """在构造 URL 之前校验路径租户和资源体中的显式租户引用。"""
@@ -260,16 +262,6 @@ class BatchStatusList(BkBaseV4Resource):
         return kwargs
 
 
-class ResultTable(BkBaseV4Resource):
-    """读取已知RT的MCP元数据。"""
-
-    action = "/v4/mcp/result_tables/{result_table_id}/"
-    method = "GET"
-    url_keys = ["result_table_id"]
-    RequestSerializer = ResultTableRequestSerializer
-    ResponseSerializer = ObjectResponseSerializer
-
-
 class DatasetResource(BkBaseV4Resource, abc.ABC):
     """Dataset的企业空间来自Service上下文，不能透传前端任意请求头。"""
 
@@ -396,12 +388,17 @@ class StorageAssetList(DatasetResource):
 class NamespacesList(BkBaseV4Resource):
     """按平台身份枚举当前租户可访问的正式项目。"""
 
-    action = "/v4/tenants/{tenant}/namespaces"
     method = "GET"
     url_keys = ["tenant"]
     RequestSerializer = TenantRequestSerializer
     ResponseSerializer = PayloadResponseSerializer
     requires_platform_auth = True
+
+    @property
+    def action(self):
+        # 新应用态路由末尾有斜杠；现有个人态和单租户请求不改。
+        path = "/v4/tenants/{tenant}/namespaces"
+        return path + "/" if self.use_multi_tenant_mode() and self.application_route else path
 
     def build_header(self, validated_request_data):
         """项目列表路径及租户头采用同一校验上下文。"""
@@ -415,6 +412,7 @@ class UserBkBaseV4Resource(BkBaseV4Resource, abc.ABC):
     """个人接口显式携带真实请求身份，后台线程也不得借用平台账号。"""
 
     platform_authorization = False
+    application_route = False
 
     def add_esb_info_before_request(self, params):
         request = params.pop("_request", None) or get_local_request()
@@ -432,32 +430,11 @@ class UserBkBaseV4Resource(BkBaseV4Resource, abc.ABC):
 
 
 class UserNamespacesList(UserBkBaseV4Resource, NamespacesList):
-    """以当前请求身份读取该租户的有权项目，不使用旧 MCP scopes。"""
+    """以当前请求身份读取该租户的有权项目。"""
 
 
 class UserDatasetList(UserBkBaseV4Resource, DatasetList):
     """复用正式 Dataset 列表协议与租户头，认证固定为当前请求用户。"""
-
-
-class UserResultTables(UserBkBaseV4Resource):
-    action = "/v4/mcp/result_tables/mine/"
-    method = "GET"
-    RequestSerializer = UserTablesRequestSerializer
-    ResponseSerializer = PayloadResponseSerializer
-
-
-class UserScopes(UserBkBaseV4Resource):
-    action = "/v4/mcp/auth/users/scopes/"
-    method = "GET"
-    RequestSerializer = UserScopesRequestSerializer
-    ResponseSerializer = PayloadResponseSerializer
-
-
-class UserCheck(UserBkBaseV4Resource):
-    action = "/v4/mcp/auth/users/check/"
-    method = "POST"
-    RequestSerializer = UserCheckRequestSerializer
-    ResponseSerializer = PayloadResponseSerializer
 
 
 class _SnapshotResource(BkBaseV4Resource):
@@ -605,7 +582,7 @@ class DataIdGet(_TenantScopedActionResource):
 
 
 class ResultTableResourceGet(DataIdGet):
-    """读取正式ResultTable资源，区别于逻辑ID的MCP元数据。"""
+    """按资源名查 ResultTable，与按逻辑 ID 查询的 ResultTableInfo 区分。"""
 
     action_path = "/v4/namespaces/{namespace}/resulttables/{name}/"
 
@@ -783,29 +760,3 @@ class FlowUpdate(FlowGet):
                 error.flow_rejection_code = code or "rejected"
             raise error
         return super().parse_response(response)
-
-
-class Flows(BkBaseV4Resource):
-    action = "/v4/mcp/flows/"
-    method = "GET"
-    RequestSerializer = FlowListRequestSerializer
-    ResponseSerializer = PayloadResponseSerializer
-
-
-class FlowStatus(BkBaseV4Resource):
-    action = "/v4/mcp/flows/{flow_id}/status/"
-    method = "GET"
-    url_keys = ["flow_id"]
-    RequestSerializer = FlowIdRequestSerializer
-    ResponseSerializer = ObjectResponseSerializer
-
-
-class FlowLatestDeploy(FlowStatus):
-    action = "/v4/mcp/flows/{flow_id}/latest_deploy_data/"
-
-
-class FlowRestart(FlowStatus):
-    action = "/v4/mcp/flows/{flow_id}/restart/"
-    method = "POST"
-    RequestSerializer = FlowRestartRequestSerializer
-    ResponseSerializer = PayloadResponseSerializer

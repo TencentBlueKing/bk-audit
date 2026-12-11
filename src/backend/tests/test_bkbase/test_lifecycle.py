@@ -17,7 +17,7 @@ from tests.base import FastTransactionTestCase
 
 @override_settings(BKBASE_API_VERSION="v4", BKBASE_V4_TENANT="tenant_a", BKBASE_V4_NAMESPACE="audit")
 class FlowConsumptionPositionTests(FastTransactionTestCase):
-    def test_restart_changed_position_updates_cr_instead_of_mcp(self):
+    def test_restart_changed_position_stops_flow_and_records_pending_spec(self):
         """改变消费位置仍走待发布图；只验证停止声明和本地配置登记。"""
         context = {"version": "v4", "tenant": "tenant_a", "namespace": "audit"}
         ref = {"kind": "Flow", "tenant": "tenant_a", "namespace": "audit", "name": "flow_a"}
@@ -33,11 +33,8 @@ class FlowConsumptionPositionTests(FastTransactionTestCase):
         ), mock.patch(
             "services.web.bkbase.flow.api.bk_base_v4.flow_update",
             side_effect=lambda **kw: {"metadata": kw["metadata"], "spec": kw["spec"]},
-        ) as update, mock.patch(
-            "services.web.bkbase.flow.api.bk_base_v4.flow_restart"
-        ) as restart:
+        ) as update:
             flow.operate_rule_flow(context, strategy, action="restart", start_position="from_head")
-            restart.assert_not_called()
             update.assert_called_once()
             sent = update.call_args.kwargs
             self.assertEqual(sent["metadata"]["annotations"]["task_stopped"], "true")
