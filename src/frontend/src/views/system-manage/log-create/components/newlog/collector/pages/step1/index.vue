@@ -125,11 +125,6 @@
       </bk-button>
       <bk-button
        
-        @click="handleLastStep" style="margin-left: var(--bk-theme-space-8)">
-        {{ t('上一步') }}
-      </bk-button>
-      <bk-button
-       
         @click="handleCancel" style="margin-left: var(--bk-theme-space-8)">
         {{ t('取消') }}
       </bk-button>
@@ -210,8 +205,6 @@
   const isEditMode = route.name === 'logCollectorEdit';
 
   const configData = inject<Ref<ConfigModel>>('configData');
-  const setLogCreateComponentType = inject<(type: string) => void>('setLogCreateComponentType');
-
   if (isEditMode) {
     localFormData.value.notice.read_requirement = true;
     localFormData.value.notice.read_standard = true;
@@ -236,26 +229,8 @@
   const handleStartCreate = () => {
     formRef.value.validate()
       .then(() => {
+        window.changeConfirm = false;
         emit('next', 2, localFormData.value);
-      });
-  };
-
-  const handleLastStep = () => {
-    window.changeConfirm = false;
-    router.push({
-      name: 'logCreate',
-      params: {
-        systemId: route.params.systemId,
-      },
-      query: {
-        type: 'logCreate',
-      },
-    })
-      .then(() => {
-        setLogCreateComponentType?.('logCreate');
-      })
-      .catch(() => {
-        window.changeConfirm = true;
       });
   };
 

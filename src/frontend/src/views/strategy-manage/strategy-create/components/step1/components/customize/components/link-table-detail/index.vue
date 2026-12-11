@@ -139,10 +139,11 @@
   </div>
 </template>
 <script setup lang="ts">
-  import { InfoBox } from 'bkui-vue';
-  import { h, ref, watch } from 'vue';
+  import { ref, watch } from 'vue';
   import { useI18n } from 'vue-i18n';
   import { useRoute } from 'vue-router';
+
+  import { openAuditConfirm } from '@utils/assist/audit-confirm';
 
   import LinkDataManageService from '@service/link-data-manage';
   import MetaManageService from '@service/meta-manage';
@@ -329,24 +330,12 @@
   };
 
   const handleRefreshLinkData = () => {
-    InfoBox({
-      type: 'warning',
+    openAuditConfirm({
+      kind: 'danger',
       title: t('刷新数据源请注意'),
-      subTitle: () => h('div', {
-        style: {
-          color: '#4D4F56',
-          backgroundColor: '#f5f6fa',
-          height: '46px',
-          lineHeight: '46px',
-          borderRadius: '2px',
-          fontSize: '14px',
-        },
-      }, t('刷新后，已配置的数据将被清空。是否继续？')),
+      description: t('刷新后，已配置的数据将被清空。是否继续？'),
       confirmText: t('继续刷新'),
       cancelText: t('取消'),
-      headerAlign: 'center',
-      contentAlign: 'center',
-      footerAlign: 'center',
       onConfirm() {
         emit('refreshLinkData');
       },

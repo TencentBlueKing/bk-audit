@@ -25,9 +25,16 @@
           v-model="draftTitle"
           class="title-input"
           size="small"
-          @blur="handleTitleSave"
           @keydown.enter.prevent="handleTitleSave"
           @keydown.esc.prevent="handleTitleCancel" />
+        <audit-icon
+          class="confirm-icon"
+          type="check-line"
+          @click="handleTitleSave" />
+        <audit-icon
+          class="cancel-icon"
+          type="close"
+          @click="handleTitleCancel" />
       </template>
       <template v-else>
         {{ data.title }}
@@ -197,6 +204,22 @@
       &:hover {
         color: var(--bk-theme-color-brand-2);
       }
+    }
+
+    .confirm-icon,
+    .cancel-icon {
+      margin-left: var(--bk-theme-space-8);
+      font-size: 15px;
+      vertical-align: middle;
+      cursor: pointer;
+    }
+
+    .confirm-icon {
+      color: var(--bk-theme-color-success-2);
+    }
+
+    .cancel-icon {
+      color: var(--bk-theme-border-strong);
     }
   }
 

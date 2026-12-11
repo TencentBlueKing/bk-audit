@@ -62,12 +62,14 @@
   height: 330px;
   margin-top: var(--bk-theme-space-32);
   background-color: var(--bk-theme-surface-default);
+  border-radius: var(--bk-theme-card-radius);
+  box-shadow: var(--bk-theme-card-shadow);
   transform: translateX(-50%);
 
   .corret-fill-icon {
     position: absolute;
     left: 50%;
-    margin-top: var(--bk-theme-space-32);
+    margin-top: calc(var(--bk-theme-space-40) + var(--bk-theme-space-12));
     font-size: 64px;
     color: var(--bk-theme-color-success-2);
     transform: translateX(-50%);
@@ -76,7 +78,7 @@
   .step4-title {
     position: absolute;
     left: 50%;
-    margin-top: 144px;
+    margin-top: 140px;
     font-size: 24px;
     color: var(--bk-theme-text-strong);
     transform: translateX(-50%);
@@ -107,6 +109,10 @@
     border: 1px solid var(--bk-theme-border-strong);
     border-radius: var(--bk-theme-tag-radius);
     transform: translateX(-50%);
+
+    .right-icon {
+      margin-right: var(--bk-theme-space-16);
+    }
 
     &:hover {
       background-color: hsl(218deg 100% 61% / 20%); /* 保持色相，透明度设为70% */

@@ -56,7 +56,7 @@
   };
 </script>
 <script setup lang="ts">
-  import { InfoBox } from 'bkui-vue';
+  import { openAuditConfirm } from '@utils/assist/audit-confirm';
   import {
     computed,
     ref,
@@ -143,14 +143,12 @@
 
   const onUpdateModelValue = (val: string[]) => {
     if (val[0] !== props.actionId && localValue.value[0] && !localValue.value[1]) {
-      InfoBox({
+      openAuditConfirm({
+        kind: 'danger',
         title: t('确认修改？'),
-        subTitle: t('多个参数的映射值都需要选择拓展字段，则需保持所选操作一致，此处选择其他操作会同步修改其他参数已经映射的操作。请确认是否选择其他操作'),
+        description: t('多个参数的映射值都需要选择拓展字段，则需保持所选操作一致，此处选择其他操作会同步修改其他参数已经映射的操作。请确认是否选择其他操作'),
         cancelText: t('取消'),
         confirmText: t('确定'),
-        headerAlign: 'center',
-        contentAlign: 'center',
-        footerAlign: 'center',
         onConfirm() {
           localValue.value = val;
         },

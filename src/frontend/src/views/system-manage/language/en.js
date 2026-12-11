@@ -325,6 +325,7 @@ export default {
     系统域名: 'System domain',
     已配置资源: 'Configured {count} resources',
     已配置操作: 'Configured {count} operations',
+    权限模型统计: 'Resources {resource}, Actions {action}',
     接入系统: 'New',
     点击跳转到bkbase: 'Click to jump to bkbase, URL: {url}',
     日志采集配置: '{count} log collection configurations',

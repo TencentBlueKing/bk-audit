@@ -133,8 +133,7 @@
         @click="toggleGroup('sceneResource')">
         <audit-icon
           class="side-group-icon"
-          svg
-          type="baobiao-fill" />
+          type="analysis" />
         <span class="side-group-name">{{ t('场景资源') }}</span>
         <audit-icon
           class="side-group-arrow"

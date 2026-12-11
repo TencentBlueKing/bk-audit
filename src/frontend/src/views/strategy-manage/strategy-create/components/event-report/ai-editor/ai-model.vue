@@ -176,7 +176,6 @@
 </template>
 
 <script setup lang="ts">
-  import { InfoBox } from 'bkui-vue';
   import DOMPurify from 'dompurify';
   import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
   import { useI18n } from 'vue-i18n';
@@ -189,6 +188,7 @@
   import useRequest from '@hooks/use-request';
 
   import { execCopy } from '@utils/assist';
+  import { openAuditConfirm } from '@utils/assist/audit-confirm';
 
   interface riskItem {
     risk_id: string,
@@ -331,26 +331,13 @@
     // 检查内容是否有变化
     if (isChangedFromInitial.value) {
       // 有变化，显示确认对话框
-      return new Promise((resolve) => {
-        InfoBox({
-          type: 'warning',
-          title: t('确认离开？'),
-          subTitle: t('当前有未保存的更改，离开将会导致未保存信息丢失'),
-          confirmText: t('确定'),
-          cancelText: t('取消'),
-          headerAlign: 'center',
-          contentAlign: 'center',
-          footerAlign: 'center',
-          onConfirm() {
-            // 用户确认，允许关闭
-            resolve(true);
-          },
-          onClose() {
-            // 用户取消，阻止关闭
-            resolve(false);
-          },
-        });
-      });
+      return openAuditConfirm({
+        kind: 'leave',
+        title: t('确认离开？'),
+        description: t('当前有未保存的更改，离开将会导致未保存信息丢失'),
+        confirmText: t('确定'),
+        cancelText: t('取消'),
+      }).promise.then(confirmed => confirmed);
     }
     // 没有变化，直接允许关闭
     return Promise.resolve(true);
@@ -569,8 +556,8 @@
 <style lang="postcss" scoped>
 .ai-agent-drawer-content,
 .ai-agent-drawer-content-preview {
-  width: calc(100% - 100px);
-  margin-left: var(--bk-theme-space-32);
+  width: calc(100% - var(--bk-theme-space-40) - var(--bk-theme-space-40));
+  margin-left: var(--bk-theme-space-40);
   overflow: hidden;
   transition: height .4s cubic-bezier(.4, 0, .2, 1);
 }
@@ -813,9 +800,9 @@
 
 .footer-elese {
   position: absolute;
-  width: 100%;
+  right: 0;
+  left: 0;
   height: 52px;
-  margin-left: -var(--bk-theme-space-24);
   background-color: var(--bk-theme-surface-subtle);
 }
 

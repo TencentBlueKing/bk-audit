@@ -17,7 +17,7 @@
 <template>
   <div class="system-basic-info">
     <h3>{{ t('系统信息') }}</h3>
-    <div style="display: flex">
+    <div style="display: flex; flex-direction: column;">
       <div class="item">
         <div class="item-title">
           {{ t('应用ID') }}:
@@ -104,9 +104,7 @@
         </div>
       </div>
     </div>
-    <div
-      class="item"
-      style="margin: 0">
+    <div class="item">
       <div class="item-title">
         {{ t('描述') }}:
       </div>
@@ -378,11 +376,21 @@
 
 </script>
 <style scoped lang="postcss">
-.system-basic-info {padding: var(--bk-theme-space-6) var(--bk-theme-space-16);
+.system-basic-info {
+  padding: var(--bk-theme-space-24);
+
+  h3 {
+    margin: 0 0 var(--bk-theme-space-12);
+    font-size: var(--bk-theme-font-size-base);
+
+    &:not(:first-child) {
+      margin-top: var(--bk-theme-space-24);
+    }
+  }
 
   .item {
     display: flex;
-    margin: var(--bk-theme-space-32) 0;
+    margin: 0 0 var(--bk-theme-space-8);
     font-size: 12px;
     line-height: 26px;
     color: var(--bk-theme-text-default);

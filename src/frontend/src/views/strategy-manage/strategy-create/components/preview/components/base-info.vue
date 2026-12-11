@@ -27,6 +27,9 @@
       :risk-status-common="riskStatusCommon"
       :show-field-names="priorityFieldNames"
       style="background-color: #f5f7fa;" />
+    <div
+      v-if="priorityFieldNames.length && normalFieldNames.length && isShowMore"
+      class="base-info-divider" />
     <template v-if="(normalFieldNames.length && isShowMore) || !priorityFieldNames.length">
       <base-info-form
         :data="data"
@@ -147,9 +150,8 @@
 <style lang="postcss" scoped>
 .detail-base-info {
   position: relative;padding: var(--bk-theme-space-8) var(--bk-theme-space-16);
-  background: var(--bk-theme-surface-default);
-  border-radius: var(--bk-theme-tag-radius);
-  box-shadow: var(--bk-theme-card-shadow);
+  background: var(--bk-theme-surface-page);
+  border-radius: var(--bk-theme-card-radius);
 
   .title {
     margin-bottom: var(--bk-theme-space-12);
@@ -164,6 +166,12 @@
     align-items: flex-start;
   }
 
+  .base-info-divider {
+    height: 1px;
+    margin: var(--bk-theme-space-12) 0 0;
+    background: var(--bk-theme-border-weak);
+  }
+
   .show-more-condition-btn {
     position: absolute;
     right: calc(50% - 52px);
@@ -173,6 +181,7 @@
     .show-more-btn {
       width: 120px;
       height: 22px;
+      font-size: var(--bk-theme-font-size-sm);
       color: var(--bk-theme-surface-default);
       background: var(--bk-theme-border-strong);;
       border-radius: var(--bk-theme-card-radius);

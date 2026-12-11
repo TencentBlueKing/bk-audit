@@ -15,47 +15,14 @@
   to the current version of the project delivered to anyone in the future.
 -->
 <template>
-  <bk-dialog
-    footer-align="center"
-    :is-show="visible"
-    :quick-close="false"
-    theme="primary"
-    :width="400"
-    @update:is-show="handleVisibleChange">
-    <div class="delete-dialog-title">
-      {{ t('是否删除该智能体?') }}
-    </div>
-    <div class="delete-dialog-content">
-      <div class="delete-dialog-name">
-        {{ t('名称') }}: {{ agentName }}
-      </div>
-      <div class="delete-dialog-warning">
-        {{ t('删除该智能体后将无法恢复,请谨慎操作') }}
-      </div>
-    </div>
-    <template #footer>
-      <bk-button
-       
-        theme="danger"
-        @click="handleConfirm" style="margin-right: var(--bk-theme-space-8)">
-        {{ t('删除') }}
-      </bk-button>
-      <bk-button
-        @click="handleCancel">
-        {{ t('取消') }}
-      </bk-button>
-    </template>
-  </bk-dialog>
+  <span hidden />
 </template>
 
 <script lang="ts" setup>
+  import { watch } from 'vue';
   import { useI18n } from 'vue-i18n';
 
-  defineProps<Props>();
-
-  const emit = defineEmits<Emits>();
-
-  const { t } = useI18n();
+  import { openAuditConfirm } from '@utils/assist/audit-confirm';
 
   interface Props {
     visible: boolean;
@@ -68,48 +35,27 @@
     (e: 'cancel'): void;
   }
 
-  const handleVisibleChange = (value: boolean) => {
-    emit('update:visible', value);
-  };
+  const props = defineProps<Props>();
+  const emit = defineEmits<Emits>();
+  const { t } = useI18n();
 
-  const handleConfirm = () => {
-    emit('confirm');
-  };
-
-  const handleCancel = () => {
-    emit('cancel');
-  };
+  watch(() => props.visible, (show) => {
+    if (!show) return;
+    openAuditConfirm({
+      kind: 'delete',
+      title: t('是否删除该智能体?'),
+      metas: [{ label: t('名称'), value: props.agentName }],
+      description: t('删除该智能体后将无法恢复,请谨慎操作'),
+      confirmText: t('删除'),
+      cancelText: t('取消'),
+      onConfirm() {
+        emit('confirm');
+        emit('update:visible', false);
+      },
+      onCancel() {
+        emit('cancel');
+        emit('update:visible', false);
+      },
+    });
+  });
 </script>
-
-<style lang="postcss" scoped>
-.delete-dialog-title {
-  margin-bottom: var(--bk-theme-space-16);
-  font-size: 16px;
-  font-weight: 700;
-  line-height: 24px;
-  color: var(--bk-theme-text-strong);
-  text-align: center;
-}
-
-.delete-dialog-content {
-  padding: 0 var(--bk-theme-space-16);
-}
-
-.delete-dialog-name {
-  margin-bottom: var(--bk-theme-space-12);
-  font-size: 14px;
-  line-height: 22px;
-  color: var(--bk-theme-text-strong);
-}
-
-.delete-dialog-warning {
-  font-size: 12px;
-  line-height: 20px;
-  color: var(--bk-theme-text-default);
-}
-
-.mr8 {
-  margin-right: var(--bk-theme-space-8);
-}
-</style>
-

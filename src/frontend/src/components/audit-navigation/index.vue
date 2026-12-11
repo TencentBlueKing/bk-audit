@@ -90,7 +90,7 @@
         <slot name="headerTips" />
       </div>
       <div
-        v-if="!hideSidebar"
+        v-if="!hideSidebar || keepPageTitle"
         class="page-title">
         <slot name="header" />
       </div>
@@ -143,6 +143,8 @@
     hideSidebar,
   } = useReadyRoute();
   const hideToggleBtn = computed(() => Boolean(readyRoute.value.meta?.hideToggleBtn));
+  // 隐藏侧栏但保留页面标题（二级导航只有一项时）
+  const keepPageTitle = computed(() => Boolean(readyRoute.value.meta?.keepPageTitle));
   const isStatementPage = computed(() => readyRoute.value.meta?.navName === 'auditStatement');
   const apiUrl = `${window.PROJECT_CONFIG.AJAX_URL_PREFIX}/api/v1/bk-notice/announcements/`;
   // const TOGGLE_CACHE = 'navigation_toggle_status';
@@ -563,6 +565,11 @@
 }
 
 .audit-navigation-main.is-statement-page {
+  background: var(--bk-theme-surface-muted);
+}
+
+/* 标题栏跟随内容区底色，避免报表页出现色差 */
+.audit-navigation-main.is-statement-page .page-title {
   background: var(--bk-theme-surface-muted);
 }
 

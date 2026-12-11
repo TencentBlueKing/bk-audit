@@ -117,7 +117,7 @@
     display: inline-flex;
     flex-shrink: 0;
     padding: 0;
-    font-size: 14px;
+    font-size: var(--bk-theme-font-size-sm);
     line-height: 22px;
     color: var(--bk-theme-color-brand-2);
     cursor: pointer;

@@ -624,8 +624,6 @@
       <angle-left class="collapse-icon" />
     </div>
 
-    <!-- 删除分组弹窗：通过 InfoBox 复用同类删除确认样式 -->
-
     <!-- 导入会话弹窗 -->
     <bk-dialog
       v-model:is-show="importDialog.show"
@@ -689,8 +687,7 @@
 </template>
 
 <script lang="ts" setup>
-  import { computed, h, nextTick, onDeactivated, onUnmounted, ref, watch } from 'vue';
-  import { InfoBox } from 'bkui-vue';
+  import { computed, nextTick, onDeactivated, onUnmounted, ref, watch } from 'vue';
   import { AngleLeft, AngleRight, Search, Plus } from 'bkui-vue/lib/icon';
 
   import useMessage from '@hooks/use-message';
@@ -705,6 +702,8 @@
   import folderIcon from '@images/folder.svg';
   import huihuaIcon from '@images/huihua.svg';
   import searchIcon from '@images/search.svg';
+
+  import { openAuditConfirm } from '@utils/assist/audit-confirm';
 
   import { useSecChatStore } from '../composables/use-sec-chat-store';
   import type { RootSidebarItem } from '../types';
@@ -2141,68 +2140,15 @@
     confirmEditConv(id);
   };
 
-  // 删除分组确认弹窗：复用之前的删除 InfoBox 风格
+  // 删除分组确认弹窗
   const showDeleteGroup = (groupName: string) => {
     hideGroupMenu();
 
-    const confirmName = ref('');
-    const confirmBtnClass = 'chat-delete-group-confirm-btn';
     const groupMeta = props.groups.find(g => g.name === groupName);
     const groupConversationsCount = groupMeta?.childrenLoaded
       ? props.conversations.filter(c => c.groupName === groupName).length
       : (groupMeta?.conversationCount
         ?? props.conversations.filter(c => c.groupName === groupName).length);
-
-    const getConfirmBtnStyle = (isMatch: boolean) => ({
-      height: '32px',
-      padding: '0 16px',
-      fontSize: '14px',
-      lineHeight: '32px',
-      borderRadius: '2px',
-      border: '1px solid',
-      outline: 'none',
-      marginRight: '8px',
-      backgroundColor: isMatch ? '#ea3636' : '#fff',
-      borderColor: isMatch ? '#ea3636' : '#dcdee5',
-      color: isMatch ? '#fff' : '#c4c6cc',
-      cursor: isMatch ? 'pointer' : 'not-allowed',
-    });
-
-    const cancelBtnStyle = {
-      height: '32px',
-      padding: '0 16px',
-      fontSize: '14px',
-      lineHeight: '32px',
-      borderRadius: '2px',
-      border: '1px solid #c4c6cc',
-      outline: 'none',
-      marginRight: '0',
-      backgroundColor: '#fff',
-      color: '#63656e',
-      cursor: 'pointer',
-    };
-
-    const infoBoxInputStyle = {
-      width: '100%',
-      height: '32px',
-      padding: '0 10px',
-      fontSize: '14px',
-      border: '1px solid #c4c6cc',
-      borderRadius: '2px',
-      outline: 'none',
-      boxSizing: 'border-box',
-    };
-
-    const updateConfirmBtn = (isMatch: boolean) => {
-      const btn = document.querySelector(`.${confirmBtnClass}`) as HTMLButtonElement | null;
-      if (!btn) return;
-      if (isMatch) {
-        btn.removeAttribute('disabled');
-      } else {
-        btn.setAttribute('disabled', 'disabled');
-      }
-      Object.assign(btn.style, getConfirmBtnStyle(isMatch));
-    };
 
     const copyGroupName = () => {
       if (!groupName) return;
@@ -2211,88 +2157,30 @@
         .catch(() => undefined);
     };
 
-    let deleteInfoInstance: any = null;
-    deleteInfoInstance = InfoBox({
-      type: 'warning',
+    openAuditConfirm({
+      kind: 'delete-input',
       title: '确定删除该分组？',
-      headerAlign: 'center',
-      contentAlign: 'center',
-      footerAlign: 'center',
-      subTitle: () => h('div', { style: { textAlign: 'left' } }, [
-        h('div', {
-          style: {
-            padding: '12px 16px',
-            marginBottom: '16px',
-            lineHeight: '22px',
-            backgroundColor: 'var(--bk-theme-surface-subtle)',
-            borderRadius: '2px',
-            fontSize: '14px',
-            color: '#63656e',
-          },
-        }, [
-          '删除分组将',
-          h('span', { style: { fontWeight: 600, color: '#ea3636' } }, '同步删除该分组下的'),
-          ' ',
-          h('span', { style: { fontWeight: 700, color: '#ea3636' } }, `${groupConversationsCount}`),
-          ' ',
-          h('span', { style: { fontWeight: 600, color: '#ea3636' } }, '个会话'),
-          '，请谨慎操作！',
-        ]),
-        h('div', {
-          style: { marginBottom: '8px', fontSize: '14px', color: '#63656e' },
-        }, [
-          h('span', {}, '请输入分组名称「'),
-          h('span', {
-            style: { fontWeight: 600, color: '#313238', cursor: 'pointer' },
-            onClick: copyGroupName,
-          }, groupName),
-          h('span', {}, '」以继续'),
-        ]),
-        h('input', {
-          value: confirmName.value,
-          placeholder: `请输入分组名称：${groupName}`,
-          onInput: (e: Event) => {
-            const { value } = e.target as HTMLInputElement;
-            confirmName.value = value;
-            updateConfirmBtn(value.trim() === groupName);
-          },
-          style: infoBoxInputStyle,
-        }),
-      ]),
-      footer: () => h('div', {
-        style: {
-          display: 'flex',
-          justifyContent: 'center',
-          alignItems: 'center',
-        },
-      }, [
-        h('button', {
-          class: `info-box-confirm-btn ${confirmBtnClass}`,
-          onClick: () => {
-            if (confirmName.value.trim() !== groupName) return;
-            // 不提供同步删除选项：按设计直接删除分组下的会话
-            emit('delete-group', groupName, false);
-            deleteInfoInstance?.hide();
-          },
-          onVnodeMounted: (vnode: any) => {
-            const el = vnode.el as HTMLButtonElement;
-            el.setAttribute('disabled', 'disabled');
-            Object.assign(el.style, getConfirmBtnStyle(false));
-          },
-        }, '删除'),
-        h('button', {
-          style: cancelBtnStyle,
-          onClick: () => deleteInfoInstance?.hide(),
-        }, '取消'),
-      ]),
-      onClose() {
-        confirmName.value = '';
-        // InfoBox 的 DOM 可能复用/未销毁；关闭时强制重置按钮，避免“关掉后仍可点击”。
-        const btn = document.querySelector(`.${confirmBtnClass}`) as HTMLButtonElement | null;
-        if (btn) {
-          btn.setAttribute('disabled', 'disabled');
-          Object.assign(btn.style, getConfirmBtnStyle(false));
-        }
+      description: [
+        '删除分组将',
+        { text: '同步删除该分组下的', tone: 'danger' },
+        ' ',
+        { text: `${groupConversationsCount}`, tone: 'danger' },
+        ' ',
+        { text: '个会话', tone: 'danger' },
+        '，请谨慎操作！',
+      ],
+      inputHint: [
+        '请输入分组名称「',
+        { text: groupName, tone: 'link', onClick: copyGroupName },
+        '」以继续',
+      ],
+      inputPlaceholder: `请输入分组名称：${groupName}`,
+      expectedInput: groupName,
+      confirmText: '删除',
+      cancelText: '取消',
+      onConfirm() {
+        // 不提供同步删除选项：按设计直接删除分组下的会话
+        emit('delete-group', groupName, false);
       },
     });
   };
@@ -2436,60 +2324,7 @@
     closeImportDialog();
   };
 
-  // 删除会话 / 清空所有会话：复用场景配置/平台管理删除弹窗（InfoBox）
-  const CLEAR_CONFIRM_TEXT = '确认清空';
-
-  const getDangerConfirmBtnStyle = (isMatch: boolean) => ({
-    height: '32px',
-    padding: '0 16px',
-    fontSize: '14px',
-    lineHeight: '32px',
-    borderRadius: '2px',
-    border: '1px solid',
-    outline: 'none',
-    marginRight: '8px',
-    backgroundColor: isMatch ? '#ea3636' : '#fff',
-    borderColor: isMatch ? '#ea3636' : '#dcdee5',
-    color: isMatch ? '#fff' : '#c4c6cc',
-    cursor: isMatch ? 'pointer' : 'not-allowed',
-  });
-
-  const infoBoxCancelBtnStyle = {
-    height: '32px',
-    padding: '0 16px',
-    fontSize: '14px',
-    lineHeight: '32px',
-    borderRadius: '2px',
-    border: '1px solid #c4c6cc',
-    outline: 'none',
-    marginRight: '0',
-    backgroundColor: '#fff',
-    color: '#63656e',
-    cursor: 'pointer',
-  };
-
-  const infoBoxInputStyle = {
-    width: '100%',
-    height: '32px',
-    padding: '0 10px',
-    fontSize: '14px',
-    border: '1px solid #c4c6cc',
-    borderRadius: '2px',
-    outline: 'none',
-    boxSizing: 'border-box',
-  };
-
-  const updateDangerConfirmBtn = (className: string, isMatch: boolean) => {
-    const btn = document.querySelector(`.${className}`) as HTMLButtonElement | null;
-    if (!btn) return;
-    if (isMatch) {
-      btn.removeAttribute('disabled');
-    } else {
-      btn.setAttribute('disabled', 'disabled');
-    }
-    Object.assign(btn.style, getDangerConfirmBtnStyle(isMatch));
-  };
-
+  // 删除会话 / 清空所有会话
   const copyConfirmName = (name: string) => {
     if (!name) return;
     navigator.clipboard.writeText(name).then(() => {
@@ -2498,183 +2333,42 @@
   };
 
   const showDeleteConversationDialog = (conv: Conversation) => {
-    const confirmName = ref('');
-    const confirmBtnClass = 'chat-delete-confirm-btn';
-    let deleteInfoInstance: any = null;
-    deleteInfoInstance = InfoBox({
-      type: 'warning',
+    openAuditConfirm({
+      kind: 'delete-input',
       title: '确定删除该会话？',
-      headerAlign: 'center',
-      contentAlign: 'center',
-      footerAlign: 'center',
-      subTitle: () => h('div', { style: { textAlign: 'left' } }, [
-        h('div', {
-          style: {
-            padding: '12px 16px',
-            marginBottom: '16px',
-            fontSize: '14px',
-            lineHeight: '22px',
-            color: '#63656e',
-            textAlign: 'left',
-            backgroundColor: 'var(--bk-theme-surface-subtle)',
-            borderRadius: '2px',
-          },
-        }, [
-          '此操作将',
-          h('span', { style: { fontWeight: 600, color: '#ea3636' } }, '永久删除该会话及消息记录'),
-          '，不可恢复，请谨慎操作！',
-        ]),
-        h('div', {
-          style: {
-            marginBottom: '8px',
-            fontSize: '14px',
-            color: '#63656e',
-          },
-        }, [
-          '请输入会话名称「',
-          h('span', {
-            style: { fontWeight: 600, color: '#313238', cursor: 'pointer' },
-            onClick: () => copyConfirmName(conv.title),
-          }, conv.title),
-          '」以确认删除',
-        ]),
-        h('input', {
-          value: confirmName.value,
-          placeholder: '请输入待删除的会话名称',
-          onInput: (e: Event) => {
-            const { value } = e.target as HTMLInputElement;
-            confirmName.value = value;
-            updateDangerConfirmBtn(confirmBtnClass, value.trim() === conv.title);
-          },
-          style: infoBoxInputStyle,
-        }),
-      ]),
-      footer: () => h('div', {
-        style: {
-          display: 'flex',
-          justifyContent: 'center',
-          alignItems: 'center',
-        },
-      }, [
-        h('button', {
-          class: `info-box-confirm-btn ${confirmBtnClass}`,
-          onClick: () => {
-            if (confirmName.value.trim() !== conv.title) return;
-            emit('delete', conv.id);
-            deleteInfoInstance.hide();
-          },
-          onVnodeMounted: (vnode: any) => {
-            const el = vnode.el as HTMLButtonElement;
-            el.setAttribute('disabled', 'disabled');
-            Object.assign(el.style, getDangerConfirmBtnStyle(false));
-          },
-        }, '删除'),
-        h('button', {
-          style: infoBoxCancelBtnStyle,
-          onClick: () => deleteInfoInstance.hide(),
-        }, '取消'),
-      ]),
-      onClose() {
-        confirmName.value = '';
-        // InfoBox 的 DOM 可能复用/未销毁；关闭时强制重置按钮，避免“关掉后仍可点击”。
-        const btn = document.querySelector(`.${confirmBtnClass}`) as HTMLButtonElement | null;
-        if (btn) {
-          btn.setAttribute('disabled', 'disabled');
-          Object.assign(btn.style, getDangerConfirmBtnStyle(false));
-        }
+      description: [
+        '此操作将',
+        { text: '永久删除该会话及消息记录', tone: 'danger' },
+        '，不可恢复，请谨慎操作！',
+      ],
+      inputHint: [
+        '请输入会话名称「',
+        { text: conv.title, tone: 'link', onClick: () => copyConfirmName(conv.title) },
+        '」以确认删除',
+      ],
+      inputPlaceholder: '请输入待删除的会话名称',
+      expectedInput: conv.title,
+      confirmText: '删除',
+      cancelText: '取消',
+      onConfirm() {
+        emit('delete', conv.id);
       },
     });
   };
 
   const showClearAllDialog = () => {
     closeSidebarPopovers();
-    const confirmText = ref('');
-    const confirmBtnClass = 'chat-clear-confirm-btn';
-    let clearInfoInstance: any = null;
-    clearInfoInstance = InfoBox({
-      type: 'warning',
+    openAuditConfirm({
+      kind: 'delete',
       title: '确定清空所有会话？',
-      headerAlign: 'center',
-      contentAlign: 'center',
-      footerAlign: 'center',
-      subTitle: () => h('div', { style: { textAlign: 'left' } }, [
-        h('div', {
-          style: {
-            padding: '12px 16px',
-            marginBottom: '16px',
-            fontSize: '14px',
-            lineHeight: '22px',
-            color: '#63656e',
-            textAlign: 'left',
-            backgroundColor: 'var(--bk-theme-surface-subtle)',
-            borderRadius: '2px',
-          },
-        }, [
-          '此操作将删除所有会话及消息记录，包括已分组和未分组的共 ',
-          h('strong', {}, String(props.conversations.length)),
-          ' 个会话。',
-          h('br'),
-          h('span', { style: { fontWeight: 600, color: '#ea3636' } }, '此操作不可恢复，请谨慎操作！'),
-        ]),
-        h('div', {
-          style: {
-            marginBottom: '8px',
-            fontSize: '14px',
-            color: '#63656e',
-          },
-        }, [
-          '请输入「',
-          h('span', {
-            style: { fontWeight: 600, color: '#313238', cursor: 'pointer' },
-            onClick: () => copyConfirmName(CLEAR_CONFIRM_TEXT),
-          }, CLEAR_CONFIRM_TEXT),
-          '」以继续',
-        ]),
-        h('input', {
-          class: 'chat-clear-confirm-input',
-          value: confirmText.value,
-          placeholder: CLEAR_CONFIRM_TEXT,
-          onInput: (e: Event) => {
-            const { value } = e.target as HTMLInputElement;
-            confirmText.value = value;
-            updateDangerConfirmBtn(confirmBtnClass, value.trim() === CLEAR_CONFIRM_TEXT);
-          },
-          style: infoBoxInputStyle,
-        }),
-      ]),
-      footer: () => h('div', {
-        style: {
-          display: 'flex',
-          justifyContent: 'center',
-          alignItems: 'center',
-        },
-      }, [
-        h('button', {
-          class: `info-box-confirm-btn ${confirmBtnClass}`,
-          onClick: () => {
-            if (confirmText.value.trim() !== CLEAR_CONFIRM_TEXT) return;
-            emit('clear-all');
-            clearInfoInstance.hide();
-          },
-          onVnodeMounted: (vnode: any) => {
-            const el = vnode.el as HTMLButtonElement;
-            el.setAttribute('disabled', 'disabled');
-            Object.assign(el.style, getDangerConfirmBtnStyle(false));
-          },
-        }, '清空'),
-        h('button', {
-          style: infoBoxCancelBtnStyle,
-          onClick: () => clearInfoInstance.hide(),
-        }, '取消'),
-      ]),
-      onClose() {
-        confirmText.value = '';
-        // InfoBox 的 DOM 可能复用/未销毁；关闭时强制重置按钮，避免“关掉后仍可点击”。
-        const btn = document.querySelector(`.${confirmBtnClass}`) as HTMLButtonElement | null;
-        if (btn) {
-          btn.setAttribute('disabled', 'disabled');
-          Object.assign(btn.style, getDangerConfirmBtnStyle(false));
-        }
+      description: [
+        `此操作将删除所有会话及消息记录，包括已分组和未分组的共 ${props.conversations.length} 个会话。\n`,
+        { text: '此操作不可恢复，请谨慎操作！', tone: 'danger' },
+      ],
+      confirmText: '清空',
+      cancelText: '取消',
+      onConfirm() {
+        emit('clear-all');
       },
     });
   };

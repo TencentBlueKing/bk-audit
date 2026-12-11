@@ -1033,11 +1033,6 @@
     markDirty();
   };
 
-  const startRenew = () => {
-    renewEditing.value = true;
-    markDirty();
-  };
-
   const disablePastDate = (date: Date) => dayjs(date).endOf('day').isBefore(dayjs());
 
   const changeCustomExpire = (value: string | Date) => {
