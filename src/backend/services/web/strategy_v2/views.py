@@ -31,6 +31,7 @@ from apps.permission.handlers.drf import (
 )
 from apps.permission.handlers.resource_types import ResourceEnum
 from core.utils.data import get_value_by_request, get_value_by_request_or_path
+from services.web.common.caller_permission import CurrentType
 from services.web.risk.models import Risk
 from services.web.risk.permissions import RiskViewPermission
 from services.web.scene.constants import BindingType, ResourceVisibilityType
@@ -53,6 +54,30 @@ class StrategyViewSet(ResourceViewSet):
 
     def get_scene_id_by_strategy(self):
         strategy_id = self.get_strategy_id()
+        if not strategy_id:
+            return None
+        return (
+            ResourceBindingScene.objects.filter(
+                scene__is_deleted=False,
+                binding__resource_type=ResourceVisibilityType.STRATEGY,
+                binding__resource_id=str(strategy_id),
+            )
+            .values_list("scene_id", flat=True)
+            .first()
+        )
+
+    def get_strategy_id_from_body(self):
+        """调用方上下文专用的策略主键读取：只认请求体，与资源层同一数据源。"""
+        return (getattr(self.request, "data", None) or {}).get("related_object_id")
+
+    def get_scene_id_by_strategy_from_body(self):
+        """集合入口专用的场景反查：只认请求体中的策略主键。
+
+        与 get_scene_id_by_strategy 的区别：后者按 path/query/body 依次回退，
+        用于详情类路由；集合入口必须与资源层同源，只认 body，
+        否则攻击者可在 query 传有权限的策略、body 传目标策略实现越权。
+        """
+        strategy_id = self.get_strategy_id_from_body()
         if not strategy_id:
             return None
         return (
@@ -107,13 +132,16 @@ class StrategyViewSet(ResourceViewSet):
         if self.action in ["destroy"]:
             return [InstanceActionPermission(actions=[ActionEnum.DELETE_STRATEGY], resource_meta=ResourceEnum.STRATEGY)]
         if self.action in ["enum_mapping_by_collection_keys", "enum_mapping_by_collection"]:
+            # 集合入口（无 pk_field）：普通权限与下钻权限共用 body 中的 related_object_id，
+            # 与资源层 validated_request_data 同源，避免 query/body 分离导致
+            # 鉴权对象（按 query 解析）与取数对象（按 body 解析）不同。
             return [
                 AnyOfPermissions(
-                    CallerContextPermission(),
+                    CallerContextPermission(CurrentType.STRATEGY.value, self.get_strategy_id_from_body),
                     InstanceActionPermission(
                         actions=[ActionEnum.LIST_STRATEGY],
                         resource_meta=ResourceEnum.SCENE,
-                        get_instance_id=self.get_scene_id_by_strategy,
+                        get_instance_id=self.get_scene_id_by_strategy_from_body,
                     ),
                 )
             ]

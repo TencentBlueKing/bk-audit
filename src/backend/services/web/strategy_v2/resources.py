@@ -87,7 +87,7 @@ from services.web.bkbase.constants import BKBaseVersion
 from services.web.bkbase.exceptions import BKBaseFlowOperationPending
 from services.web.common.caller_permission import (
     CurrentType,
-    should_skip_permission_from,
+    assert_caller_context_permission,
 )
 from services.web.query.utils.search_config import QueryConditionOperator
 from services.web.risk.constants import (
@@ -1434,10 +1434,13 @@ class GetStrategyEnumMappingByCollectionKeys(StrategyV2Base):
         # 特殊权限分支：当来自调用方上下文（目前支持 risk）时，校验其权限
         validated_request_data["related_type"] = EnumMappingRelatedType.STRATEGY.value
 
-        validated_request_data["caller_validated"] = True
         validated_request_data["current_type"] = CurrentType.STRATEGY.value
         validated_request_data["current_object_id"] = validated_request_data["related_object_id"]
-        should_skip_permission_from(validated_request_data, get_request_username())
+        assert_caller_context_permission(
+            validated_request_data,
+            get_request_username(),
+            f'策略:{validated_request_data["related_object_id"]}',
+        )
 
         return resource.meta.get_enum_mapping_by_collection_keys(**validated_request_data)
 
@@ -1474,10 +1477,13 @@ class GetStrategyEnumMappingByCollection(StrategyV2Base):
         validated_request_data["related_type"] = EnumMappingRelatedType.STRATEGY.value
 
         # 特殊权限分支：当来自调用方上下文（目前支持 risk）时，校验其权限
-        validated_request_data["caller_validated"] = True
         validated_request_data["current_type"] = CurrentType.STRATEGY.value
         validated_request_data["current_object_id"] = validated_request_data["related_object_id"]
-        should_skip_permission_from(validated_request_data, get_request_username())
+        assert_caller_context_permission(
+            validated_request_data,
+            get_request_username(),
+            f'策略:{validated_request_data["related_object_id"]}',
+        )
 
         return resource.meta.get_enum_mapping_by_collection(**validated_request_data)
 

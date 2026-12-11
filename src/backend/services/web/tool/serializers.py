@@ -790,3 +790,9 @@ class GetToolInputVariableCandidatesRequestSerializer(serializers.Serializer):
 
     uid = serializers.CharField(label=gettext_lazy("工具 UID"))
     raw_name = serializers.CharField(label=gettext_lazy("输入变量名"))
+    # 可选：调用方上下文（目前支持 risk），供资源层二次校验使用
+    caller_resource_type = serializers.ChoiceField(required=False, choices=CALLER_RESOURCE_TYPE_CHOICES)
+    caller_resource_id = serializers.CharField(required=False, allow_blank=True)
+    drill_field = serializers.CharField(required=False, allow_blank=True)
+    event_start_time = serializers.CharField(required=False, allow_blank=True)
+    event_end_time = serializers.CharField(required=False, allow_blank=True)
