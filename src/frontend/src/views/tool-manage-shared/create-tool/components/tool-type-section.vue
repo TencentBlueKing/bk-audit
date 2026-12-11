@@ -522,7 +522,7 @@
   font-size: var(--bk-theme-font-size-sm);
   line-height: 20px;
   color: var(--bk-theme-text-default);
-  background: var(--bk-theme-border-strong);
+  background: var(--bk-theme-surface-muted);
   border-radius: var(--bk-theme-tag-radius);
 }
 

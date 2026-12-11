@@ -15,8 +15,8 @@
   to the current version of the project delivered to anyone in the future.
 -->
 <template>
-  <div class="access-model-operation-list bk-theme-card bk-theme-card--flush">
-    <h3 style="margin-bottom: 16px; line-height: 22px;">
+  <div class="access-model-operation-list">
+    <h3 style="margin-bottom: 16px; line-height: 22px; font-size: var(--bk-theme-font-size-base);">
       {{ t('操作') }}
     </h3>
     <div class="access-model-action-header">
@@ -51,7 +51,7 @@
     </div>
     <bk-loading :loading="loading">
       <bk-table
-        :border="['outer']"
+        :border="['none']"
         :columns="tableColumn"
         :data="actionList">
         <template #empty>
@@ -385,6 +385,12 @@
   margin-top: var(--bk-theme-space-16);
   color: var(--bk-theme-text-strong);
   background-color: var(--bk-theme-surface-default);
+  border-radius: var(--bk-theme-card-radius);
+  box-shadow: var(--bk-theme-card-shadow);
+
+  .bk-table.bordered-row .bk-table-head {
+    border-bottom: none;
+  }
 
   .access-model-action-header {
     display: flex;

@@ -79,6 +79,8 @@
                   <bk-button
                     v-if="formData.bkvisionReport"
                     class="preview-btn"
+                    theme="primary"
+                    outline
                     @click="handlePreview">
                     {{ t('预览') }}
                     <audit-icon
@@ -158,8 +160,9 @@
           </div>
         </div>
 
-        <!-- 参数配置 -->
+        <!-- 参数配置：选到有参数配置的报表后才展示 -->
         <bk-loading
+          v-if="inputVariables.length > 0"
           :loading="paramLoading"
           size="small">
           <bkvision-param-config
@@ -952,11 +955,6 @@
   .preview-btn {
     flex-shrink: 0;
     font-size: var(--bk-theme-font-size-sm);
-    color: var(--bk-theme-color-brand-2);
-
-    &:hover {
-      color: var(--bk-theme-color-brand-3);
-    }
   }
 }
 

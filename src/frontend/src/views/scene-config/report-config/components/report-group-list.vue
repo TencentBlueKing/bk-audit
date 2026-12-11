@@ -57,7 +57,7 @@
                   </bk-button>
                   <bk-dropdown
                     :disabled="isPlatformGroup(group)"
-                    trigger="hover">
+                    trigger="click">
                     <bk-button
                       v-bk-tooltips="{
                         content: t('平台报表为系统内置分组，不支持重命名和删除'),
@@ -225,7 +225,7 @@
                             {{ report.status === 'published' ? t('停用') : t('启用') }}
                           </bk-button>
                           <bk-dropdown
-                            trigger="hover">
+                            trigger="click">
                             <bk-button
                               text
                               theme="primary">
@@ -338,8 +338,7 @@
 </template>
 
 <script setup lang='tsx'>
-  import { h, ref, watch } from 'vue';
-  import { InfoBox } from 'bkui-vue';
+  import { ref, watch } from 'vue';
   import { useI18n } from 'vue-i18n';
   import { useRouter } from 'vue-router';
   import Vuedraggable from 'vuedraggable';
@@ -354,6 +353,7 @@
   import useRequest from '@hooks/use-request';
 
   import ToolTipText from '@/components/show-tooltips-text/index.vue';
+  import { openAuditConfirm } from '@utils/assist/audit-confirm';
   import { getSceneSystemParams } from '@/utils/assist/scene-system-params';
 
   export interface Report {
@@ -681,14 +681,14 @@
   // 显示启用/停用确认弹窗（使用 InfoBox）
   const handleConfirmToggleStatus = (report: Report) => {
     const isDisabling = report.status === 'published';
-    InfoBox({
+    openAuditConfirm({
+      kind: 'danger',
       title: isDisabling ? t('确认停用该报表？') : t('确认启用该报表？'),
-      subTitle: isDisabling
+      description: isDisabling
         ? t('停用后，该报表将从审计报表菜单中隐藏')
         : t('启用后，该报表将在审计报表菜单中展示'),
       confirmText: isDisabling ? t('停用') : t('启用'),
       cancelText: t('取消'),
-      confirmButtonTheme: isDisabling ? 'danger' : 'primary',
       onConfirm() {
         const group = localGroups.value.find(g => g.reports.some(r => r.id === report.id));
         const groupId = group?.id ?? 0;
@@ -706,67 +706,31 @@
 
   // 显示删除确认弹窗（使用 InfoBox）
   const handleShowDeleteConfirm = (report: Report) => {
-    const confirmName = ref('');
-    /* eslint-disable prefer-const -- 赋值在闭包定义之后，必须使用 let */
-    let deleteInfoInstance: any;
-    deleteInfoInstance = InfoBox({
-      /* eslint-enable prefer-const */
+    openAuditConfirm({
+      kind: 'delete-input',
       title: t('确定删除该报告？'),
-      subTitle: () => h('div', { style: { textAlign: 'left' } }, [
-        h('div', {
-          style: { marginBottom: '16px', fontSize: '14px', color: '#63656e' },
-        }, [
-          t('删除的报告将'),
-          h('span', { style: { color: '#ea3636' } }, t('无法找回')),
-          t('，请谨慎操作！'),
-        ]),
-        h('div', {
-          style: { marginBottom: '8px', fontSize: '14px', color: '#63656e' },
-        }, [
-          t('请输入报表名称 '),
-          h('span', {
-            style: { color: '#3a84ff', cursor: 'pointer' },
-            onClick: () => handleCopyReportName(report.name),
-          }, report.name),
-          t(' 以确认删除'),
-        ]),
-        h('input', {
-          value: confirmName.value,
-          placeholder: t('请输入待删除的报表名称'),
-          onInput: (e: any) => {
-            confirmName.value = e.target.value;
-          },
-          style: {
-            width: '100%',
-            height: '32px',
-            padding: '0 10px',
-            fontSize: '14px',
-            border: '1px solid #c4c6cc',
-            borderRadius: '2px',
-            outline: 'none',
-            boxSizing: 'border-box',
-          },
-        }),
-      ]),
-      footerAlign: 'center',
-      footer: () => h('div', { style: { display: 'flex', justifyContent: 'center' } }, [
-        h('button', {
-          class: 'info-box-confirm-btn',
-          style: getConfirmBtnStyle(confirmName.value === report.name),
-          onClick: () => {
-            if (confirmName.value !== report.name) return;
-            deletePanel({ id: report.id, scene_id: getSceneSystemParams().scope_id }).then(() => {
-              messageSuccess(t('删除成功'));
-              deleteInfoInstance?.hide();
-              emit('deleted');
-            });
-          },
-        }, t('删除')),
-        h('button', { style: cancelBtnStyle, onClick: () => deleteInfoInstance?.hide() }, t('取消')),
-      ]),
-      onClose() {
-        confirmName.value = '';
-      },
+      description: [
+        t('删除的报告将'),
+        { text: t('无法找回'), tone: 'danger' },
+        t('，请谨慎操作！'),
+      ],
+      inputHint: [
+        `${t('请输入报表名称')} `,
+        {
+          text: report.name,
+          tone: 'link',
+          onClick: () => handleCopyReportName(report.name),
+        },
+        t(' 以确认删除'),
+      ],
+      inputPlaceholder: t('请输入待删除的报表名称'),
+      expectedInput: report.name,
+      confirmText: t('删除'),
+      cancelText: t('取消'),
+      onConfirm: () => deletePanel({ id: report.id, scene_id: getSceneSystemParams().scope_id }).then(() => {
+        messageSuccess(t('删除成功'));
+        emit('deleted');
+      }),
     });
   };
 
@@ -786,36 +750,6 @@
   const { run: deletePanel } = useRequest(ReportConfigService.deletePanel, {
     defaultValue: null,
   });
-
-  // 确认按钮禁用态样式
-  const getConfirmBtnStyle = (isMatch: boolean) => ({
-    height: '32px',
-    padding: '0 16px',
-    fontSize: '14px',
-    lineHeight: '32px',
-    borderRadius: '2px',
-    border: '1px solid',
-    outline: 'none',
-    marginRight: '8px',
-    backgroundColor: isMatch ? '#ea3636' : '#fff',
-    borderColor: isMatch ? '#ea3636' : '#dcdee5',
-    color: isMatch ? '#fff' : '#c4c6cc',
-    cursor: isMatch ? 'pointer' : 'not-allowed',
-  });
-
-  const cancelBtnStyle = {
-    height: '32px',
-    padding: '0 16px',
-    fontSize: '14px',
-    lineHeight: '32px',
-    borderRadius: '2px',
-    border: '1px solid #c4c6cc',
-    outline: 'none',
-    marginRight: '0',
-    backgroundColor: '#fff',
-    color: '#63656e',
-    cursor: 'pointer',
-  };
 
   // 调用分组排序接口
   const {
@@ -901,16 +835,12 @@
 
   // 显示删除分组确认弹窗（使用 InfoBox）
   const handleShowDeleteGroupConfirm = (group: ReportGroup) => {
-    InfoBox({
+    openAuditConfirm({
+      kind: 'delete',
       title: t('是否删除该分组？'),
-      subTitle: () => h('div', {}, [
-        t('分组：'),
-        h('span', { style: { fontWeight: 600, color: '#313238' } }, group.name),
-      ]),
+      metas: [{ label: t('分组'), value: group.name }],
       confirmText: t('删除'),
       cancelText: t('取消'),
-      footerAlign: 'center',
-      confirmButtonTheme: 'danger',
       onConfirm() {
         return deleteGroup({ id: group.id, scene_id: getSceneSystemParams().scope_id }).then(() => {
           messageSuccess(t('删除成功'));

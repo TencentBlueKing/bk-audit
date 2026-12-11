@@ -44,7 +44,7 @@
 </template>
 
 <script setup lang="ts">
-  import { InfoBox } from 'bkui-vue';
+  import { openAuditConfirm } from '@utils/assist/audit-confirm';
   import { ref } from 'vue';
   import { useI18n } from 'vue-i18n';
 
@@ -70,20 +70,17 @@
   const editRef = ref();
   // 取消
   const handleCancel = async (): Promise<boolean> => new Promise((resolve) => {
-    InfoBox({
+    openAuditConfirm({
+      kind: 'leave',
       title: t('确认取消当前操作?'),
-      content: t('已填写的内容将会丢失，请谨慎操作！'),
-      cancelText: t('取消'),
+      description: t('已填写的内容将会丢失，请谨慎操作！'),
       confirmText: t('确认'),
+      cancelText: t('取消'),
       onConfirm() {
         isShow.value = false;
-        resolve(true);
         window.changeConfirm = false;
       },
-      onCancel() {
-        resolve(false);
-      },
-    });
+    }).promise.then(resolve);
   });
   // 提交
   const handleSubmit = () => {

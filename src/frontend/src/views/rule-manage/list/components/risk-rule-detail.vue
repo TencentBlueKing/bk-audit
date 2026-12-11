@@ -35,11 +35,6 @@
             v-for="(item,index) in data.scope"
             :key="index"
             class="condition-item">
-            <div
-              v-if="index"
-              class="condition-equation mr4 mb4">
-              AND
-            </div>
             <div class="condition-key mr4 mb4">
               {{ riskFieldMap[item.field] || item.field }}
             </div>

@@ -589,7 +589,7 @@
         .info-fill-dec {
           margin-left: var(--bk-theme-space-4);
           font-size: 12px;
-          font-weight: 500;
+          font-weight: var(--bk-theme-font-weight-regular);
           line-height: 20px;
           letter-spacing: 0;
           color: var(--bk-theme-text-default);
@@ -608,21 +608,25 @@
         letter-spacing: 0;
         color: var(--bk-theme-text-default);
 
+        :deep(.bk-checkbox) {
+          font-size: var(--bk-theme-font-size-sm);
+        }
+
         .auto-reports-desc {
           display: flex;
           align-items: center;
-          margin-left: var(--bk-theme-space-8);
+          margin-left: var(--bk-theme-space-16);
           flex: 1;
         }
       }
     }
 
     .event-editor {
-      padding: var(--bk-theme-space-16) var(--bk-theme-space-24) var(--bk-theme-space-24);
+      padding: var(--bk-theme-space-24);
 
       .event-editor-title {
         font-size: 12px;
-        font-weight: 500;
+        font-weight: var(--bk-theme-font-weight-regular);
         line-height: 20px;
         letter-spacing: 0;
         color: var(--bk-theme-text-default);
@@ -630,7 +634,7 @@
     }
 
     .editor-box {
-      margin-top: var(--bk-theme-space-4);
+      margin-top: var(--bk-theme-space-8);
     }
 
     .editor-box-error {
