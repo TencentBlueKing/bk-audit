@@ -114,14 +114,14 @@
 
 <script setup lang='tsx'>
   import {
-    h,
     onMounted,
     reactive,
     ref,
   } from 'vue';
   import { useI18n } from 'vue-i18n';
   import { useRouter } from 'vue-router';
-  import { InfoBox } from 'bkui-vue';
+
+  import { openAuditConfirm } from '@utils/assist/audit-confirm';
 
   import SceneManageService from '@service/scene-manage';
   import MetaManageService from '@service/meta-manage';
@@ -473,6 +473,7 @@
           {row.status === 'enabled' ? t('停用') : t('启用')}
         </bk-button>
         <bk-popover
+          trigger="click"
           placement="bottom"
           theme="light"
           arrow={false}
@@ -689,78 +690,29 @@
   // 切换状态
   const handleToggleStatus = (row: SceneModel) => {
     if (row.status === 'enabled') {
-      // 停用需要二次确认 - 使用 InfoBox
-      const confirmName = ref('');
-      let disableInfoInstance: any;
-      // eslint-disable-next-line prefer-const -- 赋值在闭包定义之后，必须使用 let
-      disableInfoInstance = InfoBox({
-        type: 'warning',
+      openAuditConfirm({
+        kind: 'delete-input',
         title: t('确定停用该场景？'),
-        subTitle: () => h('div', { style: { textAlign: 'left' } }, [
-          h('div', {
-            style: {
-              padding: '12px 16px',
-              marginBottom: '16px',
-              lineHeight: '22px',
-              backgroundColor: '#f5f7fa',
-              borderRadius: '2px',
-              fontSize: '14px',
-              color: '#63656e',
-            },
-          }, t('停用后，该场景下的所有资源将不可用，已产生的风险数据不受影响，请谨慎操作！')),
-          h('div', {
-            style: { marginBottom: '8px', fontSize: '14px', color: '#63656e' },
-          }, [
-            t('请输入场景名称「'),
-            h('span', {
-              style: { fontWeight: 600, color: '#313238', cursor: 'pointer' },
-              onClick: () => handleCopySceneName(row.name),
-            }, row.name),
-            t('」以确认停用'),
-          ]),
-          h('input', {
-            value: confirmName.value,
-            placeholder: t('请输入场景名称'),
-            onInput: (e: any) => {
-              confirmName.value = e.target.value;
-            },
-            style: {
-              width: '100%',
-              height: '32px',
-              padding: '0 10px',
-              fontSize: '14px',
-              border: '1px solid #c4c6cc',
-              borderRadius: '2px',
-              outline: 'none',
-              boxSizing: 'border-box',
-            },
-          }),
-        ]),
-        headerAlign: 'center',
-        contentAlign: 'center',
-        footerAlign: 'center',
-        footer: () => h('div', { style: { display: 'flex', justifyContent: 'center' } }, [
-          h('button', {
-            class: 'info-box-confirm-btn',
-            style: getConfirmBtnStyle(confirmName.value === row.name, true),
-            onClick: () => {
-              if (confirmName.value !== row.name) return;
-              SceneManageService.disableScene(row.scene_id).then(() => {
-                messageSuccess(t('停用成功'));
-                disableInfoInstance?.hide();
-                listRef.value?.fetchData({});
-                sceneDetailRef.value?.refresh();
-              });
-            },
-          }, t('停用')),
-          h('button', {
-            style: cancelBtnStyle,
-            onClick: () => disableInfoInstance?.hide(),
-          }, t('取消')),
-        ]),
-        onClose() {
-          confirmName.value = '';
-        },
+        description: t('停用后，该场景下的所有资源将不可用，已产生的风险数据不受影响，请谨慎操作！'),
+        inputHint: [
+          t('请输入场景名称「'),
+          {
+            text: row.name,
+            tone: 'link',
+            onClick: () => handleCopySceneName(row.name),
+          },
+          t('」以确认停用'),
+        ],
+        inputPlaceholder: t('请输入场景名称'),
+        expectedInput: row.name,
+        confirmText: t('停用'),
+        cancelText: t('取消'),
+        confirmTheme: 'primary',
+        onConfirm: () => SceneManageService.disableScene(row.scene_id).then(() => {
+          messageSuccess(t('停用成功'));
+          listRef.value?.fetchData({});
+          sceneDetailRef.value?.refresh();
+        }),
       });
     } else {
       // 启用直接执行
@@ -774,80 +726,31 @@
 
   // 删除场景
   const handleDeleteScene = (row: SceneModel) => {
-    const confirmName = ref('');
-    let deleteInfoInstance: any;
-    // eslint-disable-next-line prefer-const -- 赋值在闭包定义之后，必须使用 let
-    deleteInfoInstance = InfoBox({
-      type: 'warning',
+    openAuditConfirm({
+      kind: 'delete-input',
       title: t('确定删除该场景？'),
-      subTitle: () => h('div', { style: { textAlign: 'left' } }, [
-        h('div', {
-          style: {
-            padding: '12px 16px',
-            marginBottom: '16px',
-            lineHeight: '22px',
-            backgroundColor: '#f5f7fa',
-            borderRadius: '2px',
-            fontSize: '14px',
-            color: '#63656e',
-          },
-        }, [
-          h('span', {}, t('此操作将')),
-          h('span', { style: { color: '#e71818' } }, t(' 永久删除该场景及其所有关联配置（策略、规则、通知组等）')),
-          h('span', {}, t('，不可恢复，请谨慎操作！')),
-        ]),
-        h('div', {
-          style: { marginBottom: '8px', fontSize: '14px', color: '#63656e' },
-        }, [
-          t('请输入场景名称「'),
-          h('span', {
-            style: { fontWeight: 600, color: '#313238', cursor: 'pointer' },
-            onClick: () => handleCopySceneName(row.name),
-          }, row.name),
-          t('」以确认删除'),
-        ]),
-        h('input', {
-          value: confirmName.value,
-          placeholder: t('请输入待删除的场景名称'),
-          onInput: (e: any) => {
-            confirmName.value = e.target.value;
-          },
-          style: {
-            width: '100%',
-            height: '32px',
-            padding: '0 10px',
-            fontSize: '14px',
-            border: '1px solid #c4c6cc',
-            borderRadius: '2px',
-            outline: 'none',
-            boxSizing: 'border-box',
-          },
-        }),
-      ]),
-      headerAlign: 'center',
-      contentAlign: 'center',
-      footerAlign: 'center',
-      footer: () => h('div', { style: { display: 'flex', justifyContent: 'center' } }, [
-        h('button', {
-          class: 'info-box-confirm-btn',
-          style: getConfirmBtnStyle(confirmName.value === row.name, true),
-          onClick: () => {
-            if (confirmName.value !== row.name) return;
-            SceneManageService.deleteScene(row.scene_id).then(() => {
-              messageSuccess(t('删除成功'));
-              deleteInfoInstance?.hide();
-              listRef.value?.fetchData({});
-            });
-          },
-        }, t('删除')),
-        h('button', {
-          style: cancelBtnStyle,
-          onClick: () => deleteInfoInstance?.hide(),
-        }, t('取消')),
-      ]),
-      onClose() {
-        confirmName.value = '';
-      },
+      description: [
+        t('此操作将'),
+        { text: t('永久删除该场景及其所有关联配置（策略、规则、通知组等）'), tone: 'danger' },
+        t('，不可恢复，请谨慎操作！'),
+      ],
+      inputHint: [
+        t('请输入场景名称「'),
+        {
+          text: row.name,
+          tone: 'link',
+          onClick: () => handleCopySceneName(row.name),
+        },
+        t('」以确认删除'),
+      ],
+      inputPlaceholder: t('请输入待删除的场景名称'),
+      expectedInput: row.name,
+      confirmText: t('删除'),
+      cancelText: t('取消'),
+      onConfirm: () => SceneManageService.deleteScene(row.scene_id).then(() => {
+        messageSuccess(t('删除成功'));
+        listRef.value?.fetchData({});
+      }),
     });
   };
 
@@ -857,38 +760,6 @@
     navigator.clipboard.writeText(name).then(() => {
       messageSuccess(t('复制成功'));
     });
-  };
-
-  // 确认按钮样式（根据输入是否匹配切换禁用态）
-  const getConfirmBtnStyle = (isMatch: boolean, isDanger = true) => ({
-    height: '32px',
-    padding: '0 16px',
-    fontSize: '14px',
-    lineHeight: '32px',
-    borderRadius: '2px',
-    border: '1px solid',
-    outline: 'none',
-    marginRight: '8px',
-    // eslint-disable-next-line no-nested-ternary
-    backgroundColor: isMatch ? (isDanger ? '#ea3636' : '#3a84ff') : '#fff',
-    // eslint-disable-next-line no-nested-ternary
-    borderColor: isMatch ? (isDanger ? '#ea3636' : '#3a84ff') : '#dcdee5',
-    color: isMatch ? '#fff' : '#c4c6cc',
-    cursor: isMatch ? 'pointer' : 'not-allowed',
-  });
-
-  const cancelBtnStyle = {
-    height: '32px',
-    padding: '0 16px',
-    fontSize: '14px',
-    lineHeight: '32px',
-    borderRadius: '2px',
-    border: '1px solid #c4c6cc',
-    outline: 'none',
-    marginRight: '0',
-    backgroundColor: '#fff',
-    color: '#63656e',
-    cursor: 'pointer',
   };
 
   onMounted(() => {

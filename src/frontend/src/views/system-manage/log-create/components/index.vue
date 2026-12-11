@@ -26,7 +26,16 @@
       </div>
     </div>
 
+    <div
+      class="form-collapse-title"
+      :class="{ 'is-folded': isFormFolded }"
+      @click="isFormFolded = !isFormFolded">
+      <audit-icon :type="isFormFolded ? 'angle-fill-rignt' : 'angle-fill-down'" />
+      <span>{{ t('新建日志上报') }}</span>
+    </div>
+
     <audit-form
+      v-show="!isFormFolded"
       class="log-form"
       :data="formData">
       <bk-form-item :label="t('是否已有日志数据')">
@@ -43,6 +52,7 @@
 
       <template v-if="formData.reportMethod === 'newlog'">
         <bk-form-item
+          class="report-type-item"
           :label="t('数据上报方式')">
           <bk-loading :loading="loading">
             <bk-radio-group v-model="formData.logType">
@@ -64,21 +74,23 @@
           </bk-loading>
         </bk-form-item>
 
-        <bk-form-item>
-          <div class="log-create-guide">
+        <bk-form-item class="guide-tips-item">
+          <div class="guide-tips">
             <p class="guide-text">
-              <span class="guide-text-icon" />
+              <audit-icon
+                class="guide-tips-icon"
+                type="info-fill" />
               {{ guideInfo.p1 }}
             </p>
             <p class="guide-text">
-              <span class="guide-text-icon" />
               {{ guideInfo.p2 }}
             </p>
+          </div>
+        </bk-form-item>
+
+        <bk-form-item :label="t('步骤预览')">
+          <div class="log-create-guide">
             <div class="guide-steps-wrapper">
-              <div class="guide-steps-title">
-                <span class="guide-text-icon" />
-                <span class="guide-steps-title-text">{{ t('步骤预览') }}</span>
-              </div>
               <bk-steps
                 class="guide-steps"
                 :cur-step="currentStep"
@@ -91,12 +103,9 @@
       </template>
 
       <template v-else>
-        <bk-form-item>
+        <bk-form-item :label="t('步骤预览')">
           <div class="log-create-guide">
             <div class="guide-steps-wrapper">
-              <div class="guide-steps-title">
-                <span class="guide-steps-title-text">{{ t('步骤预览') }}</span>
-              </div>
               <bk-steps
                 class="guide-steps"
                 :cur-step="currentStep"
@@ -107,6 +116,26 @@
           </div>
         </bk-form-item>
       </template>
+      <bk-form-item
+        v-if="showFormActions"
+        class="form-actions-item">
+        <bk-button
+          theme="primary"
+          @click="emits('createLogReport')">
+          <audit-icon
+            style="margin-right: var(--bk-theme-space-8);"
+            type="jump-link" />
+          <span>{{ t('去新建') }}</span>
+        </bk-button>
+        <bk-button
+          style="margin-left: var(--bk-theme-space-12);"
+          @click="emits('refresh')">
+          <audit-icon
+            style="margin-right: var(--bk-theme-space-8);"
+            type="refresh" />
+          <span>{{ t('刷新') }}</span>
+        </bk-button>
+      </bk-form-item>
     </audit-form>
 
     <div class="footer-actions">
@@ -135,10 +164,16 @@
 
   import useRequest from '@/hooks/use-request';
 
+  interface Props {
+    showFormActions?: boolean;
+  }
   interface Emits {
     (e: 'change', step: number, formData: Record<string, any>): void;
+    (e: 'createLogReport'): void;
+    (e: 'refresh'): void;
   }
 
+  withDefaults(defineProps<Props>(), { showFormActions: false });
   const emits = defineEmits<Emits>();
 
   const { t } = useI18n();
@@ -150,6 +185,10 @@
     logType: 'collector',
     reportMethod: 'newlog',
   });
+
+  defineExpose({ formData });
+
+  const isFormFolded = ref(false);
 
   const currentStep = ref(-1);
   const reportMethodRadioList = ref([
@@ -251,6 +290,22 @@
 </script>
 
 <style scoped lang="postcss">
+.form-collapse-title {
+  display: flex;
+  margin-bottom: var(--bk-theme-space-24);
+  font-size: var(--bk-theme-font-size-base);
+  font-weight: 600;
+  line-height: 22px;
+  color: var(--bk-theme-text-strong);
+  align-items: center;
+  cursor: pointer;
+  gap: var(--bk-theme-space-8);
+
+  &.is-folded {
+    margin-bottom: 0;
+  }
+}
+
 .log-create-wrapper {
   padding: var(--bk-theme-space-16) var(--bk-theme-space-24);
   margin-bottom: var(--bk-theme-space-24);
@@ -258,6 +313,10 @@
   background: var(--bk-theme-surface-default);
   border-radius: var(--bk-theme-card-radius);
   box-shadow: var(--bk-theme-card-shadow);
+}
+
+.footer-actions {
+  margin-top: var(--bk-theme-space-24);
 }
 
 .log-create-header {
@@ -298,48 +357,48 @@
     border-radius: var(--bk-theme-tag-radius);
   }
 
-  .log-create-guide {
-    padding: var(--bk-theme-space-8) var(--bk-theme-space-12);
+  .report-type-item {
+    margin-bottom: var(--bk-theme-space-12);
+  }
+
+  .form-actions-item {
+    margin-bottom: var(--bk-theme-space-24);
+  }
+
+  .log-create-guide,
+  .guide-tips {
+    padding: var(--bk-theme-space-16) var(--bk-theme-space-24) var(--bk-theme-space-24);
     background-color: var(--bk-theme-surface-subtle);
-    border-radius: var(--bk-theme-tag-radius);
+    border-radius: var(--bk-theme-radius-8);
+  }
 
-    .guide-text {
-      display: flex;
-      font-size: 12px;
-      line-height: 20px;
+  .guide-tips {
+    padding: var(--bk-theme-space-8) var(--bk-theme-space-12);
+  }
+
+  .guide-text {
+    position: relative;
+    display: flex;
+    padding-left: calc(var(--bk-theme-font-size-base) + var(--bk-theme-space-8));
+    font-size: 12px;
+    line-height: 20px;
+    color: var(--bk-theme-text-weak);
+    align-items: center;
+
+    .guide-tips-icon {
+      position: absolute;
+      top: 50%;
+      left: 0;
+      font-size: var(--bk-theme-font-size-base);
       color: var(--bk-theme-text-weak);
-      align-items: center;
-      gap: var(--bk-theme-space-8);
+      transform: translateY(-50%);
     }
+  }
 
-    .guide-text-icon {
-      display: inline-block;
-      width: 6px;
-      height: 6px;
-      background-color: var(--bk-theme-text-weak);
-      border-radius: 50%;
-    }
-
+  .log-create-guide {
     .guide-steps-wrapper {
-      display: flex;
-      align-items: flex-start;
+      display: block;
       margin-top: var(--bk-theme-space-12);
-      gap: var(--bk-theme-space-16);
-
-      .guide-steps-title {
-        display: inline-flex;
-        flex-shrink: 0;
-        align-items: center;
-        height: 24px;
-        font-size: 12px;
-        line-height: 20px;
-        color: var(--bk-theme-text-default);
-        white-space: nowrap;
-
-        .guide-steps-title-text {
-          margin-left: var(--bk-theme-space-8);
-        }
-      }
 
       .guide-steps {
         :deep(.bk-step) {

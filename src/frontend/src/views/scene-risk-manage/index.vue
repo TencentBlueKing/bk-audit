@@ -198,6 +198,7 @@
             data={row} />
       }
       <bk-dropdown
+        trigger="click"
         style="margin-left: 8px">
         {{
           default: () => <bk-button text>

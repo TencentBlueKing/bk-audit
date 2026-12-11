@@ -202,35 +202,6 @@
       return false;
     });
   });
-  const ticket = computed(() => {
-    const source = raw.value || {};
-    return source.process_result?.ticket
-      || props.data.process_result?.ticket
-      || {};
-  });
-
-  const joinNames = (list: unknown): string => {
-    if (!Array.isArray(list)) return '';
-    return list
-      .flatMap((item) => {
-        if (item && typeof item === 'object') {
-          const named = item as Record<string, any>;
-          const processor = named.processor;
-          if (Array.isArray(processor)) {
-            return processor.map(String);
-          }
-          if (processor !== undefined && processor !== null && String(processor).trim() !== '') {
-            return [String(processor)];
-          }
-          const label = named.name || named.display_name || named.username || named.id || '';
-          return label ? [String(label)] : [];
-        }
-        return item !== undefined && item !== null && String(item).trim() !== ''
-          ? [String(item)]
-          : [];
-      })
-      .join(', ');
-  };
 
   const normalizeScope = (value: any): MatchScope => {
     const groups = value?.groups || value?.match_scope?.groups;

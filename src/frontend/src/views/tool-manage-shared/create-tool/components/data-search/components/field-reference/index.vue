@@ -172,7 +172,7 @@
                       class="field-drag-icon"
                       type="move"
                       @click.stop />
-                    <div style="margin-right: 10px;">
+                    <div style="margin-right: 12px;">
                       <audit-icon :type="isCollapseActive ? 'angle-fill-down' : 'angle-fill-rignt'" />
                     </div>
                     <div style="flex: 1">

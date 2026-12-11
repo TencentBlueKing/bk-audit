@@ -16,7 +16,7 @@
 -->
 <template>
   <div class="risk-whitelist-page bk-theme-card">
-    <div class="page-toolbar bk-theme-list-toolbar">
+    <div class="page-toolbar">
       <bk-button
         class="risk-whitelist-create"
         theme="primary"
@@ -742,11 +742,6 @@
   const handleSceneListReady = () => {
     // 场景列表就绪后再判定权限，避免首屏用旧 scene_id 打出裸 toast
     refresh(false);
-  };
-
-  const handleSceneListReady = () => {
-    // 场景列表就绪后再判定权限，避免首屏用旧 scene_id 打出裸 toast
-    refresh();
   };
 
   onMounted(() => {

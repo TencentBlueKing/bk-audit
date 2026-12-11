@@ -350,12 +350,6 @@
       min-width: 0;
     }
 
-    &:hover {
-      .copy-btn {
-        opacity: 100%;
-      }
-    }
-
     .bk-tag {
       margin-right: 0;
       margin-left: 0;
@@ -373,7 +367,6 @@
       display: inline-flex;
       align-items: center;padding-left: var(--bk-theme-space-8);
       cursor: pointer;
-      opacity: 0%;
 
       &:hover {color: var(--bk-theme-color-brand-2);
       }

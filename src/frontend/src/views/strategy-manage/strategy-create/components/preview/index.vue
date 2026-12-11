@@ -81,7 +81,8 @@
   padding: var(--bk-theme-space-16) var(--bk-theme-space-24);
 
   .link-event-wrap {
-    margin-top: var(--bk-theme-space-16);
+    margin-top: var(--bk-theme-space-24);
+    padding: 0 var(--bk-theme-space-16);
   }
 }
 </style>

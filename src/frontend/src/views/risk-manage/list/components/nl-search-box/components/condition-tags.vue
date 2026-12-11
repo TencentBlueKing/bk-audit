@@ -113,7 +113,7 @@
   </div>
 </template>
 <script setup lang="ts">
-  import { InfoBox } from 'bkui-vue';
+  import { openAuditConfirm } from '@utils/assist/audit-confirm';
   import {
     computed,
     ref,
@@ -271,41 +271,6 @@
     });
   });
 
-  // 普通字段和事件字段共用一条添加顺序。已有 key 保持原位，新 key 追加到末尾。
-  const tagOrder = ref<string[]>([]);
-  const syncTagOrder = () => {
-    const fieldKeys = otherConditionTags.value.map(tag => `field:${tag.fieldName}`);
-    const eventKeys = (props.eventFieldItems || []).map(item => `event:${String(item.id)}`);
-    const present = new Set([...fieldKeys, ...eventKeys]);
-    const kept = tagOrder.value.filter(key => present.has(key));
-    const known = new Set(kept);
-    const newFields = fieldKeys.filter(key => !known.has(key));
-    const newEvents = eventKeys.filter(key => !known.has(key));
-    tagOrder.value = [...kept, ...newEvents, ...newFields];
-  };
-  watch(
-    () => [
-      otherConditionTags.value.map(tag => tag.fieldName).join(""),
-      (props.eventFieldItems || []).map(item => String(item.id)).join(""),
-    ],
-    () => {
-      syncTagOrder();
-    },
-    { immediate: true },
-  );
-  const orderedConditionTags = computed(() => {
-    const fieldMap = new Map(otherConditionTags.value.map(tag => [`field:${tag.fieldName}`, tag]));
-    const eventMap = new Map((props.eventFieldItems || []).map(item => [`event:${String(item.id)}`, item]));
-    return tagOrder.value.flatMap((key) => {
-      if (key.startsWith('field:')) {
-        const tag = fieldMap.get(key);
-        return tag ? [{ key, kind: 'field' as const, tag }] : [];
-      }
-      const item = eventMap.get(key);
-      return item ? [{ key, kind: 'event' as const, item }] : [];
-    });
-  });
-
   // 有条件才显示
   const hasConditions = computed(() => conditionTags.value.length > 0);
 
@@ -399,14 +364,12 @@
   };
 
   const handleClearAll = () => {
-    InfoBox({
+    openAuditConfirm({
+      kind: 'delete',
       title: t('确认清空所有搜索条件？'),
-      subTitle: t('清空后将恢复默认搜索条件'),
+      description: t('清空后将恢复默认搜索条件'),
       confirmText: t('确定'),
       cancelText: t('取消'),
-      headerAlign: 'center',
-      contentAlign: 'center',
-      footerAlign: 'center',
       onConfirm() {
         editingField.value = null;
         emit('clearAll');

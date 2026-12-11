@@ -17,7 +17,7 @@
 <template>
   <div class="access-model-resource-list bk-theme-card bk-theme-card--flush">
     <div class="resource-list-header">
-      <h3 style="margin-bottom: 16px; line-height: 22px;">
+      <h3 style="margin-bottom: 16px; line-height: 22px; font-size: var(--bk-theme-font-size-base);">
         {{ t('资源') }}
       </h3>
     </div>
@@ -53,7 +53,7 @@
     </div>
     <bk-loading :loading="loading">
       <bk-table
-        :border="['outer']"
+        :border="['none']"
         :columns="renderTableColumn"
         :data="renderResourceTypeList">
         <template #empty>
@@ -585,10 +585,16 @@
   });
 </script>
 <style lang="postcss">
-  .access-model-resource-list.bk-theme-card {
+  .access-model-resource-list {
     padding: var(--bk-theme-space-16) var(--bk-theme-space-24);
     color: var(--bk-theme-text-strong);
     background-color: var(--bk-theme-surface-default);
+    border-radius: var(--bk-theme-card-radius);
+    box-shadow: var(--bk-theme-card-shadow);
+
+    .bk-table.bordered-row .bk-table-head {
+      border-bottom: none;
+    }
 
     .resource-list-header {
       display: flex;
