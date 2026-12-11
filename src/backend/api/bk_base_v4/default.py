@@ -22,6 +22,7 @@ from api.bk_base_v4.serializers import (
     CleanDebugRequestSerializer,
     DataIdTailRequestSerializer,
     DatasetDetailRequestSerializer,
+    DatasetListRawRequestSerializer,
     DatasetListRequestSerializer,
     DirectAuthByResourcesRequestSerializer,
     DirectAuthByResourcesResponseSerializer,
@@ -251,6 +252,17 @@ class DatasetList(DatasetResource):
     requires_platform_auth = True
 
 
+class DatasetListRaw(DatasetResource):
+    """获取个人有权限的结果表"""
+
+    action = "/v4/databus/dataset/{namespace}/dataset_list_raw/"
+    method = "POST"
+    url_keys = ["namespace"]
+    RequestSerializer = DatasetListRawRequestSerializer
+    ResponseSerializer = ObjectResponseSerializer
+    requires_platform_auth = True
+
+
 class StorageAssetCreate(RedactedRequestLogMixin, DatasetResource):
     """登记Redis存储资产；受理返回asset_name，不冒充正式Ref或连通成功。"""
 
@@ -330,6 +342,10 @@ class UserNamespacesList(UserBkBaseV4Resource, NamespacesList):
 
 class UserDatasetList(UserBkBaseV4Resource, DatasetList):
     """复用正式 Dataset 列表协议与租户头，认证固定为当前请求用户。"""
+
+
+class UserDatasetListRaw(UserBkBaseV4Resource, DatasetListRaw):
+    """同一原始数据集路由使用当前请求用户身份，操作判断结果按该用户返回。"""
 
 
 class UserResultTables(UserBkBaseV4Resource):
