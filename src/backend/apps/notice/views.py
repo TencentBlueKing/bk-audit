@@ -26,7 +26,11 @@ from apps.permission.handlers.drf import (
     insert_permission_field,
 )
 from apps.permission.handlers.resource_types import ResourceEnum
-from core.utils.data import get_value_by_request, get_value_by_request_or_path
+from core.utils.data import (
+    get_request_permission_value,
+    get_value_by_request_or_path,
+    validate_request_permission_targets,
+)
 from services.web.scene.constants import ResourceVisibilityType
 from services.web.scene.models import ResourceBindingScene
 
@@ -48,7 +52,7 @@ class NoticeGroupsViewSet(ResourceViewSet):
     """
 
     def get_scene_id(self):
-        return get_value_by_request(self.request, "scene_id")
+        return get_request_permission_value(self.request, "scene_id")
 
     def get_scene_id_by_notice_group(self):
         group_id = get_value_by_request_or_path(self.request, "group_id") or get_value_by_request_or_path(
@@ -68,7 +72,7 @@ class NoticeGroupsViewSet(ResourceViewSet):
 
     def get_permissions(self):
         if self.action in ["list", "all"]:
-            scene_id = get_value_by_request(self.request, "scene_id")
+            scene_id = get_request_permission_value(self.request, "scene_id")
             if scene_id:
                 return [
                     InstanceActionPermission(
@@ -96,7 +100,11 @@ class NoticeGroupsViewSet(ResourceViewSet):
                     get_instance_id=self.get_scene_id,
                 ),
             ]
-        if self.action in ["update"]:
+        if self.action in {"update", "destroy"} and not getattr(self, "swagger_fake_view", False):
+            validate_request_permission_targets(self.request, group_id=self.kwargs["pk"])
+            if "scene_id" in self.request.data or "scene_id" in self.request.query_params:
+                validate_request_permission_targets(self.request, scene_id=self.get_scene_id_by_notice_group())
+        if self.action == "update":
             return [
                 InstanceActionPermission(
                     actions=[ActionEnum.EDIT_NOTICE_GROUP_V2],

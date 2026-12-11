@@ -31,7 +31,10 @@ from apps.permission.handlers.drf import IAMPermission, InstanceActionPermission
 from apps.permission.handlers.resource_types import ResourceEnum
 from core.exceptions import ValidationError
 from core.models import get_request_username
-from core.utils.data import get_value_by_request_or_path
+from core.utils.data import (
+    get_request_permission_value,
+    validate_request_permission_targets,
+)
 from core.utils.renderers import API200Renderer
 from services.web.common.caller_permission import should_skip_permission_from
 from services.web.common.constants import BindingResourceType
@@ -270,7 +273,7 @@ class SceneManageBaseViewSet(ResourceViewSet):
     """场景管理相关接口基类（统一 scene_id 提取和场景管理员权限）。"""
 
     def get_scene_id(self):
-        scene_id = self.request.query_params.get("scene_id") or self.request.data.get("scene_id")
+        scene_id = get_request_permission_value(self.request, "scene_id")
         if scene_id:
             return scene_id
         raise ValidationError(message=gettext("无法获取场景ID"))
@@ -308,7 +311,7 @@ class ScenePanelManageViewSet(SceneManageBaseViewSet):
         )
         from services.web.scene.models import ResourceBinding
 
-        panel_id = get_value_by_request_or_path(self.request, "panel_id")
+        panel_id = self.kwargs.get("panel_id")
         if not panel_id:
             raise ValidationError(message=gettext("无法获取报表ID"))
 
@@ -324,6 +327,7 @@ class ScenePanelManageViewSet(SceneManageBaseViewSet):
         ).first()
         if not binding_scene:
             raise ValidationError(message=gettext("无法获取场景ID"))
+        validate_request_permission_targets(self.request, panel_id=panel_id, scene_id=binding_scene.scene_id)
         return str(binding_scene.scene_id)
 
     def get_permissions(self):
@@ -352,29 +356,18 @@ class SceneReportGroupManageViewSet(SceneManageBaseViewSet):
     lookup_field = "group_id"
     group_bound_actions = {"update", "destroy"}
 
-    def _get_scene_id_from_request(self):
-        scene_id = self.request.query_params.get("scene_id") or self.request.data.get("scene_id")
-        if scene_id:
-            return scene_id
-        raise ValidationError(message=gettext("无法获取场景ID"))
-
     def _get_scene_id_from_group(self):
-        group_id = (
-            self.kwargs.get("group_id")
-            or self.request.query_params.get("group_id")
-            or self.request.data.get("group_id")
-        )
+        group_id = self.kwargs.get("group_id")
         if not group_id:
             raise ValidationError(message=gettext("无法获取分组ID"))
 
         group = get_object_or_404(SceneReportGroup, id=group_id)
+        validate_request_permission_targets(self.request, group_id=group_id, scene_id=group.scene_id)
         return str(group.scene_id)
 
     def get_permissions(self):
         get_instance_id = (
-            self._get_scene_id_from_group
-            if self.action in self.group_bound_actions
-            else self._get_scene_id_from_request
+            self._get_scene_id_from_group if self.action in self.group_bound_actions else self.get_scene_id
         )
         return [
             InstanceActionPermission(

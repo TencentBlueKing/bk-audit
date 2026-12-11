@@ -14,7 +14,12 @@ from apps.permission.handlers.drf import (
 )
 from apps.permission.handlers.resource_types import ResourceEnum
 from core.exceptions import ValidationError
-from core.utils.data import get_value_by_request, get_value_by_request_or_path
+from core.utils.data import (
+    get_request_permission_value,
+    get_value_by_request,
+    get_value_by_request_or_path,
+    validate_request_permission_targets,
+)
 from core.view_sets import APIGWViewSet, UserAPIGWViewSet
 from services.web.common.caller_permission import CurrentType
 from services.web.tool.exceptions import ToolDoesNotExist
@@ -253,7 +258,7 @@ class SceneScopeToolViewSet(ResourceViewSet):
     resource_bound_actions = {"update", "destroy", "publish"}
 
     def get_scene_id(self):
-        return get_value_by_request(self.request, "scene_id")
+        return get_request_permission_value(self.request, "scene_id")
 
     def get_scene_id_from_tool(self):
         """通过工具绑定关系反查场景，避免详情接口信任可伪造的请求 scene_id。"""
@@ -266,7 +271,7 @@ class SceneScopeToolViewSet(ResourceViewSet):
         )
         from services.web.scene.models import ResourceBinding
 
-        uid = get_value_by_request_or_path(self.request, "uid")
+        uid = self.kwargs.get("uid")
         if not uid:
             raise ValidationError(message=gettext("无法获取工具UID"))
 
@@ -282,6 +287,7 @@ class SceneScopeToolViewSet(ResourceViewSet):
         ).first()
         if not binding_scene:
             raise ValidationError(message=gettext("无法获取场景ID"))
+        validate_request_permission_targets(self.request, uid=uid, scene_id=binding_scene.scene_id)
         return str(binding_scene.scene_id)
 
     def get_permissions(self):
