@@ -93,26 +93,30 @@
 
   const tableColumn = [
     {
-      label: () => '',
-      width: '80px',
-      render: ({ data }: {data: SyetemModel}) => (
-        <img
-          src={data.logo_url || systemIconUrl}
-          style="width: 24px; height: 24px; vertical-align: middle;"
-          onError={(event: Event) => {
-            const img = event.currentTarget as HTMLImageElement;
-            if (img.dataset.fallback === '1') {
-              return;
-            }
-            img.dataset.fallback = '1';
-            img.src = systemIconUrl;
-          }} />
-      ),
-    },
-    {
       label: () => t('系统名称'),
       field: () => 'name',
-      minWidth: 160,
+      minWidth: 240,
+      render: ({ data }: {data: SyetemModel}) => (
+        <div style="display: flex; align-items: center; gap: var(--bk-theme-space-8); min-width: 0;">
+          <img
+            src={data.logo_url || systemIconUrl}
+            style="width: 16px; height: 16px; flex-shrink: 0;"
+            onError={(event: Event) => {
+              const img = event.currentTarget as HTMLImageElement;
+              if (img.dataset.fallback === '1') {
+                return;
+              }
+              img.dataset.fallback = '1';
+              img.src = systemIconUrl;
+            }} />
+          <span
+            class={data.permission.edit_system ? 'system-name-link' : ''}
+            style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+            onClick={data.permission.edit_system ? () => handleRowClick(data) : undefined}>
+            {data.name}
+          </span>
+        </div>
+      ),
       // render: ({ data }: {data: SyetemModel}) => {
       //   const isNew = isNewData(data);
       //   const to = {
@@ -195,20 +199,13 @@
       minWidth: 200,
       render: ({ data }: {data: SyetemModel}) => <>{
         (!data.resource_type_count && !data.action_count)
-          ? <bk-tag theme="warning">{t('未配置')}</bk-tag>
-          : <div>
-            <bk-tag
-              style="margin-right: 4px"
-              theme="info"
-              v-bk-tooltips={t('已配置资源', { count: data.resource_type_count })}>
-              { data.resource_type_count }
-            </bk-tag>
-            <bk-tag
-              theme="info"
-              v-bk-tooltips={t('已配置操作', { count: data.action_count })}>
-              { data.action_count }
-            </bk-tag>
-          </div>
+          ? <span class="permission-model-unset">-</span>
+          : <span class="permission-model-configured">
+            {t('权限模型统计', {
+              resource: data.resource_type_count,
+              action: data.action_count,
+            })}
+          </span>
       }</>,
     },
     {
@@ -277,10 +274,10 @@
           return '--';
         }
         return (
-          <>
-            <audit-icon type={data.statusIcon} svg class='mr8' />
+          <span class="report-status">
+            <audit-icon svg class="report-status-icon" type={reportStatusIconMap[data.status] || 'default'} />
             <span>{ data.status_msg }</span>
-          </>
+          </span>
         );
       },
     },
@@ -315,22 +312,6 @@
       field: () => 'created_by',
       width: 140,
       render: ({ data }: {data: SyetemModel}) => data.created_by || '--',
-    },
-    // 操作列 文字按钮
-    {
-      label: () => t('操作'),
-      width: 140,
-      fixed: 'right',
-      render: ({ data }: {data: SyetemModel}) => (
-          <bk-button
-            theme="primary"
-            disabled={!data.permission.edit_system}
-            text
-            onClick={() => handleRowClick(data)}
-            size="small">
-            { t('管理') }
-          </bk-button>
-        ),
     },
   ] as Column[];
 
@@ -404,6 +385,11 @@
       normal: 'success',
     };
     return map[status] || 'default';
+  };
+  const reportStatusIconMap: Record<string, string> = {
+    normal: 'success',
+    nodata: 'failed',
+    unset: 'default',
   };
   const disabledMap: Record<string, string> = {
     name: 'name',
@@ -556,6 +542,14 @@
 
 </script>
 <style lang="postcss">
+  .system-list-page .permission-model-unset {
+    color: var(--bk-theme-text-default);
+  }
+
+  .system-list-page .permission-model-configured {
+    white-space: nowrap;
+  }
+
   .system-list-page {
     padding: var(--bk-theme-space-24);
 
@@ -577,6 +571,28 @@
       .table-new-tip {
         height: 14px;
         margin-left: var(--bk-theme-space-8);
+      }
+
+      .system-name-link {
+        color: var(--bk-theme-color-brand-2);
+        cursor: pointer;
+
+        &:hover {
+          color: var(--bk-theme-color-brand-1);
+        }
+      }
+
+      .report-status {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--bk-theme-space-8);
+
+        .report-status-icon {
+          flex: none;
+          width: 12px;
+          height: 12px;
+          font-size: 12px;
+        }
       }
     }
   }

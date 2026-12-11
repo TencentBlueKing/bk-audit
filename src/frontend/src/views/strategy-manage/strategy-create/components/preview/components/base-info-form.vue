@@ -21,7 +21,7 @@
       :key="groupIndex">
       <render-info-block
         class="flex"
-        :style="{ marginTop: 'var(--bk-theme-space-16)', marginBottom: groupIndex === renderShowFieldNames.length - 1 ? '0px' : '12px' }">
+        :style="{ marginTop: groupIndex === 0 ? '0px' : 'var(--bk-theme-space-16)', marginBottom: groupIndex === renderShowFieldNames.length - 1 ? '0px' : '12px' }">
         <render-info-item
           v-for="(fieldItem, itemIndex) in fieldGroup"
           :key="itemIndex"
@@ -80,9 +80,10 @@
 
   const props = defineProps<Props>();
 
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
 
-  const labelWidth = computed(() => (locale.value === 'en-US' ? 120 : 80));
+  /** Key 最多 10 个字符：12px 字号下 10 个汉字 = 120px */
+  const labelWidth = 120;
 
   const strategyTagMap = ref<Record<string, string>>({});
 
@@ -142,12 +143,24 @@
 <style lang="postcss" scoped>
 .base-info-form {
   /* background-color: var(--bk-theme-surface-subtle); */
-  padding: var(--bk-theme-space-12);
+  padding: 0 var(--bk-theme-space-12) var(--bk-theme-space-12);
   margin-bottom: var(--bk-theme-space-12);
 
   .render-info-item {
     min-width: 50%;
     align-items: flex-start;
+  }
+
+  :deep(.info-label) {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  :deep(.info-value) {
+    min-width: 0;
+    overflow-wrap: break-word;
+    padding-left: var(--bk-theme-space-8);
   }
 
   .multiline-text {

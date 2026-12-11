@@ -17,6 +17,7 @@
 <template>
   <audit-sideslider
     v-model:isShow="isShow"
+    ext-cls="risk-whitelist-create-sideslider"
     :before-close="handleBeforeClose"
     quick-close
     show-footer-slot
@@ -24,6 +25,7 @@
     :width="960">
     <risk-whitelist-form
       ref="formRef"
+      class="whitelist-form-in-slider"
       :record="record" />
     <template #footer>
       <bk-button
@@ -142,4 +144,16 @@
   .footer-action {
     min-width: 88px;
   }
+
+  .whitelist-form-in-slider.risk-whitelist-form {
+    padding-right: var(--bk-theme-space-40);
+    padding-left: var(--bk-theme-space-40);
+  }
+</style>
+
+<style lang="postcss">
+/* ext-cls 挂在 .bk-modal 根节点；sideslider 默认 Teleport 到 body，底栏样式须用非 scoped 全局选择器 */
+.risk-whitelist-create-sideslider .bk-sideslider-footer {
+  padding-left: var(--bk-theme-space-40);
+}
 </style>

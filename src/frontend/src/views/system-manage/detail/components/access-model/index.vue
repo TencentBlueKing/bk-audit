@@ -15,7 +15,7 @@
   to the current version of the project delivered to anyone in the future.
 -->
 <template>
-  <div style="padding-bottom: 24px;">
+  <div style="padding-bottom: var(--bk-theme-space-24);">
     <resource-type-list
       v-if="isShowreSource"
       ref="resourceTypeListRef"

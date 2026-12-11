@@ -15,53 +15,7 @@
   to the current version of the project delivered to anyone in the future.
 -->
 <template>
-  <bk-dialog
-    v-model:is-show="isShow"
-    class="whitelist-confirm-dialog"
-    :esc-close="false"
-    header-align="center"
-    :quick-close="false"
-    :title="t(confirmTitle)"
-    width="480">
-    <div class="confirm-body">
-      <div class="desc-row">
-        <span class="desc-label">{{ t('匹配范围') }}：</span>
-        <match-scope-expression
-          mode="text"
-          :scope="scope" />
-      </div>
-      <div class="desc-row">
-        <span class="desc-label">{{ t('加白类型') }}：</span>
-        <span class="desc-text">{{ t(typeText) }}</span>
-      </div>
-      <div class="desc-row">
-        <span class="desc-label">{{ t('有效期') }}：</span>
-        <span class="desc-text">{{ validityText }}</span>
-      </div>
-      <div class="impact-box">
-        <ul>
-          <li
-            v-for="item in impacts"
-            :key="item">
-            {{ t(item) }}
-          </li>
-        </ul>
-      </div>
-    </div>
-    <template #footer>
-      <bk-button
-        data-testid="risk-whitelist-confirm"
-        theme="primary"
-        @click="handleConfirm">
-        {{ t(confirmOkText) }}
-      </bk-button>
-      <bk-button
-        class="dialog-cancel"
-        @click="handleCancel">
-        {{ t('取消') }}
-      </bk-button>
-    </template>
-  </bk-dialog>
+  <span hidden />
 </template>
 <script setup lang="ts">
   import { computed, ref } from 'vue';
@@ -75,12 +29,14 @@
     getWhitelistRiskCloseImpact,
   } from '@hooks/use-whitelist-role-text';
 
-  import MatchScopeExpression from '@components/risk-whitelist/match-scope-expression.vue';
   import {
     durationLabel,
+    formatMatchScopeText,
     hasStrategyOnlyGroup,
     WHITELIST_TYPE_TEXT,
   } from '@components/risk-whitelist/constants';
+
+  import { openAuditConfirm } from '@utils/assist/audit-confirm';
 
   interface OpenOptions {
     scope: MatchScope;
@@ -99,7 +55,6 @@
   const activeSceneId = ref<string | number | null>(null);
   const roleText = useWhitelistRoleText(activeSceneId);
   const { isDirectActivate, whenAutoApproveReady } = roleText;
-  const isShow = ref(false);
   const scope = ref<MatchScope>({ groups: [] });
   const whitelistType = ref<WhitelistType>('false_positive');
   const validityMode = ref<ValidityMode>('permanent');
@@ -107,7 +62,6 @@
   const source = ref<'menu' | 'risk'>('menu');
   const expireAt = ref<string | null>(null);
   const mode = ref<'create' | 'edit'>('create');
-  let resolver: ((value: boolean) => void) | null = null;
 
   const typeText = computed(() => WHITELIST_TYPE_TEXT[whitelistType.value]);
   const confirmTitle = computed(() => (
@@ -160,72 +114,20 @@
     mode.value = options.mode || 'create';
     // 等预检 can_auto_approve 回来再展示，避免「立即生效 / 审批后生效」误判
     await whenAutoApproveReady();
-    isShow.value = true;
-    return new Promise<boolean>((resolve) => {
-      resolver = resolve;
-    });
+    return openAuditConfirm({
+      kind: 'danger',
+      title: t(confirmTitle.value),
+      metas: [
+        { label: t('匹配范围'), value: formatMatchScopeText(scope.value) },
+        { label: t('加白类型'), value: t(typeText.value) },
+        { label: t('有效期'), value: validityText.value },
+      ],
+      description: impacts.value.map(item => t(item)).join('\n'),
+      confirmText: t(confirmOkText.value),
+      cancelText: t('取消'),
+      confirmTestId: 'risk-whitelist-confirm',
+    }).promise;
   };
-
-  const finish = (confirmed: boolean) => {
-    isShow.value = false;
-    resolver?.(confirmed);
-    resolver = null;
-  };
-
-  const handleConfirm = () => finish(true);
-  const handleCancel = () => finish(false);
 
   defineExpose({ open });
 </script>
-<style lang="postcss" scoped>
-  .confirm-body {
-    text-align: left;
-  }
-
-  .desc-row {
-    display: flex;
-    gap: var(--bk-theme-space-12);
-    min-width: 0;
-    margin-bottom: var(--bk-theme-space-8);
-    font-size: var(--bk-theme-font-size-base);
-    line-height: var(--bk-theme-line-height-base);
-  }
-
-  .desc-label {
-    width: 84px;
-    flex-shrink: 0;
-    font-size: var(--bk-theme-font-size-sm);
-    line-height: var(--bk-theme-line-height-sm);
-    color: var(--bk-theme-text-default);
-    text-align: right;
-  }
-
-  .desc-row :deep(.match-scope-text),
-  .desc-text {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    font-size: var(--bk-theme-font-size-sm);
-    color: var(--bk-theme-text-strong);
-  }
-  .impact-box {
-    padding: var(--bk-theme-space-8) var(--bk-theme-space-6);
-    margin-top: var(--bk-theme-space-12);
-    font-size: var(--bk-theme-font-size-sm);
-    line-height: var(--bk-theme-line-height-sm);
-    color: var(--bk-theme-text-default);
-    background: var(--bk-theme-surface-muted);
-    border-radius: var(--bk-theme-control-radius);
-  }
-
-  .impact-box ul {
-    padding: 0;
-    margin: 0;
-  }
-
-  .impact-box li {
-    margin-left: var(--bk-theme-space-16);
-    list-style: disc;
-  }
-  .dialog-cancel { margin-left: var(--bk-theme-space-8); }
-</style>

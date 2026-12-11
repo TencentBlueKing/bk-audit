@@ -144,10 +144,8 @@
   </smart-action>
 </template>
 <script setup lang="ts">
-  import { InfoBox } from 'bkui-vue';
   import {
     computed,
-    h,
     inject,
     onBeforeUnmount,
     onMounted,
@@ -161,6 +159,8 @@
     useRoute,
     useRouter,
   } from 'vue-router';
+
+  import { openAuditConfirm } from '@utils/assist/audit-confirm';
 
   import MetaManageService from '@service/meta-manage';
 
@@ -520,24 +520,12 @@
       formRef.value.validate('strategy_type');
       return;
     }
-    InfoBox({
-      type: 'warning',
+    openAuditConfirm({
+      kind: 'danger',
       title: t('切换配置方式请注意'),
-      subTitle: () => h('div', {
-        style: {
-          color: '#4D4F56',
-          backgroundColor: '#f5f6fa',
-          height: '46px',
-          lineHeight: '46px',
-          borderRadius: '2px',
-          fontSize: '14px',
-        },
-      }, t('切换后，已配置的数据将被清空。是否继续？')),
+      description: t('切换后，已配置的数据将被清空。是否继续？'),
       confirmText: t('继续切换'),
       cancelText: t('取消'),
-      headerAlign: 'center',
-      contentAlign: 'center',
-      footerAlign: 'center',
       onConfirm() {
         if (way === 'rule') {
           controlDetail.value = null;

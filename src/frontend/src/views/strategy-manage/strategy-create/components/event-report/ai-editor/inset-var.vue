@@ -104,13 +104,16 @@
 
 <style lang="postcss" scoped>
 .inset-var-content {
+  min-height: calc(100vh - 64px);
   margin-top: var(--bk-theme-space-12);
+  background-color: var(--bk-theme-surface-default);
 }
 
 .inset-var {
   :deep(.bk-modal-body) {
     position: relative;
-    background-color: var(--bk-theme-surface-subtle);
+    background-color: var(--bk-theme-surface-page);
+    box-shadow: none;
   }
 
   :deep(.bk-tab-content) {
@@ -125,7 +128,8 @@
 
 .inset-var-tab {
   :deep(.bk-tab-header) {
-    margin-left: var(--bk-theme-space-32);
+    padding-left: var(--bk-theme-space-32);
+    background-color: var(--bk-theme-surface-page);
   }
 
   :deep(.t-table__header--fixed:not(.t-table__header--multiple) > tr > th) {
