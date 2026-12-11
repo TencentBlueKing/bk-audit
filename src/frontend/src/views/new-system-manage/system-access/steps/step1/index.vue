@@ -87,7 +87,7 @@
             </bk-form-item>
 
             <bk-form-item
-              class="form-item form-item-right"
+              class="form-item"
               :label="t('系统名称')"
               property="name"
               required>
@@ -249,7 +249,6 @@
               <audit-icon
                 v-if="clientList.length > 1 && !isDisabled"
                 class="reduce-fill"
-                style="color: #979ba5;"
                 type="reduce-fill"
                 @click="deleteClient(item.id)" />
             </div>
@@ -331,9 +330,8 @@
       </bk-alert>
       <div class="select-model-type-container">
         <div class="title">
-          {{ t('你的系统模型属于以下哪种类型？') }}
+          {{ t('请选择系统模型类型') }}
         </div>
-        <div>{{ t('请点击选择系统类型') }}</div>
         <div class="type-list">
           <div
             class="type-list-item"
@@ -738,17 +736,14 @@
       .example {
         .form-item-box {
           display: flex;
+          gap: var(--bk-theme-space-24);
           width: 96%;
           margin-top: var(--bk-theme-space-12);
           margin-left: 2%;
 
           .form-item {
-            width: 50%;
-
-          }
-
-          .form-item-right {
-            margin-left: 5%;
+            flex: 1;
+            min-width: 0;
           }
         }
 
@@ -785,12 +780,12 @@
             .add-fill {
               margin-left: var(--bk-theme-space-8);
               font-size: 15px;
-              color: var(--bk-theme-text-default);
+              color: var(--bk-theme-text-weak);
             }
 
             .reduce-fill {
               font-size: 15px;
-              color: var(--bk-theme-border-default);
+              color: var(--bk-theme-text-weak);
             }
           }
         }
@@ -806,33 +801,46 @@
   }
 
   .step1-select-model-type {
+    margin-bottom: var(--bk-theme-space-16);
     padding: var(--bk-theme-space-16) var(--bk-theme-space-24);
+    background: var(--bk-theme-card-bg);
+    border-radius: var(--bk-theme-card-radius);
+    box-shadow: var(--bk-theme-card-shadow);
 
     .select-model-type-container {
-      width: 45%;
+      width: 100%;
       min-width: 840px;
-      margin: 72px auto;
-      text-align: center;
+      margin: var(--bk-theme-space-32) auto 72px;
+      text-align: left;
 
       .title {
-        margin-bottom: var(--bk-theme-space-12);
-        font-size: 20px;
+        margin-bottom: var(--bk-theme-space-8);
+        font-size: var(--bk-theme-font-size-base);
         line-height: 28px;
       }
 
       .type-list {
         display: flex;
-        margin-top: var(--bk-theme-space-32);
+        gap: var(--bk-theme-space-24);
+        margin-top: var(--bk-theme-space-8);
         text-align: left;
-        justify-content: space-between;
 
         .type-list-item {
-          width: 45%;
+          flex: 0 0 600px;
           padding: var(--bk-theme-space-24);
           cursor: pointer;
-          background: var(--bk-theme-surface-default);
-          border-radius: var(--bk-theme-tag-radius);
-          box-shadow: 0 2px 4px 0 #0000001a, 0 2px 4px 0 #1919290d;
+          background: var(--bk-theme-surface-muted);
+          border: 2px solid transparent;
+          border-radius: var(--bk-theme-radius-8);
+
+          span {
+            white-space: nowrap;
+          }
+
+          &:hover {
+            background: var(--bk-theme-color-brand-6);
+            border-color: var(--bk-theme-color-brand-2);
+          }
         }
       }
     }

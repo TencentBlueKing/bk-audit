@@ -80,6 +80,7 @@
           v-show="contentType === item.name"
           :can-edit-system="canEditSystem"
           :data="data"
+          :show-create-form="item.name === 'dataReport' ? true : undefined"
           @update-system-detail="handleUpdateSystemDetail" />
       </template>
     </div>
@@ -220,6 +221,7 @@
 <style lang="postcss">
   .system-manage-detail-header {
     background: var(--bk-theme-surface-default);
+    border-radius: var(--bk-theme-card-radius);
     box-shadow: var(--bk-theme-card-shadow);
   }
 
@@ -227,6 +229,7 @@
     margin-top: var(--bk-theme-space-16);
 
     .bk-tab-header-item {
+      padding: var(--bk-theme-space-8) var(--bk-theme-space-12);
       height: 54px;
 
       .customize-label {
@@ -246,6 +249,10 @@
             border-radius: var(--bk-theme-message-radius);
           }
 
+          h3 {
+            font-size: var(--bk-theme-font-size-base);
+          }
+
           .label-describe {
             font-size: 12px;
             line-height: 16px;
@@ -262,6 +269,8 @@
   }
 
   .system-manage-detail-tab-content {
+    border-radius: 0 var(--bk-theme-card-radius) var(--bk-theme-card-radius) var(--bk-theme-card-radius);
     background: var(--bk-theme-surface-default);
+    box-shadow: var(--bk-theme-card-shadow);
   }
 </style>

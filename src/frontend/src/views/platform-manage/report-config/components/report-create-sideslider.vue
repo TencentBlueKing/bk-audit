@@ -79,6 +79,8 @@
                   <bk-button
                     v-if="formData.bkvisionReport"
                     class="preview-btn"
+                    theme="primary"
+                    outline
                     @click="handlePreview">
                     {{ t('预览') }}
                     <audit-icon
@@ -161,18 +163,6 @@
           </div>
         </div>
 
-        <!-- 参数配置：复用场景侧 bkvision-param-config -->
-        <bk-loading
-          :loading="paramLoading"
-          size="small">
-          <bkvision-param-config
-            ref="paramConfigRef"
-            :has-report="!!formData.bkvisionReport"
-            :input-variables="paramConfigInputVariables"
-            :report-lists-panels="reportListsPanels"
-            @change="handleParamFieldsChange" />
-        </bk-loading>
-
         <!-- 可见范围 -->
         <div class="report-card">
           <div class="report-card-title">
@@ -216,6 +206,19 @@
               @update:param-overrides="handleParamOverridesChange" />
           </div>
         </div>
+
+        <!-- 参数配置：选到有参数配置的报表后才展示，位置在可见范围之后 -->
+        <bk-loading
+          v-if="paramConfigInputVariables.length > 0"
+          :loading="paramLoading"
+          size="small">
+          <bkvision-param-config
+            ref="paramConfigRef"
+            :has-report="!!formData.bkvisionReport"
+            :input-variables="paramConfigInputVariables"
+            :report-lists-panels="reportListsPanels"
+            @change="handleParamFieldsChange" />
+        </bk-loading>
       </div>
     </template>
     <template #footer>
@@ -1211,11 +1214,6 @@
   .preview-btn {
     flex-shrink: 0;
     font-size: var(--bk-theme-font-size-sm);
-    color: var(--bk-theme-color-brand-2);
-
-    &:hover {
-      color: var(--bk-theme-color-brand-3);
-    }
   }
 }
 
@@ -1323,14 +1321,14 @@
     flex-direction: column;
     height: 100%;
     overflow: hidden;
-    background: var(--bk-theme-surface-subtle);
+    background: var(--bk-theme-surface-muted);
   }
 
   .bk-modal-content {
     flex: 1 1 auto;
     min-height: 0;
     overflow: auto;
-    background: var(--bk-theme-surface-subtle);
+    background: var(--bk-theme-surface-muted);
     scrollbar-width: thin;
     scrollbar-color: var(--bk-theme-border-strong) transparent;
   }

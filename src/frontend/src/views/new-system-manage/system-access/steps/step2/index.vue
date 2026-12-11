@@ -20,13 +20,18 @@
     :class="{ 'with-sidebar': route.params?.isShowSideBar === 'true' }">
     <div class="step2-header">
       <div class="step2-header-box">
-        <span class="step2-header-title"> {{ t('请设置权限模型') }}</span>
+        <span class="step2-header-title"> {{ t('当前权限模型') }}</span>
         <bk-dropdown
           :disabled="isDropdown"
-          rigger="click">
+          :is-show="isTypeDropdownShow"
+          :popover-options="{ width: dropdownWidth, extCls: 'step2-type-dropdown-popover', placement: 'bottom-start', target: '.step2-popover', forceClickoutside: true }"
+          trigger="manual"
+          @show-change="handleShowChange">
           <div
+            ref="popoverTagRef"
             class="step2-popover"
-            :style="isDropdown ? 'background-color: #eaebf0;color: #4D4F56;' : ''">
+            :style="isDropdown ? 'background-color: #eaebf0;color: #4D4F56;' : ''"
+            @click.stop="handleToggleDropdown">
             {{ popoverBtn }}
             <audit-icon
               class="angle-line-down"
@@ -59,8 +64,7 @@
     </div>
   </div>
 </template>
-<script setup lang="tsx">
-  import { InfoBox } from 'bkui-vue';
+<script setup lang="ts">
   import { computed, onMounted, ref } from 'vue';
   import { useI18n } from 'vue-i18n';
   import { useRoute, useRouter } from 'vue-router';
@@ -71,6 +75,8 @@
 
   import useMessage from '@/hooks/use-message';
   import useRequest from '@/hooks/use-request';
+
+  import { openAuditConfirm } from '@utils/assist/audit-confirm';
 
   interface Props {
     canEditSystem: boolean;
@@ -109,6 +115,18 @@
   const step2Ref = ref();
 
   const popoverBtn = computed(() => (route.query.type === 'simple' ? t('简单权限类型') : t('复杂权限类型')));
+  const isTypeDropdownShow = ref(false);
+  const popoverTagRef = ref<HTMLElement>();
+  const dropdownWidth = ref<number | string>('auto');
+  const handleToggleDropdown = () => {
+    if (!isTypeDropdownShow.value) {
+      dropdownWidth.value = popoverTagRef.value?.offsetWidth ?? 'auto';
+    }
+    isTypeDropdownShow.value = !isTypeDropdownShow.value;
+  };
+  const handleShowChange = (val: boolean) => {
+    isTypeDropdownShow.value = val;
+  };
 
   const getIsDisabledBtn = (val: Record<string, any>) => {
     if (val.actionListListLength > 0 || val.resourceTypeListLength > 0) {
@@ -122,6 +140,7 @@
   };
 
   const handleDropdown = (item: Record<string, any>) => {
+    isTypeDropdownShow.value = false;
     router.replace({
       query: {
         ...route.query,
@@ -165,6 +184,7 @@
   });
 
   onMounted(() => {
+    dropdownWidth.value = popoverTagRef.value?.offsetWidth ?? 'auto';
     fetchSystemDetail({
       id: route.params.id,
     });
@@ -172,15 +192,13 @@
 
   defineExpose<Exposes>({
     handlerSubmit() {
-      InfoBox({
-        type: 'warning',
+      openAuditConfirm({
+        kind: 'danger',
         title: t('确认设置权限模型?'),
-        contentAlign: 'left',
-        content: (
-        <div>
-            <span>{t('系统')}：{ `${systemDetail.value.name}(${systemDetail.value.system_id})` }</span>
-        </div>
-      ),
+        metas: [{
+          label: t('系统'),
+          value: `${systemDetail.value.name}(${systemDetail.value.system_id})`,
+        }],
         cancelText: t('取消'),
         confirmText: t('确定'),
         onConfirm() {
@@ -190,14 +208,13 @@
             permission_type: route.query.type === 'complex' ? 'complex' : 'simple',
           });
         },
-        onCancel() {},
       });
     },
     previousStep() {
       router.push({
         query: {
           ...route.query,
-          step: isDropdown.value ? 1 : 1.5,
+          step: 1,
           fromStep: 2,
         },
       });
@@ -223,8 +240,7 @@
     z-index: 999;
     width: 100%;
     height: 48px;
-    background: var(--bk-theme-surface-default);
-    border-top: 1px solid var(--bk-theme-border-weak);
+    background: var(--bk-theme-surface-default);border-top: 1px solid var(--bk-theme-border-weak);
     border-radius: var(--bk-theme-card-radius);
     box-shadow: var(--bk-theme-card-shadow);
 
@@ -242,6 +258,7 @@
       }
 
       .step2-header-right {
+        margin-left: var(--bk-theme-space-8);
         font-size: 12px;
         letter-spacing: 0;
         color: var(--bk-theme-text-default);
@@ -249,16 +266,18 @@
     }
 
     .info-fill {
-      color: var(--bk-theme-text-default);
+      color: var(--bk-theme-text-weak);
     }
 
     .step2-popover {
-      padding: var(--bk-theme-space-4) var(--bk-theme-space-4);
-      margin-right: var(--bk-theme-space-4);
+      padding: var(--bk-theme-space-4) var(--bk-theme-space-8);
+      margin-right: var(--bk-theme-space-24);
       margin-left: var(--bk-theme-space-4);
       color: var(--bk-theme-color-brand-1);
       background-color: var(--bk-theme-fill-selected);
-      border-radius: var(--bk-theme-control-radius);
+      border-radius: var(--bk-theme-radius-6);
+      font-size: var(--bk-theme-font-size-sm);
+      cursor: pointer;
     }
   }
 
@@ -267,11 +286,17 @@
   }
 
   .step2-list-with-sidebar {
-    margin-top: var(--bk-theme-space-32);
+    margin-top: var(--bk-theme-space-16);
   }
 
   .angle-line-down {
     color: var(--bk-theme-color-brand-1);
   }
+}
+
+/* 下拉弹层挂在 body，scoped 样式作用不到；强制菜单撑满与 tag 等宽的弹层 */
+:global(.step2-type-dropdown-popover .bk-dropdown-content),
+:global(.step2-type-dropdown-popover .bk-dropdown-menu) {
+  width: 100%;
 }
 </style>

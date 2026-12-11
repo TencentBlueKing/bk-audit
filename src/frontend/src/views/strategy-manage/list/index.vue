@@ -252,51 +252,6 @@
     :width="960">
     <strategy-records :data="strategyItem" />
   </audit-sideslider>
-  <bk-dialog
-    v-model:is-show="isShowDeleteDialog"
-    footer-align="center"
-    :quick-close="false"
-    theme="primary">
-    <audit-icon
-      class="alert-icon"
-      svg
-      type="alert" />
-    <div class="strategy-delete-title">
-      {{ t('确定删除该策略？') }}
-    </div>
-    <div
-      class="strategy-delete-title-tips"
-      :class="locale === 'zh-CN' ? 'strategy-delete-title-tips-zh' : ''">
-      {{ t('删除的策略将') }}
-      <span class="red-text">{{ t('无法找回') }}</span>
-      ，{{ t('请谨慎操作') }} !
-    </div>
-    <div class="strategy-manage-content">
-      {{ t('请输入策略名称') }}
-      <span
-        v-bk-tooltips="{ content: t('点击复制策略名称') }"
-        class="strategy-manage-content-text"
-        @click="handleCopyName">{{ deleteName }} </span>
-      {{ t('以确认删除') }}
-    </div>
-    <bk-input
-      v-model="deleteInputName"
-      class="input"
-      :placeholder="t('请输入待删除的策略名称')" />
-    <template #footer>
-      <bk-button
-       
-        :disabled="deleteInputName !== deleteName"
-        theme="danger"
-        @click="handleDeleteConfirm" style="margin-right: var(--bk-theme-space-8)">
-        {{ t('删除') }}
-      </bk-button>
-      <bk-button
-        @click="handleClose">
-        {{ t('取消') }}
-      </bk-button>
-    </template>
-  </bk-dialog>
 </template>
 <script setup lang="tsx">
   import _ from 'lodash';
@@ -342,6 +297,7 @@
   import {
     execCopy,
   } from '@utils/assist';
+  import { openAuditConfirm } from '@utils/assist/audit-confirm';
   import getAssetsFile from '@utils/getAssetsFile';
 
   import ReportJumpScopeMenu, {
@@ -642,7 +598,6 @@
     removePageParams,
     getRecordPageParams,
   } = useRecordPage;
-  const isShowDeleteDialog = ref(false);
   const listRef = ref();
   const switchSuccessMap = ref<Record<string, boolean>>({});
   const showDetail = ref(false);
@@ -666,7 +621,7 @@
   const renderLabelRef = ref();
   const total = ref(0);
   const upgradeTotal = ref(0);
-  const { locale, t } = useI18n();
+  const { t } = useI18n();
   const switchStrategyParams = ref({ strategy_id: 0, toggle: false });
   const leftLabelFilterCondition = ref('');
   // 记录最近一次请求所用的场景，供 scene:change 比对，避免漏接场景事件导致空列表
@@ -683,9 +638,6 @@
   const maxVersionMap = ref<Record<string, number>>({});
   const linkTableMaxVersionMap = ref<Record<string, number>>({});
   // const retryIdMap = ref<Record<number, number>>({});
-  const deleteName = ref('');
-  const deleteInputName = ref('');
-  const deleteId = ref();
   const userGroupList = computed(() => groupList.value.results
     .reduce((result: Array<{ id: number; name: string }>, item) => {
       // eslint-disable-next-line no-param-reassign
@@ -1751,24 +1703,31 @@
   };
   const handleDelete = (data: StrategyModel) => {
     if (isSceneGlobalStrategy(data)) return;
-    isShowDeleteDialog.value = true;
-    deleteName.value = data.strategy_name;
-    deleteId.value = Number(data.strategy_id);
-  };
-  const handleCopyName = () => {
-    execCopy(deleteName.value, t('复制成功'));
-  };
-  const handleDeleteConfirm = () => {
-    handleRemove(deleteId.value);
-    isShowDeleteDialog.value = false;
-    deleteName.value = '';
-    deleteInputName.value = '';
-  };
-  const handleClose = () => {
-    isShowDeleteDialog.value = false;
-    deleteName.value = '';
-    deleteInputName.value = '';
-    deleteId.value = null;
+    const name = data.strategy_name;
+    const id = Number(data.strategy_id);
+    openAuditConfirm({
+      kind: 'delete-input',
+      title: t('确定删除该策略？'),
+      description: [
+        t('删除的策略将'),
+        { text: t('无法找回'), tone: 'danger' },
+        `，${t('请谨慎操作')} !`,
+      ],
+      inputHint: [
+        `${t('请输入策略名称')} `,
+        {
+          text: name,
+          tone: 'link',
+          onClick: () => execCopy(name, t('复制成功')),
+        },
+        ` ${t('以确认删除')}`,
+      ],
+      inputPlaceholder: t('请输入待删除的策略名称'),
+      expectedInput: name,
+      confirmText: t('删除'),
+      cancelText: t('取消'),
+      onConfirm: () => handleRemove(id),
+    });
   };
   const disabledMap: Record<string, string> = {
     strategy_id: 'strategy_id',
@@ -2955,58 +2914,6 @@
 .strategy-risk-jump-scope-popover .jump-scope-loading .bk-loading-wrapper {
   min-height: 0 !important;
   height: auto !important;
-}
-
-.alert-icon {
-  position: absolute;
-  top: 0;
-  left: 50%;
-  font-size: 42px;
-  transform: translate(-50%, -50%)
-}
-
-.strategy-delete-title {
-  margin-top: var(--bk-theme-space-16);
-  font-size: 20px;
-  line-height: 32px;
-  letter-spacing: 0;
-  color: var(--bk-theme-text-strong);
-  text-align: center;
-}
-
-.strategy-delete-title-tips {
-  width: 416px;
-  height: 46px;
-  margin: 0 auto;
-  margin-top: var(--bk-theme-space-16);
-  margin-bottom: var(--bk-theme-space-16);
-  font-size: 12px;
-  color: var(--bk-theme-text-default);
-  text-align: center;
-  overflow-wrap: break-word;
-  background: var(--bk-theme-surface-subtle);
-  border-radius: var(--bk-theme-tag-radius);
-
-  .red-text {
-    color: var(--bk-theme-color-danger-2);
-  }
-}
-
-.strategy-delete-title-tips-zh {
-  line-height: 46px;
-
-}
-
-.strategy-manage-content {
-  width: 416px;
-  padding-bottom: var(--bk-theme-space-12);
-  font-size: 14px;color: var(--bk-theme-text-strong);
-  text-align: center;
-
-  .strategy-manage-content-text {
-    font-weight: 700;
-    cursor: pointer;
-  }
 }
 
 .strategy-detail-wrap {

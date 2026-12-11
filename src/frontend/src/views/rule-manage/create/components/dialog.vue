@@ -16,7 +16,7 @@
 -->
 <template>
   <bk-dialog
-    class="batch-dialog-wrap"
+    class="batch-dialog-wrap audit-confirm audit-confirm--success"
     dialog-type="show"
     :is-show="isShow"
     theme="primary"
@@ -28,13 +28,13 @@
       style="text-align: center;">
       <p class="logo">
         <audit-icon
-          style="font-size: 18px;color: #3fc06d;"
+          style="font-size: 18px;color: var(--bk-theme-color-success-3);"
           type="check-line" />
       </p>
       <p class="title">
         {{ t('处理规则新建成功') }}
       </p>
-      <p>
+      <p class="audit-confirm-desc">
         {{ t('规则新建后默认') }}<span style="font-weight: bold;">{{ t('不启用') }}</span>,
         {{ t('可在调整') }}
         <span style="font-weight: bold;border-bottom: 1px dashed #63656e">
@@ -42,7 +42,7 @@
         </span>
         {{ t('后手动启用') }}
       </p>
-      <div class="btns">
+      <div class="btns audit-confirm-actions">
         <auth-button
           action-id="edit_rule_v2"
          
