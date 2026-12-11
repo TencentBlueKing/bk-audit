@@ -18,7 +18,8 @@ to the current version of the project delivered to anyone in the future.
 from typing import Annotated, Optional
 
 from django.utils.translation import gettext_lazy
-from drf_spectacular.utils import PolymorphicProxySerializer, extend_schema_field
+from drf_spectacular.utils import PolymorphicProxySerializer  # noqa: F401
+from drf_spectacular.utils import extend_schema_field
 from pydantic import Field as PydanticField
 from rest_framework import serializers
 from rest_framework.fields import DictField
@@ -26,9 +27,11 @@ from rest_framework.fields import DictField
 from core.serializers import FlexibleListField, SortListField, SortSerializerMixin
 from core.sql.model import Table as RawTable
 from core.sql.parser.model import SelectField, SqlVariable
-from services.web.common.caller_permission import CALLER_RESOURCE_TYPE_CHOICES
 from services.web.common.constants import ScopeQueryField, ScopeType
-from services.web.common.serializers import ScopeQuerySerializer
+from services.web.common.serializers import (
+    OptionalScopeQuerySerializer,
+    ScopeQuerySerializer,
+)
 from services.web.scene.constants import BindingType, PanelStatus, VisibilityScope
 from services.web.scene.serializers import ResourceBindingInputSerializer
 from services.web.tool.constants import (
@@ -37,18 +40,58 @@ from services.web.tool.constants import (
     DataSearchConfigTypeEnum,
     SmartPageToolConfig,
     SQLDataSearchConfig,
+    ToolDisplayPurpose,
     ToolTypeEnum,
 )
-from services.web.tool.executor.model import (
-    APIToolExecuteParams,
-    ApiToolExecuteResult,
-    BkVisionExecuteResult,
-    DataSearchToolExecuteParams,
-    DataSearchToolExecuteResult,
-    SmartPageExecuteParams,
-    SmartPageExecuteResult,
-)
 from services.web.tool.models import Tool
+
+# 兼容旧模块路径下的执行、历史和共享来源序列化器。
+from services.web.tool.serializer_data_sources import (  # noqa: F401
+    ToolDataSourceCandidateSerializer,
+    ToolDataSourceCandidateValueField,
+    ToolDataSourceListItemSerializer,
+    ToolDataSourceListRequestSerializer,
+    ToolDataSourceParameterListSerializer,
+    ToolDataSourceParameterOriginSerializer,
+    ToolDataSourceParameterSerializer,
+    ToolDataSourceQueryRequestSerializer,
+    ToolDataSourceQueryResponseSerializer,
+    ToolDataSourceSplitSerializer,
+)
+from services.web.tool.serializer_execution import (  # noqa: F401
+    ApiToolDebugParamsSerializer,
+    ApiToolPollTrialParamSerializer,
+    ExecuteToolReqSerializer,
+    ExecuteToolRespSerializer,
+    ToolApiTrialResultSerializer,
+    ToolAsyncExecutionResultSerializer,
+    ToolDebugConfigField,
+    ToolDebugParamsField,
+    ToolDebugResultField,
+    ToolExecuteDebugResponseSerializer,
+    ToolExecuteDebugSerializer,
+    ToolParamsField,
+    ToolResultField,
+    ToolSyncExecutionResultSerializer,
+    WebExecuteToolRequestSerializer,
+    WebExecuteToolResponseSerializer,
+    WebToolResultField,
+)
+from services.web.tool.serializer_fields import (  # noqa: F401
+    ToolContractVariants,
+    ToolContractVariantsExtension,
+    validate_api_tool_config,
+)
+from services.web.tool.serializer_history import (  # noqa: F401
+    ToolAttachmentMetadataSerializer,
+    ToolExecutionAttachmentRequestSerializer,
+    ToolExecutionDetailRequestSerializer,
+    ToolExecutionDetailResponseSerializer,
+    ToolExecutionInputSummarySerializer,
+    ToolExecutionListItemSerializer,
+    ToolExecutionListRequestSerializer,
+    ToolFileMetadataSerializer,
+)
 
 
 class ListToolTagsResponseSerializer(serializers.Serializer):
@@ -63,15 +106,10 @@ class ListToolTagsResponseSerializer(serializers.Serializer):
 
 # 针对 config 字段的多态 Schema 定义
 @extend_schema_field(
-    PolymorphicProxySerializer(
+    ToolContractVariants(
         component_name='ToolConfigPoly',
-        serializers={
-            'data_search': SQLDataSearchConfig,
-            'api': ApiToolConfig,
-            'bk_vision': BkVisionConfig,
-            'smart_page': SmartPageToolConfig,
-        },
-        resource_type_field_name='tool_type',
+        serializers=[SQLDataSearchConfig, ApiToolConfig, BkVisionConfig, SmartPageToolConfig],
+        resource_type_field_name=None,
     )
 )
 class ToolConfigField(serializers.DictField):
@@ -90,46 +128,11 @@ def validate_latest_tool_name_unique(name: str, exclude_uid: Optional[str] = Non
         raise serializers.ValidationError({"name": gettext_lazy("工具名称已存在")})
 
 
-# 针对 params 字段的多态 Schema 定义
-@extend_schema_field(
-    PolymorphicProxySerializer(
-        component_name='ToolParamsPoly',
-        serializers=[
-            APIToolExecuteParams,
-            DataSearchToolExecuteParams,
-            SmartPageExecuteParams,
-        ],
-        resource_type_field_name=None,
-    )
-)
-class ToolParamsField(serializers.DictField):
-    """
-    自定义字段，用于支持多态文档生成
-    """
-
-
-@extend_schema_field(
-    PolymorphicProxySerializer(
-        component_name='ToolResultPoly',
-        serializers=[
-            DataSearchToolExecuteResult,
-            ApiToolExecuteResult,
-            BkVisionExecuteResult,
-            SmartPageExecuteResult,
-        ],
-        resource_type_field_name=None,
-    )
-)
-class ToolResultField(serializers.DictField):
-    """
-    自定义字段，用于支持多态执行结果文档
-    """
-
-    pass
-
-
 class ToolCreateRequestSerializer(serializers.Serializer):
     tool_type = serializers.ChoiceField(choices=ToolTypeEnum.choices, label=gettext_lazy("工具类型"))
+    display_purpose = serializers.ChoiceField(
+        choices=ToolDisplayPurpose.choices, default=ToolDisplayPurpose.QUERY, label=gettext_lazy("展示用途")
+    )
     config = ToolConfigField(label=gettext_lazy("工具配置"), help_text=gettext_lazy("根据工具类型，配置结构不同"))
     name = serializers.CharField(label=gettext_lazy("工具名称"))
     description = serializers.CharField(required=False, allow_blank=True, label=gettext_lazy("工具描述"))
@@ -162,7 +165,7 @@ class ToolCreateRequestSerializer(serializers.Serializer):
         elif tool_type == ToolTypeEnum.DATA_SEARCH:
             validated_config = SQLDataSearchConfig.model_validate(config).model_dump()
         elif tool_type == ToolTypeEnum.API:
-            validated_config = ApiToolConfig.model_validate(config).model_dump()
+            validated_config = validate_api_tool_config(config)
         else:
             raise serializers.ValidationError({"tool_type": f"不支持的工具类型: {tool_type}"})
         attrs["config"] = validated_config
@@ -172,6 +175,9 @@ class ToolCreateRequestSerializer(serializers.Serializer):
 
 class ToolUpdateRequestSerializer(serializers.Serializer):
     uid = serializers.CharField(label=gettext_lazy("工具 UID"))
+    display_purpose = serializers.ChoiceField(
+        choices=ToolDisplayPurpose.choices, required=False, label=gettext_lazy("展示用途")
+    )
     config = ToolConfigField(required=False, label=gettext_lazy("工具配置"), help_text=gettext_lazy("根据工具类型，配置结构不同"))
     name = serializers.CharField(required=False, label=gettext_lazy("工具名称"))
     namespace = serializers.CharField(required=False, label=gettext_lazy("命名空间"))
@@ -197,7 +203,7 @@ class ToolUpdateRequestSerializer(serializers.Serializer):
             elif tool_type == ToolTypeEnum.DATA_SEARCH:
                 validated_config = SQLDataSearchConfig.model_validate(config).model_dump()
             elif tool_type == ToolTypeEnum.API:
-                validated_config = ApiToolConfig.model_validate(config).model_dump()
+                validated_config = validate_api_tool_config(config)
             elif tool_type == ToolTypeEnum.SMART_PAGE:
                 # smart_page 仅提取 default_value_overrides 和 usage_limits，忽略 data_sources 等敏感字段
                 validated_config = SmartPageToolConfig.model_validate(config)
@@ -208,12 +214,14 @@ class ToolUpdateRequestSerializer(serializers.Serializer):
                     "uid",
                     "name",
                     "description",
+                    "display_purpose",
                     "namespace",
                     "status",
                     "tags",
                     "_smart_page_overrides",
                     "_smart_page_usage_limits",
                     "visibility",
+                    "scene_id",
                     "updated_time",
                 }
                 for key in [k for k in list(attrs.keys()) if k not in allowed_keys]:
@@ -246,14 +254,14 @@ class ToolRetrieveRequestSerializer(serializers.Serializer):
     system_id = serializers.CharField(required=False, allow_null=True, allow_blank=True, label=gettext_lazy("所属系统ID"))
 
 
-class PlatformSceneToolCreateRequestSerializer(ToolCreateRequestSerializer):
-    """平台级工具创建请求（支持可见范围校验）"""
+class PlatformSceneToolCreateRequestSerializer(ToolCreateRequestSerializer, OptionalScopeQuerySerializer):
+    """平台级工具创建请求。顶层 scope 用于采纳调试样例。"""
 
     visibility = ResourceBindingInputSerializer(required=False)
 
 
-class PlatformSceneToolUpdateRequestSerializer(ToolUpdateRequestSerializer):
-    """平台级工具更新请求（支持可见范围校验）"""
+class PlatformSceneToolUpdateRequestSerializer(ToolUpdateRequestSerializer, OptionalScopeQuerySerializer):
+    """平台级工具更新请求。顶层 scope 用于采纳调试样例。"""
 
     visibility = ResourceBindingInputSerializer(required=False)
 
@@ -298,7 +306,22 @@ class ToolStrategyRefSerializer(serializers.Serializer):
     strategy_name = serializers.CharField(label=gettext_lazy("策略名称"))
 
 
-class ToolListAllResponseSerializer(serializers.ModelSerializer):
+class ToolMetadataResponseSerializer(serializers.ModelSerializer):
+    display_purpose = serializers.ChoiceField(
+        choices=ToolDisplayPurpose.choices,
+        default=ToolDisplayPurpose.QUERY,
+        label=gettext_lazy("展示用途"),
+    )
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if isinstance(instance, Tool):
+            # 列表 Resource 还会用本序列化器校验字典，保留对外字段名。
+            data["display_purpose"] = instance.effective_display_purpose
+        return data
+
+
+class ToolListAllResponseSerializer(ToolMetadataResponseSerializer):
     tags = serializers.ListField(child=serializers.CharField(), label=gettext_lazy("标签列表"))
     strategies = serializers.ListField(child=serializers.IntegerField(), label="关联策略")
     strategy_refs = ToolStrategyRefSerializer(many=True, required=False, default=list, label=gettext_lazy("引用策略"))
@@ -321,6 +344,7 @@ class ToolListAllResponseSerializer(serializers.ModelSerializer):
             "name",
             "description",
             "tool_type",
+            "display_purpose",
             "created_by",
             "updated_by",
             "version",
@@ -364,12 +388,14 @@ class ToolVisibilitySerializer(serializers.Serializer):
 
 
 class ToolSerializer(serializers.ModelSerializer):
+    """供 IAM 资源供应商读取已有属性。"""
+
     class Meta:
         model = Tool
-        fields = "__all__"
+        exclude = ["display_purpose"]
 
 
-class ToolListResponseSerializer(serializers.ModelSerializer):
+class ToolListResponseSerializer(ToolMetadataResponseSerializer):
     tags = serializers.ListField(child=serializers.CharField(), label=gettext_lazy("标签列表"))
     permission = serializers.DictField(required=False, label=gettext_lazy("权限信息"))
     strategies = serializers.ListField(child=serializers.IntegerField(), label="关联策略")
@@ -393,6 +419,7 @@ class ToolListResponseSerializer(serializers.ModelSerializer):
             "uid",
             "name",
             "tool_type",
+            "display_purpose",
             "version",
             "description",
             "namespace",
@@ -414,7 +441,7 @@ class ToolListResponseSerializer(serializers.ModelSerializer):
         ]
 
 
-class ToolRetrieveResponseSerializer(serializers.ModelSerializer):
+class ToolRetrieveResponseSerializer(ToolMetadataResponseSerializer):
     strategies = serializers.ListField(child=serializers.IntegerField(), label="关联策略")
     strategy_refs = ToolStrategyRefSerializer(many=True, required=False, default=list, label=gettext_lazy("引用策略"))
     can_disable = serializers.BooleanField(required=False, default=True, label=gettext_lazy("是否可停用"))
@@ -445,6 +472,7 @@ class ToolRetrieveResponseSerializer(serializers.ModelSerializer):
             "uid",
             "name",
             "tool_type",
+            "display_purpose",
             "version",
             "description",
             "namespace",
@@ -615,21 +643,6 @@ class SqlAnalyseResponseSerializer(serializers.Serializer):
     dialect = serializers.CharField(allow_null=True, required=False)
 
 
-class ExecuteToolReqSerializer(serializers.Serializer):
-    uid = serializers.CharField()
-    params = ToolParamsField(label=gettext_lazy("工具执行参数"))
-    caller_resource_type = serializers.ChoiceField(required=False, choices=CALLER_RESOURCE_TYPE_CHOICES)
-    caller_resource_id = serializers.CharField(required=False, allow_blank=True)
-    drill_field = serializers.CharField(required=False, allow_blank=True)
-    event_start_time = serializers.CharField(required=False, allow_blank=True)
-    event_end_time = serializers.CharField(required=False, allow_blank=True)
-
-
-class ExecuteToolRespSerializer(serializers.Serializer):
-    data = ToolResultField(label=gettext_lazy("执行结果"))
-    tool_type = serializers.ChoiceField(choices=ToolTypeEnum.choices)
-
-
 class UserQueryTableAuthCheckReqSerializer(serializers.Serializer):
     tables = serializers.ListField(label=gettext_lazy("表名列表"), child=serializers.CharField())
     username = serializers.CharField(
@@ -642,17 +655,6 @@ class UserQueryTableAuthCheckReqSerializer(serializers.Serializer):
 
 class UserQueryTableAuthCheckRespSerializer(serializers.Serializer):
     has_auth = serializers.BooleanField()
-
-
-class ToolExecuteDebugSerializer(serializers.Serializer):
-    tool_type = serializers.ChoiceField(choices=ToolTypeEnum.choices, label=gettext_lazy("工具类型"))
-    config = ToolConfigField(label=gettext_lazy("工具配置"), help_text=gettext_lazy("根据工具类型，配置结构不同"))
-    params = ToolParamsField(
-        label=gettext_lazy("调试执行参数"),
-        required=False,
-        default=dict,
-        help_text=gettext_lazy("与正式执行时一致的工具入参"),
-    )
 
 
 class ToolFavoriteReqSerializer(serializers.Serializer):

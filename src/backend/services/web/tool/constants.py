@@ -16,13 +16,23 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 import abc
+from string import Formatter
 from typing import Annotated, Any, Dict, List, Literal, Optional, Union
+from urllib.parse import quote, urlsplit
+from uuid import UUID
 
 from django.utils.translation import gettext, gettext_lazy
 from drf_pydantic import BaseModel
+from pydantic import ConfigDict
 from pydantic import Field as PydanticField
-from pydantic import field_validator, model_validator
-from rest_framework.fields import CharField, DictField, JSONField, ListField
+from pydantic import WithJsonSchema, field_validator, model_serializer, model_validator
+from rest_framework.fields import (
+    CharField,
+    ChoiceField,
+    DictField,
+    JSONField,
+    ListField,
+)
 from typing_extensions import TypedDict
 
 from apps.meta.models import EnumMappingRelatedType
@@ -41,6 +51,29 @@ class ApiToolErrorType(TextChoices):
     REQUEST_ERROR = "request_error", gettext_lazy("请求异常")
 
 
+class ToolExecutionTaskType(TextChoices):
+    API_TOOL = "api_tool", gettext_lazy("API 工具")
+
+
+class ToolExecutionMode(TextChoices):
+    SYNC = "sync", gettext_lazy("同步")
+    ASYNC = "async", gettext_lazy("异步")
+
+
+class ToolExecutionSource(TextChoices):
+    SQUARE = "square", gettext_lazy("工具广场")
+    DEBUG = "debug", gettext_lazy("调试")
+
+
+class ToolExecutionStatus(TextChoices):
+    SUBMITTING = "submitting", gettext_lazy("提交中")
+    PROCESSING = "processing", gettext_lazy("处理中")
+    SUCCEEDED = "succeeded", gettext_lazy("成功")
+    FAILED = "failed", gettext_lazy("失败")
+    TIMED_OUT = "timed_out", gettext_lazy("超时")
+    SUBMIT_UNKNOWN = "submit_unknown", gettext_lazy("提交结果未知")
+
+
 @register_choices("ToolType")
 class ToolTypeEnum(TextChoices):
     """
@@ -51,6 +84,11 @@ class ToolTypeEnum(TextChoices):
     API = "api", gettext_lazy("API")
     BK_VISION = "bk_vision", gettext_lazy("BK Vision")
     SMART_PAGE = "smart_page", gettext_lazy("智能页面")
+
+
+class ToolDisplayPurpose(TextChoices):
+    QUERY = "query", gettext_lazy("数据查询")
+    ANALYSIS = "analysis", gettext_lazy("数据分析")
 
 
 # ==========================================
@@ -471,6 +509,12 @@ class ApiVariablePosition(TextChoices):
     BODY = "body", gettext_lazy("请求体")
 
 
+class ApiFieldCategory(TextChoices):
+    """API 工具专用的输入字段类别。"""
+
+    DYNAMIC_SELECT = "dynamic_select", gettext_lazy("动态单选")
+
+
 class ApiInputVariableBase(DataSearchBaseField):
     """
     输入变量
@@ -478,7 +522,10 @@ class ApiInputVariableBase(DataSearchBaseField):
 
     required: bool = PydanticField(title=gettext_lazy("是否必填"))
     var_name: str = PydanticField(min_length=1, title=gettext_lazy("请求参数名"))
-    field_category: FieldCategory = PydanticField(title=gettext_lazy("前端类型"))
+    field_category: Annotated[
+        Union[FieldCategory, ApiFieldCategory],
+        ChoiceField(choices=[*FieldCategory.choices, *ApiFieldCategory.choices]),
+    ] = PydanticField(title=gettext_lazy("前端类型"))
     default_value: Annotated[
         Union[str, int, float, bool, dict, list, None], JSONField(allow_null=True)
     ] = PydanticField(None, title=gettext_lazy("字段默认值"))
@@ -534,6 +581,10 @@ class ApiSelectInputVariable(ApiInputVariableBase):
         return validate_unique_keys(v, key_field='key', error_msg=lambda key: gettext("选项值 %s 重复") % key)
 
 
+class ApiTimeRangeOutputFormat(TextChoices):
+    EPOCH_MS = "epoch_ms", gettext_lazy("毫秒时间戳")
+
+
 class TimeRangeSplitConfig(BaseModel):
     """
     时间范围分割配置
@@ -541,6 +592,7 @@ class TimeRangeSplitConfig(BaseModel):
 
     start_field: str = PydanticField(min_length=1, title=gettext_lazy("开始时间参数名"))
     end_field: str = PydanticField(min_length=1, title=gettext_lazy("结束时间参数名"))
+    output_format: ApiTimeRangeOutputFormat = ApiTimeRangeOutputFormat.EPOCH_MS
 
 
 class TimeRangeInputVariable(ApiInputVariableBase):
@@ -670,6 +722,167 @@ class ApiPaginationConfig(BaseModel):
     position: ApiVariablePosition = PydanticField(ApiVariablePosition.QUERY, title=gettext_lazy("页参数位置"))
 
 
+class ApiDebugStage(TextChoices):
+    SUBMIT = "submit", gettext_lazy("试调提交")
+    POLL = "poll", gettext_lazy("试调轮询")
+    FULL = "full", gettext_lazy("完整调试")
+
+
+class ApiResultKind(TextChoices):
+    JSON = "json", gettext_lazy("JSON")
+    FILES = "files", gettext_lazy("文件")
+    MIXED = "mixed", gettext_lazy("JSON 和文件")
+
+
+class ApiResultSchema(BaseModel):
+    """保留旧字段树与前端附加的调试元信息。"""
+
+    model_config = ConfigDict(extra="allow")
+
+    kind: Optional[ApiResultKind] = None
+    tree_data: Annotated[Any, JSONField(allow_null=True)] = None
+
+    @model_serializer(mode="wrap")
+    def preserve_legacy_shape(self, handler):
+        data = handler(self)
+        for field in ("kind", "tree_data"):
+            if field not in self.model_fields_set:
+                data.pop(field, None)
+        return data
+
+
+class ApiPollingParameterSource(TextChoices):
+    TASK_ID = "task_id", gettext_lazy("上游任务 ID")
+    SUBMIT_RESPONSE = "submit_response", gettext_lazy("提交响应")
+    LITERAL = "literal", gettext_lazy("固定值")
+
+
+class ApiPollingParameter(BaseModel):
+    name: str = PydanticField(min_length=1)
+    position: ApiVariablePosition
+    source: ApiPollingParameterSource
+    path: Optional[str] = PydanticField(default=None, min_length=1)
+    value: Annotated[Any, JSONField(allow_null=True)] = None
+
+    @model_validator(mode="after")
+    def validate_source(self):
+        has_value = "value" in self.model_fields_set and self.value is not None
+        if self.source == ApiPollingParameterSource.SUBMIT_RESPONSE and self.path and not has_value:
+            return self
+        if self.source == ApiPollingParameterSource.LITERAL and has_value and not self.path:
+            return self
+        if self.source == ApiPollingParameterSource.TASK_ID and not self.path and not has_value:
+            return self
+        raise ValueError(gettext("轮询参数来源必须与 path 或 value 对应"))
+
+
+def validate_poll_path_value(value: Any) -> None:
+    if type(value) not in (str, int) or value in ("", ".", ".."):
+        raise ValueError(gettext("路径参数值必须为非空字符串或整数，且不能为 . 或 .."))
+
+
+def encode_api_path_parameter(value: Any) -> str:
+    """把单个参数编码为 URL 路径段，提交和轮询签名使用同一规则。"""
+    return quote(str(value), safe="")
+
+
+def api_request_origin(url: str) -> tuple:
+    parsed = urlsplit(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username is not None or parsed.fragment:
+        raise ValueError(gettext("轮询和提交必须使用有效的 HTTP(S) URL"))
+    if "{" in parsed.netloc or "}" in parsed.netloc:
+        raise ValueError(gettext("URL 主机和端口不能包含变量"))
+    port = parsed.port if parsed.port is not None else (443 if parsed.scheme == "https" else 80)
+    return parsed.scheme, parsed.hostname, port
+
+
+class ApiPollRequest(BaseModel):
+    method: ApiRequestMethod
+    url: str
+    parameters: List[ApiPollingParameter] = PydanticField(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_request(self):
+        api_request_origin(self.url)
+        url = urlsplit(self.url)
+        if "{" in url.query or "}" in url.query:
+            raise ValueError(gettext("请在 parameters 中配置轮询 Query 参数"))
+        fields = set()
+        for _, field_name, format_spec, conversion in Formatter().parse(url.path):
+            if field_name is None:
+                continue
+            if not field_name or format_spec or conversion:
+                raise ValueError(gettext("轮询路径只能使用命名占位符"))
+            fields.add(field_name)
+
+        positions = [(param.position, param.name) for param in self.parameters]
+        if len(positions) != len(set(positions)):
+            raise ValueError(gettext("轮询请求同一位置的参数名不能重复"))
+        if fields != {param.name for param in self.parameters if param.position == ApiVariablePosition.PATH}:
+            raise ValueError(gettext("轮询路径占位符与路径参数不一致"))
+        if self.method == ApiRequestMethod.GET and any(
+            param.position == ApiVariablePosition.BODY for param in self.parameters
+        ):
+            raise ValueError(gettext("GET 轮询不能配置请求体参数"))
+        return self
+
+
+class ApiPollRetryableError(BaseModel):
+    http_status: int = PydanticField(ge=400, le=599)
+    error_code: str = PydanticField(min_length=1)
+    detail_code: Optional[str] = PydanticField(default=None, min_length=1)
+
+
+class ApiPollResponse(BaseModel):
+    status_path: str = PydanticField(min_length=1)
+    success_values: List[str] = PydanticField(min_length=1)
+    failure_values: List[str] = PydanticField(default_factory=list)
+    result_path: Optional[str] = PydanticField(default=None, min_length=1)
+    retryable_errors: List[ApiPollRetryableError] = PydanticField(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_status_values(self):
+        if set(self.success_values).intersection(self.failure_values):
+            raise ValueError(gettext("轮询成功和失败状态值不能重叠"))
+        return self
+
+
+class ApiTrialPollingConfig(BaseModel):
+    """草稿允许尚未配置任务 ID 和响应映射。"""
+
+    poll_request: Optional[ApiPollRequest] = None
+    poll_interval_seconds: int = PydanticField(10, ge=10, le=3600)
+    timeout_minutes: Optional[int] = PydanticField(default=None, ge=1, le=10080)
+
+
+class ApiPollingConfig(ApiTrialPollingConfig):
+    task_id_path: str = PydanticField(min_length=1)
+    poll_request: ApiPollRequest
+    poll_response: ApiPollResponse
+    timeout_minutes: int = PydanticField(ge=1, le=10080)
+
+    @field_validator("poll_request")
+    @classmethod
+    def validate_task_id_mapping(cls, request):
+        if not any(param.source == ApiPollingParameterSource.TASK_ID for param in request.parameters):
+            raise ValueError(gettext("轮询请求必须绑定上游任务 ID"))
+        return request
+
+
+class ApiDynamicDataSourceBinding(BaseModel):
+    uid: UUID
+    param_bindings: Dict[str, str] = PydanticField(default_factory=dict)
+
+
+class ApiDynamicSelectInputVariable(ApiInputVariableBase):
+    # OpenAPI 3.0 以单值枚举描述此判别字段。
+    field_category: Annotated[
+        Literal[ApiFieldCategory.DYNAMIC_SELECT],
+        WithJsonSchema({"type": "string", "enum": [ApiFieldCategory.DYNAMIC_SELECT.value]}),
+    ] = ApiFieldCategory.DYNAMIC_SELECT
+    data_source: ApiDynamicDataSourceBinding
+
+
 class ApiOutputConfiguration(BaseModel):
     """
     API 输出整体配置
@@ -684,11 +897,13 @@ class ApiOutputConfiguration(BaseModel):
     groups: List[ApiOutputGroup] = PydanticField(default_factory=list, title=gettext_lazy("输出分组列表"))
     enable_pagination: bool = PydanticField(False, title=gettext_lazy("启用分页"))
     pagination_config: List[ApiPaginationConfig] = PydanticField(default_factory=list, title=gettext_lazy("分页配置"))
-    result_schema: Annotated[Dict[str, Any], JSONField(allow_null=True),] = PydanticField(
-        default_factory=dict,
+    result_schema: ApiResultSchema = PydanticField(
+        default_factory=ApiResultSchema,
         title=gettext_lazy("调试输出Schema"),
-        description=gettext_lazy("前端调试解析出的响应结构，后端不做处理"),
     )
+    response_mode: ToolExecutionMode = ToolExecutionMode.SYNC
+    polling: Optional[ApiPollingConfig] = None
+    last_debug_execution_id: Optional[UUID] = None
 
     @field_validator('groups')
     @classmethod
@@ -698,23 +913,17 @@ class ApiOutputConfiguration(BaseModel):
 
 # API 输入变量
 ApiInputVariableUnion = Annotated[
-    Union[TimeRangeInputVariable, ApiStandardInputVariable, ApiSelectInputVariable],
+    Union[TimeRangeInputVariable, ApiStandardInputVariable, ApiSelectInputVariable, ApiDynamicSelectInputVariable],
     PydanticField(discriminator="field_category"),
 ]
 
 
-class ApiToolConfig(BaseModel):
-    """
-    API工具配置
-    """
+class ApiToolRequestConfig(BaseModel):
+    """API 工具的提交请求及输入字段。"""
 
     api_config: ApiConfig
     input_variable: Annotated[List[ApiInputVariableUnion], ListField(child=DictField())] = PydanticField(
         default_factory=list, title=gettext_lazy("输入变量")
-    )
-    output_config: ApiOutputConfiguration = PydanticField(title=gettext_lazy("输出配置"))
-    default_value_overrides: DefaultValueOverrides = PydanticField(
-        default_factory=DefaultValueOverrides, title=gettext_lazy("参数默认值覆盖")
     )
 
     @field_validator("input_variable")
@@ -725,6 +934,26 @@ class ApiToolConfig(BaseModel):
             key_field="raw_name",
             error_msg=lambda key: gettext("输入变量 raw_name %s 重复") % key,
         )
+
+
+class ApiTrialOutputConfig(BaseModel):
+    response_mode: ToolExecutionMode = ToolExecutionMode.SYNC
+    polling: Optional[ApiTrialPollingConfig] = None
+
+
+class ApiToolTrialConfig(ApiToolRequestConfig):
+    """单步骤调试可以从未填完整的草稿开始。"""
+
+    output_config: Optional[ApiTrialOutputConfig] = None
+
+
+class ApiToolConfig(ApiToolRequestConfig):
+    """用于保存和完整执行的 API 工具配置。"""
+
+    output_config: ApiOutputConfiguration = PydanticField(title=gettext_lazy("输出配置"))
+    default_value_overrides: DefaultValueOverrides = PydanticField(
+        default_factory=DefaultValueOverrides, title=gettext_lazy("参数默认值覆盖")
+    )
 
     @model_validator(mode="after")
     def validate_pagination_config(self):
@@ -751,6 +980,51 @@ class ApiToolConfig(BaseModel):
             raise ValueError(gettext("分页参数 raw_name 重复"))
 
         return self
+
+    @model_validator(mode="after")
+    def validate_response_mode(self):
+        output = self.output_config
+        if output.response_mode == ToolExecutionMode.SYNC:
+            if output.polling:
+                raise ValueError(gettext("同步工具不支持轮询配置"))
+            return self
+        if not output.polling:
+            raise ValueError(gettext("异步工具必须配置轮询"))
+        if output.enable_pagination or output.pagination_config:
+            raise ValueError(gettext("异步工具不支持同步分页"))
+        if api_request_origin(self.api_config.url) != api_request_origin(output.polling.poll_request.url):
+            raise ValueError(gettext("轮询 URL 必须与提交 URL 同源"))
+        return self
+
+
+def api_tool_has_dynamic_fields(config):
+    """识别 API 工具独有的动态输入字段。"""
+    if not isinstance(config, dict):
+        return False
+    variables = config.get("input_variable")
+    return isinstance(variables, list) and any(
+        isinstance(field, dict) and field.get("field_category") == ApiFieldCategory.DYNAMIC_SELECT
+        for field in variables
+    )
+
+
+def api_tool_response_mode(config):
+    output = config.get("output_config") if isinstance(config, dict) else None
+    if isinstance(output, dict) and output.get("response_mode") == ToolExecutionMode.ASYNC:
+        return ToolExecutionMode.ASYNC
+    return ToolExecutionMode.SYNC
+
+
+def api_tool_requires_extended_execution(config):
+    """识别配置中需要扩展执行协议的 API 工具。"""
+    output = config.get("output_config") if isinstance(config, dict) else None
+    result_schema = output.get("result_schema") if isinstance(output, dict) else None
+    return (
+        api_tool_response_mode(config) == ToolExecutionMode.ASYNC
+        or isinstance(result_schema, dict)
+        and result_schema.get("kind") in (ApiResultKind.FILES, ApiResultKind.MIXED)
+        or api_tool_has_dynamic_fields(config)
+    )
 
 
 # ==========================================

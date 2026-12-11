@@ -304,6 +304,11 @@ class Permission(object):
         """
         查询某批资源某批操作是否有权限
         """
+        if len(actions) == 1:
+            # 当前 IAM SDK 的多动作批量接口在无策略时把资源组误当成单个资源。
+            request = self.make_request(actions[0])
+            allowed = self.iam_client.batch_is_allowed(request, resources)
+            return {resource_id: {request.action.id: result} for resource_id, result in allowed.items()}
         request = self.make_multi_action_request(actions)
         result = self.iam_client.batch_resource_multi_actions_allowed(request, resources)
         return result

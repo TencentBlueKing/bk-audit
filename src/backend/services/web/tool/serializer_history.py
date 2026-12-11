@@ -1,0 +1,100 @@
+"""工具执行历史和附件的请求与结果契约。"""
+
+from django.utils.translation import gettext_lazy
+from rest_framework import serializers
+
+from services.web.common.constants import ScopeType
+from services.web.common.serializers import OptionalScopeQuerySerializer
+from services.web.tool.constants import (
+    ToolExecutionMode,
+    ToolExecutionSource,
+    ToolExecutionStatus,
+)
+
+
+class ToolFileMetadataSerializer(serializers.Serializer):
+    filename = serializers.CharField()
+    content_type = serializers.CharField()
+    size_bytes = serializers.IntegerField(min_value=0)
+
+
+class ToolAttachmentMetadataSerializer(ToolFileMetadataSerializer):
+    attachment_id = serializers.UUIDField()
+    previewable = serializers.BooleanField()
+
+
+class ToolExecutionListRequestSerializer(OptionalScopeQuerySerializer):
+    namespace = serializers.CharField(max_length=255)
+    source = serializers.ChoiceField(choices=ToolExecutionSource.choices, required=False)
+    tool_uid = serializers.CharField(max_length=64, required=False)
+    execution_mode = serializers.ChoiceField(choices=ToolExecutionMode.choices, required=False)
+    scope_type = serializers.ChoiceField(
+        choices=[*ScopeType.choices, ("", gettext_lazy("无范围"))],
+        required=False,
+        allow_blank=True,
+        help_text=gettext_lazy("省略表示不按范围过滤。空字符串表示无范围的调试记录。"),
+    )
+
+    def validate(self, attrs):
+        if attrs.get("scope_type") == "":
+            if attrs.get("scope_id"):
+                raise serializers.ValidationError({"scope_id": "无范围记录没有 scope_id。"})
+            attrs["scope_id"] = ""
+            return attrs
+        attrs = super().validate(attrs)
+        if attrs.get("scope_type") in (ScopeType.CROSS_SCENE, ScopeType.CROSS_SYSTEM):
+            attrs["scope_id"] = ""
+        return attrs
+
+
+class ToolExecutionDetailRequestSerializer(serializers.Serializer):
+    namespace = serializers.CharField(max_length=255)
+    execution_id = serializers.UUIDField()
+
+
+class ToolExecutionInputSummarySerializer(serializers.Serializer):
+    raw_name = serializers.CharField()
+    display_name = serializers.CharField()
+    hidden = serializers.BooleanField()
+    refillable = serializers.BooleanField()
+    value = serializers.JSONField(required=False, allow_null=True)
+
+    @staticmethod
+    def _hide_value(data):
+        if data["hidden"]:
+            data.pop("value", None)
+            data["refillable"] = False
+        return data
+
+    def validate(self, attrs):
+        return self._hide_value(attrs)
+
+    def to_representation(self, instance):
+        return self._hide_value(super().to_representation(instance))
+
+
+class ToolExecutionListItemSerializer(serializers.Serializer):
+    execution_id = serializers.UUIDField()
+    source = serializers.ChoiceField(choices=ToolExecutionSource.choices)
+    tool_uid = serializers.CharField(max_length=64, allow_blank=True)
+    scope_type = serializers.ChoiceField(choices=[*ScopeType.choices, ("", gettext_lazy("无范围"))], allow_blank=True)
+    scope_id = serializers.CharField(allow_blank=True)
+    execution_mode = serializers.ChoiceField(choices=ToolExecutionMode.choices)
+    status = serializers.ChoiceField(choices=ToolExecutionStatus.choices)
+    submitted_at = serializers.DateTimeField(format="iso-8601")
+    duration_ms = serializers.IntegerField(min_value=0)
+    input_summary = ToolExecutionInputSummarySerializer(many=True)
+
+
+class ToolExecutionDetailResponseSerializer(ToolExecutionListItemSerializer):
+    updated_at = serializers.DateTimeField(format="iso-8601")
+    finished_at = serializers.DateTimeField(format="iso-8601", allow_null=True)
+    message = serializers.CharField(allow_blank=True)
+    result = serializers.JSONField(allow_null=True)
+    attachments = ToolAttachmentMetadataSerializer(many=True)
+
+
+class ToolExecutionAttachmentRequestSerializer(serializers.Serializer):
+    namespace = serializers.CharField(max_length=255)
+    attachment_id = serializers.UUIDField()
+    disposition = serializers.ChoiceField(choices=["inline", "attachment"], default="attachment")
