@@ -16,6 +16,8 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
+from typing import Callable, Optional
+
 from bk_resource import api
 from django.utils.translation import gettext
 from rest_framework.permissions import BasePermission
@@ -24,7 +26,11 @@ from apps.feature.constants import FeatureTypeChoices
 from apps.feature.handlers import FeatureHandler
 from core.exceptions import PermissionException, ValidationError
 from core.models import get_request_username
-from services.web.common.caller_permission import should_skip_permission_from
+from services.web.common.caller_permission import (
+    extract_caller_context,
+    extract_extra_variables,
+    should_skip_permission,
+)
 from services.web.common.constants import BindingResourceType
 from services.web.common.scope_permission import ScopeInstancePermission
 from services.web.tool.exceptions import BkVisionSearchPermissionProhibited
@@ -32,11 +38,32 @@ from services.web.tool.models import Tool
 
 
 class CallerContextPermission(BasePermission):
-    """调用方资源上下文权限：命中且有权限则整体放行"""
+    """调用方资源上下文权限：命中且有权限则整体放行。
+
+    关联对象（current_type / current_object_id）由服务端按实际访问目标确定，
+    不接受请求入参声明：否则调用方可复用同一份风险上下文声明任意工具/策略，
+    绕过「风险 → 策略 → 工具」的绑定校验。
+    """
+
+    def __init__(self, current_type: str, get_instance_id: Callable[[], Optional[str]]):
+        self.current_type = current_type
+        self.get_instance_id = get_instance_id
 
     def has_permission(self, request, view):
         username = get_request_username()
-        return should_skip_permission_from(request, username)
+        crt, cri = extract_caller_context(request)
+        if not crt or not cri:
+            # 未携带调用方上下文：交回 AnyOfPermissions 走原有权限校验
+            return False
+        instance_id = self.get_instance_id()
+        if not instance_id:
+            # 无法确定实际访问目标：不做上下文放行
+            return False
+        extras = extract_extra_variables(request)
+        # 服务端确定的关联对象覆盖请求声明值
+        extras["current_type"] = self.current_type
+        extras["current_object_id"] = str(instance_id)
+        return should_skip_permission(crt, cri, username, **extras)
 
 
 class UseToolPermission(ScopeInstancePermission):
