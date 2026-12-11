@@ -14,10 +14,28 @@ from tests.base import TestCase
 
 class TestCallerPermission(TestCase):
     def test_should_skip_permission_risk_allowed(self):
-        # 不再直接 mock RiskCallerPermission，改为模拟风险查看权限通过
+        # 携带完整下钻上下文（current_type + current_object_id）且风险权限通过时应放行
         with mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True):
-            # 仅携带 risk 上下文（不带 current_type/current_object_id），命中则应放行
-            self.assertTrue(should_skip_permission("risk", "R123", username="u1"))
+            with mock.patch(
+                "services.web.common.caller_permission.RiskCallerPermission.extra_context_validate",
+                return_value=True,
+            ):
+                self.assertTrue(
+                    should_skip_permission(
+                        "risk",
+                        "R123",
+                        username="u1",
+                        current_type="tool",
+                        current_object_id="T1",
+                    )
+                )
+
+    def test_should_skip_permission_risk_missing_context_rejected(self):
+        # 仅携带 risk 上下文（不带 current_type/current_object_id）必须拒绝：
+        # 无法确定实际访问目标时放行等于允许跳过原有工具/策略权限校验
+        with mock.patch("services.web.risk.permissions.RiskViewPermission.has_risk_permission", return_value=True):
+            with self.assertRaises(PermissionException):
+                should_skip_permission("risk", "R123", username="u1")
 
     def test_should_skip_permission_risk_denied(self):
         # 不再直接 mock RiskCallerPermission，改为模拟风险查看权限不通过

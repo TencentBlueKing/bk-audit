@@ -16,6 +16,7 @@ from apps.permission.handlers.resource_types import ResourceEnum
 from core.exceptions import ValidationError
 from core.utils.data import get_value_by_request, get_value_by_request_or_path
 from core.view_sets import APIGWViewSet, UserAPIGWViewSet
+from services.web.common.caller_permission import CurrentType
 from services.web.tool.exceptions import ToolDoesNotExist
 from services.web.tool.models import Tool
 from services.web.tool.permissions import CallerContextPermission, UseToolPermission
@@ -80,17 +81,24 @@ class ToolViewSet(ToolExecuteContactMixin, ResourceViewSet):
             ]
         if self.action in ["sql_analyse_with_tool"]:
             return [UseToolPermission(get_instance_id=self.get_tool_uid)]
-        if self.action in ["execute", "enum_mapping_by_collection_keys", "enum_mapping_by_collection"]:
+        if self.action in ["execute"]:
             return [
                 AnyOfPermissions(
-                    CallerContextPermission(),
+                    CallerContextPermission(CurrentType.TOOL.value, self.get_tool_uid),
+                    UseToolPermission(),
+                )
+            ]
+        if self.action in ["enum_mapping_by_collection_keys", "enum_mapping_by_collection"]:
+            return [
+                AnyOfPermissions(
+                    CallerContextPermission(CurrentType.TOOL.value, self.get_tool_uid_by_related_object),
                     UseToolPermission(),
                 )
             ]
         if self.action == "input_variable_candidates":
             return [
                 AnyOfPermissions(
-                    CallerContextPermission(),
+                    CallerContextPermission(CurrentType.TOOL.value, self.get_tool_uid),
                     UseToolPermission(get_instance_id=self.get_tool_uid),
                 )
             ]
@@ -99,6 +107,14 @@ class ToolViewSet(ToolExecuteContactMixin, ResourceViewSet):
     def get_tool_uid(self):
         """工具详情类接口优先从请求上下文中的路由主键读取 uid。"""
         return get_value_by_request_or_path(self.request, "uid")
+
+    def get_tool_uid_by_related_object(self):
+        """枚举集合类接口无路由主键，目标工具由请求体的 related_object_id 指定。
+
+        只认请求体：与资源层读取同一数据源，避免 query/body 分离导致
+        鉴权对象与实际取数对象不一致。
+        """
+        return (getattr(self.request, "data", None) or {}).get("related_object_id")
 
     resource_routes = [
         ResourceRoute(
@@ -155,10 +171,19 @@ class MCPUserToolViewSet(ToolExecuteContactMixin, UserAPIGWViewSet):
             raise ToolDoesNotExist()
         return tool.uid
 
+    def get_tool_uid(self):
+        """MCP 执行接口从路由主键读取工具 uid。"""
+        return get_value_by_request_or_path(self.request, "uid")
+
     def get_permissions(self):
         permissions = super().get_permissions()
         if self.action == "execute":
-            permissions.append(AnyOfPermissions(CallerContextPermission(), UseToolPermission()))
+            permissions.append(
+                AnyOfPermissions(
+                    CallerContextPermission(CurrentType.TOOL.value, self.get_tool_uid),
+                    UseToolPermission(),
+                )
+            )
         elif self.action == "detail_by_name":
             permissions.append(UseToolPermission(get_instance_id=self.get_tool_uid_by_name))
         return permissions

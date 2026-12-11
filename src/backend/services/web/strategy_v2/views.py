@@ -31,6 +31,7 @@ from apps.permission.handlers.drf import (
 )
 from apps.permission.handlers.resource_types import ResourceEnum
 from core.utils.data import get_value_by_request, get_value_by_request_or_path
+from services.web.common.caller_permission import CurrentType
 from services.web.risk.models import Risk
 from services.web.risk.permissions import RiskViewPermission
 from services.web.scene.constants import BindingType, ResourceVisibilityType
@@ -64,6 +65,10 @@ class StrategyViewSet(ResourceViewSet):
             .values_list("scene_id", flat=True)
             .first()
         )
+
+    def get_strategy_id_from_body(self):
+        """调用方上下文专用的策略主键读取：只认请求体，与资源层同一数据源。"""
+        return (getattr(self.request, "data", None) or {}).get("related_object_id")
 
     def get_permissions(self):
         if self.action in ["list"]:
@@ -109,7 +114,7 @@ class StrategyViewSet(ResourceViewSet):
         if self.action in ["enum_mapping_by_collection_keys", "enum_mapping_by_collection"]:
             return [
                 AnyOfPermissions(
-                    CallerContextPermission(),
+                    CallerContextPermission(CurrentType.STRATEGY.value, self.get_strategy_id_from_body),
                     InstanceActionPermission(
                         actions=[ActionEnum.LIST_STRATEGY],
                         resource_meta=ResourceEnum.SCENE,

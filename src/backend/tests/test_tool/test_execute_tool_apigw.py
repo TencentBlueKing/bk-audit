@@ -32,14 +32,15 @@ class TestExecuteToolAPIGWResource(TestCase):
                 return_value=mock_executor,
             ) as mock_create_executor,
             mock.patch("tool.resources.recent_tool_usage_manager.record_usage") as mock_record_usage,
-            mock.patch("tool.resources.should_skip_permission_from") as mock_skip_permission,
+            mock.patch("tool.resources.assert_caller_context_permission") as mock_caller_check,
         ):
             result = self.resource.tool.execute_tool_apigw({"uid": "tool_uid", "params": {}})
         self.assertEqual(result["tool_type"], ToolTypeEnum.BK_VISION.value)
         self.assertEqual(result["data"], {"ok": True})
         mock_create_executor.assert_called_once_with(tool)
         mock_record_usage.assert_called_once_with("admin", tool.uid, for_square=False)
-        mock_skip_permission.assert_not_called()
+        # APIGW 应用态执行覆写了 perform_request，不走调用方上下文二次校验
+        mock_caller_check.assert_not_called()
 
     def test_execute_tool_apigw_allows_unpublished_tool(self):
         """广场展示关闭（unpublished）的工具仍可执行：开关仅控制工具广场展示"""
