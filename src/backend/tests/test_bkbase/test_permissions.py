@@ -80,26 +80,22 @@ class PermissionTests(SimpleTestCase):
                 with self.assertRaises(BKBaseResourceMappingError):
                     MineBizRtTableHandler("MineBizRt").list_tables()
 
-    def test_business_fields_and_empty_authorized_tables_keep_their_menu_meaning(self):
-        for rows, expected in (([], []), ([{"bk_biz_id": 7}], [{"label": "Test(7)", "value": "7"}])):
-            with self.subTest(rows=rows), mock.patch.object(
-                permissions, "list_user_rts", return_value=rows
-            ), mock.patch.object(
-                permissions.resource.meta,
-                "get_spaces_mine",
-                return_value=[{"id": "7", "name": "Test", "space_type_id": permissions.SpaceType.BIZ.value}],
-            ), mock.patch.object(
-                permissions, "get_bkbase_context", return_value=self.context
-            ), mock.patch(
-                "services.web.strategy_v2.utils.table.get_request_username", return_value="user_a"
-            ):
+    def test_project_directory_and_empty_projects_keep_their_menu_meaning(self):
+        for projects, expected in (
+            ([], []),
+            ([{"namespace": "project_7", "label": "Test(7)"}], [{"label": "Test(7)", "value": "project_7"}]),
+        ):
+            with self.subTest(projects=projects), mock.patch.object(
+                permissions, "list_user_projects", return_value=projects
+            ) as listing:
                 self.assertEqual(MineBizRtTableHandler("MineBizRt").list_tables(), expected)
+            self.assertEqual(listing.call_args.kwargs, {"include_alias": True})
 
     def test_menu_consumer_propagates_mapping_failure_instead_of_successful_empty_list(self):
         with mock.patch.object(
             permissions,
-            "get_bizs_list",
-            side_effect=BKBaseResourceMappingError(message="Scope business fields missing"),
+            "list_user_projects",
+            side_effect=BKBaseResourceMappingError(message="Invalid Namespace identity"),
         ):
             with self.assertRaises(BKBaseResourceMappingError):
                 MineBizRtTableHandler("MineBizRt").list_tables()

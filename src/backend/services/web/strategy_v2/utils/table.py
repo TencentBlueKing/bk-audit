@@ -19,7 +19,7 @@ to the current version of the project delivered to anyone in the future.
 import abc
 from typing import List, Set
 
-from bk_resource import resource
+from bk_resource import api, resource
 from blueapps.utils.logger import logger
 from blueapps.utils.request_provider import get_request_username
 from django.conf import settings
@@ -338,20 +338,53 @@ class MineBizRtTableHandler(TableHandler):
         self.bk_biz_id = kwargs.get("bk_biz_id")
         self.bk_username = get_request_username() or ""
 
+    @bkbase_metadata.list_read_scope()
+    def list_v4_tables(self) -> List[dict]:
+        """按个人项目英文名（目录 value）批量读取原始数据集，value 即路径 namespace。"""
+        context = get_bkbase_context(user=self.bk_username)
+        projects = bkbase_permissions.list_user_projects(context=context)
+        request = bkbase_permissions.require_user(context)
+        if not projects:
+            return []
+        batches = api.bk_base_v4.user_dataset_list_raw.bulk_request(
+            [
+                {
+                    "tenant": context["tenant"],
+                    "namespace": value,
+                    "permissions": ["query"],
+                    "_request": request,
+                }
+                for value in projects
+            ]
+        )
+        tables = {}
+        for batch in batches:
+            for row in batch["list"]:
+                rt_id = row["dataset_name"]
+                tables.setdefault(rt_id, row.get("dataset_alias") or rt_id)
+        return [{"label": alias, "value": rt_id} for rt_id, alias in sorted(tables.items())]
+
     def list_tables(self) -> List[dict]:
         """
         获取列表数据
-        - 不传 bk_biz_id: 只返回业务列表
-        - 传 bk_biz_id: 返回该业务下的结果表
+        - V4: 不传 bk_biz_id 返回项目业务英文名目录，传入时按英文名批量读取全部原始数据集
+        - V3: 不传 bk_biz_id 只返回业务列表，传入时返回该业务下的结果表
         """
         try:
-            # V4已选业务直接读取个人表权限，避免先为未使用的业务列表重复枚举。
-            if not self.bk_biz_id or get_bkbase_version() == BKBaseVersion.V3:
-                biz_list_result = bkbase_permissions.get_bizs_list(
-                    bk_username=self.bk_username, action_id=UserAuthActionEnum.RT_QUERY, dimension=AUTH_DIMENSION_BIZ
-                )
-                if not isinstance(biz_list_result, list):
-                    return []
+            if get_bkbase_version() == BKBaseVersion.V4:
+                # 一级菜单返回项目目录的业务英文名；进入业务后按英文名批量读取原始数据集。
+                if not self.bk_biz_id:
+                    return [
+                        {"label": project["label"], "value": project["namespace"]}
+                        for project in bkbase_permissions.list_user_projects(include_alias=True)
+                    ]
+                return self.list_v4_tables()
+
+            biz_list_result = bkbase_permissions.get_bizs_list(
+                bk_username=self.bk_username, action_id=UserAuthActionEnum.RT_QUERY, dimension=AUTH_DIMENSION_BIZ
+            )
+            if not isinstance(biz_list_result, list):
+                return []
 
             # 如果指定了业务 ID，只返回该业务下的结果表
             if self.bk_biz_id:

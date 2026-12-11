@@ -67,6 +67,7 @@ class UserDatasetPermissionTests(SimpleTestCase):
             )
         )
         self.enterContext(mock.patch("services.web.bkbase.common.get_local_request", return_value=self.request))
+        self.enterContext(mock.patch("blueapps.utils.request_provider.get_local_request", return_value=self.request))
         self.enterContext(mock.patch.object(table, "get_request_username", return_value="synthetic_user"))
         self.spaces = self.enterContext(
             mock.patch.object(
@@ -108,8 +109,9 @@ class UserDatasetPermissionTests(SimpleTestCase):
 
     def transport(self, method, url, **kwargs):
         path = urlparse(url).path
+        raw = path.endswith("/dataset_list_raw/")
         auth = json.loads(kwargs["headers"]["x-bkapi-authorization"])
-        self.assertEqual(method, "GET")
+        self.assertEqual(method, "POST" if raw else "GET")
         if auth.get("bk_username") == "synthetic_admin":
             self.assertEqual(auth["access_token"], "synthetic-platform-token")
             self.assertNotIn("bk_token", auth)
@@ -118,12 +120,30 @@ class UserDatasetPermissionTests(SimpleTestCase):
             self.assertEqual(auth["bk_username"], "synthetic_user")
             self.assertEqual(auth["bk_token"], "synthetic-user-token")
         self.assertEqual(kwargs["headers"]["X-Bk-Tenant-Id"], "tenant_a")
-        self.assertNotIn("json", kwargs)
-        params = kwargs.get("params", {})
+        if raw:
+            self.assertNotIn("params", kwargs)
+        else:
+            self.assertNotIn("json", kwargs)
+        params = kwargs.get("json", {}) if raw else kwargs.get("params", {})
         self.assertNotIn("_request", params)
         self.assertNotIn("tenant", params)
         self.calls.append({"path": path, "params": deepcopy(params)})
-        if path.endswith("/v4/tenants/tenant_a/namespaces"):
+        if raw:
+            self.assertEqual(params, {"permissions": ["query"]})
+            namespace = path.split("/dataset/", 1)[1].split("/", 1)[0]
+            rows = []
+            for page in (1, 2):
+                payload = self.pages.get((namespace, page))
+                if isinstance(payload, Exception):
+                    raise payload
+                if payload:
+                    rows.extend(deepcopy(payload["list"]))
+            # 请求 permissions=["query"] 时上游只返回可查询数据集。
+            rows = [row for row in rows if row.get("permissions", {}).get("query") is True]
+            for row in rows:
+                row["permission_result"] = {"query": True}
+            data = {"pages_num": int(bool(rows)), "list": rows}
+        elif path.endswith("/v4/tenants/tenant_a/namespaces"):
             self.assertEqual(params, {})
             data = deepcopy(self.projects)
         elif "/v4/databus/dataset/" in path and path.endswith("/dataset_list/"):
@@ -178,7 +198,10 @@ class UserDatasetPermissionTests(SimpleTestCase):
     def test_real_list_tables_request_and_project_asset_menu_are_connected(self):
         with mock.patch.object(ListTables, "cache_type", None):
             menu = ListTables().request({"table_type": "MineBizRt", "bk_biz_id": 7})
-        self.assertEqual(menu, [{"label": "Synthetic 7_alpha", "value": "7_alpha"}])
+        self.assertEqual(
+            menu,
+            [{"label": f"Synthetic {rt_id}", "value": rt_id} for rt_id in ("7_alpha", "8_beta", "9_gamma")],
+        )
         with mock.patch.object(
             metadata,
             "get_result_table",
@@ -223,7 +246,7 @@ class UserDatasetPermissionTests(SimpleTestCase):
             APIRequestError(module_name="bkbase_v4", url="/v4/tenants/", result="synthetic failure"),
         ):
             with self.subTest(error=type(error).__name__), mock.patch.object(
-                permissions, "get_bizs_list", side_effect=error
+                permissions, "list_user_projects", side_effect=error
             ):
                 with self.assertRaises(type(error)):
                     table.MineBizRtTableHandler("MineBizRt").list_tables()
@@ -289,9 +312,14 @@ class UserDatasetPermissionTests(SimpleTestCase):
     def test_v4_selected_business_menu_enumerates_datasets_once_without_biz_list(self):
         with mock.patch.object(ListTables, "cache_type", None):
             result = ListTables().request({"table_type": "MineBizRt", "bk_biz_id": 7})
-        self.assertEqual(result, [{"label": "Synthetic 7_alpha", "value": "7_alpha"}])
-        self.assertCountEqual([call["params"].get("page") for call in self.calls], [None, 1, 2, 1])
-        self.assertEqual(len({(call["path"], call["params"].get("page")) for call in self.calls}), 4)
+        self.assertEqual(
+            result,
+            [{"label": f"Synthetic {rt_id}", "value": rt_id} for rt_id in ("7_alpha", "8_beta", "9_gamma")],
+        )
+        self.assertEqual(self.calls[0]["params"], {})
+        self.assertEqual([call["params"] for call in self.calls[1:]], [{"permissions": ["query"]}] * 2)
+        self.assertEqual(len({call["path"] for call in self.calls[1:]}), 2)
+        self.assertTrue(all(call["path"].endswith("/dataset_list_raw/") for call in self.calls[1:]))
         self.spaces.assert_not_called()
         self.assertTrue(all(call.args[0] is self.request for call in self.auth.call_args_list))
 
