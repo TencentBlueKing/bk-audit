@@ -121,7 +121,7 @@
   import { useI18n } from 'vue-i18n';
   import { useRouter } from 'vue-router';
 
-  import { openAuditConfirm } from '@utils/assist/audit-confirm';
+  import { buildDeleteInputHint, openAuditConfirm } from '@utils/assist/audit-confirm';
 
   import SceneManageService from '@service/scene-manage';
   import MetaManageService from '@service/meta-manage';
@@ -691,23 +691,12 @@
   const handleToggleStatus = (row: SceneModel) => {
     if (row.status === 'enabled') {
       openAuditConfirm({
-        kind: 'delete-input',
+        kind: 'danger',
         title: t('确定停用该场景？'),
+        metas: [{ label: t('场景名称'), value: row.name }],
         description: t('停用后，该场景下的所有资源将不可用，已产生的风险数据不受影响，请谨慎操作！'),
-        inputHint: [
-          t('请输入场景名称「'),
-          {
-            text: row.name,
-            tone: 'link',
-            onClick: () => handleCopySceneName(row.name),
-          },
-          t('」以确认停用'),
-        ],
-        inputPlaceholder: t('请输入场景名称'),
-        expectedInput: row.name,
         confirmText: t('停用'),
         cancelText: t('取消'),
-        confirmTheme: 'primary',
         onConfirm: () => SceneManageService.disableScene(row.scene_id).then(() => {
           messageSuccess(t('停用成功'));
           listRef.value?.fetchData({});
@@ -734,15 +723,12 @@
         { text: t('永久删除该场景及其所有关联配置（策略、规则、通知组等）'), tone: 'danger' },
         t('，不可恢复，请谨慎操作！'),
       ],
-      inputHint: [
-        t('请输入场景名称「'),
-        {
-          text: row.name,
-          tone: 'link',
-          onClick: () => handleCopySceneName(row.name),
-        },
-        t('」以确认删除'),
-      ],
+      inputHint: buildDeleteInputHint({
+        label: t('请输入场景名称'),
+        name: row.name,
+        suffix: t('以确认删除'),
+        onCopy: () => handleCopySceneName(row.name),
+      }),
       inputPlaceholder: t('请输入待删除的场景名称'),
       expectedInput: row.name,
       confirmText: t('删除'),
