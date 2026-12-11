@@ -20,6 +20,8 @@ from bk_resource import resource
 from bk_resource.settings import bk_resource_settings
 from bk_resource.viewsets import ResourceRoute, ResourceViewSet
 from django.contrib.auth import get_user_model
+from django.utils.decorators import method_decorator
+from django.views.decorators.cache import never_cache
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -34,7 +36,7 @@ class ViewSet(ResourceViewSet):
         return super().get_permissions()
 
     resource_routes = [
-        ResourceRoute("GET", resource.entry.home),
+        ResourceRoute("GET", resource.entry.home, decorators=[method_decorator(never_cache)]),
         ResourceRoute("GET", resource.entry.ping, endpoint="ping"),
         ResourceRoute("GET", resource.entry.logout, endpoint="logout"),
         ResourceRoute("GET", resource.entry.generate_watermark, endpoint="watermark"),

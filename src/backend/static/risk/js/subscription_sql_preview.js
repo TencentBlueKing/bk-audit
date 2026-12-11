@@ -1,18 +1,6 @@
 (function () {
   const gettextFn = window.gettext || function (text) { return text; };
 
-  function getCsrfToken() {
-    const name = "csrftoken";
-    const cookies = document.cookie ? document.cookie.split(";") : [];
-    for (let cookie of cookies) {
-      cookie = cookie.trim();
-      if (cookie.startsWith(name + "=")) {
-        return decodeURIComponent(cookie.substring(name.length + 1));
-      }
-    }
-    return "";
-  }
-
   function showMessage(container, message, level = "info") {
     container.innerHTML = "";
     if (!message) {
@@ -116,7 +104,7 @@
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            "X-CSRFToken": getCsrfToken(),
+            "X-CSRFToken": form.querySelector('[name="csrfmiddlewaretoken"]')?.value ?? "",
           },
           body: JSON.stringify(payload),
           credentials: "same-origin",
