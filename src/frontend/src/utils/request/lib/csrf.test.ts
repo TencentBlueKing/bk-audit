@@ -49,9 +49,15 @@ request.send();
 expect(request.headers, [[csrfHeader, 'exampleToken']], 'BKVision POST should include the token');
 
 request.open('POST', vision);
-request.setRequestHeader(csrfHeader.toLowerCase(), 'alreadySet');
+request.setRequestHeader(csrfHeader.toLowerCase(), '');
+request.setRequestHeader(csrfHeader, 'sdkCookieToken');
+request.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
 request.send();
-expect(request.headers, [[csrfHeader.toLowerCase(), 'alreadySet']], 'An existing header should not be duplicated');
+expect(
+  request.headers,
+  [['X-Requested-With', 'XMLHttpRequest'], [csrfHeader, 'exampleToken']],
+  'BKVision POST should send only the current session token and preserve unrelated headers',
+);
 
 request.open('GET', vision);
 request.send();
@@ -62,10 +68,12 @@ request.send();
 expect(request.headers, [], 'Other audit endpoints should not use the BKVision adapter');
 
 request.open('POST', 'https://other.example.com/audit/bkvision/items/');
+request.setRequestHeader(csrfHeader, 'otherAppToken');
 request.send();
-expect(request.headers, [], 'Other origins should not use the BKVision adapter');
+expect(request.headers, [[csrfHeader, 'otherAppToken']], 'Other origins should keep their own header');
 
 setCsrfToken(undefined);
 request.open('POST', vision);
+request.setRequestHeader(csrfHeader, 'sdkCookieToken');
 request.send();
-expect(request.headers, [], 'An unset token should be omitted');
+expect(request.headers, [], 'A missing session token should leave the header unset');

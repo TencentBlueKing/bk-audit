@@ -42,10 +42,11 @@ export const installBkVisionCsrf = () => {
   };
 
   xhr.setRequestHeader = function (name, value) {
-    setRequestHeader.call(this, name, value);
-    if (name.toLowerCase() === csrfHeader.toLowerCase()) {
-      requests.delete(this);
+    // The SDK reads a CSRF cookie. Send the current session token once in send().
+    if (requests.has(this) && name.toLowerCase() === csrfHeader.toLowerCase()) {
+      return;
     }
+    setRequestHeader.call(this, name, value);
   };
 
   xhr.send = function (body) {
