@@ -6,6 +6,13 @@
 
 它核对根和后端的项目指引及已登记的资料链接，并报告根、后端、前端 `.agents/skills` 下发现的技能文件位置，以及本地后端环境路径的状态。技能可见范围以实际客户端为准。依赖和隔离是否符合要求按[后端测试指南](../../../../src/backend/docs/testing.md#worktree-隔离)验收。
 
+需要核对某个技能副本是否与已知来源一致时，可在 `check` 中显式指定本地来源目录或其中的 `SKILL.md`：
+
+    KNOWN_SKILL_SOURCE=./path-to-known-skill
+    python3 agent/shared/tools/worktree-bootstrap/bootstrap.py check --skill-source "$KNOWN_SKILL_SOURCE"
+
+工具按来源目录名，在根、后端和前端的 `.agents/skills` 中查找同名技能包，并递归比较包内文件（包括 `references`、`scripts`、`assets`、`agents` 等目录）。忽略 `.git` 和常见缓存目录；技能目录、包内或安装路径出现符号链接时不跟随，并报告 `UNDETERMINABLE`，无法据此判定链接目标的副本是否匹配。相对 `--skill-source` 以所选 worktree 根目录为基准。输出 `MATCH`、`DIFFERENT`、`MISSING` 或 `UNDETERMINABLE`；只有所有找到的副本都完整且一致时该项通过，否则 `check` 返回失败。此检查只读取明确指定的本地目录，不联网、不安装技能；它不判断客户端是否发现技能，也不推断未指定来源的可信性。
+
 如果团队或个人已有明确要跨树共用的资料，可选用下面的白名单和 `apply` 接入。个人工作区约定可写在长期保留 checkout 的 `src/backend/debug/local-project/AGENTS.md`，并按需登记其目录。
 
 ## 边界与设计
@@ -14,7 +21,7 @@
 - 源码随 Git；本机配置、程序快照和 hook 存在仓库的 Git 公共目录，不提交个人路径，不改全局配置。
 - hook 执行已审阅程序的**安装快照**，不执行新分支携带的代码，旧分支没有该脚本也可初始化。
 - 根/后端 AGENTS.md 必须来自当前 checkout 且被跟踪；缺失只报告，不复制主分支的指引。
-- 技能准备见 [onboarding](../../skills/bk-audit-onboarding/references/workspace.md)。工具仅报告技能文件，客户端发现和版本需另行核对。
+- 技能准备见 [onboarding](../../skills/bk-audit-onboarding/references/workspace.md)。默认仅报告技能文件位置，指定 `--skill-source` 时比较包内容。客户端是否加载仍需另行核对。
 - 运行环境只报告本地路径状态。配置内容、认证、依赖及测试资源由实际环境准备步骤核对。
 - 专题中的文件会被共同读写；软链接不是只读权限。只选允许共同修改的资料，敏感材料和运行输出不要放入白名单。修改/删除链接内的内容会影响来源。
 
@@ -47,7 +54,7 @@
     python3 "$COMMON/worktree-bootstrap/bootstrap.py" check
     python3 "$COMMON/worktree-bootstrap/bootstrap.py" apply
 
-check 只读，无白名单时仍检查当前 checkout。apply 要求已有白名单，用于补齐缺失的资料链接。指引缺失、白名单损坏或资料链接冲突返回 1。技能和运行环境路径仅作提示。
+check 只读，无白名单时仍检查当前 checkout。apply 要求已有白名单，用于补齐缺失的资料链接。指引缺失、白名单损坏或资料链接冲突返回 1。默认情况下，技能和运行环境路径仅作提示。显式请求的技能比对未通过时返回 1。
 也可从含源码的 checkout 调用 python3 "$TOOL" --worktree /path/to/tree check。
 
 - 缺失链接：check 报告；apply 创建必要父目录和链接。

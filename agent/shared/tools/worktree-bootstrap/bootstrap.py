@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Opt-in, repository-local worktree material bootstrap (Python 3.9+)."""
 import argparse
+import hashlib
 import json
 import os
 import shlex
@@ -11,6 +12,8 @@ from pathlib import Path, PurePosixPath
 
 STATE = "worktree-bootstrap"
 MARKER = "# bk-audit-worktree-bootstrap-v1"
+SKILL_LOCATIONS = (".agents/skills", "src/backend/.agents/skills", "src/frontend/.agents/skills")
+CACHE_DIR_NAMES = {".cache", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"}
 
 
 def git(root, *args, allow_missing=False):
@@ -103,7 +106,129 @@ def load_config(common):
         return validate_config(json.load(stream), common)
 
 
-def check_or_apply(root, common, apply):
+def skill_package_entries(package_root):
+    """Read a local skill package without following any symlinks."""
+    if package_root.is_symlink() or not package_root.is_dir():
+        raise OSError("skill package is not a regular directory")
+    entries = {}
+
+    def visit(directory):
+        for path in directory.iterdir():
+            if path.name == ".git" or path.name in CACHE_DIR_NAMES:
+                continue
+            relative = path.relative_to(package_root).as_posix()
+            if path.is_symlink():
+                raise OSError("skill package contains a symlink")
+            if path.is_dir():
+                entries[relative] = ("directory", None)
+                visit(path)
+            elif path.is_file():
+                digest = hashlib.sha256()
+                with path.open("rb") as stream:
+                    for chunk in iter(lambda: stream.read(65536), b""):
+                        digest.update(chunk)
+                entries[relative] = ("file", digest.digest())
+            else:
+                raise OSError("skill package contains an unsupported entry")
+
+    visit(package_root)
+    return entries
+
+
+def ensure_no_symlink_path(root, path):
+    current = root
+    for part in path.relative_to(root).parts:
+        current = current / part
+        if current.is_symlink():
+            raise OSError("skill package path contains a symlink")
+
+
+def find_skill_files(root, location):
+    skills_root = root / location
+    try:
+        ensure_no_symlink_path(root, skills_root)
+        if not skills_root.is_dir():
+            return False, False
+        uncertain = False
+        for package_root in skills_root.iterdir():
+            if package_root.is_symlink():
+                uncertain = True
+                continue
+            if not package_root.is_dir():
+                continue
+            skill_file = package_root / "SKILL.md"
+            if skill_file.is_symlink():
+                uncertain = True
+            elif skill_file.is_file() and os.access(skill_file, os.R_OK):
+                return True, uncertain
+        return False, uncertain
+    except OSError:
+        return False, True
+
+
+def compare_known_skill(root, source_value):
+    """Compare one explicit local skill package with same-named installed copies."""
+    try:
+        source = Path(source_value)
+        if not source.is_absolute():
+            source = root / source
+        if source.is_dir():
+            source_root = source
+        elif source.name == "SKILL.md":
+            source_root = source.parent
+        else:
+            raise OSError("source must be a skill directory or SKILL.md")
+        if (source_root / "SKILL.md").is_symlink() or not (source_root / "SKILL.md").is_file():
+            raise OSError("source SKILL.md is missing or unreadable")
+        source_entries = skill_package_entries(source_root)
+        skill_name = source_root.name
+    except (OSError, RuntimeError, ValueError):
+        print("INFO skill comparison: UNDETERMINABLE (known package is missing, unreadable or contains a symlink)")
+        return 1
+
+    found = False
+    failures = 0
+    for location in SKILL_LOCATIONS:
+        relative = location + "/" + skill_name
+        package_root = root / relative
+        try:
+            ensure_no_symlink_path(root, package_root)
+            if not os.path.lexists(package_root):
+                continue
+            found = True
+            if not package_root.is_dir():
+                raise OSError("installed skill package is not a regular directory")
+            skill_file = package_root / "SKILL.md"
+            if skill_file.is_symlink() or not skill_file.is_file():
+                print("INFO skill comparison: MISSING", relative + "/SKILL.md")
+                failures += 1
+                continue
+            installed_entries = skill_package_entries(package_root)
+        except (OSError, RuntimeError):
+            print(
+                "INFO skill comparison: UNDETERMINABLE",
+                relative,
+                "(installed package is unreadable or contains a symlink)",
+            )
+            failures += 1
+            continue
+        differences = sorted(
+            path
+            for path in source_entries.keys() | installed_entries.keys()
+            if source_entries.get(path) != installed_entries.get(path)
+        )
+        if not differences:
+            print("INFO skill comparison: MATCH", relative, "(package)")
+        else:
+            print("INFO skill comparison: DIFFERENT", relative, "(package paths:", ", ".join(differences) + ")")
+            failures += 1
+    if not found and not failures:
+        print("INFO skill comparison: MISSING", skill_name, "in project skill locations")
+        return 1
+    return 1 if failures else 0
+
+
+def check_or_apply(root, common, apply, skill_source=None):
     policy = state_dir(common) / "config.json"
     if not apply and not os.path.lexists(policy):
         source, shares = None, []
@@ -150,13 +275,22 @@ def check_or_apply(root, common, apply):
             print("CONFLICT:", error)
             failures += 1
     found_skills = False
-    for location in (".agents/skills", "src/backend/.agents/skills", "src/frontend/.agents/skills"):
-        if any(p.is_file() and os.access(p, os.R_OK) for p in (root / location).glob("*/SKILL.md")):
+    uninspected_skills = False
+    for location in SKILL_LOCATIONS:
+        found, uncertain = find_skill_files(root, location)
+        if found:
             print("INFO skill files found:", location)
             found_skills = True
-    if not found_skills:
+        if uncertain:
+            print("INFO skill files not inspected:", location, "(path contains a symlink or is unreadable)")
+            uninspected_skills = True
+    if not found_skills and not uninspected_skills:
         print("INFO no project skill files found in root, backend or frontend .agents/skills")
+    elif not found_skills:
+        print("INFO no readable project skill files confirmed")
     print("INFO client discovery and versions were not checked")
+    if skill_source is not None:
+        failures += compare_known_skill(root, skill_source)
     for location in ("src/backend/.env", "src/backend/config/local_settings.py", "src/backend/.venv"):
         path = root / location
         status = "missing"
@@ -210,7 +344,11 @@ def main():
     config.add_argument("--source-root", required=True)
     config.add_argument("--share", action="append", required=True, help="approved debug topic; repeatable")
     config.add_argument("--replace", action="store_true", help="replace existing local policy")
-    subs.add_parser("check", help="read-only readiness check")
+    check = subs.add_parser("check", help="read-only readiness check")
+    check.add_argument(
+        "--skill-source",
+        help="optional local skill directory or SKILL.md to compare with same-named project copies",
+    )
     subs.add_parser("apply", help="create missing links without replacing existing paths")
     subs.add_parser("install-hook", help="opt-in hook installation/update with stable runner snapshot")
     args = parser.parse_args()
@@ -229,7 +367,7 @@ def main():
             load_config(common)
             install_hook(common)
             return 0
-        return check_or_apply(root, common, args.command == "apply")
+        return check_or_apply(root, common, args.command == "apply", getattr(args, "skill_source", None))
     except (ValueError, OSError, RuntimeError) as error:
         print("ERROR:", error, file=sys.stderr)
         return 1
