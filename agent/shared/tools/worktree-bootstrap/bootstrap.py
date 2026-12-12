@@ -172,6 +172,8 @@ def compare_known_skill(root, source_value):
         source = Path(source_value)
         if not source.is_absolute():
             source = root / source
+        # Inspect the original components before a lookup or resolve() can follow an alias.
+        ensure_no_symlink_path(Path(source.anchor), source)
         if source.is_dir():
             source_root = source
         elif source.name == "SKILL.md":

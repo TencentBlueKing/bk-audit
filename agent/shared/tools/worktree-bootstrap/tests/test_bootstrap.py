@@ -126,15 +126,19 @@ class BootstrapTest(unittest.TestCase):
 
     def test_skill_source_symlink_is_rejected_before_normalization(self):
         source = self.base / "example"
-        source.mkdir()
-        (source / "SKILL.md").write_text("# Known skill\n")
-        alias = self.base / "alias"
+        installed = self.target / ".agents/skills/example"
+        for package in (source, installed):
+            (package / "references").mkdir(parents=True)
+            (package / "SKILL.md").write_text("# Known skill\n")
+        alias = self.target / "alias"
         alias.symlink_to(source, target_is_directory=True)
 
-        result = self.cli("check", "--skill-source", alias, ok=False)
-
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("INFO skill comparison: UNDETERMINABLE", result.stdout)
+        directory = alias / "references" / ".."
+        for value in (alias, directory, directory / "SKILL.md", directory.relative_to(self.target)):
+            with self.subTest(source=value):
+                result = self.cli("check", "--skill-source", value, ok=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("INFO skill comparison: UNDETERMINABLE", result.stdout)
 
     def test_relative_skill_source_is_resolved_from_selected_worktree(self):
         source = self.target / "known source" / "example"
