@@ -181,7 +181,8 @@ def compare_known_skill(root, source_value):
         if (source_root / "SKILL.md").is_symlink() or not (source_root / "SKILL.md").is_file():
             raise OSError("source SKILL.md is missing or unreadable")
         source_entries = skill_package_entries(source_root)
-        skill_name = source_root.name
+        # Resolve trailing ".." only after checking the original package for symlinks.
+        skill_name = source_root.resolve(strict=True).name
     except (OSError, RuntimeError, ValueError):
         print("INFO skill comparison: UNDETERMINABLE (known package is missing, unreadable or contains a symlink)")
         return 1
