@@ -91,6 +91,19 @@ export default class Config {
       ping_url: string;
     }>;
   };
+  /** 首页下发的 RUM 配置。token 只在初始化 SDK 前使用，写入 sessionStorage 前会删掉。 */
+  rum?: {
+    enabled?: boolean;
+    application?: {
+      name?: string;
+      environment?: string;
+      version?: string;
+    };
+    transport?: {
+      endpoint?: string;
+      token?: string;
+    };
+  };
   constructor(payload = {} as Config) {
     this.aegis_id = payload.aegis_id;
     this.app_code = payload.app_code;
@@ -123,6 +136,7 @@ export default class Config {
     this.audit_doc_config = payload.audit_doc_config;
     this.tenant_config = payload.tenant_config;
     this.agent_auth = payload.agent_auth;
+    this.rum = payload.rum;
   }
 
   initHelpInfo(params: Config['help_info']) {

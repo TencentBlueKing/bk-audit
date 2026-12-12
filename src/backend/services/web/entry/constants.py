@@ -89,6 +89,8 @@ SDK_CONFIG_KEY = "sdk_config"
 AUDIT_DOC_CONFIG_KEY = "audit_doc_config"
 PLATFORM_ADMIN_USERS_KEY = "platform_admin_users"
 AGENT_AUTH_KEY = "agent_auth"
+# 蓝鲸 RUM 非凭证配置。token 不写入该 key。
+RUM_CONFIG_KEY = "rum_config"
 
 # AI 实践文档地址
 AI_PRACTICES_KEY = "ai_practices"
