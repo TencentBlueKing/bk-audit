@@ -11,7 +11,7 @@
     KNOWN_SKILL_SOURCE=./path-to-known-skill
     python3 agent/shared/tools/worktree-bootstrap/bootstrap.py check --skill-source "$KNOWN_SKILL_SOURCE"
 
-工具按来源目录名，在根、后端和前端的 `.agents/skills` 中查找同名技能包，并递归比较包内文件（包括 `references`、`scripts`、`assets`、`agents` 等目录）。忽略 `.git` 和常见缓存目录；技能目录、包内或安装路径出现符号链接时不跟随，并报告 `UNDETERMINABLE`，无法据此判定链接目标的副本是否匹配。相对 `--skill-source` 以所选 worktree 根目录为基准。输出 `MATCH`、`DIFFERENT`、`MISSING` 或 `UNDETERMINABLE`；只有所有找到的副本都完整且一致时该项通过，否则 `check` 返回失败。此检查只读取明确指定的本地目录，不联网、不安装技能；它不判断客户端是否发现技能，也不推断未指定来源的可信性。
+工具按来源目录名，在根、后端和前端的 `.agents/skills` 中查找同名技能包，并递归比较包内文件（包括 `references`、`scripts`、`assets`、`agents` 等目录）。忽略 `.git` 和常见缓存目录；来源路径、包内或安装路径出现符号链接时不跟随，并报告 `UNDETERMINABLE`，无法据此判定链接目标的副本是否匹配。来源路径中的各级目录都须使用真实路径，包括 `..` 之前的目录。相对 `--skill-source` 以所选 worktree 根目录为基准。输出 `MATCH`、`DIFFERENT`、`MISSING` 或 `UNDETERMINABLE`；只有所有找到的副本都完整且一致时该项通过，否则 `check` 返回失败。此检查只读取明确指定的本地目录，不联网、不安装技能；它不判断客户端是否发现技能，也不推断未指定来源的可信性。
 
 如果团队或个人已有明确要跨树共用的资料，可选用下面的白名单和 `apply` 接入。个人工作区约定可写在长期保留 checkout 的 `src/backend/debug/local-project/AGENTS.md`，并按需登记其目录。
 
