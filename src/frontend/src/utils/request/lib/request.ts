@@ -17,7 +17,6 @@
 import axios, {
   type CancelTokenSource,
 } from 'axios';
-import Cookie from 'js-cookie';
 import _ from 'lodash';
 
 import { setCancelTokenSource } from '../index';
@@ -28,6 +27,7 @@ import Cache, {
   type CacheExpire,
   type CacheValue,
 } from './cache';
+import { csrfHeader, getCsrfToken } from './csrf';
 import { paramsSerializer } from './utils';
 
 const cacheHandler = new Cache();
@@ -56,30 +56,14 @@ requestMiddleware(axios.interceptors.request);
 responseMiddleware(axios.interceptors.response);
 
 const { CancelToken } = axios;
-const CRRF_TOKEN_KEY = 'bk-audit_csrftoken';
-
-const csrfHashCode = (key:string) => {
-  let hashCode = 5381;
-  for (let i = 0; i < key.length; i++) {
-    hashCode += (hashCode << 5) + key.charCodeAt(i);
-  }
-  return hashCode & 0x7fffffff;
-};
-const CSRFToken = Cookie.get(CRRF_TOKEN_KEY);
 
 axios.defaults.headers.common['X-Requested-With'] = 'XMLHttpRequest';
-if (CSRFToken !== undefined) {
-  axios.defaults.headers.common['X-CSRFToken'] = csrfHashCode(CSRFToken);
-} else {
-  console.warn('Can not find csrftoken in document.cookie');
-}
 const defaultConfig = {
   timeout: 60000,
   headers: {},
   withCredentials: true,
   paramsSerializer,
-  xsrfCookieName: 'bk-audit_csrftoken',
-  xsrfHeaderName: 'X-CSRFToken',
+  withXSRFToken: false,
 };
 
 export default class Request {
@@ -139,6 +123,10 @@ export default class Request {
       Object.keys(configPayload).forEach((configExtend) => {
         config[configExtend] = configPayload[configExtend as keyof Config['payload']];
       });
+    }
+    const token = getCsrfToken(axios.getUri({ baseURL: config.baseURL, url: config.url }), this.config.method);
+    if (token) {
+      config.headers = { ...config.headers, [csrfHeader]: token };
     }
     return config;
   }

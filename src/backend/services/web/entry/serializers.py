@@ -26,6 +26,7 @@ class HomeResponseSerializer(serializers.Serializer):
     STATIC_URL = serializers.CharField()
     STATIC_VERSION = serializers.CharField()
     LOGIN_URL = serializers.CharField()
+    csrf_token = serializers.CharField()
 
 
 class HealthzResponseSerializer(serializers.Serializer):
