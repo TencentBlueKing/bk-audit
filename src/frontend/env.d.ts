@@ -38,6 +38,7 @@ declare interface Window {
   changeConfirm: boolean | 'popover';
   testmessage: any;
   BkVisionSDK: any;
+  BK_STATIC_URL?: string;
   timezone: string;
 }
 
