@@ -33,6 +33,7 @@
 
   import useEventBus from '@/hooks/use-event-bus';
   import useRequest from '@/hooks/use-request';
+  import { loadBkVisionSdk } from '@/utils/bkvision';
 
   interface DrillDownItem {
     raw_name: string;
@@ -171,15 +172,6 @@
     clearLoadedChart();
   };
 
-  // 加载脚本
-  const loadScript = (src: string) => new Promise((resolve, reject) => {
-    const script = document.createElement('script');
-    script.src = src;
-    script.onload = () => resolve(script);
-    script.onerror = () => reject(new Error(`Failed to load script: ${src}`));
-    document.head.appendChild(script);
-  });
-
   // 错误处理
   const handleError = (_type: 'dashboard' | 'chart' | 'action' | 'others', err: Error) => {
     if (err.data.code === '9900403') {
@@ -281,9 +273,7 @@
     }
 
     try {
-      if (!window.BkVisionSDK) {
-        await loadScript('https://staticfile.qq.com/bkvision/pbb9b207ba200407982a9bd3d3f2895d4/latest/main.js');
-      }
+      await loadBkVisionSdk();
       app = await window.BkVisionSDK.init(
         `#panel-${props.uid}`,
         id,
