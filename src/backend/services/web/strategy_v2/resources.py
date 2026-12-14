@@ -39,7 +39,9 @@ from django.http import Http404
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.translation import gettext, gettext_lazy
+from pypika import Field
 from rest_framework import serializers
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.settings import api_settings
 
 from apps.audit.resources import AuditMixinResource
@@ -171,6 +173,7 @@ from services.web.strategy_v2.permissions import (
     get_strategy_binding_type,
     require_platform_strategy_permission,
 )
+from services.web.strategy_v2.rt_preview import RTPreviewPermission
 from services.web.strategy_v2.serializers import (
     AggregationFunctionResponseSerializer,
     BulkGetRTFieldsRequestSerializer,
@@ -2210,26 +2213,28 @@ class GetRTLastData(StrategyV2Base):
     name = gettext_lazy("Get RT Last Data")
     RequestSerializer = GetRTLastDataRequestSerializer
     many_response_data = True
+    bind_request = True
 
     def perform_request(self, validated_request_data):
-        """获取数据表的最新数据"""
-        result_table_id = validated_request_data["table_id"]
-        limit = validated_request_data['limit']
-        result = self.get_last_data(result_table_id, limit)
-        return result
+        request = validated_request_data.get("_request")
+        system_ids = RTPreviewPermission(request, validated_request_data).authorize()
+        return self.get_last_data(validated_request_data["table_id"], validated_request_data["limit"], system_ids)
 
-    def get_last_data(self, result_table_id, limit):
-        """获取数据表的最新数据"""
-        today = datetime.datetime.now().strftime('%Y%m%d')
+    def get_last_data(self, result_table_id, limit, system_ids=()):
         rt_info = bkbase_metadata.get_result_table(result_table_id=result_table_id)
-        if not is_asset(rt_info):
-            # 非维表，添加过滤条件 thedate = current_date
-            sql = (
-                f"SELECT * FROM {result_table_id} WHERE thedate = {today} ORDER BY dteventtimestamp DESC LIMIT {limit}"
-            )
-        else:
-            # 维表，直接查询
-            sql = f"SELECT * FROM {result_table_id} LIMIT {limit}"
+        canonical_id = rt_info.get("result_table_id")
+        if canonical_id != result_table_id:
+            raise PermissionDenied(gettext("无法确认预览结果表的身份"))
+        asset = is_asset(rt_info)
+        conditions = []
+        if not asset:
+            today = datetime.datetime.now().strftime("%Y%m%d")
+            conditions.append(f"thedate = {today}")
+        if system_ids:
+            conditions.append(Field(SYSTEM_ID.field_name).isin(system_ids).get_sql())
+        where = " WHERE " + " AND ".join(conditions) if conditions else ""
+        order = " ORDER BY dteventtimestamp DESC" if not asset else ""
+        sql = f"SELECT * FROM {canonical_id}{where}{order} LIMIT {limit}"
 
         resp = bkbase_query.query_sync(sql=sql)
         return {"last_data": resp.get("list", [{}])}
