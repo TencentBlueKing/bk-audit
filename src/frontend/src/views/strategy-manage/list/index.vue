@@ -2613,7 +2613,6 @@
   onMounted(() => {
     isListActive = true;
     const mountedRouteName = route.name;
-    const mountedScopeKey = getScopeKey();
     // 如果是页面刷新，则不高亮新建行
     if (sessionStorage.getItem('audit-strategy-page-reloaded')) {
       sessionStorage.removeItem('audit-strategy-page-reloaded');
@@ -2654,7 +2653,8 @@
           delete nextParams.bksec_enabled;
           replaceSearchParams(nextParams);
         }
-        if (waitForBksecFeature && getScopeKey() === mountedScopeKey) {
+        // 等待期间的 scene:change 没有发请求，首屏始终按最新场景加载。
+        if (waitForBksecFeature) {
           fetchData();
         }
       });
