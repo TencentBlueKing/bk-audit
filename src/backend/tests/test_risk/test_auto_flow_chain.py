@@ -283,7 +283,7 @@ class SyncAutoResultFanoutTest(TicketTest):
         )
 
     def test_parent_only_dispatches_without_http(self):
-        """无 node_id：父任务只 delay 派发，不串行调外部 HTTP"""
+        """无 node_id：父任务只派发，不串行调外部 HTTP"""
 
         with RiskContext() as risk:
             self._make_node(risk.risk_id, "ForApprove", {"ticket": {"id": "t1", "sn": "s1"}})
@@ -291,14 +291,14 @@ class SyncAutoResultFanoutTest(TicketTest):
             self._make_node(risk.risk_id, "NewRisk", {})
 
             with (
-                mock.patch("services.web.risk.tasks.sync_one_auto_result.delay") as mock_delay,
+                mock.patch("services.web.risk.tasks.sync_one_auto_result.apply_async") as mock_dispatch,
                 mock.patch("services.web.risk.tasks.api.bk_sops.get_task_status") as mock_sops,
                 mock.patch("services.web.risk.tasks.get_itsm_ticket_status") as mock_itsm,
             ):
                 sync_auto_result()
 
             # 只派发审批/套餐节点，且父任务不调外部 HTTP
-            self.assertEqual(mock_delay.call_count, 2)
+            self.assertEqual(mock_dispatch.call_count, 2)
             mock_sops.assert_not_called()
             mock_itsm.assert_not_called()
 
@@ -309,10 +309,10 @@ class SyncAutoResultFanoutTest(TicketTest):
             for _ in range(3):
                 self._make_node(risk.risk_id, "AutoProcess", {"task": {"task_id": 1}})
 
-            with mock.patch("services.web.risk.tasks.sync_one_auto_result.delay") as mock_delay:
+            with mock.patch("services.web.risk.tasks.sync_one_auto_result.apply_async") as mock_dispatch:
                 sync_auto_result()
 
-            self.assertEqual(mock_delay.call_count, 3)
+            self.assertEqual(mock_dispatch.call_count, 3)
 
     def test_node_id_path_syncs_and_advances_flow(self):
         """带 node_id 直调：返回时节点已回写（强制撤销路径），结束后推进流转"""
