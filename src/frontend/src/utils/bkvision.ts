@@ -1,7 +1,10 @@
+import { configureBkVisionCsrf } from './request/lib/csrf';
+
 const sdkStaticUrl = 'https://staticfile.qq.com/bkvision/pbb9b207ba200407982a9bd3d3f2895d4/latest';
 let sdkLoad: Promise<void> | undefined;
 
 export const loadBkVisionSdk = async () => {
+  configureBkVisionCsrf();
   // The SDK reads this path before it loads the first chart chunk.
   window.BK_STATIC_URL ||= sdkStaticUrl;
   if (window.BkVisionSDK) {
