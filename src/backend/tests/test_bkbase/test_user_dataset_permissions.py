@@ -309,12 +309,12 @@ class UserDatasetPermissionTests(SimpleTestCase):
                 legacy.assert_called_once_with(**payload)
         self.assertFalse(self.calls)
 
-    def test_v4_mine_menu_returns_tables_as_one_level_without_project_directory(self):
+    def test_v4_mine_menu_returns_tables_without_bk_biz_id(self):
         expected = [{"label": f"Synthetic {rt_id}", "value": rt_id} for rt_id in ("7_alpha", "8_beta", "9_gamma")]
         with mock.patch.object(ListTables, "cache_type", None):
             selected = ListTables().request({"table_type": "MineBizRt", "namespace": "audit", "scene_id": "8"})
             self.calls.clear()
-            result = ListTables().request({"table_type": "MineBizRt", "namespace": "audit"})
+            result = ListTables().request({"table_type": "MineBizRt"})
         self.assertEqual(selected, expected)
         self.assertEqual(result, expected)
         self.assertEqual(self.calls[0]["params"], {})
@@ -324,17 +324,14 @@ class UserDatasetPermissionTests(SimpleTestCase):
         self.spaces.assert_not_called()
         self.assertTrue(all(call.args[0] is self.request for call in self.auth.call_args_list))
 
-    def test_v4_legacy_directory_call_still_returns_project_menu(self):
-        with mock.patch.object(permissions, "get_request_username", return_value="synthetic_user"), mock.patch.object(
-            ListTables, "cache_type", None
-        ):
-            directory = ListTables().request({"table_type": "MineBizRt"})
-        self.assertEqual(
-            directory,
-            [{"label": f"Project alias is not business name（{name}）", "value": name} for name in ("alpha", "beta")],
-        )
-        self.assertEqual(len(self.calls), 1)
-        self.assertTrue(self.calls[0]["path"].endswith("/namespaces"))
+    @override_settings(BKBASE_API_VERSION="v3")
+    def test_v3_namespace_request_still_returns_business_directory(self):
+        with mock.patch.object(
+            permissions, "get_bizs_list", return_value=[{"bk_biz_id": 7, "bk_biz_name": "Test"}]
+        ), mock.patch.object(ListTables, "cache_type", None):
+            directory = ListTables().request({"table_type": "MineBizRt", "namespace": "audit", "scene_id": "8"})
+        self.assertEqual(directory, [{"label": "Test(7)", "value": "7"}])
+        self.assertFalse(self.calls)
 
     def test_v4_mine_menu_still_propagates_dataset_errors(self):
         error = APIRequestError(module_name="bkbase_v4", url="/v4/databus/dataset/", result="synthetic failure")
@@ -344,33 +341,15 @@ class UserDatasetPermissionTests(SimpleTestCase):
         self.spaces.assert_not_called()
 
     @override_settings(BKBASE_API_VERSION="v3")
-    def test_v3_mine_menu_returns_legacy_tables_without_business_directory(self):
-        rows = {"data": [{"result_table_id": "7_alpha", "result_table_name": "Legacy alpha"}]}
-        with mock.patch.object(
-            permissions, "get_bizs_list", side_effect=AssertionError("biz directory called")
-        ) as bizs, mock.patch.object(
-            permissions, "get_mine_result_tables", return_value=rows
-        ) as tables, mock.patch.object(
-            ListTables, "cache_type", None
-        ):
-            self.assertEqual(
-                ListTables().request({"table_type": "MineBizRt", "namespace": "audit", "scene_id": "8"}),
-                [{"label": "Legacy alpha", "value": "7_alpha"}],
-            )
-        bizs.assert_not_called()
-        tables.assert_called_once_with(
-            {"bk_username": "synthetic_user", "action_id": table.UserAuthActionEnum.RT_QUERY.value}
-        )
-        self.assertFalse(self.calls)
-
-    @override_settings(BKBASE_API_VERSION="v3")
     def test_v3_legacy_business_request_keeps_biz_list_and_payload(self):
         rows = {"data": [{"result_table_id": "7_alpha", "result_table_name": "Legacy alpha"}]}
         with mock.patch.object(permissions, "get_bizs_list", return_value=[]) as bizs, mock.patch.object(
             permissions, "get_mine_result_tables", return_value=rows
         ) as tables, mock.patch.object(ListTables, "cache_type", None):
             self.assertEqual(
-                ListTables().request({"table_type": "MineBizRt", "bk_biz_id": 7}),
+                ListTables().request(
+                    {"table_type": "MineBizRt", "namespace": "audit", "scene_id": "8", "bk_biz_id": 7}
+                ),
                 [{"label": "Legacy alpha", "value": "7_alpha"}],
             )
         bizs.assert_called_once_with(
@@ -395,9 +374,7 @@ class UserDatasetPermissionTests(SimpleTestCase):
             ), mock.patch.object(
                 ListTables, "cache_type", None
             ):
-                for params in (
-                    {"table_type": "MineBizRt", "namespace": "audit"},
-                    {"table_type": "MineBizRt", "bk_biz_id": 7},
-                ):
-                    self.assertEqual(ListTables().request(params), [])
+                self.assertEqual(
+                    ListTables().request({"table_type": "MineBizRt", "namespace": "audit", "bk_biz_id": 7}), []
+                )
         self.assertFalse(self.calls)

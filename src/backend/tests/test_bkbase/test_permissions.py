@@ -73,6 +73,8 @@ class PermissionTests(SimpleTestCase):
             with self.subTest(rows=rows), mock.patch.object(
                 permissions.api.bk_base_v4, "user_namespaces_list", return_value=rows
             ), mock.patch.object(permissions, "get_bkbase_context", return_value=self.context), mock.patch(
+                "services.web.bkbase.common.get_local_request", return_value=self.context["request"]
+            ), mock.patch(
                 "services.web.strategy_v2.utils.table.get_request_username", return_value="user_a"
             ):
                 with self.assertRaises(BKBaseResourceMappingError):
@@ -80,7 +82,7 @@ class PermissionTests(SimpleTestCase):
                 with self.assertRaises(BKBaseResourceMappingError):
                     MineBizRtTableHandler("MineBizRt").list_tables()
 
-    def test_namespace_request_uses_projects_for_bulk_read_and_returns_tables(self):
+    def test_v4_uses_projects_for_bulk_read_and_returns_tables(self):
         batches = [{"pages_num": 1, "list": [{"dataset_name": "7_alpha", "dataset_alias": "Synthetic"}]}]
         for projects, expected in (
             ([], []),
@@ -113,19 +115,56 @@ class PermissionTests(SimpleTestCase):
                     ],
                 )
 
-    def test_legacy_directory_request_keeps_project_menu(self):
-        for projects, expected in (
-            ([], []),
-            ([{"namespace": "project_7", "label": "Test(7)"}], [{"label": "Test(7)", "value": "project_7"}]),
+    def test_raw_dataset_rows_without_logical_id_do_not_raise_key_error(self):
+        batches = [
+            {"list": [{"dataset_alias": "No logical ID"}, {"dataset_name": "7_alpha", "dataset_alias": "Synthetic"}]}
+        ]
+        with mock.patch(
+            "services.web.strategy_v2.utils.table.get_bkbase_context", return_value=self.context
+        ), mock.patch(
+            "services.web.strategy_v2.utils.table.get_request_username", return_value="user_a"
+        ), mock.patch.object(
+            permissions, "list_user_projects", return_value=["project_7"]
+        ), mock.patch(
+            "services.web.strategy_v2.utils.table.api.bk_base_v4.user_dataset_list_raw.bulk_request",
+            return_value=batches,
         ):
-            with self.subTest(projects=projects), mock.patch.object(
-                permissions, "list_user_projects", return_value=projects
+            self.assertEqual(
+                MineBizRtTableHandler("MineBizRt", namespace="audit").list_tables(),
+                [{"label": "Synthetic", "value": "7_alpha"}],
+            )
+        with mock.patch(
+            "services.web.strategy_v2.utils.table.get_bkbase_context", return_value=self.context
+        ), mock.patch(
+            "services.web.strategy_v2.utils.table.get_request_username", return_value="user_a"
+        ), mock.patch.object(
+            permissions, "list_user_projects", return_value=["project_7"]
+        ), mock.patch(
+            "services.web.strategy_v2.utils.table.api.bk_base_v4.user_dataset_list_raw.bulk_request",
+            return_value=[{}],
+        ), self.assertRaises(
+            BKBaseResourceMappingError
+        ):
+            MineBizRtTableHandler("MineBizRt", namespace="audit").list_tables()
+
+    @override_settings(BKBASE_API_VERSION="v3")
+    def test_v3_business_directory_still_needs_second_level(self):
+        for businesses, expected in (
+            ([], []),
+            ([{"bk_biz_id": 7, "bk_biz_name": "Test"}], [{"label": "Test(7)", "value": "7"}]),
+        ):
+            with self.subTest(businesses=businesses), mock.patch.object(
+                permissions, "get_bizs_list", return_value=businesses
             ) as listing:
-                self.assertEqual(MineBizRtTableHandler("MineBizRt").list_tables(), expected)
-            self.assertEqual(listing.call_args.kwargs, {"include_alias": True})
+                self.assertEqual(MineBizRtTableHandler("MineBizRt", namespace="audit").list_tables(), expected)
+            self.assertEqual(listing.call_args.kwargs["dimension"], "bk_biz_id")
 
     def test_menu_consumer_propagates_mapping_failure_instead_of_successful_empty_list(self):
-        with mock.patch.object(
+        with mock.patch(
+            "services.web.bkbase.common.get_local_request", return_value=self.context["request"]
+        ), mock.patch(
+            "services.web.strategy_v2.utils.table.get_request_username", return_value="user_a"
+        ), mock.patch.object(
             permissions,
             "list_user_projects",
             side_effect=BKBaseResourceMappingError(message="Invalid Namespace identity"),

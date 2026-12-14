@@ -360,9 +360,17 @@ class MineBizRtTableHandler(TableHandler):
         )
         tables = {}
         for batch in batches:
+            # 原始接口未公布完整行模型；缺少逻辑ID的行不充当结果表，包装异常则明确失败。
+            if not isinstance(batch, dict) or not isinstance(batch.get("list"), list):
+                raise BKBaseResourceMappingError(message="Invalid raw Dataset list response")
             for row in batch["list"]:
-                rt_id = row["dataset_name"]
-                tables.setdefault(rt_id, row.get("dataset_alias") or rt_id)
+                if not isinstance(row, dict):
+                    raise BKBaseResourceMappingError(message="Invalid raw Dataset row")
+                rt_id = row.get("dataset_name")
+                if not isinstance(rt_id, str) or not rt_id:
+                    continue
+                alias = row.get("dataset_alias")
+                tables.setdefault(rt_id, alias if isinstance(alias, str) and alias else rt_id)
         return [{"label": alias, "value": rt_id} for rt_id, alias in sorted(tables.items())]
 
     def list_v3_tables(self, *, bk_biz_id=None) -> List[dict]:
@@ -393,25 +401,14 @@ class MineBizRtTableHandler(TableHandler):
     def list_tables(self) -> List[dict]:
         """
         获取列表数据
-        - 传 namespace/table_type/scene_id: V3/V4 均一级返回个人结果表，不需要 bk_biz_id
-        - 不传 namespace（兼容现有前端）: V4 不传 bk_biz_id 返回项目目录，传入时按项目批量读取原始数据集；
-          V3 不传 bk_biz_id 只返回业务列表，传入时返回该业务下的结果表
+        - V4: 项目目录只作为服务端批量读取入参，直接返回一级结果表，不需要 bk_biz_id
+        - V3: 保留二级目录；不传 bk_biz_id 只返回业务列表，传入时返回该业务下的结果表
         """
         try:
-            # namespace 是新协议显式标志；现有前端的目录请求不带该参数。
-            if self.namespace:
-                if get_bkbase_version() == BKBaseVersion.V4:
-                    return self.list_v4_tables()
-                return self.list_v3_tables()
-
             if get_bkbase_version() == BKBaseVersion.V4:
-                if not self.bk_biz_id:
-                    return [
-                        {"label": project["label"], "value": project["namespace"]}
-                        for project in bkbase_permissions.list_user_projects(include_alias=True)
-                    ]
                 return self.list_v4_tables()
 
+            # bk_biz_id 只属于 V3 的业务二级目录。
             biz_list_result = bkbase_permissions.get_bizs_list(
                 bk_username=self.bk_username, action_id=UserAuthActionEnum.RT_QUERY, dimension=AUTH_DIMENSION_BIZ
             )

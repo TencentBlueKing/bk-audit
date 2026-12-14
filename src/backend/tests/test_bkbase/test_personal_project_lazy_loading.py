@@ -184,17 +184,19 @@ class PersonalProjectLazyLoadingTests(SimpleTestCase):
             self.assertEqual(len(store), 7)
 
     @override_settings(BKBASE_API_VERSION="v3")
-    def test_v3_legacy_personal_endpoint_returns_tables_without_business_directory(self):
+    def test_v3_legacy_personal_requests_keep_business_parameters_and_route(self):
         with mock.patch.object(
-            permissions.api.bk_base, "get_bizs_list", side_effect=AssertionError("biz directory called")
+            permissions.api.bk_base, "get_bizs_list", return_value=[{"bk_biz_id": 47, "bk_biz_name": "biz"}]
         ) as biz, mock.patch.object(
             permissions.api.bk_base,
             "get_mine_result_tables",
             return_value=[{"result_table_id": "47_existing", "result_table_name": "Saved"}],
         ) as mine:
-            result = resources.ListTables().request(table_type="MineBizRt", namespace="default", scene_id="8")
+            result = resources.ListTables().request(
+                table_type="MineBizRt", namespace="default", scene_id="8", bk_biz_id="47"
+            )
         self.assertEqual(result, [{"label": "Saved", "value": "47_existing"}])
-        biz.assert_not_called()
-        self.assertNotIn("bk_biz_id", mine.call_args.kwargs)
+        self.assertEqual(biz.call_args.kwargs["bk_username"], "user_a")
+        self.assertEqual(mine.call_args.kwargs["bk_biz_id"], "47")
         self.assertEqual(mine.call_args.kwargs["bk_username"], "user_a")
         self.assertEqual(self.calls, [])
