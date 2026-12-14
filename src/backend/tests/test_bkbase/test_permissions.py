@@ -80,7 +80,40 @@ class PermissionTests(SimpleTestCase):
                 with self.assertRaises(BKBaseResourceMappingError):
                     MineBizRtTableHandler("MineBizRt").list_tables()
 
-    def test_project_directory_and_empty_projects_keep_their_menu_meaning(self):
+    def test_namespace_request_uses_projects_for_bulk_read_and_returns_tables(self):
+        batches = [{"pages_num": 1, "list": [{"dataset_name": "7_alpha", "dataset_alias": "Synthetic"}]}]
+        for projects, expected in (
+            ([], []),
+            (["project_7"], [{"label": "Synthetic", "value": "7_alpha"}]),
+        ):
+            with self.subTest(projects=projects), mock.patch(
+                "services.web.strategy_v2.utils.table.get_bkbase_context", return_value=self.context
+            ), mock.patch(
+                "services.web.strategy_v2.utils.table.get_request_username", return_value="user_a"
+            ), mock.patch.object(
+                permissions, "list_user_projects", return_value=projects
+            ) as listing, mock.patch(
+                "services.web.strategy_v2.utils.table.api.bk_base_v4.user_dataset_list_raw.bulk_request",
+                return_value=batches,
+            ) as bulk:
+                self.assertEqual(MineBizRtTableHandler("MineBizRt", namespace="audit").list_tables(), expected)
+            self.assertEqual(listing.call_args.kwargs, {"context": self.context})
+            if not projects:
+                bulk.assert_not_called()
+            else:
+                self.assertEqual(
+                    bulk.call_args.args[0],
+                    [
+                        {
+                            "tenant": "tenant_a",
+                            "namespace": "project_7",
+                            "permissions": ["query"],
+                            "_request": self.context["request"],
+                        }
+                    ],
+                )
+
+    def test_legacy_directory_request_keeps_project_menu(self):
         for projects, expected in (
             ([], []),
             ([{"namespace": "project_7", "label": "Test(7)"}], [{"label": "Test(7)", "value": "project_7"}]),

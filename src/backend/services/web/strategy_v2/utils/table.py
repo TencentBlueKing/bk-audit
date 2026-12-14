@@ -335,12 +335,13 @@ class MineBizRtTableHandler(TableHandler):
 
     def __init__(self, table_type: str, *args, **kwargs):
         super().__init__(table_type)
+        self.namespace = kwargs.get("namespace")
         self.bk_biz_id = kwargs.get("bk_biz_id")
         self.bk_username = get_request_username() or ""
 
     @bkbase_metadata.list_read_scope()
     def list_v4_tables(self) -> List[dict]:
-        """按个人项目英文名（目录 value）批量读取原始数据集，value 即路径 namespace。"""
+        """先取个人项目英文名，再按项目批量读取原始数据集，直接返回一级结果表。"""
         context = get_bkbase_context(user=self.bk_username)
         projects = bkbase_permissions.list_user_projects(context=context)
         request = bkbase_permissions.require_user(context)
@@ -364,15 +365,46 @@ class MineBizRtTableHandler(TableHandler):
                 tables.setdefault(rt_id, row.get("dataset_alias") or rt_id)
         return [{"label": alias, "value": rt_id} for rt_id, alias in sorted(tables.items())]
 
+    def list_v3_tables(self, *, bk_biz_id=None) -> List[dict]:
+        """V3 沿用旧接口读取个人结果表；兼容旧前端时可指定业务号。"""
+        request_params = {
+            "bk_username": self.bk_username,
+            "action_id": UserAuthActionEnum.RT_QUERY.value,
+        }
+        if bk_biz_id:
+            request_params["bk_biz_id"] = bk_biz_id
+        result_tables = bkbase_permissions.get_mine_result_tables(request_params)
+        result_tables = (
+            result_tables
+            if isinstance(result_tables, list)
+            else result_tables.get("data", [])
+            if isinstance(result_tables, dict)
+            else []
+        )
+        return [
+            {
+                "label": rt.get("result_table_name", ""),
+                "value": rt.get("result_table_id", ""),
+            }
+            for rt in result_tables
+            if rt.get("result_table_id")
+        ]
+
     def list_tables(self) -> List[dict]:
         """
         获取列表数据
-        - V4: 不传 bk_biz_id 返回项目业务英文名目录，传入时按英文名批量读取全部原始数据集
-        - V3: 不传 bk_biz_id 只返回业务列表，传入时返回该业务下的结果表
+        - 传 namespace/table_type/scene_id: V3/V4 均一级返回个人结果表，不需要 bk_biz_id
+        - 不传 namespace（兼容现有前端）: V4 不传 bk_biz_id 返回项目目录，传入时按项目批量读取原始数据集；
+          V3 不传 bk_biz_id 只返回业务列表，传入时返回该业务下的结果表
         """
         try:
+            # namespace 是新协议显式标志；现有前端的目录请求不带该参数。
+            if self.namespace:
+                if get_bkbase_version() == BKBaseVersion.V4:
+                    return self.list_v4_tables()
+                return self.list_v3_tables()
+
             if get_bkbase_version() == BKBaseVersion.V4:
-                # 一级菜单返回项目目录的业务英文名；进入业务后按英文名批量读取原始数据集。
                 if not self.bk_biz_id:
                     return [
                         {"label": project["label"], "value": project["namespace"]}
@@ -386,33 +418,9 @@ class MineBizRtTableHandler(TableHandler):
             if not isinstance(biz_list_result, list):
                 return []
 
-            # 如果指定了业务 ID，只返回该业务下的结果表
             if self.bk_biz_id:
-                request_params = {
-                    "bk_username": self.bk_username,
-                    "action_id": UserAuthActionEnum.RT_QUERY.value,
-                    "bk_biz_id": self.bk_biz_id,
-                }
-                result_tables = bkbase_permissions.get_mine_result_tables(request_params)
-                result_tables = (
-                    result_tables
-                    if isinstance(result_tables, list)
-                    else result_tables.get("data", [])
-                    if isinstance(result_tables, dict)
-                    else []
-                )
+                return self.list_v3_tables(bk_biz_id=self.bk_biz_id)
 
-                # 返回结果表列表
-                return [
-                    {
-                        "label": rt.get("result_table_name", ""),
-                        "value": rt.get("result_table_id", ""),
-                    }
-                    for rt in result_tables
-                    if rt.get("result_table_id")
-                ]
-
-            # 不传 bk_biz_id，只返回业务列表
             biz_trees = []
             for biz in biz_list_result:
                 biz_id = biz.get("bk_biz_id")
@@ -420,7 +428,6 @@ class MineBizRtTableHandler(TableHandler):
                 biz_node = {"label": "{}({})".format(biz_name, biz_id), "value": str(biz_id)}
                 biz_trees.append(biz_node)
 
-            # 按业务 ID 排序
             biz_trees.sort(key=lambda x: int(x["value"]) if x["value"].isdigit() else 0)
             return biz_trees
 

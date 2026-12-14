@@ -2163,6 +2163,8 @@ class AIOPSConfigSerializer(serializers.Serializer):
 class ListTablesRequestSerializer(serializers.Serializer):
     """
     List Tables
+
+    传 namespace 时按一级结果表协议返回；不带 namespace 时保留 bk_biz_id 两级目录以兼容现有前端。
     """
 
     table_type = serializers.ChoiceField(label=gettext_lazy("Table Type"), choices=ListTableType.choices)
