@@ -49,7 +49,7 @@ class AuditBkApiResource(BkApiResource):
         return super().add_esb_info_before_request(params)
 
     def before_request(self, kwargs: dict) -> dict:
-        """从最终 GET query 中剥离「已被 URL 路径占位符实际消费」的参数。
+        """多租户 GET 移除已用于路径的参数；单租户沿用原 SDK 的 query。
 
         背景：SDK 的 build_url 只按 url_keys 从请求数据取值填 action 占位符，
         并不移除这些键；随后 GET 分支又把整份 validated_request_data 塞进
@@ -57,7 +57,7 @@ class AuditBkApiResource(BkApiResource):
         /get_task_node_data/2/3/?bk_biz_id=2&task_id=3&node_id=n1。
         """
         params = kwargs.get("params")
-        if isinstance(params, dict) and self.url_keys:
+        if self.use_multi_tenant_mode() and isinstance(params, dict) and self.url_keys:
             consumed = {name for _, name, _, _ in string.Formatter().parse(self.action) if name}
             drop = set(self.url_keys) & consumed
             if drop:

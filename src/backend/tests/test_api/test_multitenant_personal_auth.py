@@ -255,6 +255,7 @@ class TestMultitenantPersonalAuth(SimpleTestCase):
         auth = json.loads(sent["headers"]["x-bkapi-authorization"])
         self.assertEqual(auth["bk_username"], "fixture_legacy")
         self.assertEqual(auth["access_token"], "fixture_legacy_token")
+        self.assertEqual(sent["params"]["bk_biz_id"], 2)
         self.assertNotIn("bk_token", auth)
         self.assertNotIn("X-Bk-Tenant-Id", sent["headers"])
         self.admin_lookup.assert_not_called()
