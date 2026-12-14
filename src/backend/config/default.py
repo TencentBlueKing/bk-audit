@@ -726,6 +726,15 @@ PROCESS_ONE_RISK_PERIODIC_TASK_MINUTE = os.getenv("BKAPP_PROCESS_ONE_RISK_PERIOD
 # 同步处理套餐结果定时任务调度周期(分)
 SYNC_AUTO_RESULT_PERIODIC_TASK_MINUTE = os.getenv("BKAPP_SYNC_AUTO_RESULT_PERIODIC_TASK_MINUTE", "*/10")
 
+# sync_auto_result 扇出：按候选数在排空窗口内自适应计算速率，避免单轮瞬间打满 SOPS 配额。
+# 目标速率 = 候选数 / (排空窗口秒 × 安全系数)，再夹在 [MIN, MAX]（MAX 应低于网关配额）。
+SOPS_SYNC_FANOUT_WINDOW_SECONDS = int(os.getenv("BKAPP_SOPS_SYNC_FANOUT_WINDOW_SECONDS", "600"))
+SOPS_SYNC_FANOUT_SAFETY = float(os.getenv("BKAPP_SOPS_SYNC_FANOUT_SAFETY", "0.8"))
+SOPS_SYNC_FANOUT_RATE_MIN = int(os.getenv("BKAPP_SOPS_SYNC_FANOUT_RATE_MIN", "1"))
+SOPS_SYNC_FANOUT_RATE_MAX = int(os.getenv("BKAPP_SOPS_SYNC_FANOUT_RATE_MAX", "40"))
+# 每个任务额外加 0~JITTER 秒随机抖动，避免整齐同步
+SOPS_SYNC_FANOUT_JITTER = float(os.getenv("BKAPP_SOPS_SYNC_FANOUT_JITTER", "1"))
+
 # 图表结果缓存时间(秒)
 VISION_CACHE_TIMEOUT = int(os.getenv("BKAPP_VISION_CACHE_TIMEOUT", "86400"))
 
