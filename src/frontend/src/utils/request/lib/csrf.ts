@@ -1,3 +1,5 @@
+import Cookie from 'js-cookie';
+
 export const csrfHeader = 'X-CSRFToken';
 
 const safeMethods = new Set(['GET', 'HEAD', 'OPTIONS', 'TRACE']);
@@ -18,41 +20,14 @@ export const getCsrfToken = (url: string, method: string) => {
   }
 };
 
-export const installBkVisionCsrf = () => {
-  // BKVision maintains its own Axios instance and does not expose a request interceptor.
-  const apiUrl = getApiUrl();
-  const path = `${apiUrl.pathname.replace(/\/$/, '')}/bkvision/`;
-  const requests = new WeakSet<XMLHttpRequest>();
-  const xhr = XMLHttpRequest.prototype;
-  const { open, send, setRequestHeader } = xhr;
-
-  xhr.open = function (
-    method: string,
-    url: string | URL,
-    async: boolean = true,
-    username?: string | null,
-    password?: string | null,
-  ) {
-    open.call(this, method, url, async, username, password);
-    requests.delete(this);
-    const target = new URL(url, window.location.href);
-    if (!safeMethods.has(method.toUpperCase()) && target.origin === apiUrl.origin && target.pathname.startsWith(path)) {
-      requests.add(this);
-    }
-  };
-
-  xhr.setRequestHeader = function (name, value) {
-    // The SDK reads a CSRF cookie. Send the current session token once in send().
-    if (requests.has(this) && name.toLowerCase() === csrfHeader.toLowerCase()) {
-      return;
-    }
-    setRequestHeader.call(this, name, value);
-  };
-
-  xhr.send = function (body) {
-    if (requests.delete(this) && csrfToken) {
-      setRequestHeader.call(this, csrfHeader, csrfToken);
-    }
-    send.call(this, body);
-  };
+// BKVision reads its own request header from the configured page cookie.
+export const configureBkVisionCsrf = () => {
+  const name = 'bk-audit_bkvision_csrf';
+  window.csrf_cookie_name = name;
+  const options = { path: '/', sameSite: 'Lax', secure: window.location.protocol === 'https:' };
+  if (csrfToken) {
+    Cookie.set(name, csrfToken, options);
+  } else {
+    Cookie.remove(name, options);
+  }
 };
