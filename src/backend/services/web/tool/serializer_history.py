@@ -3,6 +3,7 @@
 from django.utils.translation import gettext_lazy
 from rest_framework import serializers
 
+from core.serializers import SortListField
 from services.web.common.constants import ScopeType
 from services.web.common.serializers import OptionalScopeQuerySerializer
 from services.web.tool.constants import (
@@ -25,6 +26,10 @@ class ToolAttachmentMetadataSerializer(ToolFileMetadataSerializer):
 
 class ToolExecutionListRequestSerializer(OptionalScopeQuerySerializer):
     namespace = serializers.CharField(max_length=255)
+    sort = SortListField(
+        allowed_fields=("submitted_at", "duration_ms"),
+        help_text=gettext_lazy("按提交时间 submitted_at、耗时 duration_ms 排序，前缀 - 表示降序。默认 -submitted_at，可用逗号分隔。"),
+    )
     source = serializers.ChoiceField(choices=ToolExecutionSource.choices, required=False)
     tool_uid = serializers.CharField(max_length=64, required=False)
     execution_mode = serializers.ChoiceField(choices=ToolExecutionMode.choices, required=False)

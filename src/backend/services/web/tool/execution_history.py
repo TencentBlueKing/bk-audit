@@ -3,7 +3,8 @@
 from collections import defaultdict
 from datetime import timedelta
 
-from django.db.models import Prefetch, Q
+from django.db.models import F, Prefetch, Q
+from django.db.models.functions import Coalesce
 from django.http import FileResponse
 from django.utils import timezone
 from rest_framework.exceptions import NotFound
@@ -208,7 +209,13 @@ class ToolExecutionAccess:
         visible = Q(pk__in=[])
         for (source, scope_type, scope_id), tool_uids in allowed_by_scope.items():
             visible |= Q(source=source, scope_type=scope_type, scope_id=scope_id, tool_uid__in=tool_uids)
-        return queryset.filter(visible).only(
+        sort = filters.get("sort") or ["-submitted_at"]
+        queryset = queryset.filter(visible).alias(submitted_at=F("created_at"))
+        if any(field.lstrip("-") == "duration_ms" for field in sort):
+            # 在数据库分页前按耗时排序。在途记录以本次查询时刻作为结束时间。
+            queryset = queryset.alias(duration_ms=Coalesce("finished_at", timezone.now()) - F("created_at"))
+        # 同值时保持跨页顺序稳定，默认排序仍命中提交时间索引。
+        return queryset.order_by(*sort, "-id").only(
             "uid",
             "source",
             "tool_uid",

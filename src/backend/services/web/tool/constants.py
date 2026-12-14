@@ -116,6 +116,7 @@ class FieldCategory(TextChoices):
     NUMBER_INPUT = "number_input", gettext_lazy("数字输入框")
     TIME_RANGE_SELECT = "time_range_select", gettext_lazy("时间范围选择器")
     TIME_SELECT = "time_select", gettext_lazy("时间选择器")
+    SINGLE_PERSON_SELECT = "single_person_select", gettext_lazy("单选人员选择器")
     PERSON_SELECT = "person_select", gettext_lazy("人员选择器")
     MULTISELECT = "multiselect", gettext_lazy("下拉列表")
 
@@ -550,6 +551,13 @@ class ApiInputVariableBase(DataSearchBaseField):
         ]
 
 
+def normalize_single_person(value: Any) -> str:
+    """候选查询、默认值与上游执行共用单个 RTX，避免逗号串被上游解释成多人。"""
+    if not isinstance(value, str) or not value.strip() or "," in value:
+        raise ValueError(gettext("请选择一名人员"))
+    return value.strip()
+
+
 class ApiStandardInputVariable(ApiInputVariableBase):
     """
     标准输入变量
@@ -560,7 +568,15 @@ class ApiStandardInputVariable(ApiInputVariableBase):
         FieldCategory.NUMBER_INPUT,
         FieldCategory.TIME_SELECT,
         FieldCategory.PERSON_SELECT,
+        FieldCategory.SINGLE_PERSON_SELECT,
     ] = PydanticField(title=gettext_lazy("前端类型"))
+
+    @field_validator("default_value")
+    @classmethod
+    def validate_single_person_default(cls, value, info):
+        if info.data.get("field_category") == FieldCategory.SINGLE_PERSON_SELECT and value is not None:
+            return normalize_single_person(value)
+        return value
 
 
 class ApiSelectInputVariable(ApiInputVariableBase):

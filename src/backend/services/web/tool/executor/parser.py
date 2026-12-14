@@ -28,6 +28,7 @@ from services.web.tool.constants import (
     ApiInputVariableUnion,
     FieldCategory,
     SQLDataSearchInputVariable,
+    normalize_single_person,
 )
 from services.web.tool.exceptions import (
     InputVariableValueError,
@@ -87,6 +88,12 @@ class BaseVariableParser(abc.ABC):
             return int(value)
         except (ValueError, TypeError):
             raise InvalidVariableFormatError(var_type=self.field_type, value=value)
+
+    def _format_single_person_select(self, value: Any) -> str:
+        try:
+            return normalize_single_person(value)
+        except ValueError:
+            raise InvalidVariableFormatError(var_type=self.field_type, value=value) from None
 
     def _format_person_select(self, value: Any) -> list:
         """

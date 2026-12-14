@@ -114,6 +114,7 @@ def test_history_schema_uses_actual_pagination_and_public_record_shape(schema):
         ("query", "source"),
         ("query", "tool_uid"),
         ("query", "execution_mode"),
+        ("query", "sort"),
         ("query", "scope_type"),
         ("query", "scope_id"),
         ("query", "page"),
@@ -232,6 +233,7 @@ def test_builtin_candidate_dependencies_exclude_dynamic_select_and_numeric_input
     assert api_enum["type"] == "string"
     assert api_enum["enum"] == ["dynamic_select"]
     assert {"dynamic_select", "number_input"}.isdisjoint(_component(schema, builtin_field)["enum"])
+    assert {"person_select", "single_person_select"} <= set(_component(schema, builtin_field)["enum"])
 
 
 def test_api_tool_configuration_components_are_valid_openapi_3_0(schema):

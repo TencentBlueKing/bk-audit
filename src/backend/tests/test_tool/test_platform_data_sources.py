@@ -17,8 +17,12 @@ from services.web.scene.constants import (
 from services.web.scene.models import ResourceBinding, ResourceBindingScene, Scene
 from services.web.tool import resources
 from services.web.tool.constants import ApiToolConfig
-from services.web.tool.exceptions import ToolDataSourceDoesNotExist
+from services.web.tool.exceptions import (
+    InvalidVariableFormatError,
+    ToolDataSourceDoesNotExist,
+)
 from services.web.tool.executor.model import ToolVariable
+from services.web.tool.executor.parser import ApiVariableParser
 from services.web.tool.models import Tool, ToolDataSource, ToolExecution
 from tests.test_tool.test_api_tool_files import UpstreamResponse
 
@@ -1020,3 +1024,41 @@ def test_saved_dynamic_tool_rejects_invalid_inputs_and_conflicting_mappings_befo
     query.assert_not_called()
     upstream.assert_not_called()
     assert not ToolExecution.objects.filter(tool_uid=tool.uid).exists()
+
+
+@pytest.mark.django_db
+def test_single_person_dependency_uses_one_rtx_for_candidates_and_execution(candidate_permissions):
+    scene = Scene.objects.create(name="single person scope")
+    source, _ = _source(
+        "single person accounts",
+        scene,
+        sql_template="SELECT '1' AS value, 'Account' AS label WHERE owner = {{ bind('rtx') }}",
+        schema=[
+            {
+                "name": "rtx",
+                "value_type": "string",
+                "required": True,
+                "source": {"kind": "builtin", "field_category": "single_person_select"},
+            }
+        ],
+    )
+    field = _field("owner", "single_person_select", default_value=" alice ")
+    fields = [field, _dynamic_field("account", source, {"rtx": "owner"})]
+    tool = _tool("single person tool", scene, fields=fields)
+    variable = ApiToolConfig.model_validate(_config(*fields)).input_variable[0]
+    assert variable.default_value == "alice"
+    parser = ApiVariableParser(variable)
+    assert parser.parse(" alice ") == "alice"
+    with patch(
+        "services.web.bkbase.query.query_sync", return_value={"list": [{"value": "1", "label": "Account"}]}
+    ) as query:
+        _query(tool, "account", scope_id=scene.scene_id, params={"rtx": "alice"})
+        assert "owner = 'alice'" in query.call_args.args[0]
+        for value in (["alice"], "alice,bob", 123):
+            with pytest.raises(ValidationError):
+                _query(tool, "account", scope_id=scene.scene_id, params={"rtx": value})
+            with pytest.raises(InvalidVariableFormatError):
+                parser.parse(value)
+            with pytest.raises(ValueError):
+                ApiToolConfig.model_validate(_config({**field, "default_value": value}))
+        query.assert_called_once()
