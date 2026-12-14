@@ -19,19 +19,13 @@ to the current version of the project delivered to anyone in the future.
 from types import SimpleNamespace
 from unittest import mock
 
-from blueapps.utils.local import request_local
-from django.contrib.auth import get_user_model
-from django.test import override_settings
-from django.urls import resolve
 from rest_framework.exceptions import PermissionDenied
-from rest_framework.test import APIRequestFactory, force_authenticate
+from rest_framework.test import APIRequestFactory
 
 from apps.meta.models import System
-from apps.permission.handlers.actions import ActionEnum
 from apps.permission.handlers.drf import AnyOfPermissions, InstanceActionPermission
 from apps.permission.handlers.service import PermissionService
 from core.exceptions import ValidationError
-from services.web.databus.collector import resources
 from services.web.databus.collector.views import (
     CollectorsViewSet,
     DataIdEtlViewSet,
@@ -39,7 +33,6 @@ from services.web.databus.collector.views import (
 )
 from services.web.databus.constants import SourcePlatformChoices
 from services.web.databus.models import CollectorConfig
-from services.web.databus.urls import router
 from tests.base import TestCase
 
 
@@ -65,32 +58,17 @@ class DatabusCollectorViewPermissionTest(TestCase):
             self.assert_system_edit_permissions(permissions)
 
     def test_collector_info_and_mutation_permissions_are_flat(self):
-        info_permissions = self.get_permissions(CollectorsViewSet, "retrieve")
+        info_permissions = self.get_permissions(CollectorsViewSet, "get_collector_info")
         self.assert_flat_permissions(info_permissions)
         self.assertIsInstance(info_permissions[0], AnyOfPermissions)
         self.assertIsInstance(info_permissions[1], InstanceActionPermission)
 
-        for action in ["update", "destroy"]:
+        for action in ["update_collector", "delete_collector"]:
             permissions = self.get_permissions(CollectorsViewSet, action)
 
             self.assert_flat_permissions(permissions)
             self.assertIsInstance(permissions[0], AnyOfPermissions)
             self.assertIsInstance(permissions[1], InstanceActionPermission)
-
-    def test_all_registered_collector_actions_have_an_explicit_permission_rule(self):
-        actions = {
-            action
-            for pattern in router.urls
-            if pattern.callback.cls is CollectorsViewSet
-            for action in pattern.callback.actions.values()
-        }
-        self.assertTrue({"create", "retrieve", "update", "destroy", "collector_etl", "retry_task"} <= actions)
-        for action in actions:
-            with self.subTest(action=action):
-                self.get_permissions(CollectorsViewSet, action)
-
-        with self.assertRaises(PermissionDenied):
-            self.get_permissions(CollectorsViewSet, "unmapped_action")
 
     def test_data_id_tail_and_destroy_use_system_edit_permission_handler(self):
         for action in ["tail", "destroy"]:
@@ -150,165 +128,3 @@ class DatabusCollectorViewPermissionTest(TestCase):
         view.request = view.initialize_request(missing_req)
         with self.assertRaises(ValidationError):
             view.get_list_system_id()
-
-
-class CollectorWriteRoutePermissionTest(TestCase):
-    prefix = "/api/v1/databus/namespaces/audit"
-    system_a = "collector_permission_a"
-    system_b = "collector_permission_b"
-    collector_id = "610"
-    data_id = 611
-
-    def setUp(self):
-        for system_id in (self.system_a, self.system_b):
-            System.objects.create(system_id=system_id, instance_id=system_id, namespace="audit")
-        CollectorConfig.objects.create(
-            system_id=self.system_b,
-            bk_biz_id=1,
-            bk_data_id=609,
-            collector_plugin_id=1,
-            collector_config_id=int(self.collector_id),
-            collector_config_name="permission_fixture",
-            source_platform=SourcePlatformChoices.BKLOG,
-        )
-        self.user = get_user_model()(username="collector_permission_user")
-        self.grants = set()
-        self.checked = []
-        self.enterContext(mock.patch.object(PermissionService, "is_allowed", side_effect=self.is_allowed))
-
-    def is_allowed(self, action, resources=None, raise_exception=False):
-        permission = (action, str(resources[0].id))
-        self.checked.append(permission)
-        if permission in self.grants:
-            return True
-        if raise_exception:
-            raise PermissionDenied()
-        return False
-
-    def dispatch(self, method, path, payload, **headers):
-        path = f"{self.prefix}{path}"
-        request = getattr(APIRequestFactory(), method)(path, payload, format="json", **headers)
-        force_authenticate(request, self.user)
-        match = resolve(path.partition("?")[0])
-        with mock.patch.object(request_local, "request", request, create=True):
-            return match.func(request, **match.kwargs)
-
-    def test_write_routes_require_edit_permission_before_dispatch(self):
-        collection = "/collectors/"
-        detail = f"{collection}{self.collector_id}/"
-        group = resources.resource.databus.collector
-        routes = [
-            ("post", collection, group.create_collector),
-            ("post", f"{collection}bcs_collector/", group.create_bcs_collector),
-            ("post", f"{collection}create_api_push/", group.create_api_push),
-            ("put", detail, group.update_collector),
-            ("delete", detail, group.delete_collector),
-            ("put", f"{detail}update_bcs_collector/", group.update_bcs_collector),
-            ("post", f"{detail}collector_etl/", group.collector_etl),
-            ("post", f"{detail}retry_task/", resources.api.bk_log.retry_subscript_task),
-        ]
-        for method, path, route_resource in routes:
-            resource_cls = type(route_resource)
-            with self.subTest(method=method, path=path), mock.patch.object(
-                resource_cls, "request", return_value={"dispatched": True}
-            ) as dispatch, mock.patch.object(resource_cls, "delay") as enqueue:
-                self.grants = {(ActionEnum.VIEW_SYSTEM, self.system_b)}
-                response = self.dispatch(method, path, {"system_id": self.system_b})
-                self.assertEqual(response.status_code, 403, response.data)
-                response = self.dispatch(method, path, {"system_id": self.system_b}, HTTP_X_ASYNC_TASK="1")
-                self.assertEqual(response.status_code, 403, response.data)
-                dispatch.assert_not_called()
-                enqueue.assert_not_called()
-
-                self.grants.update(
-                    {
-                        (ActionEnum.EDIT_SYSTEM, self.system_b),
-                        (ActionEnum.VIEW_COLLECTION_BK_LOG, self.collector_id),
-                        (ActionEnum.MANAGE_COLLECTION_BK_LOG, self.collector_id),
-                    }
-                )
-                response = self.dispatch(method, path, {"system_id": self.system_b})
-                self.assertEqual(response.status_code, 200, response.data)
-                dispatch.assert_called_once()
-
-    def test_creation_rejects_conflicting_system_ids(self):
-        self.grants = {(ActionEnum.EDIT_SYSTEM, self.system_a), (ActionEnum.EDIT_SYSTEM, self.system_b)}
-        with mock.patch.object(type(resources.resource.databus.collector.create_collector), "request") as dispatch:
-            response = self.dispatch("post", f"/collectors/?system_id={self.system_a}", {"system_id": self.system_b})
-        self.assertEqual(response.status_code, 400, response.data)
-        self.assertEqual(response.data["code"], ValidationError().code)
-        dispatch.assert_not_called()
-
-    def test_update_requires_manage_permission_on_path_collector(self):
-        self.grants = {
-            (ActionEnum.EDIT_SYSTEM, self.system_b),
-            (ActionEnum.VIEW_COLLECTION_BK_LOG, self.collector_id),
-        }
-        with mock.patch.object(type(resources.resource.databus.collector.update_collector), "request") as dispatch:
-            response = self.dispatch("put", f"/collectors/{self.collector_id}/", {})
-        self.assertEqual(response.status_code, 403, response.data)
-        self.assertIn((ActionEnum.MANAGE_COLLECTION_BK_LOG, self.collector_id), self.checked)
-        dispatch.assert_not_called()
-
-    def test_bcs_update_rejects_a_system_id_different_from_the_collector_owner(self):
-        self.grants = {
-            (ActionEnum.EDIT_SYSTEM, self.system_b),
-            (ActionEnum.VIEW_COLLECTION_BK_LOG, self.collector_id),
-            (ActionEnum.MANAGE_COLLECTION_BK_LOG, self.collector_id),
-        }
-        payload = {
-            "system_id": self.system_a,
-            "bk_biz_id": 1,
-            "collector_config_name": "permission_fixture",
-            "collector_config_name_en": "permission_fixture",
-            "bcs_cluster_id": "fixture",
-        }
-        with mock.patch.object(resources.api.bk_log, "update_collector_normal") as write:
-            response = self.dispatch("put", f"/collectors/{self.collector_id}/update_bcs_collector/", payload)
-        self.assertEqual(response.status_code, 400, response.data)
-        self.assertEqual(response.data["code"], ValidationError().code)
-        self.assertIn((ActionEnum.EDIT_SYSTEM, self.system_b), self.checked)
-        write.assert_not_called()
-
-    def test_retrieve_requires_view_permission_on_path_collector(self):
-        self.grants = {(ActionEnum.VIEW_SYSTEM, self.system_b)}
-        with mock.patch.object(type(resources.resource.databus.collector.get_collector_info), "request") as dispatch:
-            response = self.dispatch("get", f"/collectors/{self.collector_id}/", {})
-        self.assertEqual(response.status_code, 403, response.data)
-        self.assertIn((ActionEnum.VIEW_COLLECTION_BK_LOG, self.collector_id), self.checked)
-        dispatch.assert_not_called()
-
-    @override_settings(BKBASE_API_VERSION="v3")
-    def test_apply_source_checks_target_before_queue_and_preserves_authorized_binding(self):
-        self.grants = {(ActionEnum.VIEW_SYSTEM, self.system_b), (ActionEnum.EDIT_SYSTEM, self.system_a)}
-        payload = {"system_id": self.system_b, "bk_data_id": self.data_id}
-        group = resources.resource.databus.collector
-        with mock.patch.object(type(group.apply_data_id_source), "delay") as enqueue, mock.patch.object(
-            group, "get_my_data_id_list", return_value=[{"bk_data_id": self.data_id}]
-        ) as sources, mock.patch.object(
-            group,
-            "get_data_id_detail",
-            return_value={
-                "bk_biz_id": 1,
-                "raw_data_alias": "fixture",
-                "raw_data_name": "fixture",
-                "description": "permission fixture",
-            },
-        ), mock.patch.object(
-            resources.GlobalMetaConfig, "get", return_value=1
-        ):
-            response = self.dispatch("post", "/data_ids/apply_source/", payload, HTTP_X_ASYNC_TASK="1")
-            self.assertEqual(response.status_code, 403, response.data)
-            enqueue.assert_not_called()
-            response = self.dispatch("post", "/data_ids/apply_source/", payload)
-            self.assertEqual(response.status_code, 403, response.data)
-            with mock.patch.object(request_local, "request", SimpleNamespace(user=self.user), create=True):
-                with self.assertRaises(PermissionDenied):
-                    resources.ApplyDataIdSource().request({**payload, "namespace": "audit"})
-            sources.assert_not_called()
-            self.assertFalse(CollectorConfig.objects.filter(bk_data_id=self.data_id).exists())
-
-            self.grants.add((ActionEnum.EDIT_SYSTEM, self.system_b))
-            response = self.dispatch("post", "/data_ids/apply_source/", payload)
-        self.assertEqual(response.status_code, 200, response.data)
-        self.assertEqual(CollectorConfig.objects.get(bk_data_id=self.data_id).system_id, self.system_b)

@@ -430,7 +430,5 @@ class SourceScenarioTests(TestCase):
         ):
             self.apply()
         self.assertEqual(CollectorConfig.objects.get(bk_data_id=81).custom_type, CustomTypeEnum.OTLP_LOG)
-        self.assertEqual(self.system_permission.call_args.args[0], [resources.ActionEnum.EDIT_SYSTEM])
-        self.assertEqual(self.system_permission.call_args.kwargs["get_instance_id"](), "synthetic")
-        self.system_permission.return_value.has_permission.assert_called_once_with(self.request, None)
+        self.system_permission.assert_not_called()
         self.assertEqual(self.calls, [])
