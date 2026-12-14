@@ -33,6 +33,8 @@ python manage.py deploy_init
 
 启用 BKBase V4 时，实时和离线计算集群 `BKAPP_BKBASE_V4_STREAM_CLUSTER`、`BKAPP_BKBASE_V4_BATCH_CLUSTER` 及默认/Flow 项目 `BKAPP_BKBASE_V4_NAMESPACE` 均为必填（重复部署也会校验）；如需将数据源/接入资源拆分到独立项目，可按需配置 `BKAPP_BKBASE_V4_DATA_SOURCE_NAMESPACE`（缺省沿用 `BKAPP_BKBASE_V4_NAMESPACE`）。若同时开启多租户，还强制要求 `BKAPP_AUDIT_INSTANCE_TENANT_ID` 有效且与 `BKAPP_BKBASE_V4_TENANT` 一致。各环境需开启哪些能力版本由对应环境的部署配置声明，不在代码里硬编码地域组合。
 
+国内多租户的实时计算集群填写 BKBase 的完整资源引用 `StreamCluster/<租户ID>/<BKBase项目名>/<实时集群名>`；离线计算集群仍填 BKBase 提供的集群 ID，不套用实时格式。新建 Flow 或切换计算类型时，审计直接将对应变量值传给 BKBase，不补齐引用；已有 Flow 不会因修改环境变量自动换集群。
+
 所有正式配置仍由部署配置/密钥管理提供，不放进命令行参数。Chart 中业务 Pod 和 Job 共用的环境变量填在目标租户 values 的顶层 `extraEnvVars`，不要只填 `api.extraEnvVars`；发布前渲染确认两个 Job 都拿到所需变量和实例租户 ID。至少要有：
 
 - 每个部署空间的 `BKAPP_INIT_STRATEGY_STORAGE_CONFIG` 中，Kafka 与 HDFS 写端都声明 `cluster_id`；BKBase V4 还必须带与租户、namespace 和 kind 匹配的正式 Ref。Kafka 消费端连接参数由 `BKAPP_INIT_KAFKA_CONFIG` 独立提供。
