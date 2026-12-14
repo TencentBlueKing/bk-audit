@@ -360,16 +360,20 @@ class MineBizRtTableHandler(TableHandler):
         )
         tables = {}
         for batch in batches:
-            # 原始接口未公布完整行模型；缺少逻辑ID的行不充当结果表，包装异常则明确失败。
+            # dataset_list_raw 的行用 name/alias；dataset_name/dataset_alias 属于正式 dataset_list。
             if not isinstance(batch, dict) or not isinstance(batch.get("list"), list):
                 raise BKBaseResourceMappingError(message="Invalid raw Dataset list response")
             for row in batch["list"]:
                 if not isinstance(row, dict):
                     raise BKBaseResourceMappingError(message="Invalid raw Dataset row")
-                rt_id = row.get("dataset_name")
+                # permissions=["query"] 只让上游附加 permission_result，行本身不会被过滤；严格按 query=True 收敛。
+                grant = row.get("permission_result") or row.get("permissions")
+                if not isinstance(grant, dict) or grant.get("query") is not True:
+                    continue
+                rt_id = row.get("name") or row.get("dataset_name")
                 if not isinstance(rt_id, str) or not rt_id:
                     continue
-                alias = row.get("dataset_alias")
+                alias = row.get("alias") or row.get("dataset_alias")
                 tables.setdefault(rt_id, alias if isinstance(alias, str) and alias else rt_id)
         return [{"label": alias, "value": rt_id} for rt_id, alias in sorted(tables.items())]
 

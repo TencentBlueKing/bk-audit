@@ -83,7 +83,12 @@ class PermissionTests(SimpleTestCase):
                     MineBizRtTableHandler("MineBizRt").list_tables()
 
     def test_v4_uses_projects_for_bulk_read_and_returns_tables(self):
-        batches = [{"pages_num": 1, "list": [{"dataset_name": "7_alpha", "dataset_alias": "Synthetic"}]}]
+        batches = [
+            {
+                "pages_num": 1,
+                "list": [{"name": "7_alpha", "alias": "Synthetic", "permission_result": {"query": True}}],
+            }
+        ]
         for projects, expected in (
             ([], []),
             (["project_7"], [{"label": "Synthetic", "value": "7_alpha"}]),
@@ -117,7 +122,13 @@ class PermissionTests(SimpleTestCase):
 
     def test_raw_dataset_rows_without_logical_id_do_not_raise_key_error(self):
         batches = [
-            {"list": [{"dataset_alias": "No logical ID"}, {"dataset_name": "7_alpha", "dataset_alias": "Synthetic"}]}
+            {
+                "list": [
+                    {"alias": "No logical ID", "permission_result": {"query": True}},
+                    {"name": "7_alpha", "alias": "Denied", "permission_result": {"query": False}},
+                    {"name": "7_alpha", "alias": "Synthetic", "permission_result": {"query": True}},
+                ]
+            }
         ]
         with mock.patch(
             "services.web.strategy_v2.utils.table.get_bkbase_context", return_value=self.context
@@ -146,6 +157,48 @@ class PermissionTests(SimpleTestCase):
             BKBaseResourceMappingError
         ):
             MineBizRtTableHandler("MineBizRt", namespace="audit").list_tables()
+
+    def test_raw_dataset_rows_use_name_and_alias(self):
+        batches = [
+            {
+                "list": [
+                    {
+                        "name": "5016887_empty_risk",
+                        "alias": "e——risk",
+                        "type": "channel",
+                        "permission_result": {"query": False},
+                    },
+                    {
+                        "name": "5016887_empty_risk",
+                        "alias": "e——risk",
+                        "type": "doris",
+                        "permission_result": {"query": True},
+                    },
+                    {"name": "xxxxxx", "alias": "exxxrisk", "type": "xxs", "permission_result": {"query": True}},
+                ],
+                "total": 2,
+                "pages_num": 1,
+            }
+        ]
+        with mock.patch(
+            "services.web.strategy_v2.utils.table.get_bkbase_context", return_value=self.context
+        ), mock.patch(
+            "services.web.strategy_v2.utils.table.get_request_username", return_value="user_a"
+        ), mock.patch.object(
+            permissions, "list_user_projects", return_value=["project_7"]
+        ), mock.patch(
+            "services.web.strategy_v2.utils.table.api.bk_base_v4.user_dataset_list_raw.bulk_request",
+            return_value=batches,
+        ), mock.patch.object(
+            permissions, "list_user_rts", side_effect=AssertionError("paginated fallback called")
+        ):
+            self.assertEqual(
+                MineBizRtTableHandler("MineBizRt", namespace="audit").list_tables(),
+                [
+                    {"label": "e——risk", "value": "5016887_empty_risk"},
+                    {"label": "exxxrisk", "value": "xxxxxx"},
+                ],
+            )
 
     @override_settings(BKBASE_API_VERSION="v3")
     def test_v3_business_directory_still_needs_second_level(self):
