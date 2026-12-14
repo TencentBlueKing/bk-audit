@@ -247,6 +247,7 @@
   import useEventBus from '@/hooks/use-event-bus';
   import useMessage from '@/hooks/use-message';
   import useRequest from '@/hooks/use-request';
+  import { loadBkVisionSdk } from '@/utils/bkvision';
 
   interface Error {
     data: Record<string, any>,
@@ -269,13 +270,6 @@
     (route.params.id as string) || props.data?.system_id || ''
   ));
 
-  const loadScript = (src: string) => new Promise((resolve, reject) => {
-    const script = document.createElement('script');
-    script.src = src;
-    script.onload = () => resolve(script);
-    script.onerror = () => reject(new Error(`Failed to load script: ${src}`));
-    document.head.appendChild(script);
-  });
   let app: any;
 
   const handleError = (_type: 'dashboard' | 'chart' | 'action' | 'others', err: Error) => {
@@ -302,9 +296,7 @@
       return;
     }
     try {
-      if (!window.BkVisionSDK) {
-        await loadScript('https://staticfile.qq.com/bkvision/pbb9b207ba200407982a9bd3d3f2895d4/latest/main.js');
-      }
+      await loadBkVisionSdk();
       destroyApp();
       app = await window.BkVisionSDK.init(
         '#panel',

@@ -63,6 +63,7 @@
 
   import useEventBus from '@/hooks/use-event-bus';
   import { getSceneSystemParams } from '@/utils/assist/scene-system-params';
+  import { loadBkVisionSdk } from '@/utils/bkvision';
 
   interface Error {
     data: Record<string, any>,
@@ -71,7 +72,6 @@
   }
 
   // panels 含 type=iframe 时走大屏适配；其余保持普通嵌入
-  const BKVISION_SCRIPT_SRC = 'https://staticfile.qq.com/bkvision/pbb9b207ba200407982a9bd3d3f2895d4/latest/main.js';
   const FALLBACK_WIDTH = 1920;
   const FALLBACK_HEIGHT = 1080;
   const TOP_NAV_HEIGHT = 52;
@@ -307,18 +307,6 @@
       wrap.style.cssText = 'display:none';
     }
   };
-
-  const loadScript = (src: string) => new Promise((resolve, reject) => {
-    if (window.BkVisionSDK) {
-      resolve(undefined);
-      return;
-    }
-    const script = document.createElement('script');
-    script.src = src;
-    script.onload = () => resolve(script);
-    script.onerror = () => reject(new Error(`Failed to load script: ${src}`));
-    document.head.appendChild(script);
-  });
 
   const handleError = (_type: 'dashboard' | 'chart' | 'action' | 'others', err: Error) => {
     if (!isActiveOnDetailRoute()) return;
@@ -583,9 +571,7 @@
     resetWrapLayout();
 
     try {
-      if (!window.BkVisionSDK) {
-        await loadScript(BKVISION_SCRIPT_SRC);
-      }
+      await loadBkVisionSdk();
       if (seq !== initSeq) return;
 
       // 覆盖配置失败不阻塞出图
