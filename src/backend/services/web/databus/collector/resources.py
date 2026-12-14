@@ -57,6 +57,7 @@ from apps.meta.utils.saas import get_saas_url
 from apps.permission.constants import RESOURCE_PRECHECK_HEADER
 from apps.permission.handlers.actions import ActionEnum
 from core.cache import CacheType
+from core.exceptions import ValidationError
 from core.utils.data import replenish_params
 from core.utils.time import format_date_string
 from services.web.bkbase import clean as bkbase_clean
@@ -345,6 +346,8 @@ class UpdateBcsCollectorResource(CollectorMeta):
         collector_config = CollectorConfig.objects.get(
             collector_config_id=validated_request_data["collector_config_id"]
         )
+        if validated_request_data["system_id"] != collector_config.system_id:
+            raise ValidationError(message=gettext("请求参数中的系统ID与采集项所属系统不一致"))
         validated_request_data.update(
             {
                 "collector_scenario_id": DEFAULT_COLLECTOR_SCENARIO,
@@ -1042,16 +1045,15 @@ class ApplyDataIdSource(DataIdResource):
         namespace = validated_request_data["namespace"]
         bk_data_id = validated_request_data["bk_data_id"]
         system_id = validated_request_data["system_id"]
+        request = get_local_request()
+        if not getattr(getattr(request, "user", None), "is_authenticated", False):
+            raise PermissionDenied("Authenticated system user required")
+        permission = SystemPermissionHandler.generate_permission(
+            [ActionEnum.EDIT_SYSTEM], get_instance_id=lambda: system_id
+        )
+        if not permission.has_permission(request, None):
+            raise PermissionDenied("System edit permission required")
         is_v4 = get_bkbase_version() == BKBaseVersion.V4
-        if is_v4:
-            request = get_local_request()
-            if not getattr(getattr(request, "user", None), "is_authenticated", False):
-                raise PermissionDenied("Authenticated system user required")
-            permission = SystemPermissionHandler.generate_permission(
-                [ActionEnum.EDIT_SYSTEM], get_instance_id=lambda: system_id
-            )
-            if not permission.has_permission(request, None):
-                raise PermissionDenied("System edit permission required")
         # 自定义名称
         custom_collector_ch_name = validated_request_data.get("custom_collector_ch_name")
         custom_collector_en_name = validated_request_data.get("custom_collector_en_name")

@@ -16,11 +16,14 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
+from collections.abc import Mapping
 from functools import wraps
 
 from bk_resource import api, resource
 from bk_resource.viewsets import ResourceRoute, ResourceViewSet
 from django.utils.translation import gettext
+from rest_framework.exceptions import ParseError, PermissionDenied
+from rest_framework.fields import CharField, empty
 
 from apps.meta.permissions import SystemPermissionHandler
 from apps.permission.handlers.actions import ActionEnum
@@ -32,6 +35,16 @@ from apps.permission.handlers.drf import (
 from apps.permission.handlers.resource_types import ResourceEnum
 from core.exceptions import ValidationError
 from services.web.databus.models import CollectorConfig
+
+
+def _get_body_system_id(request):
+    data = request.data
+    if not isinstance(data, Mapping):
+        raise ParseError(gettext("请求体必须为 JSON/Form 对象"))
+    system_id = CharField().run_validation(data.get("system_id", empty))
+    if any(value.strip() != system_id for value in request.query_params.getlist("system_id")):
+        raise ValidationError(message=gettext("请求参数中的系统ID不一致"))
+    return system_id
 
 
 def _mark_collector_etl_save(view):
@@ -52,22 +65,27 @@ class CollectorsViewSet(ResourceViewSet):
             "batch_subscription_status",
             "bulk_system_collectors_status",
             "pre_check",
-            "list_bcs_clusters",
             "validate_container_config_yaml",
             "get_bcs_yaml_template",
         ]:
             return []
-        if self.action in ["api_push", "create_api_push", "api_push_tail_log"]:
+        if self.action in ["create", "bcs_collector", "create_api_push"]:
             return [
                 SystemPermissionHandler.generate_permission(
-                    [ActionEnum.EDIT_SYSTEM], get_instance_id=self.get_system_id
+                    [ActionEnum.EDIT_SYSTEM], get_instance_id=self.get_create_system_id
                 )
             ]
-        if self.action in ["join_data"]:
-            return [IAMPermission(actions=[ActionEnum.MANAGE_GLOBAL_SETTING])]
-        if self.action == "get_collector_info":
+        if self.action in ["api_push", "api_push_tail_log"]:
             return [
-                *SystemPermissionHandler.system_view_permissions(get_instance_id=self.get_system_id),
+                SystemPermissionHandler.generate_permission(
+                    [ActionEnum.EDIT_SYSTEM], get_instance_id=self.get_query_system_id
+                )
+            ]
+        if self.action == "join_data":
+            return [IAMPermission(actions=[ActionEnum.MANAGE_GLOBAL_SETTING])]
+        if self.action == "retrieve":
+            return [
+                *SystemPermissionHandler.system_view_permissions(get_instance_id=self.get_collector_system_id),
                 InstanceActionPermission(
                     actions=[ActionEnum.VIEW_COLLECTION_BK_LOG],
                     resource_meta=ResourceEnum.COLLECTION_BK_LOG,
@@ -75,10 +93,10 @@ class CollectorsViewSet(ResourceViewSet):
                 ),
             ]
 
-        if self.action in ["update_collector", "delete_collector"]:
+        if self.action in ["update", "destroy", "update_bcs_collector", "collector_etl", "retry_task"]:
             return [
                 SystemPermissionHandler.generate_permission(
-                    [ActionEnum.EDIT_SYSTEM], get_instance_id=self.get_system_id
+                    [ActionEnum.EDIT_SYSTEM], get_instance_id=self.get_collector_system_id
                 ),
                 InstanceActionPermission(
                     actions=[
@@ -89,32 +107,24 @@ class CollectorsViewSet(ResourceViewSet):
                     get_instance_id=self.get_collector_config_id,
                 ),
             ]
-        return SystemPermissionHandler.system_view_permissions(get_instance_id=self.get_system_id)
+        if self.action in ["list", "system_collectors_status", "api_push_host", "snapshot_status"]:
+            return SystemPermissionHandler.system_view_permissions(get_instance_id=self.get_query_system_id)
+        if self.action in ["task_status", "tail_log", "task_detail", "subscription_status", "etl_field_history"]:
+            return SystemPermissionHandler.system_view_permissions(get_instance_id=self.get_collector_system_id)
+        raise PermissionDenied()
 
     def get_collector_config_id(self):
-        return (
-            self.kwargs.get("pk")
-            or self.request.query_params.get("collector_config_id")
-            or self.request.data.get("collector_config_id")
-        )
+        return self.kwargs["pk"]
 
-    def get_system_id(self):
-        # step 1: 根据collector_id转换成实际的system_id
-        collector_config_id = self.kwargs.get("pk")
-        if not collector_config_id:
-            collector_config_id = self.request.query_params.get(
-                "collector_config_id", self.request.data.get("collector_config_id")
-            )
+    def get_collector_system_id(self):
+        collector = resource.databus.collector.get_collector(collector_config_id=self.get_collector_config_id())
+        return collector["system_id"]
 
-        if collector_config_id:
-            collector = resource.databus.collector.get_collector(collector_config_id=collector_config_id)
-            return collector["system_id"]
+    def get_create_system_id(self):
+        return _get_body_system_id(self.request)
 
-        # step 2: 直接从数据中获取 system_id
-        system_id = self.request.query_params.get("system_id", self.request.data.get("system_id"))
-        if system_id:
-            return system_id
-        raise ValidationError(message=gettext("无法获取系统ID"))
+    def get_query_system_id(self):
+        return CharField().run_validation(self.request.query_params.get("system_id", empty))
 
     resource_routes = [
         ResourceRoute(
@@ -215,6 +225,13 @@ class DataIdsViewSet(DataIdBase, ResourceViewSet):
     def get_permissions(self):
         if self.action in ["list"]:
             return SystemPermissionHandler.system_view_permissions(get_instance_id=self.get_list_system_id)
+        if self.action == "apply_source":
+            # 路由层在异步投递前检查，Resource 层覆盖直接调用。
+            return [
+                SystemPermissionHandler.generate_permission(
+                    [ActionEnum.EDIT_SYSTEM], get_instance_id=lambda: _get_body_system_id(self.request)
+                )
+            ]
         if self.action in ["tail", "destroy"]:
             return [
                 SystemPermissionHandler.generate_permission(
