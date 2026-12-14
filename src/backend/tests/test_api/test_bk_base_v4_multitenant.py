@@ -127,9 +127,7 @@ class V4MultitenantTests(SimpleTestCase):
             endpoint.request(user_id="owner", resource_ids=["7_test"]), [{"resource_id": "7_test", "allowed": True}]
         )
         sent = endpoint.session.request.call_args.kwargs
-        self.assertEqual(
-            sent["url"], "https://tenant-bkbase.invalid/prod/system/v4/auth/users/direct_auth_by_resources/"
-        )
+        self.assertEqual(sent["url"], "https://tenant-bkbase.invalid/prod/v4/auth/users/direct_auth_by_resources/")
         self.assertEqual(sent["headers"]["X-Bk-Tenant-Id"], "tencent")
         self.assertEqual(sent["json"]["tenant"], "tencent")
         self.assertIsNone(sent["json"]["namespace"])

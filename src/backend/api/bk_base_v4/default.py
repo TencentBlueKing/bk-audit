@@ -200,6 +200,7 @@ class DirectAuthByResources(BkBaseV4Resource):
     """以应用身份核对指定用户的 RT 权限，不携带用户凭据或平台账号。"""
 
     action = "/v4/auth/users/direct_auth_by_resources/"
+    application_route = False  # 原路径已支持应用态，无需 /system 前缀。
     method = "POST"
     platform_authorization = False
     RequestSerializer = DirectAuthByResourcesRequestSerializer

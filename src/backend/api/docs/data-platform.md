@@ -79,7 +79,7 @@ V3 平台 Resource 仍可能在业务参数中附带平台用户名，即使多�
 | 查看项目 | `GET` | `/v4/tenants/{tenant}/namespaces` | `/system/v4/tenants/{tenant}/namespaces/` | [`NamespacesList`](../../services/web/bkbase/permissions.py#L45) |
 | 列出数据集 | `GET` | `/v4/databus/dataset/{namespace}/dataset_list/` | `/system/v4/databus/dataset/{namespace}/dataset_list/` | [`DatasetList`](../../services/web/bkbase/metadata.py#L424) |
 | 查看数据集 | `GET` | `/v4/databus/dataset/{namespace}/detail/{dataset_name}/` | `/system/v4/databus/dataset/{namespace}/detail/{dataset_name}/` | [`DatasetDetail`](../../services/web/bkbase/metadata.py) |
-| 核验用户的数据权限 | `POST` | `/v4/auth/users/direct_auth_by_resources/` | `/system/v4/auth/users/direct_auth_by_resources/` | [`DirectAuthByResources`](../../services/web/bkbase/permissions.py) |
+| 核验用户的数据权限 | `POST` | `/v4/auth/users/direct_auth_by_resources/` | `/v4/auth/users/direct_auth_by_resources/` | [`DirectAuthByResources`](../../services/web/bkbase/permissions.py) |
 | 按逻辑表 ID 查结果表 | `GET` | `/v4/result_tables/{result_table_id}/` | `/system/v4/result_tables/{result_table_id}/` | [`ResultTableInfo`](../../services/web/bkbase/metadata.py) |
 | 按资源名查结果表 | `GET` | `/v4/namespaces/{namespace}/resulttables/{name}/` | `/v4/tenants/{tenant}/namespaces/{namespace}/resulttables/{name}/` | [`ResultTableResourceGet`](../../services/web/bkbase/asset_etl_maintenance.py) |
 | 列出、新建数据源 | `GET`、`POST` | `/v4/tenants/{tenant}/namespaces/{namespace}/datasources/` | `/system/v4/tenants/{tenant}/namespaces/{namespace}/datasources/` | [`DataSourceList` / `DataSourceCreate`](../../services/web/bkbase/source.py) |
@@ -105,7 +105,7 @@ V3 平台 Resource 仍可能在业务参数中附带平台用户名，即使多�
 | 可见数据源（用户态） | `GET` | `/v4/tenants/{tenant}/namespaces/{namespace}/datasources/` | `/v4/tenants/{tenant}/namespaces/{namespace}/datasources/` | [`UserDataSourceList`](../../services/web/bkbase/source.py) |
 | 数据源详情（用户态） | `GET` | `/v4/tenants/{tenant}/namespaces/{namespace}/datasources/{name}/` | `/v4/tenants/{tenant}/namespaces/{namespace}/datasources/{name}/` | [`UserDataSourceGet`](../../services/web/bkbase/source.py) |
 
-多租户应用态使用审计应用 + 当前租户 `bk_admin`，`DirectAuthByResources` 只用应用身份。项目列表的应用态网关资源名是 `system_namespaces_list_get`。
+多租户下，核验用户数据权限、查看 DataID、按资源名查结果表这三项应用态接口不加 `/system`。权限核验只用审计应用身份，其余应用态接口使用审计应用 + 当前租户 `bk_admin`。项目列表的应用态网关资源名是 `system_namespaces_list_get`。
 
 ## bk_log
 
