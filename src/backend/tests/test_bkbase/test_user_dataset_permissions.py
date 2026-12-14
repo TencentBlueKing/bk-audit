@@ -324,14 +324,20 @@ class UserDatasetPermissionTests(SimpleTestCase):
         self.spaces.assert_not_called()
         self.assertTrue(all(call.args[0] is self.request for call in self.auth.call_args_list))
 
-    @override_settings(BKBASE_API_VERSION="v3")
-    def test_v3_namespace_request_still_returns_business_directory(self):
-        with mock.patch.object(
-            permissions, "get_bizs_list", return_value=[{"bk_biz_id": 7, "bk_biz_name": "Test"}]
-        ), mock.patch.object(ListTables, "cache_type", None):
-            directory = ListTables().request({"table_type": "MineBizRt", "namespace": "audit", "scene_id": "8"})
-        self.assertEqual(directory, [{"label": "Test(7)", "value": "7"}])
-        self.assertFalse(self.calls)
+    def test_bkbase_namespace_returns_only_that_project_tables(self):
+        with mock.patch.object(ListTables, "cache_type", None):
+            result = ListTables().request(
+                {"table_type": "MineBizRt", "namespace": "audit", "bkbase_namespace": "alpha"}
+            )
+        self.assertEqual(
+            result,
+            [{"label": "Synthetic 7_alpha", "value": "7_alpha"}, {"label": "Synthetic 8_beta", "value": "8_beta"}],
+        )
+        self.assertTrue(self.calls[0]["path"].endswith("/namespaces"))
+        self.assertEqual(len(self.calls), 2)
+        self.assertTrue(self.calls[1]["path"].endswith("/v4/databus/dataset/alpha/dataset_list_raw/"))
+        with mock.patch.object(ListTables, "cache_type", None), self.assertRaises(PermissionDenied):
+            ListTables().request({"table_type": "MineBizRt", "namespace": "audit", "bkbase_namespace": "unknown"})
 
     def test_v4_mine_menu_still_propagates_dataset_errors(self):
         error = APIRequestError(module_name="bkbase_v4", url="/v4/databus/dataset/", result="synthetic failure")
@@ -339,42 +345,3 @@ class UserDatasetPermissionTests(SimpleTestCase):
         with mock.patch.object(ListTables, "cache_type", None), self.assertRaises(APIRequestError):
             ListTables().request({"table_type": "MineBizRt", "namespace": "audit"})
         self.spaces.assert_not_called()
-
-    @override_settings(BKBASE_API_VERSION="v3")
-    def test_v3_legacy_business_request_keeps_biz_list_and_payload(self):
-        rows = {"data": [{"result_table_id": "7_alpha", "result_table_name": "Legacy alpha"}]}
-        with mock.patch.object(permissions, "get_bizs_list", return_value=[]) as bizs, mock.patch.object(
-            permissions, "get_mine_result_tables", return_value=rows
-        ) as tables, mock.patch.object(ListTables, "cache_type", None):
-            self.assertEqual(
-                ListTables().request(
-                    {"table_type": "MineBizRt", "namespace": "audit", "scene_id": "8", "bk_biz_id": 7}
-                ),
-                [{"label": "Legacy alpha", "value": "7_alpha"}],
-            )
-        bizs.assert_called_once_with(
-            bk_username="synthetic_user",
-            action_id=table.UserAuthActionEnum.RT_QUERY,
-            dimension=table.AUTH_DIMENSION_BIZ,
-        )
-        tables.assert_called_once_with(
-            {"bk_username": "synthetic_user", "action_id": table.UserAuthActionEnum.RT_QUERY.value, "bk_biz_id": "7"}
-        )
-        self.assertFalse(self.calls)
-
-    @override_settings(BKBASE_API_VERSION="v3")
-    def test_v3_mine_menu_keeps_empty_or_failed_legacy_response(self):
-        for value in (None, {"data": []}, [{"result_table_name": "no id"}], PermissionDenied("synthetic denied")):
-            with self.subTest(value=type(value).__name__), mock.patch.object(
-                permissions, "get_bizs_list", return_value=[]
-            ), mock.patch.object(
-                permissions,
-                "get_mine_result_tables",
-                **({"side_effect": value} if isinstance(value, Exception) else {"return_value": value}),
-            ), mock.patch.object(
-                ListTables, "cache_type", None
-            ):
-                self.assertEqual(
-                    ListTables().request({"table_type": "MineBizRt", "namespace": "audit", "bk_biz_id": 7}), []
-                )
-        self.assertFalse(self.calls)

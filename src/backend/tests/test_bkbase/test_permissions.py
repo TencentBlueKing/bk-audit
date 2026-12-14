@@ -200,17 +200,43 @@ class PermissionTests(SimpleTestCase):
                 ],
             )
 
-    @override_settings(BKBASE_API_VERSION="v3")
-    def test_v3_business_directory_still_needs_second_level(self):
-        for businesses, expected in (
-            ([], []),
-            ([{"bk_biz_id": 7, "bk_biz_name": "Test"}], [{"label": "Test(7)", "value": "7"}]),
+    def test_bkbase_namespace_is_used_as_raw_path_parameter(self):
+        batches = [{"list": [{"name": "7_alpha", "alias": "Synthetic", "permission_result": {"query": True}}]}]
+        with mock.patch(
+            "services.web.strategy_v2.utils.table.get_bkbase_context", return_value=self.context
+        ), mock.patch(
+            "services.web.strategy_v2.utils.table.get_request_username", return_value="user_a"
+        ), mock.patch.object(
+            permissions, "list_user_projects", return_value=["project_7"]
+        ), mock.patch(
+            "services.web.strategy_v2.utils.table.api.bk_base_v4.user_dataset_list_raw.bulk_request",
+            return_value=batches,
+        ) as bulk:
+            self.assertEqual(
+                MineBizRtTableHandler("MineBizRt", namespace="audit", bkbase_namespace="project_7").list_tables(),
+                [{"label": "Synthetic", "value": "7_alpha"}],
+            )
+            self.assertEqual(
+                bulk.call_args.args[0],
+                [
+                    {
+                        "tenant": "tenant_a",
+                        "namespace": "project_7",
+                        "permissions": ["query"],
+                        "_request": self.context["request"],
+                    }
+                ],
+            )
+        with mock.patch(
+            "services.web.strategy_v2.utils.table.get_bkbase_context", return_value=self.context
+        ), mock.patch(
+            "services.web.strategy_v2.utils.table.get_request_username", return_value="user_a"
+        ), mock.patch.object(
+            permissions, "list_user_projects", return_value=["project_7"]
+        ), self.assertRaises(
+            PermissionDenied
         ):
-            with self.subTest(businesses=businesses), mock.patch.object(
-                permissions, "get_bizs_list", return_value=businesses
-            ) as listing:
-                self.assertEqual(MineBizRtTableHandler("MineBizRt", namespace="audit").list_tables(), expected)
-            self.assertEqual(listing.call_args.kwargs["dimension"], "bk_biz_id")
+            MineBizRtTableHandler("MineBizRt", namespace="audit", bkbase_namespace="other").list_tables()
 
     def test_menu_consumer_propagates_mapping_failure_instead_of_successful_empty_list(self):
         with mock.patch(
