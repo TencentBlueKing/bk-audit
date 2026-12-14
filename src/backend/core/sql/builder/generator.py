@@ -28,11 +28,7 @@ from pypika.terms import BasicCriterion, EmptyCriterion, Function, Term, ValueWr
 
 from core.sql.builder.builder import BkBaseTable
 from core.sql.builder.functions import GetJsonObject
-from core.sql.builder.identifiers import (
-    escape_alias,
-    validate_identifier,
-    validate_table_name,
-)
+from core.sql.builder.identifiers import escape_alias
 from core.sql.builder.terms import DorisJsonTypeExtractFunction, PypikaField
 from core.sql.builder.utils import get_function, operate
 from core.sql.constants import AggregateType, FieldType, FilterConnector
@@ -96,7 +92,7 @@ class SQLGenerator:
         # 基类 table_cls 为 pypika 原生 Table，不接受该参数，故按需传递。
         self.table_map.update(
             {
-                alias: self._build_table_instance(table).as_(self._validate_table_alias(table, alias))
+                alias: self._build_table_instance(table).as_(self._safe_table_alias(alias))
                 for alias, table in register_tables.items()
             }
         )
@@ -108,15 +104,14 @@ class SQLGenerator:
         return self.table_cls(table.table_name)
 
     @staticmethod
-    def _validate_table_alias(table: SqlTable, alias: str) -> str:
-        """校验表别名。
+    def _safe_table_alias(alias: str) -> str:
+        """清洗表别名：把内部的引号字符翻倍，不做白名单拒绝。
 
-        显式别名是纯标识符；未指定别名时回落为表名（可能是 db.table 点分形态），
-        两种形态用不同正则校验。
+        表别名在 FROM 子句与字段命名空间前缀中均由 PyPika 用反引号包裹，
+        引号翻倍即可保证别名保持为单个标识符。未指定别名时会回落为 rt_id
+        （db.table 点分形态），故不能按纯标识符白名单拒绝。
         """
-        if table.alias:
-            return validate_identifier(alias)
-        return validate_table_name(alias)
+        return escape_alias(alias)
 
     def _get_table(self, table: Union[str, SqlTable]) -> Table:
         """根据表名获取 Table 对象"""
