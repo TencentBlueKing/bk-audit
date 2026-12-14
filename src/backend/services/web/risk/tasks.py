@@ -18,7 +18,9 @@ to the current version of the project delivered to anyone in the future.
 
 import datetime
 import json
+import math
 import os
+import random
 import time
 from typing import Any
 
@@ -828,7 +830,10 @@ def sync_auto_result(node_id: str = None):
 
     带 node_id：同步直调（强制撤销等请求线程路径），task 直接调用即同步执行，
     返回时节点已回写；
-    不带 node_id：只做候选分发（fan-out），逐节点 delay 子任务，父任务不调外部 HTTP。
+    不带 node_id：只做候选分发（fan-out），逐节点匀速派发子任务，父任务不调外部 HTTP。
+
+    扇出按速率 + 抖动铺开：避免一个 tick 内把上千个 get_task_status 同时打到 SOPS，
+    削掉瞬时并发峰值（降频已完成，单轮铺开时长需小于调度周期）。
     """
 
     if node_id:
@@ -847,8 +852,22 @@ def sync_auto_result(node_id: str = None):
         .order_by()
         .values_list("id", flat=True)
     )
-    for current_node_id in node_ids.iterator():
-        sync_one_auto_result.delay(node_id=current_node_id)
+    # 自适应速率：按候选数在排空窗口内铺开，避免固定速率在候选多时排不完、候选少时空转。
+    total = node_ids.count()
+    if total:
+        window = max(int(settings.SOPS_SYNC_FANOUT_WINDOW_SECONDS or 0), 1)
+        safety = min(max(float(settings.SOPS_SYNC_FANOUT_SAFETY or 0), 0.1), 1.0)
+        rate = math.ceil(total / (window * safety))
+    else:
+        rate = settings.SOPS_SYNC_FANOUT_RATE_MIN
+    rate = min(max(rate, settings.SOPS_SYNC_FANOUT_RATE_MIN), settings.SOPS_SYNC_FANOUT_RATE_MAX)
+    rate = max(rate, 1)
+    jitter = max(float(settings.SOPS_SYNC_FANOUT_JITTER or 0), 0.0)
+    for index, current_node_id in enumerate(node_ids.iterator()):
+        sync_one_auto_result.apply_async(
+            kwargs={"node_id": current_node_id},
+            countdown=index / rate + random.uniform(0, jitter),
+        )
 
 
 def _build_risk_query_from_prompt_params(prompt_params: dict) -> Q:
