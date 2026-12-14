@@ -917,7 +917,7 @@ class TenantRouteReceiptTests(unittest.TestCase):
             with self.subTest(kind=kind, operation=operation):
                 self.assertEqual(self.inspect(self.context, kind, operation, url, logical_id), [])
 
-    def test_multi_tenant_requires_system_gateway_routes(self):
+    def test_multi_tenant_receipts_match_application_routes(self):
         context = {**self.context, "tenant": "tencent", "multi_tenant_mode": True}
         origin = context["api_origin"]
         for kind, plural in (("DataId", "dataids"), ("ResultTable", "resulttables")):
@@ -925,8 +925,8 @@ class TenantRouteReceiptTests(unittest.TestCase):
                 legacy = origin + f"/v4/namespaces/audit/{plural}/source/"
                 scoped = origin + f"/v4/tenants/tencent/namespaces/audit/{plural}/source/"
                 system = origin + f"/system/v4/tenants/tencent/namespaces/audit/{plural}/source/"
-                self.assertEqual(self.inspect(context, kind, "resource_get", system), [])
-                self.assertEqual(self.inspect(context, kind, "resource_get", scoped), ["RECEIPT_URL"])
+                self.assertEqual(self.inspect(context, kind, "resource_get", scoped), [])
+                self.assertEqual(self.inspect(context, kind, "resource_get", system), ["RECEIPT_URL"])
                 self.assertEqual(self.inspect(context, kind, "resource_get", legacy), ["RECEIPT_URL"])
         self.assertEqual(
             self.inspect(

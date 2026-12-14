@@ -573,6 +573,8 @@ class DataIdTail(_TenantScopedActionResource):
 class DataIdGet(_TenantScopedActionResource):
     """读取通用资源详情；单租户无 tenant 路径的使用范围由 Service 限定。"""
 
+    # v4_dataid_get 和子类使用的 v4_resources_get 原路由已支持应用态。
+    application_route = False
     action_path = "/v4/namespaces/{namespace}/dataids/{name}/"
 
     method = "GET"
