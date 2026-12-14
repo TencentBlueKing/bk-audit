@@ -745,7 +745,7 @@
         });
         searchItem.children = userList.results.map(item => ({
           id: item.username,
-          name: `${item.username}(${item.display_name})`,
+          name: item.label,
         }));
       } else searchItem.children = [];
     }

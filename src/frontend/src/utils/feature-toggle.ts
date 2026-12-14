@@ -1,4 +1,7 @@
+import type Config from '@model/root/config';
+
 export interface AuditFeatureConfig {
+  tenant_config?: Config['tenant_config'];
   feature_toggle?: Record<string, unknown>;
 }
 

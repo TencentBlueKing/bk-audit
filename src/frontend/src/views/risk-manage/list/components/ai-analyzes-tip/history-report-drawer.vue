@@ -337,7 +337,7 @@
         const userList = await fetchUserList({ fuzzy_lookups: keyword });
         searchItem.children = userList.results.map((user: any) => ({
           id: user.username,
-          name: `${user.username}(${user.display_name})`,
+          name: user.label,
         }));
       } else {
         searchItem.children = [];

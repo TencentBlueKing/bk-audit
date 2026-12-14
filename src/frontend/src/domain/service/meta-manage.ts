@@ -22,6 +22,8 @@ import SystemResourceTypeModel from '@model/meta/system-resource-type';
 import SystemResourceTypeTree from '@model/meta/system-resource-type-tree';
 import UserModel from '@model/meta/user';
 
+import { readStoredAuditConfig } from '@utils/feature-toggle';
+
 import MetaManageSource from '../source/meta-manage';
 
 export default {
@@ -292,7 +294,16 @@ export default {
    * @desc 获取用户列表
    * @param { Object } params
    */
-  fetchUserList(params = {}) {
+  fetchUserList(params: { fuzzy_lookups?: string; page?: number; page_size?: number } = {}) {
+    const config = readStoredAuditConfig().tenant_config;
+    const keyword = params.fuzzy_lookups?.trim();
+    if (config?.BKPAAS_MULTI_TENANT_MODE === true && keyword) {
+      return MetaManageSource.searchTenantUsers(config, keyword)
+        .then(users => ({
+          count: users.length,
+          results: users.map(UserModel.fromTenantUser),
+        }));
+    }
     return MetaManageSource.getAllUser(params)
       .then(({ data }) => ({
         count: data.count,

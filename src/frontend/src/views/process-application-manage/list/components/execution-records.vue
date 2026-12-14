@@ -220,7 +220,7 @@
     run: fetchUserList,
   } = useRequest(MetaManageService.fetchUserList, {
     defaultParams: { page: 1, page_size: 30 },
-    defaultValue: { count: 0, results: [] } as { count: number; results: Array<{ username: string; display_name: string }> },
+    defaultValue: { count: 0, results: [] } as Awaited<ReturnType<typeof MetaManageService.fetchUserList>>,
     manual: true,
   });
 
@@ -286,7 +286,7 @@
         });
         searchItem.children = (userList?.results || []).map(user => ({
           id: user.username,
-          name: `${user.username}(${user.display_name})`,
+          name: user.label,
         }));
       } else {
         searchItem.children = [];
