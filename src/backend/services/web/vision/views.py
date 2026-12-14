@@ -208,6 +208,9 @@ class PanelsViewSet(BKVisionViewSet):
 
 class BKVisionInstanceViewSet(BKVisionViewSet):
     def get_permissions(self):
+        # 生成 OpenAPI 时没有具体报表实例，仅声明权限类型，避免文档生成触发实例查询。
+        if getattr(self, "swagger_fake_view", False):
+            return [UsePanelPermission(get_instance_id=self.get_instance_id)]
         # 缺 share_uid 属协议错误，直接 400；不再在异常分支返回空权限列表
         instance_id = self.get_instance_id()
 
