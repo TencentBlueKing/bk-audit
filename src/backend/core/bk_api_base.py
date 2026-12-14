@@ -33,12 +33,20 @@ class AuditBkApiResource(BkApiResource):
 
     多租户开关 BKPAAS_MULTI_TENANT_MODE = true 时：
       - 所有出站请求携带 X-Bk-Tenant-Id: {BK_TENANT_ID}
+      - application_only=True 的资源只使用应用凭据
       - use_admin_username=True 的资源：移除 access_token，bk_username → bk_admin
 
     关闭时行为与改造前完全一致。
     """
 
     use_admin_username = False
+    application_only = False
+
+    def add_esb_info_before_request(self, params: dict) -> dict:
+        # 纯应用接口不依赖登录态、旧平台凭据或租户管理员解析。
+        if self.application_only and self.use_multi_tenant_mode():
+            return {"bk_app_code": settings.APP_CODE, "bk_app_secret": settings.SECRET_KEY}
+        return super().add_esb_info_before_request(params)
 
     def before_request(self, kwargs: dict) -> dict:
         """从最终 GET query 中剥离「已被 URL 路径占位符实际消费」的参数。
@@ -88,7 +96,9 @@ class AuditBkApiResource(BkApiResource):
             tenant_id = getattr(settings, "BK_TENANT_ID", "")
             headers[TENANT_ID_HEADER] = tenant_id
 
-            if self.use_admin_username:
+            if self.application_only:
+                headers.pop("cookie", None)
+            elif self.use_admin_username:
                 raw_auth = headers.get("x-bkapi-authorization", "{}")
                 auth = json.loads(raw_auth) if isinstance(raw_auth, str) else raw_auth
                 admin_username = get_admin_username(tenant_id)

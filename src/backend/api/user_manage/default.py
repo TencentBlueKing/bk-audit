@@ -19,6 +19,7 @@ to the current version of the project delivered to anyone in the future.
 import abc
 import base64
 import os
+from urllib.parse import quote
 
 from bk_resource.utils.cache import CacheTypeItem
 from django.conf import settings
@@ -32,6 +33,7 @@ from core.bk_api_base import AuditBkApiResource
 
 class UserManageResource(AuditBkApiResource, abc.ABC):
     module_name = "user_manage"
+    application_only = True
 
     @property
     def base_url(self):
@@ -50,8 +52,46 @@ class ListUsers(UserManageResource):
             return "/api/v3/open/tenant/users/"
         return "/list_users/"
 
+    def perform_request(self, validated_request_data):
+        if not self.use_multi_tenant_mode():
+            return super().perform_request(validated_request_data)
+        params = dict(validated_request_data)
+        fields = params.pop("fields", None)
+        data = super().perform_request(params)
+        requested = set(fields.split(",")) if fields else {"username", "display_name"}
+        results = []
+        for user in data["results"]:
+            item = {"username": user["bk_username"], "display_name": user["display_name"]}
+            results.append({key: value for key, value in item.items() if key in requested})
+        return {"count": data["count"], "results": results}
 
-class RetrieveUser(UserManageResource):
+
+def _department_with_path(department):
+    names = [item["name"] for item in department.get("ancestors") or []]
+    return {**department, "full_name": "/".join([*names, department["name"]])}
+
+
+class UserDetailResource(UserManageResource, abc.ABC):
+    """V3 在路径中使用用户标识，旧调用方仍传 id。"""
+
+    @property
+    def url_keys(self):
+        return ["bk_username"] if self.use_multi_tenant_mode() else []
+
+    def build_url(self, validated_request_data):
+        if self.use_multi_tenant_mode():
+            username = validated_request_data.pop("id", None) or validated_request_data["bk_username"]
+            validated_request_data["bk_username"] = quote(str(username), safe="")
+        return super().build_url(validated_request_data)
+
+
+class ListUserLeaders(UserDetailResource):
+    name = gettext_lazy("查询用户上级")
+    method = "GET"
+    action = "/api/v3/open/tenant/users/{bk_username}/leaders/"
+
+
+class RetrieveUser(UserDetailResource):
     name = gettext_lazy("获取单个用户信息")
     method = "GET"
 
@@ -61,14 +101,26 @@ class RetrieveUser(UserManageResource):
             return "/api/v3/open/tenant/users/{bk_username}/"
         return "/retrieve_user/"
 
-    @property
-    def url_keys(self):
-        if self.use_multi_tenant_mode():
-            return ["bk_username"]
-        return []
+    def perform_request(self, validated_request_data):
+        if not self.use_multi_tenant_mode():
+            return super().perform_request(validated_request_data)
+        params = dict(validated_request_data)
+        fields = params.pop("fields", None)
+        params.pop("lookup_field", None)
+        user = super().perform_request(params)
+        result = {"username": user["bk_username"]}
+        result.update({key: user[key] for key in ("display_name", "status") if key in user})
+        # 通知成员解析只传 id，也需要上级；部门仅在详情明确要求时查询。
+        requested = set(fields.split(",")) if fields else {"leader"}
+        if "leader" in requested:
+            leaders = ListUserLeaders().request(params)
+            result["leader"] = [{**leader, "username": leader["bk_username"]} for leader in leaders]
+        if "departments" in requested:
+            result["departments"] = ListUserDepartments().request(params)
+        return result
 
 
-class ListUserDepartments(UserManageResource):
+class ListUserDepartments(UserDetailResource):
     name = gettext_lazy("查询用户的部门信息 (v2)")
     method = "GET"
 
@@ -78,22 +130,11 @@ class ListUserDepartments(UserManageResource):
             return "/api/v3/open/tenant/users/{bk_username}/departments/"
         return "/list_profile_departments/"
 
-    @property
-    def url_keys(self):
-        if self.use_multi_tenant_mode():
-            return ["bk_username"]
-        return []
-
-    def build_url(self, validated_request_data):
-        # 多租户模式下 URL 占位符为 bk_username，但调用方（Vision 等）统一使用 id= 传入
-        # 在接口边界按租户模式映射参数键，保持调用方单租户旧路径（id）不变。
-        if (
-            self.use_multi_tenant_mode()
-            and "id" in validated_request_data
-            and "bk_username" not in validated_request_data
-        ):
-            validated_request_data["bk_username"] = validated_request_data.pop("id")
-        return super().build_url(validated_request_data)
+    def perform_request(self, validated_request_data):
+        if not self.use_multi_tenant_mode():
+            return super().perform_request(validated_request_data)
+        data = super().perform_request({**validated_request_data, "with_ancestors": "true"})
+        return [_department_with_path(dept) for dept in data]
 
     cache_type = CacheTypeItem(key="list_profile_departments", timeout=60 * 60, user_related=False)
 
@@ -110,6 +151,40 @@ class ListDepartments(UserManageResource):
 
     cache_type = CacheTypeItem(key="list_departments", timeout=60 * 60, user_related=False)
     platform_authorization = True
+
+    def perform_request(self, validated_request_data):
+        params = validated_request_data
+        if not self.use_multi_tenant_mode() or params.get("lookup_field") != "name" or not params.get("exact_lookups"):
+            return super().perform_request(params)
+
+        # V3 部门列表只有 parent_id；同名部门及其上级可能分布在不同页。
+        departments = {}
+        page = 1
+        while True:
+            data = super().perform_request({"page": page, "page_size": 500})
+            rows = data["results"]
+            previous = len(departments)
+            departments.update((row["id"], row) for row in rows)
+            if len(departments) >= data["count"] or len(departments) == previous:
+                break
+            page += 1
+
+        matches = []
+        for dept in departments.values():
+            if dept["name"] != params["exact_lookups"]:
+                continue
+            names = [dept["name"]]
+            parent = dept["parent_id"]
+            seen = {dept["id"]}
+            while parent:
+                if parent not in departments or parent in seen:
+                    break
+                seen.add(parent)
+                names.append(departments[parent]["name"])
+                parent = departments[parent]["parent_id"]
+            else:
+                matches.append({**dept, "full_name": "/".join(reversed(names))})
+        return {"count": len(matches), "results": matches}
 
 
 class RetrieveDepartment(UserManageResource):
@@ -142,6 +217,12 @@ class RetrieveDepartment(UserManageResource):
     cache_type = CacheTypeItem(key="retrieve_department", timeout=60 * 60, user_related=False)
     platform_authorization = True
 
+    def perform_request(self, validated_request_data):
+        if not self.use_multi_tenant_mode():
+            return super().perform_request(validated_request_data)
+        data = super().perform_request({**validated_request_data, "with_ancestors": "true"})
+        return _department_with_path(data)
+
 
 class BatchLookupVirtualUserResource(UserManageResource):
     """批量查找虚拟用户（多租户模式下查询 bk_admin 使用）
@@ -160,24 +241,9 @@ class BatchLookupVirtualUserResource(UserManageResource):
             return "/api/v3/open/tenant/virtual-users/-/lookup/"
         return "/batch_lookup_virtual_user/"
 
-    def add_esb_info_before_request(self, params: dict) -> dict:
-        """多租户下以应用凭据直接出站，绕开需要登录用户与管理员解析的基类分流。"""
-        if not self.use_multi_tenant_mode():
-            return super().add_esb_info_before_request(params)
-
-        params.pop("access_token", None)
-        params.pop("_request", None)
-        params.pop("_is_backend", None)
-        params.update(
-            {
-                "bk_app_code": settings.APP_CODE,
-                "bk_app_secret": settings.SECRET_KEY,
-            }
-        )
-        return params
-
 
 class GetSnapshotSchema(UserManageResource):
+    application_only = False
     name = gettext_lazy("获取用户快照Schema")
     method = "POST"
     base_url = settings.SNAPSHOT_USERINFO_RESOURCE_URL

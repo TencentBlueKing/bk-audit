@@ -49,16 +49,18 @@
 
 **用户管理** · [接口定义](../user_manage/default.py)
 
-单租户常规接口走 ESB，多租户走 `BKAPP_BK_USER_APIGW_NAME`（默认 `bk-user`）的 `prod`。虚拟用户查询是租户管理员解析的前置依赖；当前
-SDK 继承 GET。用户快照 Schema 是独立的配置地址与 Basic 凭据，不走业务用户查询路径。
+单租户常规接口走 ESB，多租户用 `BKAPP_BK_USER_APIGW_NAME`（默认 `bk-user`）的 `prod`，仅传应用凭据和实例租户头。用户详情按需查询上级和部门；通知解析上级也需授权 `list_user_leader`。
+
+多租户下，场景列表等筛选项输入关键词时，前端直接调用 `bk-user-web` 的 `/api/v3/open-web/tenant/users/-/search/`；无关键词时通过审计的 `ListUsers` 分页查询。
 
 | Resource                         | 方法   | 相对路径或配置项                                                                           | 审计侧身份               | 已见引用                                                                 |
 |----------------------------------|--------|--------------------------------------------------------------------------------------------|--------------------------|--------------------------------------------------------------------------|
-| `ListUsers`                      | `GET`  | 单 `/list_users/`；多 `/api/v3/open/tenant/users/`                                         | SDK 默认                 | [代码](../../apps/meta/resources.py)                                     |
-| `RetrieveUser`                   | `GET`  | 单 `/retrieve_user/`；多 `/api/v3/open/tenant/users/{bk_username}/`                        | SDK 默认                 | [代码](../../apps/meta/resources.py)                                     |
-| `ListUserDepartments`            | `GET`  | 单 `/list_profile_departments/`；多 `/api/v3/open/tenant/users/{bk_username}/departments/` | SDK 默认                 | [代码](../../services/web/scene/resources.py)                            |
-| `ListDepartments`                | `GET`  | 单 `/list_departments/`；多 `/api/v3/open/tenant/departments/`                             | 平台                     | [代码](../../apps/permission/handlers/resource_types/dept_bk_usermgr.py) |
-| `RetrieveDepartment`             | `GET`  | 单 `/retrieve_department/`；多 `/api/v3/open/tenant/departments/{department_id}/`          | 平台                     | [代码](../../services/web/vision/handlers/convertor.py)                  |
+| `ListUsers`                      | `GET`  | 单 `/list_users/`；多 `/api/v3/open/tenant/users/`                                         | 单：SDK 默认；多：应用 | [代码](../../apps/meta/resources.py)                                     |
+| `RetrieveUser`                   | `GET`  | 单 `/retrieve_user/`；多 `/api/v3/open/tenant/users/{bk_username}/`                        | 单：SDK 默认；多：应用 | [代码](../../apps/meta/resources.py)                                     |
+| `ListUserLeaders` | `GET` | 多 `/api/v3/open/tenant/users/{bk_username}/leaders/` | 多：应用 | [代码](../../apps/user_manage/resources.py) |
+| `ListUserDepartments`            | `GET`  | 单 `/list_profile_departments/`；多 `/api/v3/open/tenant/users/{bk_username}/departments/` | 单：SDK 默认；多：应用 | [代码](../../services/web/scene/resources.py)                            |
+| `ListDepartments`                | `GET`  | 单 `/list_departments/`；多 `/api/v3/open/tenant/departments/`                             | 单：平台；多：应用 | [代码](../../apps/permission/handlers/resource_types/dept_bk_usermgr.py) |
+| `RetrieveDepartment`             | `GET`  | 单 `/retrieve_department/`；多 `/api/v3/open/tenant/departments/{department_id}/`          | 单：平台；多：应用 | [代码](../../services/web/vision/handlers/convertor.py)                  |
 | `BatchLookupVirtualUserResource` | `GET`  | 单 `/batch_lookup_virtual_user/`；多 `/api/v3/open/tenant/virtual-users/-/lookup/`         | 多：应用（仅 `bk_app_code`/`bk_app_secret`）；单：SDK 默认 | [代码](../../core/tenant.py)                                             |
 | `GetSnapshotSchema`              | `POST` | `/`                                                                                        | Basic（额外头）          | [代码](../../services/web/strategy_v2/resources.py)                      |
 

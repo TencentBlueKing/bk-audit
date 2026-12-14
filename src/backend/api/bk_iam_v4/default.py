@@ -90,8 +90,8 @@ class IAMV4OperatorResource(IAMV4BaseResource, abc.ABC):
     """带 X-Bkiam-Operator 的角色管理接口（授权/撤销/成员查询）。
 
     审批回调、Celery 轮询与成员同步等后台链路调用这些接口时没有 Web request，
-    因此多租户下固定使用应用态身份（当前租户管理员），不依赖登录用户；未显式
-    指定 operator 时，操作人同样取应用身份，避免沿用已清空的单租户平台账号。
+    网关身份沿用 SDK 鉴权。业务操作人优先使用显式 operator，
+    未传时多租户使用租户管理员，单租户使用原平台账号。
     """
 
     operator_field = "operator"

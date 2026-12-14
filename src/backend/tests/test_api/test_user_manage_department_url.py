@@ -15,9 +15,17 @@ specific language governing permissions and limitations under the License.
 
 from unittest import mock
 
+from django.core.cache.backends.locmem import LocMemCache
 from django.test import override_settings
 
-from api.user_manage.default import ListUserDepartments, RetrieveDepartment
+from api.user_manage.default import (
+    ListDepartments,
+    ListUserDepartments,
+    ListUsers,
+    RetrieveDepartment,
+    RetrieveUser,
+)
+from apps.meta.resources import RetrieveUserResource
 from tests.base import TestCase
 
 
@@ -38,7 +46,7 @@ class UserManageDepartmentUrlTest(TestCase):
     - 多租户：调用方传 id=，资源层映射为 department_id / bk_username 后由 build_url()
       消费进路径占位符；这些键在 before_request 阶段从最终 query 剥离，不再重复发送。
     - 单租户：保持原有 id 路径（id 作为 query string 经 session.get(params=...) 传出），行为不变。
-    说明：部门接口在多租户下为用户态，必须依赖登录用户身份，故多租户用例注入登录上下文。
+    多租户部门接口即使在登录上下文也使用应用身份。
     两个资源均为 user_related=False 的缓存资源，缓存 key 不区分租户模式/登录态，用例统一走
     request.cacheless，避免多租户与单租户用例命中同一份 Redis 残留缓存。
     """
@@ -46,14 +54,99 @@ class UserManageDepartmentUrlTest(TestCase):
     def _mock_get(self, resource):
         """mock session.get，使 request.cacheless() 不发起真实网络请求，并捕获最终 URL 与 params。"""
         response = mock.Mock()
-        response.json.return_value = {"result": True, "code": 0, "data": {}}
+        department = {"id": 20, "name": "Dept", "ancestors": []}
+        data = [department] if isinstance(resource, ListUserDepartments) else department
+        response.json.return_value = {"result": True, "code": 0, "data": data}
         response.raise_for_status.return_value = None
         resource.session.get = mock.Mock(return_value=response)
         return resource.session.get
 
     def _with_login(self):
-        """注入登录用户上下文：多租户用户态需要真实登录用户身份。"""
+        """模拟登录用户请求。"""
         return mock.patch("blueapps.utils.request_provider.get_local_request", lambda: _FakeRequest())
+
+    @override_settings(BKPAAS_MULTI_TENANT_MODE=True)
+    def test_user_detail_and_leader_use_distinct_v3_endpoints(self):
+        def get(url, **kwargs):
+            self.assertEqual(kwargs["params"], {})
+            if url.endswith("/users/u123/leaders/"):
+                return mock.Mock(json=lambda: {"data": [{"bk_username": "u456", "login_name": "boss"}]})
+            self.assertTrue(url.endswith("/users/u123/"))
+            return mock.Mock(json=lambda: {"data": {"bk_username": "u123", "display_name": "Alice"}})
+
+        with mock.patch("requests.Session.get", side_effect=get):
+            for extra in ({}, {"lookup_field": "username", "fields": "username,leader"}):
+                user = RetrieveUser().request({"id": "u123", **extra})
+                self.assertEqual(user["username"], "u123")
+                self.assertEqual(user["leader"][0]["username"], "u456")
+
+    @override_settings(BKPAAS_MULTI_TENANT_MODE=True)
+    def test_optional_relations_and_empty_leader(self):
+        with mock.patch("requests.Session.get") as get:
+            get.side_effect = [
+                mock.Mock(json=lambda: {"data": {"bk_username": "abc"}}),
+                mock.Mock(json=lambda: {"data": []}),
+            ]
+            self.assertEqual(RetrieveUser().request(id="abc", fields="leader")["leader"], [])
+            self.assertEqual(get.call_count, 2)
+
+    @override_settings(BKPAAS_MULTI_TENANT_MODE=True)
+    def test_partial_detail_does_not_hide_leaders_on_next_request(self):
+        cache = LocMemCache(self.id(), {})
+        self.addCleanup(cache.clear)
+        user = {"bk_username": "user42", "display_name": "Alice"}
+        responses = [user, user, [{"bk_username": "leader42", "display_name": "Bob"}]]
+        with mock.patch.object(RetrieveUserResource, "cache", cache), mock.patch(
+            "requests.Session.get",
+            side_effect=[mock.Mock(json=mock.Mock(return_value={"data": row})) for row in responses],
+        ):
+            detail = RetrieveUserResource()
+            detail.request(id="user42", fields="username")
+            result = detail.request(id="user42", fields="username,leader")
+            self.assertEqual(result["leader"][0]["username"], "leader42")
+
+    @override_settings(BKPAAS_MULTI_TENANT_MODE=True)
+    def test_list_users_maps_identity_without_fabricating_numeric_id(self):
+        data = {"count": 1, "results": [{"bk_username": "user42", "display_name": "Alice", "login_name": "a"}]}
+        with mock.patch("requests.Session.get", return_value=mock.Mock(json=lambda: {"data": data})) as get:
+            result = ListUsers().request(page=2, page_size=1, fields="id,username,display_name")
+            self.assertEqual(result, {"count": 1, "results": [{"username": "user42", "display_name": "Alice"}]})
+            self.assertEqual(get.call_args.kwargs["params"], {"page": 2, "page_size": 1})
+
+    @override_settings(BKPAAS_MULTI_TENANT_MODE=False)
+    def test_user_detail_keeps_legacy_query_and_response(self):
+        resource = RetrieveUser()
+        params = {"id": "alice", "lookup_field": "username", "fields": "username,id"}
+        payload = {"username": "alice", "id": 123}
+        with mock.patch.object(resource.session, "get", return_value=mock.Mock(json=lambda: {"data": payload})) as get:
+            self.assertEqual(resource.request(params), payload)
+            self.assertTrue(get.call_args.args[0].endswith("/retrieve_user/"))
+            self.assertEqual(get.call_args.kwargs["params"], params)
+
+    @override_settings(BKPAAS_MULTI_TENANT_MODE=True)
+    def test_department_paths(self):
+        dept = {"id": 3, "name": "C", "ancestors": [{"id": 1, "name": "A"}, {"id": 2, "name": "B"}]}
+        for resource, data in [(ListUserDepartments(), [dept]), (RetrieveDepartment(), dept)]:
+            with mock.patch.object(resource.session, "get", return_value=mock.Mock(json=lambda: {"data": data})) as get:
+                result = resource.request.cacheless(id="3")
+                self.assertEqual(get.call_args.kwargs["params"], {"with_ancestors": "true"})
+                self.assertEqual((result[0] if isinstance(result, list) else result)["full_name"], "A/B/C")
+
+    @override_settings(BKPAAS_MULTI_TENANT_MODE=True)
+    def test_department_name_lookup_includes_all_matching_paths(self):
+        pages = [
+            [{"id": 1, "name": "A", "parent_id": None}, {"id": 2, "name": "C", "parent_id": 1}],
+            [{"id": 3, "name": "C", "parent_id": 4}, {"id": 4, "name": "B", "parent_id": None}],
+        ]
+
+        def get(url, params, **kwargs):
+            return mock.Mock(json=lambda: {"data": {"count": 4, "results": pages[params["page"] - 1]}})
+
+        resource = ListDepartments()
+        with mock.patch.object(resource.session, "get", side_effect=get):
+            result = resource.request.cacheless(lookup_field="name", exact_lookups="C")
+        self.assertEqual([d["full_name"] for d in result["results"]], ["A/C", "B/C"])
+        self.assertEqual(result["count"], 2)
 
     @override_settings(BKPAAS_MULTI_TENANT_MODE=True)
     def test_multi_tenant_retrieve_department_maps_id_to_department_id(self):
