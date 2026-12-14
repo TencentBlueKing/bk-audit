@@ -129,7 +129,7 @@ class UserDatasetPermissionTests(SimpleTestCase):
         self.assertNotIn("tenant", params)
         self.calls.append({"path": path, "params": deepcopy(params)})
         if raw:
-            self.assertEqual(params, {"permissions": ["query"]})
+            self.assertEqual(params, {})
             namespace = path.split("/dataset/", 1)[1].split("/", 1)[0]
             rows = []
             for page in (1, 2):
@@ -138,7 +138,7 @@ class UserDatasetPermissionTests(SimpleTestCase):
                     raise payload
                 if payload:
                     rows.extend(deepcopy(payload["list"]))
-            # 请求 permissions=["query"] 时上游只返回可查询数据集。
+            # 不带 permissions 时上游按当前用户身份返回项目内可查询数据集。
             rows = [row for row in rows if row.get("permissions", {}).get("query") is True]
             for row in rows:
                 row["permission_result"] = {"query": True}
@@ -318,7 +318,7 @@ class UserDatasetPermissionTests(SimpleTestCase):
         self.assertEqual(selected, expected)
         self.assertEqual(result, expected)
         self.assertEqual(self.calls[0]["params"], {})
-        self.assertEqual([call["params"] for call in self.calls[1:]], [{"permissions": ["query"]}] * 2)
+        self.assertEqual([call["params"] for call in self.calls[1:]], [{}] * 2)
         self.assertEqual(len({call["path"] for call in self.calls[1:]}), 2)
         self.assertTrue(all(call["path"].endswith("/dataset_list_raw/") for call in self.calls[1:]))
         self.spaces.assert_not_called()

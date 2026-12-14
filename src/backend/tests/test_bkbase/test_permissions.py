@@ -114,7 +114,6 @@ class PermissionTests(SimpleTestCase):
                         {
                             "tenant": "tenant_a",
                             "namespace": "project_7",
-                            "permissions": ["query"],
                             "_request": self.context["request"],
                         }
                     ],
@@ -222,7 +221,6 @@ class PermissionTests(SimpleTestCase):
                     {
                         "tenant": "tenant_a",
                         "namespace": "project_7",
-                        "permissions": ["query"],
                         "_request": self.context["request"],
                     }
                 ],

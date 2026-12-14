@@ -95,13 +95,12 @@ class TableHandler:
 
 
 def list_v4_raw_tables(context, projects, request):
-    """按项目英文名批量读取 V4 原始数据集，严格 query=True 并按逻辑 ID 去重。"""
+    """按项目英文名批量读取 V4 原始数据集，带上权限结果时严格 query=True，按逻辑 ID 去重。"""
     batches = api.bk_base_v4.user_dataset_list_raw.bulk_request(
         [
             {
                 "tenant": context["tenant"],
                 "namespace": value,
-                "permissions": ["query"],
                 "_request": request,
             }
             for value in projects
@@ -115,9 +114,9 @@ def list_v4_raw_tables(context, projects, request):
         for row in batch["list"]:
             if not isinstance(row, dict):
                 raise BKBaseResourceMappingError(message="Invalid raw Dataset row")
-            # permissions=["query"] 只让上游附加 permission_result，行本身不会被过滤；严格按 query=True 收敛。
+            # 不请求 permissions 时行里没有权限结果；带上权限结果则严格按 query=True 收敛。
             grant = row.get("permission_result") or row.get("permissions")
-            if not isinstance(grant, dict) or grant.get("query") is not True:
+            if grant is not None and (not isinstance(grant, dict) or grant.get("query") is not True):
                 continue
             rt_id = row.get("name") or row.get("dataset_name")
             if not isinstance(rt_id, str) or not rt_id:

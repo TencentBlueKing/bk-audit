@@ -132,11 +132,11 @@ class ListPerformanceTests(SimpleTestCase):
             self.assertEqual(method, "POST")
             self.assertFalse(platform)
             kind = "UserDatasetListRaw"
-            self.assertEqual(params["permissions"], ["query"])
+            self.assertEqual(params, {})
             self.assertNotIn("page", params)
             self.assertNotIn("page_size", params)
             namespace = path.split("/dataset/", 1)[1].split("/", 1)[0]
-            # 请求 permissions=["query"] 时上游只返回可查询数据集。
+            # 不带 permissions 时上游按当前用户身份返回项目内可查询数据集。
             rows = [
                 row
                 for row in deepcopy(self.rows.get(namespace, []))
@@ -387,9 +387,7 @@ class ListPerformanceTests(SimpleTestCase):
         self.assertEqual(
             Counter(row["kind"] for row in self.calls), {"UserNamespacesList": 1, "UserDatasetListRaw": 122}
         )
-        self.assertTrue(
-            any("project_999" in row["path"] and row["params"] == {"permissions": ["query"]} for row in self.calls)
-        )
+        self.assertTrue(any("project_999" in row["path"] and row["params"] == {} for row in self.calls))
 
     def raw_dataset_request(self, cls, *, body=None, data=None, **kwargs):
         """直接调用原始数据集资源，返回响应与实际发出的请求参数。"""
@@ -865,7 +863,7 @@ class ListPerformanceTests(SimpleTestCase):
 
         def concurrent(method, url, **kwargs):
             nonlocal active, peak
-            if url.endswith("/dataset_list_raw/") and kwargs["json"] == {"permissions": ["query"]}:
+            if url.endswith("/dataset_list_raw/") and kwargs["json"] == {}:
                 with self.lock:
                     active += 1
                     peak = max(peak, active)

@@ -61,7 +61,7 @@ class PersonalProjectLazyLoadingTests(SimpleTestCase):
         self.assertTrue(all(row["namespace"] == "project_999" and row["table_id"] == row["value"] for row in result))
         self.assertEqual([c["kind"] for c in self.calls], ["UserNamespacesList", "UserDatasetListRaw"])
         raw = [c for c in self.calls if c["kind"] == "UserDatasetListRaw"]
-        self.assertEqual([c["params"] for c in raw], [{"permissions": ["query"]}])
+        self.assertEqual([c["params"] for c in raw], [{}])
         self.assertTrue(all("/project_999/" in c["path"] for c in raw))
         self.assertTrue(all(call.args[0] is self.request for call in self.auth.call_args_list))
         # bulk_request 子线程不继承列表预算 ContextVar，只校验目录读取仍在预算内。
