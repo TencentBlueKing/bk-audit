@@ -84,7 +84,7 @@ class ExecuteTool(ToolBase):
                 "value": "2023-01-01 12:00:00" // 默认+8时间，实际 SQL 中会转为毫秒时间戳
             }
         ```
-    4. person_select（人员选择器）
+    4. person_select（人员选择器，支持多选）
         多值传递采用列表
         ```json
             {
@@ -101,14 +101,20 @@ class ExecuteTool(ToolBase):
         ```
         注意：对于 tool_type 为 api 的工具，人员选择器的值会转换为逗号拼接的字符串传递给三方接口
         （例如：["user1", "user2"] 会转为 "user1,user2"）
-    5. time_range_select（时间范围选择器）
+    5. single_person_select（单选人员选择器）
+        默认值、候选依赖和执行值统一使用单个 RTX 字符串，避免候选查询与上游执行对应不同人员。
+        不接受单元素数组或逗号分隔的多人值。
+        ```json
+            {"raw_name": "rtx", "value": "alice"}
+        ```
+    6. time_range_select（时间范围选择器）
         ```json
             {
                 "raw_name": "datetime_range",
                 "value": ["2023-01-01 12:00:00", "2023-01-31 12:00:00"]
             }
         ```
-    6. multiselect（下拉列表）
+    7. multiselect（下拉列表）
         ```json
             {
                 "raw_name": "multiselect",

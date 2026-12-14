@@ -186,6 +186,8 @@ sequenceDiagram
 
 ## 历史与详情
 
+上游通过 `multipart` 返回多个文件时，详情的 `attachments` 每项对应一个文件。按各自的 `attachment_id` 下载，只有 `previewable=true` 时展示预览入口。上游直接返回 ZIP 时按一个附件展示。
+
 历史列表支持 `sort=submitted_at`（提交时间升序）、`sort=-duration_ms`（耗时降序）和组合排序 `sort=-duration_ms,-submitted_at`。默认按提交时间倒序，在途记录的耗时计算到查询时刻。
 
 广场查询 `GET /executions/?source=square&tool_uid=sample-tool&scope_type=scene&scope_id=17&page=1&page_size=10`。已有工具编辑页用 `source=debug`、当前工具 UID 和范围。平台无范围调试记录显式传 `scope_type=`。省略某项表示不限该项。模式可用 `execution_mode=sync` 或 `async` 过滤，默认每页十条。
@@ -454,7 +456,9 @@ sequenceDiagram
 
 上例可将 `data_source.param_bindings` 配为 `{"operator": "employee", "project_id": "project", "time_range": "analysis_period"}`。
 
-`POST /data_sources/query/` 有两种互斥的定位方式。管理草稿使用 `data_source_uid`，包括编辑中的未上架工具。按已上架工具字段查询时使用 `uid`、`raw_name` 和当前范围。两种请求均把依赖值放在 `params`。查询成功时完整返回 BKBase 返回的候选，SQL 可按业务配置 `LIMIT`。
+`POST /data_sources/query/` 有两种互斥的定位方式。管理草稿使用 `data_source_uid`。已保存工具使用 `uid`、`raw_name` 和当前范围，未上架工具仅允许有权的管理员查询。两种请求均把依赖值放在 `params`。查询成功时完整返回 BKBase 返回的候选，SQL 可按业务配置 `LIMIT`。
+
+例如，依赖 `operator` 绑定到单选人员字段 `rtx` 时，候选查询传 `params.operator = "alice"`。完整调试和正式执行传 `{"raw_name":"rtx","value":"alice"}`，选定的账号另传 `{"raw_name":"openid","value":"account-1"}`。这两个值都用字符串。
 
 平台数据源 SQL 可以用 `{{ date_format(-1, '%Y%m%d', 'int') }}` 生成昨天的整数分区值，也可以用 `{{ date_format(-1, 'epoch_ms') }}` 生成昨天零点的毫秒时间戳。偏移以服务时区的自然日为单位，同一次渲染共用一个日期基准。格式使用 Python `strftime`，默认 `%Y%m%d`。默认输出类型自动推断，日期字符串会自动加 SQL 引号，`epoch_ms` 默认输出整数。由该函数生成的日期无需在参数声明和候选请求中传递。
 

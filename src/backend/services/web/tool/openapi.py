@@ -56,22 +56,29 @@ class ApiToolConfigurationOpenApiExtension(PydanticExtension):
                 field["anyOf"] = [*concrete, {"type": "string", "nullable": True, "enum": [None]}]
 
 
+_SINGLE_PERSON_GUIDE = "单选人员选择器 single_person_select 只传一个 RTX 字符串，不接受数组或逗号分隔的多人值。"
+
+
 class ToolExecutionAutoSchema(BKResourceAutoSchema):
     """描述工具执行的 HTTP 错误及文件响应。"""
 
     _OPERATION_GUIDES = {
         "WebExecuteTool": (
             "执行工具（同步或异步）",
-            "同步保留原结果。异步返回审计侧 execution_id、业务状态和即时失败说明 message。" "HTTP 200 不表示任务完成。用原 ID 查询执行详情，不因提交结果未知而自动重发。",
+            "广场扩展执行在请求体顶层传 scope_type，具体场景或系统还须传 scope_id。仅在页面 URL 携带范围无效。"
+            "同步保留原结果。异步返回审计侧 execution_id、业务状态和即时失败说明 message。"
+            "HTTP 200 不表示任务完成。用原 ID 查询执行详情，不因提交结果未知而自动重发。"
+            f"成功后按 attachments 逐个预览或下载文件。{_SINGLE_PERSON_GUIDE}",
         ),
         "ToolExecuteDebug": (
             "调试 API 工具",
             "提交试调、轮询试调各发一次请求且不记历史。轮询试调用 poll_params 数组按 position 和 name 各填写一次。"
-            "完整调试复用执行协议并记录结果。同步完整调试返回 execution_id 时，通过执行详情的 status 和 message 判断最终结果。",
+            "完整调试复用执行协议并记录结果。同步完整调试返回 execution_id 时，通过执行详情的 status 和 message 判断最终结果。"
+            f"{_SINGLE_PERSON_GUIDE}",
         ),
         "ListToolExecutions": (
             "查询执行历史",
-            "仅返回当前登录人的可访问记录。广场和调试分别按 source、工具和范围筛选。",
+            "仅返回当前登录人的可访问记录。按 source、工具和范围筛选。默认按提交时间倒序。用 sort=-duration_ms,-submitted_at 按耗时倒序，再按提交时间倒序。",
         ),
         "GetToolExecution": (
             "查看或恢复一次执行",
@@ -85,7 +92,8 @@ class ToolExecutionAutoSchema(BKResourceAutoSchema):
         "QueryToolDataSource": (
             "按表单依赖查询候选",
             "传当前表单的依赖值，返回 items 候选列表。后续查询依赖与执行均回传 value 的原始 JSON 标量。"
-            "未上架工具可由范围管理员按已保存的 uid 和 raw_name 查询，工具和数据源均须在范围内可用。",
+            "未上架工具可由范围管理员按已保存的 uid 和 raw_name 查询，工具和数据源均须在范围内可用。"
+            f"{_SINGLE_PERSON_GUIDE}",
         ),
     }
 

@@ -55,6 +55,11 @@ def test_frontend_swagger_explains_how_to_follow_an_async_execution(schema):
         assert operation["summary"] == summary
         assert phrase in operation["description"]
         assert "框架阶段" not in operation["responses"]["501"]["description"]
+    for path in ("/{uid}/execute/", "/tool_execute_debug/", "/data_sources/query/"):
+        assert "single_person_select" in paths[f"{TOOL_PATH}{path}"]["post"]["description"]
+    execution = paths[f"{TOOL_PATH}/{{uid}}/execute/"]["post"]["description"]
+    assert "scope_type" in execution and "scope_id" in execution
+    assert "sort=-duration_ms,-submitted_at" in paths[f"{TOOL_PATH}/executions/"]["get"]["description"]
 
 
 def test_candidate_schema_preserves_json_scalar_types(schema):
