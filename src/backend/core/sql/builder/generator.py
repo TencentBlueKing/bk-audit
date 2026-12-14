@@ -28,6 +28,11 @@ from pypika.terms import BasicCriterion, EmptyCriterion, Function, Term, ValueWr
 
 from core.sql.builder.builder import BkBaseTable
 from core.sql.builder.functions import GetJsonObject
+from core.sql.builder.identifiers import (
+    escape_alias,
+    validate_identifier,
+    validate_table_name,
+)
 from core.sql.builder.terms import DorisJsonTypeExtractFunction, PypikaField
 from core.sql.builder.utils import get_function, operate
 from core.sql.constants import AggregateType, FieldType, FilterConnector
@@ -87,9 +92,31 @@ class SQLGenerator:
                 register_tables[alias] = table
 
         # 更新 table_map 映射
+        # raw_sql 仅 BkBaseTable 支持（内部派生表豁免标识符校验）；
+        # 基类 table_cls 为 pypika 原生 Table，不接受该参数，故按需传递。
         self.table_map.update(
-            {alias: self.table_cls(table.table_name).as_(alias) for alias, table in register_tables.items()}
+            {
+                alias: self._build_table_instance(table).as_(self._validate_table_alias(table, alias))
+                for alias, table in register_tables.items()
+            }
         )
+
+    def _build_table_instance(self, table: SqlTable) -> Table:
+        """按配置构造 pypika 表对象，子查询表名透传 raw_sql 豁免标记。"""
+        if table.raw_sql:
+            return self.table_cls(table.table_name, raw_sql=True)
+        return self.table_cls(table.table_name)
+
+    @staticmethod
+    def _validate_table_alias(table: SqlTable, alias: str) -> str:
+        """校验表别名。
+
+        显式别名是纯标识符；未指定别名时回落为表名（可能是 db.table 点分形态），
+        两种形态用不同正则校验。
+        """
+        if table.alias:
+            return validate_identifier(alias)
+        return validate_table_name(alias)
 
     def _get_table(self, table: Union[str, SqlTable]) -> Table:
         """根据表名获取 Table 对象"""
@@ -207,6 +234,15 @@ class SQLGenerator:
         """
         return (field.table, field.raw_name, field.aggregate, tuple(field.keys or []))
 
+    @staticmethod
+    def _safe_alias(term, alias: str):
+        """别名进入 SQL 前做引用转义。
+
+        别名只出现在 SELECT 输出侧，转义后即使含引号也保持为单个标识符。
+        生产报告模板存在中文属性名，故不做白名单拒绝。
+        """
+        return term.as_(escape_alias(alias))
+
     def _build_rule_mode_select(self, query: QueryBuilder) -> QueryBuilder:
         """多规则模式 SELECT：非聚合列原样 + 聚合列按规则展开（全 CASE WHEN）+ 守卫列（每规则一条）"""
         self.rule_alias_map: Dict[tuple, str] = {}
@@ -214,7 +250,7 @@ class SQLGenerator:
         for field in self.config.select_fields:
             # 非聚合列
             if not field.aggregate:
-                query = query.select(self._get_pypika_field(field).as_(field.display_name))
+                query = query.select(self._safe_alias(self._get_pypika_field(field), field.display_name))
                 continue
             # 聚合列按规则展开（规则数 * 聚合字段数）
             pypika_field = self._get_pypika_field(field)
@@ -224,11 +260,11 @@ class SQLGenerator:
                 criterion = self.rule_criterions[idx]
                 if criterion is None:
                     # 空 where：全部行参与聚合，无需 CASE 包裹
-                    query = query.select(self._build_aggregate_term(field, pypika_field).as_(alias))
+                    query = query.select(self._safe_alias(self._build_aggregate_term(field, pypika_field), alias))
                 else:
                     # CASE 无 ELSE：且不匹配 -> NULL -> 聚合忽略（COUNT/SUM 跳过 NULL）
                     conditional = pypika_terms.Case().when(criterion, pypika_field)
-                    query = query.select(self._build_aggregate_term(field, conditional).as_(alias))
+                    query = query.select(self._safe_alias(self._build_aggregate_term(field, conditional), alias))
         # 守卫列：确保只有真实出现过该规则数据的组才能命中；否则像 COUNT(xx) < 2 这类低向阈值，会在“组存在但零匹配”（COUNT=0）时凭空满足条件而出单。
         for idx in range(1, len(self.config.rules) + 1):
             criterion = self.rule_criterions[idx]
@@ -239,7 +275,7 @@ class SQLGenerator:
                 guard = pypika_terms.Case().when(criterion, 1).else_(0)
             else:
                 guard = Count(pypika_terms.Case().when(criterion, 1))
-            query = query.select(guard.as_(self._rule_guard_alias(idx)))
+            query = query.select(self._safe_alias(guard, self._rule_guard_alias(idx)))
         return query
 
     def _build_rule_mode_where(self, query: QueryBuilder) -> QueryBuilder:
@@ -354,8 +390,7 @@ class SQLGenerator:
             else:
                 pypika_field = self._get_pypika_field(field)
 
-            pypika_field = pypika_field.as_(field.display_name)
-            query = query.select(pypika_field)
+            query = query.select(self._safe_alias(pypika_field, field.display_name))
         return query
 
     def _build_aggregate(self, field: Field) -> PypikaField:

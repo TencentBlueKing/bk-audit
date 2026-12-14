@@ -258,10 +258,14 @@ class TestAIProviderCache(TestCase):
         # 验证 key 不为空
         self.assertTrue(len(cache_key) > 20)
 
+    @mock.patch("services.web.risk.handlers.event_provider_sql.GlobalMetaConfig.get")
     @mock.patch("services.web.risk.report.providers.api.bk_base.query_sync")
-    def test_get_event_count(self, mock_query):
+    def test_get_event_count(self, mock_query, mock_config_get):
         """测试获取事件数量"""
         mock_query.return_value = {"list": [{"count": 100}]}
+        # 测试环境未配置事件结果表，需 mock 为合法表名；
+        # 生产已配置（bkop 实测 len=48，符合表名白名单），此处仅补齐测试前置。
+        mock_config_get.return_value = "591_test_event_rt"
 
         provider = AIProvider(
             context={"risk_id": self.risk.risk_id},
