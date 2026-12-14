@@ -263,28 +263,20 @@ class BkBaseConfig:
         # 划分一二级字段
         first_level_fields = []
         first_level_json_fields = []
-        second_level_fields = []
-        second_level_json_fields = []
-        for field in self.fields:
-            if field["option"]["path"].find(DEFAULT_JSON_EXPAND_SEPARATOR) == -1:
-                if field["field_type"] == FIELD_TYPE_OBJECT:
-                    first_level_json_fields.append(field)
-                else:
-                    first_level_fields.append(field)
-            else:
-                if field["field_type"] == FIELD_TYPE_OBJECT:
-                    second_level_json_fields.append(field)
-                else:
-                    second_level_fields.append(field)
-        # 二级字段需要聚合到同一级后进行映射
         second_level_field_map = defaultdict(list)
         second_level_json_field_map = defaultdict(list)
-        for field in second_level_fields:
-            parent_path, field["option"]["path"] = field["option"]["path"].split(DEFAULT_JSON_EXPAND_SEPARATOR, 1)
-            second_level_field_map[parent_path].append(field)
-        for field in second_level_json_fields:
-            parent_path, field["option"]["path"] = field["option"]["path"].split(DEFAULT_JSON_EXPAND_SEPARATOR, 1)
-            second_level_json_field_map[parent_path].append(field)
+        for field in self.fields:
+            is_json = field["field_type"] == FIELD_TYPE_OBJECT
+            option = field["option"]
+            parent_path, separator, child_path = option["path"].partition(DEFAULT_JSON_EXPAND_SEPARATOR)
+            if not separator:
+                first_level = first_level_json_fields if is_json else first_level_fields
+                first_level.append(field)
+                continue
+
+            # 子规则使用相对路径，保留调用方的完整路径供清洗重试复用。
+            field_map = second_level_json_field_map if is_json else second_level_field_map
+            field_map[parent_path].append({**field, "option": {**option, "path": child_path}})
         return first_level_fields, first_level_json_fields, second_level_field_map, second_level_json_field_map
 
     def uniq_label_id(self) -> str:
