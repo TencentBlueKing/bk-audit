@@ -142,6 +142,7 @@ class CollectorCleanHttpRetryTests(TestCase):
         self.calls = []
         shared_table = ("47_shared", self.ref("ResultTable", "shared_rt"))
         self.enterContext(mock.patch.object(clean, "_shared_plugin_table", return_value=shared_table))
+        self.enterContext(mock.patch("apps.permission.handlers.drf.PermissionService.is_allowed", return_value=True))
         self.enterContext(mock.patch.object(BkBaseV4Resource, "build_header", return_value={}))
         self.enterContext(mock.patch.object(config_base, "system_snapshot_table", return_value=None))
         self.enterContext(mock.patch("requests.sessions.Session.request", side_effect=self.transport))
