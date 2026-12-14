@@ -93,8 +93,7 @@ class MultiTenantScopedActionTests(SimpleTestCase):
     def test_full_urls_use_tenant_scoped_paths(self):
         for cls in RESOURCES:
             with self.subTest(resource=cls.__name__):
-                prefix = "/system" if cls is DataIdTail else ""
-                self.assertEqual(build_full_url(cls), BASE_URL + prefix + tenant_action(cls).format(**URL_DATA))
+                self.assertEqual(build_full_url(cls), BASE_URL + tenant_action(cls).format(**URL_DATA))
                 self.assertTrue(cls().use_admin_username)
 
     @override_settings(BKPAAS_MULTI_TENANT_MODE=True, BK_TENANT_ID="tenant a", BKBASE_V4_TENANT="tenant a")

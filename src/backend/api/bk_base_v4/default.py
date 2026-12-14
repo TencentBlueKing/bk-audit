@@ -98,7 +98,7 @@ class BkBaseV4Resource(AuditBkApiResource, abc.ABC):
     def build_url(self, validated_request_data):
         url = super().build_url(validated_request_data)
         if self.use_multi_tenant_mode() and self.application_route:
-            # 路由与是否携带 bk_admin 分开；纯应用鉴权也走 /system。
+            # 是否使用 /system 由网关路由决定，与是否携带 bk_admin 无关。
             gateway = self.base_url.rstrip("/")
             return f"{gateway}/system{url.removeprefix(gateway)}"
         return url
@@ -563,6 +563,7 @@ class _TenantScopedActionResource(BkBaseV4Resource, abc.ABC):
 
 
 class DataIdTail(_TenantScopedActionResource):
+    application_route = False  # 带租户的 tail_kafka 原路径已支持应用态。
     action_path = "/v4/namespaces/{namespace}/dataids/{name}/tail_kafka/"
 
     method = "GET"
