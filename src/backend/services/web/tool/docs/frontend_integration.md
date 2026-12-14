@@ -186,6 +186,8 @@ sequenceDiagram
 
 ## 历史与详情
 
+历史列表支持 `sort=submitted_at`（提交时间升序）、`sort=-duration_ms`（耗时降序）和组合排序 `sort=-duration_ms,-submitted_at`。默认按提交时间倒序，在途记录的耗时计算到查询时刻。
+
 广场查询 `GET /executions/?source=square&tool_uid=sample-tool&scope_type=scene&scope_id=17&page=1&page_size=10`。已有工具编辑页用 `source=debug`、当前工具 UID 和范围。平台无范围调试记录显式传 `scope_type=`。省略某项表示不限该项。模式可用 `execution_mode=sync` 或 `async` 过滤，默认每页十条。
 
 ```json
@@ -431,7 +433,7 @@ sequenceDiagram
 
 带动态单选字段的平台工具仅支持 `all_scenes` 或 `specific_scenes`。创建、修改 API 执行配置或调整 `visibility` 时，工具、各动态字段引用的数据源及其依赖须至少共享一个启用场景。范围类型不符返回 400。无交集时保存失败并回滚本次改动。
 
-候选数据包含 `value` 和 `label`。内置时间范围使用 `time_range`，提交两个毫秒整数，由 `split_config` 指定起止参数名。`string_list` 仅适用于声明 `multiple: true` 的人员选择器或多选下拉。人员单选的 `string` 依赖可接收单个字符串或一个元素的列表，人员多选依赖提交字符串列表。正式执行也兼容存量页面提交的逗号分隔人员值。管理表单应按目录声明约束选择数量。
+候选数据包含 `value` 和 `label`。内置时间范围使用 `time_range`，提交两个毫秒整数，由 `split_config` 指定起止参数名。`string_list` 仅适用于声明 `multiple: true` 的人员选择器或多选下拉。单选人员选择器 `single_person_select` 使用 `string`，默认值、候选参数和执行值均为一个 RTX 字符串，禁止数组和逗号串。原有 `person_select` 支持多选，存量单人依赖仍兼容单元素列表。正式执行也兼容存量页面提交的逗号分隔人员值。管理表单应按目录声明约束选择数量。
 
 ```json
 {
@@ -440,7 +442,7 @@ sequenceDiagram
     {
       "uid": "350a143e-09fa-4b08-87b8-01e444024d91", "name": "示例项目账号",
       "parameter_schema": [
-        {"name": "operator", "value_type": "string", "required": true, "source": {"kind": "builtin", "field_category": "person_select", "multiple": false}},
+        {"name": "operator", "value_type": "string", "required": true, "source": {"kind": "builtin", "field_category": "single_person_select"}},
         {"name": "project_id", "value_type": "string", "required": true, "source": {"kind": "platform", "uid": "62fa0e20-650f-4069-b5e4-5056608cf0c6"}},
         {"name": "time_range", "value_type": "time_range", "required": true, "source": {"kind": "builtin", "field_category": "time_range_select"}, "split_config": {"start_field": "start_time", "end_field": "end_time"}}
       ]

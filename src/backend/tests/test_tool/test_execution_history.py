@@ -502,3 +502,29 @@ def test_v4_batch_history_matches_detail_under_distinct_manage_and_view_actions(
         }
         for record, visible in cases.items():
             assert _get(f"executions/{record.uid}/").status_code == (200 if visible else 404)
+
+
+@pytest.mark.django_db
+def test_history_sorts_before_pagination_with_running_and_tied_records(history_scope):
+    tool, scene, _, _ = history_scope
+    now = timezone.now()
+    records = [_execution(tool, scene) for _ in range(3)]
+    for record, age, duration in zip(records, (60, 40, 20), (5, 5, None)):
+        start = now - timedelta(seconds=age)
+        ToolExecution.objects.filter(pk=record.pk).update(
+            created_at=start,
+            finished_at=start + timedelta(seconds=duration) if duration else None,
+            status="succeeded" if duration else "processing",
+        )
+
+    def ids(**query):
+        response = _get("executions/", query)
+        assert response.status_code == 200, response.data
+        return [str(row["execution_id"]) for row in response.data["results"]]
+
+    first, second, running = [str(record.uid) for record in records]
+    assert ids() == [running, second, first]
+    assert ids(sort="submitted_at") == [first, second, running]
+    assert ids(sort="-duration_ms,submitted_at") == [running, first, second]
+    assert ids(sort="duration_ms", page_size=1, page=2) == [first]
+    assert _get("executions/", {"sort": "input_data"}).status_code == 400

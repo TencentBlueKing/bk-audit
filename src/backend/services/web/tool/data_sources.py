@@ -20,6 +20,7 @@ from services.web.tool.constants import (
     ApiDynamicSelectInputVariable,
     ApiToolRequestConfig,
     FieldCategory,
+    normalize_single_person,
 )
 from services.web.tool.exceptions import (
     SmartPageBindParamMissingError,
@@ -278,6 +279,8 @@ class ToolDataSources:
             if value[0] > value[1]:
                 raise ValueError
             return value
+        if origin["field_category"] == FieldCategory.SINGLE_PERSON_SELECT:
+            return normalize_single_person(value)
         is_person = origin["field_category"] == FieldCategory.PERSON_SELECT
         if value_type == "string_list":
             if is_person and isinstance(value, str):
