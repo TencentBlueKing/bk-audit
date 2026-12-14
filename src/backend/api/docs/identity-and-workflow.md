@@ -126,14 +126,13 @@
 
 **CMSI 通知发送** · [接口定义](../bk_cmsi/default.py)
 
-单租户用 `BKAPP_CMSI_URL` 或 ESB；多租户用 `BKAPP_BK_CMSI_APIGW_NAME`（默认 `bk-cmsi`）的 `prod`
-。按实际开通的发送渠道申请；模板中的接收人不是网关认证主体。
+单租户使用 `BKAPP_CMSI_URL` 或 ESB。多租户用 `BKAPP_BK_CMSI_APIGW_NAME`（默认 `bk-cmsi`）的 `prod`，按使用的渠道授权。
 
 | Resource     | 方法   | 相对路径或配置项                            | 审计侧身份 | 已见引用                                    |
 |--------------|--------|---------------------------------------------|------------|---------------------------------------------|
-| `GetMsgType` | `GET`  | 单 `/get_msg_type/`；多 `/v1/channels/`     | SDK 默认   | [代码](../../apps/notice/resources.py)      |
-| `SendMail`   | `POST` | 单 `/send_mail/`；多 `/v1/send_mail/`       | SDK 默认   | [代码](../../apps/notice/senders/mail.py)   |
-| `SendRtx`    | `POST` | 单 `/send_rtx/`；多 `/v1/send_rtx/`         | SDK 默认   | [代码](../../apps/notice/senders/rtx.py)    |
-| `SendVoice`  | `POST` | 单 `/send_voice_msg/`；多 `/v1/send_voice/` | SDK 默认   | [代码](../../apps/notice/senders/voice.py)  |
-| `SendMsg`    | `POST` | 单 `/send_msg/`；多 `/v1/send_sms/`         | SDK 默认   | [代码](../../apps/notice/senders/sms.py)    |
-| `SendWeixin` | `POST` | 单 `/send_weixin/`；多 `/v1/send_weixin/`   | SDK 默认   | [代码](../../apps/notice/senders/weixin.py) |
+| `GetMsgType` | `GET`  | 单 `/get_msg_type/`；多 `/v1/channels/`     | 单：SDK 默认；多：应用 | [代码](../../apps/notice/resources.py)      |
+| `SendMail`   | `POST` | 单 `/send_mail/`；多 `/v1/send_mail/`       | 单：SDK 默认；多：应用 | [代码](../../apps/notice/senders/mail.py)   |
+| `SendRtx`    | `POST` | 单 `/send_rtx/`；多 `/v1/send_rtx/`         | 单：SDK 默认；多：应用 | [代码](../../apps/notice/senders/rtx.py)    |
+| `SendVoice`  | `POST` | 单 `/send_voice_msg/`；多 `/v1/send_voice/` | 单：SDK 默认；多：应用 | [代码](../../apps/notice/senders/voice.py)  |
+| `SendMsg`    | `POST` | 单 `/send_msg/`；多 `/v1/send_sms/`         | 单：SDK 默认；多：应用 | [代码](../../apps/notice/senders/sms.py)    |
+| `SendWeixin` | `POST` | 单 `/send_weixin/`；多 `/v1/send_weixin/`   | 单：SDK 默认；多：应用 | [代码](../../apps/notice/senders/weixin.py) |

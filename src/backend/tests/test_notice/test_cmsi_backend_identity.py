@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import requests
+from bk_resource.exceptions import APIRequestError
 from blueapps.utils.local import request_local
 from django.test import SimpleTestCase, override_settings
 
@@ -18,6 +19,7 @@ from api.bk_cmsi.default import (
     SendWeixin,
 )
 from apps.notice.handlers.base import NoticeHandler
+from apps.notice.senders.weixin import WeixinSender
 
 MULTI_TENANT_SETTINGS = dict(
     BKPAAS_MULTI_TENANT_MODE=True,
@@ -102,6 +104,41 @@ class TestCMSIBackendSendIdentity(SimpleTestCase):
                     self.assertEqual(sent["headers"]["X-Bk-Tenant-Id"], "tenant_review")
                     self.assertNotIn("cookie", sent["headers"])
         self.admin_lookup.assert_not_called()
+
+    def test_sms_and_weixin_translate_only_at_transport_boundary(self):
+        sms = {"msg_type": "sms", "title": "t", "content": "hello", "receiver__username": ["a"]}
+        self.assertEqual(self.send(SendMsg, sms)["json"], {"content": "hello", "receiver__username": ["a"]})
+        sender = WeixinSender(
+            ["a"], "t", SimpleNamespace(to_string=lambda: "msg"), url="https://example.org", wx_qy_agentid="agent"
+        )
+        for _ in range(2):
+            self.assertEqual(
+                self.send(SendWeixin, sender._build_params())["json"],
+                {
+                    "receiver__username": ["a"],
+                    "url": "https://example.org",
+                    "wx_qy_agentid": "agent",
+                    "message_data": {"heading": "t", "message": "msg"},
+                },
+            )
+
+    def test_cmsi_v1_preserves_partial_success_and_failed_receivers(self):
+        resource = SendMail()
+        for failed in ([], ["b"]):
+            payload = {"data": {"summary": {"failed": len(failed)}, "failed": failed}}
+            with mock.patch.object(resource.session, "request", return_value=mock.Mock(json=lambda: payload)):
+                self.assertEqual(resource.request(receiver__username=["a", "b"]), payload)
+        response = _cmsi_response()
+        response.status_code = 500
+        response._content = json.dumps(
+            {"error": {"code": "INTERNAL", "message": "error", "data": {"failed": ["a"]}}}
+        ).encode()
+        with mock.patch.object(resource.session, "request", return_value=response), self.assertRaises(
+            APIRequestError
+        ) as err:
+            resource.request(receiver__username=["a"])
+        self.assertEqual(err.exception.data["failed"], ["a"])
+        self.assertIn("INTERNAL", str(err.exception))
 
     def test_personal_query_resource_without_login_uses_app_identity(self):
         """查询类接口无登录用户时仅以应用凭据出站，不借用个人身份。"""

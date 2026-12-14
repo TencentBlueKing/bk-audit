@@ -10,8 +10,10 @@ from django.core.cache import cache
 from django.test import RequestFactory, SimpleTestCase, override_settings
 
 from api.bk_base import default as bk_base
+from api.bk_cmsi.default import SendMail
 from api.bk_log import default as bk_log
 from api.bk_sops import default as bk_sops
+from api.user_manage.default import ListUsers
 
 
 @override_settings(
@@ -85,6 +87,18 @@ class TestMultitenantPersonalAuth(SimpleTestCase):
                 sent = self.send(endpoint, params, payload)
                 self.assert_personal(sent)
                 self.assertEqual(sent["params"]["bk_username"], "fixture_user")
+        self.admin_lookup.assert_not_called()
+
+    @override_settings(BK_RESOURCE={"PLATFORM_AUTH_ENABLED": True, "PLATFORM_AUTH_ACCESS_USERNAME": "legacy"})
+    def test_application_only_ignores_login_and_platform_credentials(self):
+        for resource in (SendMail, ListUsers):
+            with self.subTest(resource=resource):
+                sent = self.send(resource, {"_request": self.web_request}, {"count": 0, "results": []})
+                self.assertEqual(
+                    json.loads(sent["headers"]["x-bkapi-authorization"]),
+                    {"bk_app_code": "fixture_app", "bk_app_secret": "fixture_secret"},
+                )
+                self.assertNotIn("cookie", sent["headers"])
         self.admin_lookup.assert_not_called()
 
     def test_bkbase_v3_retains_current_user_when_bulk_worker_supplies_request(self):

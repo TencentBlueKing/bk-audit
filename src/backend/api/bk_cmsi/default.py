@@ -32,6 +32,7 @@ from core.bk_api_base import AuditBkApiResource
 
 class CMSIResource(AuditBkApiResource, abc.ABC):
     module_name = "bk_cmsi"
+    application_only = True
     IS_STANDARD_FORMAT = False
 
     @property
@@ -42,6 +43,25 @@ class CMSIResource(AuditBkApiResource, abc.ABC):
         return BK_CMSI_API_URL
 
     def parse_response(self, response: requests.Response) -> any:
+        # V1 部分成功仍返回 200，保留原始结果供通知记录；失败时 SDK 会丢失嵌套错误。
+        if self.use_multi_tenant_mode() and not response.ok:
+            try:
+                payload = response.json()
+            except ValueError:
+                payload = None
+            error = payload.get("error") if isinstance(payload, dict) else None
+            if isinstance(error, dict):
+                failed = (error.get("data") or {}).get("failed", [])
+                raise APIRequestError(
+                    module_name=self.module_name,
+                    url=self.action,
+                    status_code=response.status_code,
+                    result={
+                        "code": error.get("code"),
+                        "message": f"[{error.get('code')}] {error.get('message')}; failed={failed}",
+                        "failed": failed,
+                    },
+                )
         data = super().parse_response(response)
         if not data.get("result", True) and data.get("code") != 0:
             msg = data.get("message", "")
@@ -114,6 +134,13 @@ class SendMsg(CMSIResource):
             return "/v1/send_sms/"
         return "/send_msg/"
 
+    def build_request_data(self, validated_request_data):
+        data = super().build_request_data(validated_request_data)
+        if self.use_multi_tenant_mode():
+            data.pop("msg_type", None)
+            data.pop("title", None)
+        return data
+
 
 class SendWeixin(CMSIResource):
     name = gettext_lazy("发送微信")
@@ -124,3 +151,13 @@ class SendWeixin(CMSIResource):
         if self.use_multi_tenant_mode():
             return "/v1/send_weixin/"
         return "/send_weixin/"
+
+    def build_request_data(self, validated_request_data):
+        data = super().build_request_data(validated_request_data)
+        if self.use_multi_tenant_mode() and "data" in data:
+            message = dict(data.pop("data"))
+            for key in ("wx_qy_agentid", "wx_qy_corpsecret", "url"):
+                if key in message:
+                    data[key] = message.pop(key)
+            data["message_data"] = message
+        return data
