@@ -430,23 +430,23 @@ class GetSensitivityInfoViaDataset(BkBaseResource):
     method = "GET"
 
 
-class QuerySyncResource(BkBaseResource):
-    """
-    查询数据
-    """
-
-    action = settings.BKBASE_QUERY_SYNC_ACTION
-    method = "POST"
-    TIMEOUT = 60 * 5
-    RequestSerializer = QuerySyncRequestSerializer
-
+class QuerySyncTimeoutMixin:
     def before_request(self, kwargs: dict[str, Any]) -> dict[str, Any]:
-        """应用本次HTTP连接/读取预算，内部参数不发给BKBase，也不修改共享TIMEOUT。"""
+        """应用本次 HTTP 连接和读取预算，内部参数不发给 BKBase。"""
         payload = kwargs.get("json") or {}
         request_timeout = payload.pop("request_timeout", None)
         if request_timeout is not None:
             kwargs["timeout"] = Timeout(total=request_timeout)
         return super().before_request(kwargs)
+
+
+class QuerySyncResource(QuerySyncTimeoutMixin, BkBaseResource):
+    """查询数据。"""
+
+    action = settings.BKBASE_QUERY_SYNC_ACTION
+    method = "POST"
+    TIMEOUT = 60 * 5
+    RequestSerializer = QuerySyncRequestSerializer
 
 
 class SafeQuerySyncResource(QuerySyncResource):
@@ -465,7 +465,7 @@ class SafeQuerySyncResource(QuerySyncResource):
         return super().before_request(kwargs)
 
 
-class DebugQuerySyncResource(DebugBkBaseResource):
+class DebugQuerySyncResource(QuerySyncTimeoutMixin, DebugBkBaseResource):
     """
     调试环境查询数据
     """

@@ -327,3 +327,17 @@ class ToolUsedByStrategyCannotDelete(ToolUsedByStrategyError):
 
     MESSAGE = gettext_lazy("工具被策略引用，无法删除")
     ERROR_CODE = "026"
+
+
+class ToolExecutionUnavailable(ToolException):
+    """服务已声明新协议，实际处理尚未开启。"""
+
+    STATUS_CODE = 501
+    ERROR_CODE = "027"
+    MESSAGE = gettext_lazy("工具执行扩展功能尚未开放")
+
+
+class ToolDataSourceDoesNotExist(ToolException):
+    STATUS_CODE = 404
+    ERROR_CODE = "028"
+    MESSAGE = gettext_lazy("工具候选数据源不存在")
