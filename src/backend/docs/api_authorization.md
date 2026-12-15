@@ -28,11 +28,11 @@
 
 ## 优先与负责人对齐的点
 
-- **BKLog／采集**：业务列表按用户调用，拓扑、主机和集群选择走租户管理员。APIPush 上报 Token 和 Host 多租户均使用审计应用 + 当前租户 `bk_admin`，单租户沿用 SDK 平台账号。[接口明细](../api/docs/data-platform.md#bk_log)
+- **BKLog／采集**：业务、拓扑、主机、集群选择和普通采集下发状态查询在 Web 请求中使用当前用户。APIPush 最近日志、上报 Token 和 Host 多租户均使用审计应用 + 当前租户 `bk_admin`，单租户沿用 SDK 平台账号。[接口明细](../api/docs/data-platform.md#bk_log)
 - **BKBase／策略**：个人列表和平台查询需要不同的边界；结果表样本预览走共用
   QuerySync，应明确策略权限是否足够，还是要另查目标表查询权限。[预览代码](../services/web/strategy_v2/resources.py#L2151) · [QuerySync 入口](../services/web/bkbase/query.py)
 - **BKBase V3／平台接口**：多租户网关头用租户管理员，但部分请求的业务参数仍填平台账号。先确认上游按哪个字段判权，避免一个请求里出现两个身份。[请求构造](../api/bk_base/default.py#L67)
-- **IAM／部署**：V4 常规 API 按实例租户调用；共享回调令牌读取和模型同步按注册租户（默认 `system`）。运行态不因为启用了 IAM V4
+- **IAM／部署**：V4 常规 API 多租户按实例租户使用纯应用身份调用；共享回调令牌读取和模型同步按注册租户（默认 `system`）。运行态不因为启用了 IAM V4
   就必须申请模型写入权限。[专项说明](../api/docs/direct-integrations.md#iam-v4-模型同步)
 - **ITSM V4／SOPS**：多租户下已切换为租户管理员身份（单租户保持 SDK 平台态），且多租户 SOPS 接口路径统一带 `/system/` 前缀。确认各环境可接受的调用 appcode、租户管理员权限及流程专属 Token，不按个人态统一处理。[接口明细](../api/docs/identity-and-workflow.md#bk_itsm_v4)
 

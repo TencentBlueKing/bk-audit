@@ -34,18 +34,20 @@
 
 系统详情和回调取令牌共用 `BKAPP_BK_IAM_V4_SYSTEM_DETAIL_ACTION`。网关发布的是 `rbac` 时填 `/api/v1/open/rbac/share/model/systems/{system_id}/`；未配置时使用下表的 `rabc` 路径。只申请环境实际使用的详情路径，系统列表仍走 `rbac`。
 
+多租户常规请求只用应用凭据。角色授权、撤销和成员查询另传 `X-Bkiam-Operator` 表示业务操作人；未指定时多租户用租户管理员，单租户用平台账号。
+
 | Resource                           | 方法     | 相对路径或配置项                                                                     | 审计侧身份          | 已见引用                                         |
 |------------------------------------|----------|--------------------------------------------------------------------------------------|---------------------|--------------------------------------------------|
-| `ListSystemResource`               | `GET`    | `/api/v1/open/rbac/share/model/systems/`                                             | SDK 默认            | [代码](../../apps/meta/handlers/system_sync.py)  |
-| `RetrieveSystemResource` / `RetrieveCallbackSystemResource` | `GET` | `/api/v1/open/rabc/share/model/systems/{system_id}/` | 系统详情：SDK 默认；回调取 Token：应用（注册租户） | [系统详情](../../apps/meta/handlers/system_sync.py) · [回调取 Token](../../apps/permission/handlers/iam_v4.py) |
-| `DirectAuthResource`               | `POST`   | `/api/v1/open/rbac/authorization/systems/{system_id}/auth/`                          | SDK 默认            | [代码](../../apps/permission/handlers/iam_v4.py) |
-| `DirectAuthByActionsResource`      | `POST`   | `/api/v1/open/rbac/authorization/systems/{system_id}/auth-by-actions/`               | SDK 默认            | [代码](../../apps/permission/handlers/iam_v4.py) |
-| `DirectAuthByResourcesResource`    | `POST`   | `/api/v1/open/rbac/authorization/systems/{system_id}/auth-by-resources/`             | SDK 默认            | [代码](../../apps/permission/handlers/iam_v4.py) |
-| `ListAuthorizedResourceResource`   | `POST`   | `/api/v1/open/rbac/authorization/systems/{system_id}/relation/authorized-resources/` | SDK 默认            | [代码](../../apps/permission/handlers/iam_v4.py) |
-| `GeneratePermApplyUrlResource`     | `POST`   | `/api/v1/open/application/permission-apply-urls/`                                    | SDK 默认            | [代码](../../apps/permission/handlers/iam_v4.py) |
-| `AddAuthorizationResource`         | `POST`   | `/api/v1/open/rbac/mgmt/systems/{system_id}/authorizations/`                         | 多：SDK 默认 + 租户管理员（未传 operator 时）；单：SDK 默认 + operator | [代码](../../apps/permission/handlers/iam_v4.py) |
-| `RevokeAuthorizationResource`      | `DELETE` | `/api/v1/open/rbac/mgmt/systems/{system_id}/authorizations/`                         | 多：SDK 默认 + 租户管理员（未传 operator 时）；单：SDK 默认 + operator | [代码](../../apps/permission/handlers/iam_v4.py) |
-| `ListAuthorizationSubjectResource` | `POST`   | `/api/v1/open/rbac/mgmt/systems/{system_id}/authorizations/query-subject/`           | 多：SDK 默认 + 租户管理员（未传 operator 时）；单：SDK 默认 + operator | [代码](../../apps/permission/handlers/iam_v4.py) |
+| `ListSystemResource`               | `GET`    | `/api/v1/open/rbac/share/model/systems/`                                             | 多：应用；单：SDK 默认            | [代码](../../apps/meta/handlers/system_sync.py)  |
+| `RetrieveSystemResource` / `RetrieveCallbackSystemResource` | `GET` | `/api/v1/open/rabc/share/model/systems/{system_id}/` | 系统详情：多租户用应用，单租户用 SDK 默认；回调取 Token：应用（注册租户） | [系统详情](../../apps/meta/handlers/system_sync.py) · [回调取 Token](../../apps/permission/handlers/iam_v4.py) |
+| `DirectAuthResource`               | `POST`   | `/api/v1/open/rbac/authorization/systems/{system_id}/auth/`                          | 多：应用；单：SDK 默认            | [代码](../../apps/permission/handlers/iam_v4.py) |
+| `DirectAuthByActionsResource`      | `POST`   | `/api/v1/open/rbac/authorization/systems/{system_id}/auth-by-actions/`               | 多：应用；单：SDK 默认            | [代码](../../apps/permission/handlers/iam_v4.py) |
+| `DirectAuthByResourcesResource`    | `POST`   | `/api/v1/open/rbac/authorization/systems/{system_id}/auth-by-resources/`             | 多：应用；单：SDK 默认            | [代码](../../apps/permission/handlers/iam_v4.py) |
+| `ListAuthorizedResourceResource`   | `POST`   | `/api/v1/open/rbac/authorization/systems/{system_id}/relation/authorized-resources/` | 多：应用；单：SDK 默认            | [代码](../../apps/permission/handlers/iam_v4.py) |
+| `GeneratePermApplyUrlResource`     | `POST`   | `/api/v1/open/application/permission-apply-urls/`                                    | 多：应用；单：SDK 默认            | [代码](../../apps/permission/handlers/iam_v4.py) |
+| `AddAuthorizationResource`         | `POST`   | `/api/v1/open/rbac/mgmt/systems/{system_id}/authorizations/`                         | 多：应用；单：SDK 默认 | [代码](../../apps/permission/handlers/iam_v4.py) |
+| `RevokeAuthorizationResource`      | `DELETE` | `/api/v1/open/rbac/mgmt/systems/{system_id}/authorizations/`                         | 多：应用；单：SDK 默认 | [代码](../../apps/permission/handlers/iam_v4.py) |
+| `ListAuthorizationSubjectResource` | `POST`   | `/api/v1/open/rbac/mgmt/systems/{system_id}/authorizations/query-subject/`           | 多：应用；单：SDK 默认 | [代码](../../apps/permission/handlers/iam_v4.py) |
 
 ## user_manage
 

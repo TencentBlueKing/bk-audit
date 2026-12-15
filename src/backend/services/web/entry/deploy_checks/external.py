@@ -6,9 +6,14 @@ from django.conf import settings
 
 from api.bk_base_v4 import default as bk
 from api.bk_cmsi import default as cmsi
-from api.bk_iam_v4.default import ListSystemResource, RetrieveCallbackSystemResource
+from api.bk_iam_v4.default import (
+    ListSystemResource,
+    RetrieveCallbackSystemResource,
+    RetrieveSystemResource,
+)
 from api.bk_itsm_v4 import default as itsm
 from api.bk_log import default as log
+from api.bk_paas.default import UniAppsQuery
 from api.bk_sops import default as sops
 from api.bk_vision import default as vision
 from api.user_manage import default as user
@@ -222,17 +227,21 @@ def cmsi_checks(probe):
 def dependencies(probe):
 
     iam_system_id, iam_tenant = settings.BK_IAM_SYSTEM_ID, settings.SYSTEM_TENANT_ID
-    iam_resource = RetrieveCallbackSystemResource()
     iam_allowed_paths = {f"/api/v1/open/{ns}/share/model/systems/{{system_id}}/" for ns in ("rabc", "rbac")}
-    probe.call(
-        "iam_callback_token",
-        iam_resource,
-        {"system_id": iam_system_id, "fields": "system_info"} if identifier(iam_system_id) else None,
-        tenant=iam_tenant,
-        actor="application",
-        check="callback_token",
-        skip=None if iam_resource.action in iam_allowed_paths else "UNEXPECTED_IAM_CALLBACK_PATH",
-    )
+    # 回调令牌属于注册租户，业务同步使用实例租户；同一路径需分别验证。
+    for case, resource, tenant, check in (
+        ("iam_callback_token", RetrieveCallbackSystemResource(), iam_tenant, "callback_token"),
+        ("iam.system", RetrieveSystemResource(), settings.BK_TENANT_ID, ("iam_system", iam_system_id)),
+    ):
+        probe.call(
+            case,
+            resource,
+            {"system_id": iam_system_id, "fields": "system_info"} if identifier(iam_system_id) else None,
+            tenant=tenant,
+            actor="application",
+            check=check,
+            skip=None if resource.action in iam_allowed_paths else "UNEXPECTED_IAM_CALLBACK_PATH",
+        )
     probe.admin = probe.call(
         "user_manage_tenant_admin",
         BatchLookupVirtualUserResource(),
@@ -247,6 +256,14 @@ def dependencies(probe):
         check="admin",
     )
     probe.call("iam.systems", ListSystemResource(), {"page": 1, "page_size": 1}, actor="application")
+    probe.call(
+        "paas.app",
+        UniAppsQuery(),
+        {"id": settings.APP_CODE, "include_deploy_info": 1, "include_market_info": "true"},
+        action="/system/uni_applications/query/by_id/",
+        actor="application",
+        check=("paas_app", settings.APP_CODE),
+    )
 
 
 def itsm_checks(probe):

@@ -33,6 +33,7 @@ python manage.py deploy_check --output /reports/deploy-check.jsonl    # 另存�
 ```
 
 - 本地核对默认场景、通知组、采集和事件插件、资产快照、默认策略、存储、网关与审批配置。外部检查只读接口及返回内容，不创建资源、不发起审批、不修复数据。
+- `iam.system` 用实例租户核对审计系统 ID，`iam_callback_token` 用注册租户检查令牌；`paas.app` 按当前应用编码查询并核对返回的 `code`。无需另填样本。普通采集下发状态、个人可见项目和分享列表等需登录页面验证。
 - 退出码 `1` 表示有异常或命令执行失败，只影响自检 Job。退出码 `0` 表示未发现异常；跳过、需浏览器验证、不适用和仅本地组包都不代表线上验证通过。
 - 排查接口异常时，按检查项查看请求地址、返回码、原因和请求追踪 ID。需要留存报告时，把输出目录挂载到可持久化的卷；报告按内部诊断资料保管。
 
@@ -44,6 +45,27 @@ python manage.py deploy_check --output /reports/deploy-check.jsonl    # 另存�
 | ITSM 工单详情、日志 | `AUDIT_PROBE_ITSM_TICKET_ID` |
 | SOPS 模板、任务状态、节点数据 | `AUDIT_PROBE_SOPS_BIZ_ID`（默认审计业务）、`AUDIT_PROBE_SOPS_TEMPLATE_ID`（默认从列表选取）、`AUDIT_PROBE_SOPS_TASK_ID`、`AUDIT_PROBE_SOPS_NODE_ID` |
 | BKVision 分享配置、用户权限 | `AUDIT_PROBE_VISION_SHARE_UID`、`AUDIT_PROBE_VISION_USERNAME` |
+
+### 可选：开启 APM 链路追踪
+
+在目标租户的 Helm values 配置 `trace`，滚动更新后端即可，不需要重新初始化业务。向蓝鲸监控 APM 管理员获取 OTLP gRPC 地址、端口和 Trace Token。
+
+```yaml
+trace:
+  enabled: true                  # 默认 false
+  serviceName: "bk-audit-lingxi" # 示例；默认 bk-audit，按环境命名
+  sampler: "always_on"           # 联调全采样，正式按容量调整
+  otlp:
+    host: "otel-collector.example.internal" # 换成接入域名，不带协议
+    port: 4317                   # 按实际接入端口修改
+    token: "<通过受控方式注入>"   # 不提交明文
+  instrument:
+    dbApi: false                 # 获取请求 trace_id 无需开启数据库埋点
+```
+
+Chart 将以上字段映射为 `BKAPP_ENABLE_OTEL_TRACE`、`BKAPP_OTEL_SERVICE_NAME`、`BKAPP_OTEL_SAMPLER`、`BKAPP_OTEL_GRPC_HOST`（模板拼成 `http://host:port`）、`BKAPP_OTEL_BK_DATA_TOKEN` 和 `BKAPP_OTEL_INSTRUMENT_DB_API`。已通过 KMS 的 `telemetry.trace.token` 注入时，核对实际生效来源，不重复配置明文。Trace Token 与审计日志 Token 不同。
+
+验收：登录场景列表，从标准 API 响应复制非空的 `trace_id`，到对应 APM 服务按时间和该 ID 查到同一请求。ID 为空先查 API 进程开关与埋点；有 ID 但查不到再核对采样、接入地址和 Token。该 ID 不是第三方网关的请求编号。
 
 ## 调用与严格校验
 

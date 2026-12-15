@@ -164,6 +164,10 @@ def inspect_result(check, value):
         return bool(enabled), {"enabled_supported_channels": enabled}
     if isinstance(check, tuple):
         key, expected = check
+        if key == "iam_system":
+            return obj(payload.get("system_info")).get("id") == expected, info
+        if key == "paas_app":
+            return isinstance(value, list) and any(obj(app).get("code") == expected for app in value), info
         if key == "department":
             return str(payload.get("id")) == expected and nonblank(payload.get("full_name")), info
         if key == "es":

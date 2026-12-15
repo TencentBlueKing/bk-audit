@@ -18,6 +18,7 @@ from services.web.entry.deploy_checks.diagnostics import (
     safe_url,
     valid_route,
 )
+from services.web.entry.deploy_checks.external import dependencies
 from services.web.entry.deploy_checks.probe import Probe
 
 
@@ -114,6 +115,40 @@ class ReadonlyTests(SimpleTestCase):
     BKBASE_API_VERSION="v4",
 )
 class CommandTests(SimpleTestCase):
+    @override_settings(APP_CODE="audit_app", SECRET_KEY="private", BK_IAM_SYSTEM_ID="audit", SYSTEM_TENANT_ID="system")
+    @patch("api.bk_iam_v4.default.BK_IAM_V4_API_URL", "https://gateway.test/iam/prod")
+    @patch("api.utils.APIGW_URL_FORMAT", "https://{api_name}.invalid/{stage}")
+    def test_builtin_dependencies_use_instance_except_callback(self):
+        def respond(request, **kwargs):
+            response = Response()
+            response.status_code = 200
+            response.request = request
+            body = {"data": {"count": 0, "results": []}}
+            if "/systems/audit/" in request.url:
+                body = {"data": {"system_info": {"id": "audit", "auth_token": "private"}}}
+            elif "/uni_applications/" in request.url:
+                body = [{"code": "audit_app", "developers": ["private"]}]
+            elif "virtual-users" in request.url:
+                body = {"data": [{"bk_username": "admin"}]}
+            response._content = json.dumps(body).encode()
+            return response
+
+        report = StringIO()
+        with patch("requests.adapters.HTTPAdapter.send", side_effect=respond):
+            dependencies(Probe(StringIO(), report))
+        rows = {r["case"]: r for r in map(json.loads, report.getvalue().splitlines())}
+        for case in ("iam.system", "paas.app", "iam_callback_token"):
+            row = rows[case]
+            self.assertEqual(row["status"], "OK", row)
+            self.assertEqual(row["actor"], "application")
+            self.assertEqual(row["tenant_header"], "system" if case == "iam_callback_token" else "tenant_a")
+        self.assertNotIn("private", report.getvalue())
+
+    def test_wrong_system_or_application_is_not_a_pass(self):
+        self.assertFalse(inspect_result(("iam_system", "audit"), {"system_info": {"id": "other"}})[0])
+        for apps in ([], [{"code": "other"}], {"code": "audit_app"}):
+            self.assertFalse(inspect_result(("paas_app", "audit_app"), apps)[0])
+
     @override_settings(APP_CODE="app", SECRET_KEY="sensitive")
     def test_user_lookup_masks_path_and_keeps_raw_leader_contract(self):
         report = StringIO()
