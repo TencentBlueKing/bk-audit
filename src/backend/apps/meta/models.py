@@ -46,6 +46,7 @@ from apps.meta.constants import (
     SystemSourceTypeEnum,
 )
 from apps.meta.exceptions import UniqueNameInValid
+from apps.permission.handlers.backends import is_iam_v4_backend
 from core.choices import Unset
 from core.models import (
     OperateRecordModel,
@@ -241,9 +242,9 @@ class System(OperateRecordModel):
             return list(self.managers)
         elif self.source_type == SystemSourceTypeEnum.IAM_V3.value:
             return list(
-                SystemRole.objects.filter(system_id=self.system_id, role=IAM_MANAGER_ROLE).values_list(
-                    "username", flat=True
-                )
+                SystemRole.for_current_backend()
+                .filter(system_id=self.system_id, role=IAM_MANAGER_ROLE)
+                .values_list("username", flat=True)
             )
         return []
 
@@ -253,14 +254,16 @@ class System(OperateRecordModel):
 
         查询逻辑：
         1. managers JSONField 中包含该用户名
-        2. 或在 SystemRole 表中有 manager 角色记录
+        2. V3 后端还可以通过 SystemRole 表中的管理员记录授权
         3. 指定 audit_status 时，仅返回该审计状态的系统
         """
         # managers JSONField 包含用户名（MySQL / SQLite 均支持 __contains）
         json_q = Q(managers__contains=[username])
         # SystemRole 表回退（IAM V3 系统）
         role_system_ids = set(
-            SystemRole.objects.filter(username=username, role=IAM_MANAGER_ROLE).values_list("system_id", flat=True)
+            SystemRole.for_current_backend()
+            .filter(username=username, role=IAM_MANAGER_ROLE)
+            .values_list("system_id", flat=True)
         )
         qs = cls.objects.filter(json_q | Q(system_id__in=role_system_ids))
         if audit_status is not None:
@@ -275,7 +278,11 @@ class System(OperateRecordModel):
         if cls.objects.filter(system_id=system_id, managers__contains=[username]).exists():
             return True
         # 回退检查 SystemRole
-        return SystemRole.objects.filter(system_id=system_id, username=username, role=IAM_MANAGER_ROLE).exists()
+        return (
+            SystemRole.for_current_backend()
+            .filter(system_id=system_id, username=username, role=IAM_MANAGER_ROLE)
+            .exists()
+        )
 
     @cached_property
     def base64_token(self):
@@ -405,6 +412,11 @@ class SystemRole(OperateRecordModel):
     system_id = models.CharField(gettext_lazy("系统ID"), max_length=64, db_index=True, null=False)
     role = models.CharField(gettext_lazy("角色名称"), max_length=32)
     username = models.CharField(gettext_lazy("用户名"), max_length=64, db_index=True)
+
+    @classmethod
+    def for_current_backend(cls):
+        # SystemRole 仅由 V3 同步。切到 V4 后保留记录供回切，但不能再用它展示或授予权限。
+        return cls.objects.none() if is_iam_v4_backend() else cls.objects.all()
 
     class Meta:
         verbose_name = gettext_lazy("系统角色")
