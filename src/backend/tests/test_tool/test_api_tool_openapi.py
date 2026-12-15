@@ -232,7 +232,7 @@ def test_web_and_mcp_share_platform_error_schema_with_specific_descriptions(sche
     }
 
 
-def test_builtin_candidate_dependencies_exclude_dynamic_select_and_numeric_input(schema):
+def test_builtin_candidate_dependencies_support_numbers_but_exclude_dynamic_select(schema):
     components = schema["components"]["schemas"]
     api_field = components["ApiDynamicSelectInputVariable"]["properties"]["field_category"]
     builtin_field = components["ToolDataSourceParameterOrigin"]["properties"]["field_category"]
@@ -241,7 +241,9 @@ def test_builtin_candidate_dependencies_exclude_dynamic_select_and_numeric_input
     assert "const" not in api_field and "const" not in api_enum
     assert api_enum["type"] == "string"
     assert api_enum["enum"] == ["dynamic_select"]
-    assert {"dynamic_select", "number_input"}.isdisjoint(_component(schema, builtin_field)["enum"])
+    assert "dynamic_select" not in _component(schema, builtin_field)["enum"]
+    assert "number_input" in _component(schema, builtin_field)["enum"]
+    assert "value_type" not in components["ToolDataSourceParameter"].get("required", [])
     assert {"person_select", "single_person_select"} <= set(_component(schema, builtin_field)["enum"])
 
 

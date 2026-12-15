@@ -516,6 +516,26 @@ class ApiFieldCategory(TextChoices):
     DYNAMIC_SELECT = "dynamic_select", gettext_lazy("动态单选")
 
 
+def _blank_input(value):
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
+def api_input_is_empty(category, value):
+    """仅识别表单的未填状态，不改变非空输入，也不把数字 0 和布尔值当成空。"""
+    if _blank_input(value):
+        return True
+    if not isinstance(value, list):
+        return False
+    if category == FieldCategory.TIME_RANGE_SELECT:
+        return not value or (len(value) == 2 and all(_blank_input(item) for item in value))
+    return not value and category in (
+        FieldCategory.PERSON_SELECT,
+        FieldCategory.SINGLE_PERSON_SELECT,
+        FieldCategory.MULTISELECT,
+        ApiFieldCategory.DYNAMIC_SELECT,
+    )
+
+
 class ApiInputVariableBase(DataSearchBaseField):
     """
     输入变量
@@ -532,6 +552,23 @@ class ApiInputVariableBase(DataSearchBaseField):
     ] = PydanticField(None, title=gettext_lazy("字段默认值"))
     is_show: bool = PydanticField(title=gettext_lazy("用户是否可见"))
     position: ApiVariablePosition = PydanticField(title=gettext_lazy("变量位置"))
+
+    @field_validator("default_value", mode="before")
+    @classmethod
+    def normalize_empty_default(cls, value, info):
+        category = info.data.get("field_category")
+        if api_input_is_empty(category, value):
+            return None
+        if (
+            category == FieldCategory.TIME_RANGE_SELECT
+            and isinstance(value, list)
+            and any(_blank_input(v) for v in value)
+        ):
+            raise ValueError(gettext("请同时填写开始和结束时间"))
+        return value
+
+    def is_empty(self, value):
+        return api_input_is_empty(self.field_category, value)
 
     def to_request_params(self, parsed_value: Any):
         """

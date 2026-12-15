@@ -116,7 +116,7 @@ def input_summary(config, params):
     values = {variable.raw_name: variable.value for variable in params.tool_variables}
     summary = []
     for variable in config.input_variable:
-        if variable.raw_name not in values or values[variable.raw_name] is None:
+        if variable.is_empty(values.get(variable.raw_name)):
             continue
         item = {
             "raw_name": variable.raw_name,

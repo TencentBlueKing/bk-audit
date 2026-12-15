@@ -447,10 +447,10 @@ class ApiToolExecutor(BaseToolExecutor[ApiToolConfig, APIToolExecuteParams, ApiT
             value = tool_vars_map.get(var_config.raw_name)
 
             # 2. 校验
-            if var_config.required and value is None:
-                raise InputVariableMissingError(var_config.display_name)
-            elif value is None:
-                # 非必填且无值，不传
+            # 默认值权限已经按原始输入检查，此处只跳过未填项，不回填配置默认值。
+            if var_config.is_empty(value):
+                if var_config.required:
+                    raise InputVariableMissingError(var_config.display_name)
                 continue
 
             # 3. 格式化值

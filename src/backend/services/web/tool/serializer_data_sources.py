@@ -14,9 +14,8 @@ class ToolDataSourceListRequestSerializer(ToolManagementRequestSerializer):
 
 class ToolDataSourceParameterOriginSerializer(serializers.Serializer):
     kind = serializers.ChoiceField(choices=["builtin", "platform"])
-    # 内置依赖尚无数字参数类型。限定本字段的选项，避免影响普通工具输入和平台候选原值。
     field_category = serializers.ChoiceField(
-        choices=[choice for choice in FieldCategory.choices if choice[0] != FieldCategory.NUMBER_INPUT],
+        choices=FieldCategory.choices,
         required=False,
         error_messages={"invalid_choice": "数据源参数不支持内置字段类型 {input}。"},
     )
@@ -60,7 +59,9 @@ class ToolDataSourceParameterListSerializer(serializers.ListSerializer):
 
 class ToolDataSourceParameterSerializer(serializers.Serializer):
     name = serializers.CharField()
-    value_type = serializers.ChoiceField(choices=["string", "string_list", "time_range"])
+    value_type = serializers.CharField(
+        required=False, allow_blank=True, trim_whitespace=False, help_text="兼容旧配置的可选元数据，不参与类型推导。"
+    )
     required = serializers.BooleanField()
     source = ToolDataSourceParameterOriginSerializer()
     split_config = ToolDataSourceSplitSerializer(required=False)
@@ -70,24 +71,14 @@ class ToolDataSourceParameterSerializer(serializers.Serializer):
 
     def validate(self, attrs):
         source = attrs["source"]
-        if source["kind"] == "platform" and attrs["value_type"] != "string":
-            raise serializers.ValidationError("平台数据源参数只支持单选标量声明。")
         category = source.get("field_category")
-        if category == FieldCategory.TIME_RANGE_SELECT or attrs["value_type"] == "time_range":
-            if (
-                category != FieldCategory.TIME_RANGE_SELECT
-                or attrs["value_type"] != "time_range"
-                or "split_config" not in attrs
-                or "multiple" in source
-            ):
-                raise serializers.ValidationError("时间区间需要时间范围来源及起止参数名，不能声明多选。")
+        if category == FieldCategory.TIME_RANGE_SELECT:
+            if "split_config" not in attrs or "multiple" in source:
+                raise serializers.ValidationError("时间区间需要起止参数名，不能声明多选。")
         elif "split_config" in attrs:
             raise serializers.ValidationError("只有时间区间可以声明起止参数名。")
-        elif attrs["value_type"] == "string_list":
-            if category not in {FieldCategory.PERSON_SELECT, FieldCategory.MULTISELECT} or not source.get("multiple"):
-                raise serializers.ValidationError("字符串列表仅支持声明为多选的人员选择器或下拉选择器。")
-        elif source.get("multiple") or category == FieldCategory.MULTISELECT:
-            raise serializers.ValidationError("字符串参数需要单选字段。")
+        if source.get("multiple") and category not in (FieldCategory.PERSON_SELECT, FieldCategory.MULTISELECT):
+            raise serializers.ValidationError("仅人员选择器和多选下拉支持多选。")
         return attrs
 
 
