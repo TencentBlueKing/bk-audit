@@ -14,7 +14,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Tuple
 
-from apps.meta.models import System
+from iam.exceptions import AuthAPIError
+
+from apps.meta.constants import IAM_MANAGER_ROLE
+from apps.meta.models import System, SystemRole
 from apps.permission.handlers.actions import ActionMeta
 from apps.permission.handlers.actions.action import ActionEnum
 from apps.permission.handlers.drf import InstancePermission
@@ -248,18 +251,20 @@ class ScopePermission:
         resource_type: BindingResourceType,
         resource_id: str,
         raise_exception: bool = True,
+        scope: Optional[ScopeContext] = None,
     ) -> bool:
         """校验用户能否消费指定资源。
 
-        不需要传 scope —— 遍历用户所有有权限的场景+系统范围做 any 匹配。
+        未传 scope 时，遍历用户所有有权限的场景和系统。
+        传入 scope 时，仅检查该范围内的资源可见性。
 
         业务侧常见使用场景：
         - 用户点开某个处理套餐、面板、工具详情前，先判断该资源是否在自己的可见范围内
         - 用户对某个资源执行启停、编辑、删除等实例操作前，先做一次资源消费权限校验
         """
-        all_scene_ids = self._get_all_scene_ids()
-        all_system_ids = self._get_all_system_ids()
-        result = self._check_visibility_intersection(resource_type, resource_id, all_scene_ids, all_system_ids)
+        scene_ids = self.get_scene_ids(scope, ActionEnum.VIEW_SCENE) if scope else self._get_all_scene_ids()
+        system_ids = self.get_system_ids(scope, ActionEnum.VIEW_SYSTEM) if scope else self._get_all_system_ids()
+        result = self._check_visibility_intersection(resource_type, resource_id, scene_ids, system_ids)
 
         if not result and raise_exception:
             raise PermissionException(
@@ -298,49 +303,93 @@ class ScopePermission:
             # 不存在绑定关系，直接返回 False
             return False
 
-        # 平台级 all_visible：在已获得任一 scene/system scope 的前提下可见
-        if (
-            binding.binding_type == BindingType.PLATFORM_BINDING
-            and binding.visibility_type == VisibilityScope.ALL_VISIBLE
-        ):
-            return True
+        return self.check_binding_visibility(binding, scene_ids, system_ids)
 
-        # 场景级绑定：检查 ResourceBindingScene
+    @staticmethod
+    def check_binding_visibility(binding, scene_ids, system_ids):
+        """对单个或已批量预取的绑定应用同一套可见性规则。"""
+        if not binding or not (scene_ids or system_ids):
+            return False
         if binding.binding_type == BindingType.SCENE_BINDING:
-            bound_scene_ids = set(
-                binding.binding_scenes.filter(scene__is_deleted=False).values_list("scene_id", flat=True)
-            )
-            return bool(set(scene_ids) & bound_scene_ids)
-
-        # 平台级绑定：按 visibility_type 分支
-        if binding.visibility_type == VisibilityScope.ALL_SCENES:
-            return bool(scene_ids)  # 用户有任意场景权限即可
-
-        if binding.visibility_type == VisibilityScope.ALL_SYSTEMS:
+            visibility = VisibilityScope.SPECIFIC_SCENES
+        else:
+            visibility = binding.visibility_type
+            if binding.binding_type == BindingType.PLATFORM_BINDING and visibility == VisibilityScope.ALL_VISIBLE:
+                return True
+        if visibility == VisibilityScope.ALL_SCENES:
+            return bool(scene_ids)
+        if visibility == VisibilityScope.ALL_SYSTEMS:
             return bool(system_ids)
-
-        if binding.visibility_type == VisibilityScope.SPECIFIC_SCENES:
-            bound_scene_ids = set(
-                binding.binding_scenes.filter(scene__is_deleted=False).values_list("scene_id", flat=True)
-            )
-            return bool(set(scene_ids) & bound_scene_ids)
-
-        if binding.visibility_type == VisibilityScope.SPECIFIC_SYSTEMS:
-            bound_system_ids = set(binding.binding_systems.values_list("system_id", flat=True))
-            return bool(set(system_ids) & bound_system_ids)
-
-        if binding.visibility_type == VisibilityScope.SCENES_AND_SYSTEMS:
-            bound_scene_ids = set(
-                binding.binding_scenes.filter(scene__is_deleted=False).values_list("scene_id", flat=True)
-            )
-            bound_system_ids = set(binding.binding_systems.values_list("system_id", flat=True))
-
-            scene_matched = bool(scene_ids) and bool(set(scene_ids) & bound_scene_ids)
-            system_matched = bool(system_ids) and bool(set(system_ids) & bound_system_ids)
-
-            return scene_matched or system_matched
-
+        if scene_ids and visibility in {VisibilityScope.SPECIFIC_SCENES, VisibilityScope.SCENES_AND_SYSTEMS}:
+            links = getattr(binding, "nondeleted_scene_links", None)
+            if links is None:
+                bound_scene_ids = binding.binding_scenes.filter(scene__is_deleted=False).values_list(
+                    "scene_id", flat=True
+                )
+            else:
+                bound_scene_ids = (link.scene_id for link in links)
+            if set(scene_ids).intersection(bound_scene_ids):
+                return True
+        if system_ids and visibility in {VisibilityScope.SPECIFIC_SYSTEMS, VisibilityScope.SCENES_AND_SYSTEMS}:
+            return bool(set(system_ids).intersection(link.system_id for link in binding.binding_systems.all()))
         return False
+
+    def prefetch_specific_scopes(self, scopes, *, active_scene_names):
+        """批量填充具体范围的 IAM 和本地系统负责人权限缓存。"""
+        for action, contexts in scopes:
+            scene_scopes = [scope for scope in contexts if scope.scope_type == ScopeType.SCENE]
+            system_scopes = [scope for scope in contexts if scope.scope_type == ScopeType.SYSTEM]
+            if scene_scopes:
+                resources = [
+                    ResourceEnum.SCENE.create_simple_instance(
+                        scope.scope_id, {"id": str(scope.scope_id), "name": active_scene_names[int(scope.scope_id)]}
+                    )
+                    for scope in scene_scopes
+                    if int(scope.scope_id) in active_scene_names
+                ]
+                allowed = self._batch_allowed(action, resources)
+                for scope in scene_scopes:
+                    self._scene_ids_cache[(scope.scope_type, scope.scope_id, action.id)] = (
+                        [int(scope.scope_id)] if str(scope.scope_id) in allowed else []
+                    )
+            if system_scopes:
+                system_ids = [scope.scope_id for scope in system_scopes]
+                names = dict(System.objects.filter(system_id__in=system_ids).values_list("system_id", "name"))
+                resources = [
+                    ResourceEnum.SYSTEM.create_simple_instance(
+                        system_id, {"id": str(system_id), "name": names.get(system_id, str(system_id))}
+                    )
+                    for system_id in system_ids
+                ]
+                allowed = self._batch_allowed(action, resources)
+                allowed.update(System.get_managed_system_ids(self.username))
+                # 具体系统原有的 System.is_manager 也承认尚未同步到 System 表的 IAM V3 角色。
+                allowed.update(
+                    SystemRole.objects.filter(
+                        system_id__in=system_ids,
+                        username=self.username,
+                        role=IAM_MANAGER_ROLE,
+                    ).values_list("system_id", flat=True)
+                )
+                for scope in system_scopes:
+                    self._system_ids_cache[(scope.scope_type, scope.scope_id, action.id)] = (
+                        [scope.scope_id] if scope.scope_id in allowed else []
+                    )
+
+    def _batch_allowed(self, action, resources):
+        if len(resources) == 1:
+            return (
+                {str(resources[0].id)}
+                if self.permission.is_allowed(action, resources, raise_exception=False)
+                else set()
+            )
+        if not resources:
+            return set()
+        try:
+            matrix = self.permission.batch_is_allowed([action], [[resource] for resource in resources])
+        except AuthAPIError:
+            return set()
+        return {str(resource.id) for resource in resources if matrix.get(str(resource.id), {}).get(action.id, False)}
 
     # ------------------------------------------------------------------
     # 能力三：资源筛选（业务主调用方式）
