@@ -16,8 +16,11 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 import abc
+import zipfile
+import zlib
 from abc import ABC
 from collections import defaultdict
+from contextlib import closing
 from enum import EnumMeta
 from functools import cmp_to_key
 from itertools import chain
@@ -38,6 +41,7 @@ from django.db.models.enums import ChoicesMeta
 from django.shortcuts import get_object_or_404
 from django.utils.translation import gettext, gettext_lazy
 from django_filters.rest_framework import DjangoFilterBackend
+from openpyxl.utils.exceptions import InvalidFileException
 from rest_framework import serializers
 from rest_framework.response import Response
 
@@ -1068,30 +1072,88 @@ class UploadDataMapFile(Meta, Resource):
     ResponseSerializer = UploadDataMapFileResponseSerializer
     many_response_data = True
 
+    max_upload_size = 5 * 1024 * 1024
+    max_archive_entries = 256
+    max_uncompressed_size = 32 * 1024 * 1024
+    max_data_rows = 10_000
+
     def perform_request(self, validated_request_data):
-        # 读取文件
         file = validated_request_data["file"]
-        data = openpyxl.load_workbook(file)
-        # 校验数据
-        if not data.worksheets:
-            raise serializers.ValidationError(gettext("数据表格不存在，请检查"))
-        # 读取表格
-        sheet = data.worksheets[0]
-        # 更新数据
-        keys = set()
-        data_maps = []
-        for index, line in enumerate(sheet.values):
-            if index == 0:
-                continue
-            if len(line) != 3:
-                raise serializers.ValidationError(gettext("字段不匹配，请按照模板文件配置"))
-            keys.add(line[0])
-            data_field, data_key, data_alias = line
-            data_maps.append(DataMap(data_field=data_field, data_key=data_key, data_alias=data_alias))
+        if not file.name.lower().endswith(".xlsx"):
+            raise serializers.ValidationError(gettext("请上传 .xlsx 格式的文件"))
+        if file.size > self.max_upload_size:
+            raise serializers.ValidationError(gettext("数据字典文件超过上传大小限制"))
+
+        try:
+            self._validate_archive(file)
+            file.seek(0)
+            with closing(openpyxl.load_workbook(file, read_only=True, keep_links=False)) as workbook:
+                data_maps = self._read_data_maps(workbook)
+        except (
+            zipfile.BadZipFile,
+            zlib.error,
+            EOFError,
+            InvalidFileException,
+            LookupError,
+            OSError,
+            SyntaxError,
+            TypeError,
+            ValueError,
+        ) as exc:
+            raise serializers.ValidationError(gettext("数据字典文件损坏或不是有效的 .xlsx 工作簿")) from exc
+
+        keys = {item.data_field for item in data_maps}
         with transaction.atomic():
             DataMap.objects.filter(data_field__in=keys).delete()
             DataMap.objects.bulk_create(data_maps)
         return DataMap.objects.filter(data_field__in=keys)
+
+    def _validate_archive(self, file):
+        with zipfile.ZipFile(file) as archive:
+            members = archive.infolist()
+            if len(members) > self.max_archive_entries:
+                raise serializers.ValidationError(gettext("数据字典文件的压缩条目过多"))
+            size_error = gettext("数据字典文件超过解压大小限制")
+            if sum(member.file_size for member in members) > self.max_uncompressed_size:
+                raise serializers.ValidationError(size_error)
+
+            remaining = self.max_uncompressed_size
+            for member in members:
+                # .xlsx 使用未压缩或 DEFLATE 的 ZIP 条目，两种方式都支持有界读取。
+                if member.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED) or member.flag_bits & 1:
+                    raise zipfile.BadZipFile("Unsupported XLSX ZIP entry")
+                with archive.open(member) as entry:
+                    while chunk := entry.read(min(64 * 1024, remaining + 1)):
+                        remaining -= len(chunk)
+                        if remaining < 0:
+                            raise serializers.ValidationError(size_error)
+
+    def _read_data_maps(self, workbook):
+        if not workbook.worksheets:
+            raise serializers.ValidationError(gettext("数据表格不存在，请检查"))
+        sheet = workbook.worksheets[0]
+        # 按实际数据检查行列数，避免工作表声明的范围截断数据。
+        sheet.reset_dimensions()
+        fields = [DataMap._meta.get_field(name) for name in ("data_field", "data_key", "data_alias")]
+        data_maps = []
+        for index, row in enumerate(sheet.values):
+            if index > self.max_data_rows:
+                raise serializers.ValidationError(gettext("数据字典文件超过数据行数限制"))
+            if index == 0 and len(row) <= 3:
+                continue
+            if len(row) != 3 or None in row:
+                raise serializers.ValidationError(gettext("字段不匹配，请按照模板文件配置"))
+            values = {}
+            for field, value in zip(fields, row):
+                value = field.to_python(value)
+                if len(value) > field.max_length:
+                    raise serializers.ValidationError(
+                        gettext("第 %(row)s 行的%(field)s超过 %(limit)s 个字符")
+                        % {"row": index + 1, "field": field.verbose_name, "limit": field.max_length}
+                    )
+                values[field.name] = value
+            data_maps.append(DataMap(**values))
+        return data_maps
 
 
 class SaveTags(Meta, Resource):
