@@ -138,6 +138,7 @@
       <structure-preview-component
         v-model:show-structure="showStructure"
         :current-view-field="currentViewField"
+        :preview-params="rtPreviewParams"
         :rt-id="currentViewRtId" />
       <bk-form-item
         class="expected-result-form-item"
@@ -281,7 +282,7 @@
   import LinkDataManageService from '@service/link-data-manage';
   import CollectorManageService from '@service/collector-manage';
   import MetaManageService from '@service/meta-manage';
-  import StrategyManageService from '@service/strategy-manage';
+  import StrategyManageService, { type RtPreviewParams } from '@service/strategy-manage';
 
   import LinkDataDetailModel from '@model/link-data/link-data-detail';
   import CommonDataModel from '@model/strategy/common-data';
@@ -1092,26 +1093,36 @@
     expectedResultsRef.value.resetFormData();
   };
 
-  const findRtIdByDisplayName = (rtId: string | Array<string>) => {
-    const { links } = linkDataDetail.value.config;
-    const found = links.find(link => link.left_table.display_name === rtId || link.right_table.display_name === rtId);
-    if (!found) return '';
-    if (found.left_table.display_name === rtId) return found.left_table.rt_id;
-    return found.right_table.rt_id;
-  };
+  const rtPreviewParams = ref<RtPreviewParams>();
 
   const handleShowStructureView = (rtId: string | Array<string>, presentViewField: string) => {
     if (presentViewField) {
       currentViewField.value = presentViewField;
     }
-    // 如果是联表，获取联表的rt_id
-    if (formData.value.configs.config_type === 'LinkTable') {
-      const firstRtId = findRtIdByDisplayName(rtId);
-      currentViewRtId.value = firstRtId;
-    } else {
-      currentViewRtId.value = rtId;
-    }
-    showStructure.value = true;
+    const { config_type: configType, data_source: dataSource } = formData.value.configs;
+    const linked = configType === 'LinkTable';
+    const linkSource = linked
+      ? linkDataDetail.value.config.links
+        .flatMap(link => [link.left_table, link.right_table])
+        .find(table => table.display_name === rtId)
+      : undefined;
+    const tableId = resolveRtId(linked ? linkSource?.rt_id : rtId);
+    const tableType = linked ? linkSource?.table_type : configType;
+    const linkTable = linked ? dataSource.link_table : undefined;
+    const sceneId = strategySceneParams.value.scene_id;
+    currentViewRtId.value = tableId;
+    rtPreviewParams.value = tableId && tableType && (!linked || (linkTable?.uid && linkTable.version)) ? {
+      table_id: tableId,
+      table_type: tableType,
+      preview_context: 'strategy',
+      binding_type: isPlatformMode ? 'platform_binding' : 'scene_binding',
+      scene_id: !isEditMode ? sceneId ?? undefined : undefined,
+      strategy_id: isEditMode ? String(route.params.id) : undefined,
+      link_table_uid: linkTable?.uid,
+      link_table_version: linkTable?.version,
+      system_ids: (linked ? linkSource?.system_ids : dataSource.system_ids)?.join(',') || undefined,
+    } : undefined;
+    showStructure.value = Boolean(tableId);
   };
 
   const getFirstAndLast = (arr: Array<string>) => {

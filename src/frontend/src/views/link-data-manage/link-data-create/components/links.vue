@@ -67,7 +67,7 @@
                   v-if="link.left_table.table_type && link.left_table.table_type !== 'EventLog'"
                   class="view-icon"
                   type="view"
-                  @click="dataStructurePreview(link.left_table.rt_id, link.left_table.table_type)" />
+                  @click="dataStructurePreview(link.left_table)" />
               </select-verify>
               <template v-if="link.left_table.table_type === 'EventLog'">
                 <select-verify
@@ -85,7 +85,7 @@
                   <audit-icon
                     class="view-icon"
                     type="view"
-                    @click="dataStructurePreview(link.left_table.rt_id, link.left_table.table_type)" />
+                    @click="dataStructurePreview(link.left_table)" />
                 </select-verify>
               </template>
             </div>
@@ -135,7 +135,7 @@
                   v-if="link.right_table.table_type && link.right_table.table_type !== 'EventLog'"
                   class="view-icon"
                   type="view"
-                  @click="dataStructurePreview(link.right_table.rt_id, link.right_table.table_type)" />
+                  @click="dataStructurePreview(link.right_table)" />
               </select-verify>
               <template v-if="link.right_table.table_type === 'EventLog'">
                 <select-verify
@@ -153,7 +153,7 @@
                   <audit-icon
                     class="view-icon"
                     type="view"
-                    @click="dataStructurePreview(link.right_table.rt_id, link.right_table.table_type)" />
+                    @click="dataStructurePreview(link.right_table)" />
                 </select-verify>
               </template>
             </div>
@@ -185,6 +185,7 @@
   </bk-loading>
   <structure-preview
     v-model:show-structure="showStructure"
+    :preview-params="rtPreviewParams"
     :rt-id="currentViewRtId" />
 </template>
 <script setup lang="ts">
@@ -192,7 +193,7 @@
   import { computed, type Directive, h, inject, nextTick, type Ref, ref, watch } from 'vue';
   import { useI18n } from 'vue-i18n';
 
-  import StrategyManageService from '@service/strategy-manage';
+  import StrategyManageService, { type RtPreviewParams } from '@service/strategy-manage';
 
   import LinkDataDetailModel from '@model/link-data/link-data-detail';
   import CommonDataModel from '@model/strategy/common-data';
@@ -233,6 +234,10 @@
       }>
     }>
   }
+
+  const props = defineProps<{
+    linkTableUid?: string;
+  }>();
 
   // 与策略创建一致：MineBizRt 点击第二列后再带 bk_biz_id 懒加载第三列
   // cascader 按单层 id 展开，跨类型重复 bizId/rtId 会串选，二/三级 value 需绑上 tableType
@@ -335,12 +340,22 @@
     return resultHeight > (windowHeight - 450) ? windowHeight - 450 : resultHeight;
   });
 
-  const dataStructurePreview = (rtId: Array<string> | string, tableType = '') => {
+  const rtPreviewParams = ref<RtPreviewParams>();
+
+  const dataStructurePreview = (table: LinkDataDetailModel['config']['links'][number]['left_table']) => {
+    const tableId = getRealRtId(table.table_type, table.rt_id);
+    if (!tableId) return;
+    currentViewRtId.value = tableId;
+    rtPreviewParams.value = {
+      table_id: tableId,
+      table_type: table.table_type,
+      preview_context: 'link_table',
+      binding_type: 'scene_binding',
+      scene_id: props.linkTableUid ? undefined : getSceneSystemParams().scope_id,
+      link_table_uid: props.linkTableUid || undefined,
+      system_ids: table.system_ids?.join(',') || undefined,
+    };
     showStructure.value = true;
-    const last = Array.isArray(rtId) && rtId.length > 0 ? rtId[rtId.length - 1] : '';
-    currentViewRtId.value = tableType && last
-      ? getRealRtId(tableType, last)
-      : last;
   };
 
   const setDeepestLeafDisabled = (node: any, selectedRtIds: Set<string>, tableType = '') => {

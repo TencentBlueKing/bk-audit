@@ -18,7 +18,9 @@ import SearchModel from '@model/es-query/search';
 import StrategyModel from '@model/strategy/strategy';
 import StrategyFieldEvent from '@model/strategy/strategy-field-event';
 
-import StrategySource from '../source/strategy-manage';
+import StrategySource, { type RtPreviewParams } from '../source/strategy-manage';
+
+export type { RtPreviewParams };
 
 export default {
   /**
@@ -221,9 +223,7 @@ export default {
   /**
    * @desc 获取表格最后一条数据
    */
-  fetchTableRtLastData(params: {
-    table_id: string
-  }) {
+  fetchTableRtLastData(params: RtPreviewParams) {
     return StrategySource.getTableRtLastData(params)
       .then(({ data }) => data);
   },

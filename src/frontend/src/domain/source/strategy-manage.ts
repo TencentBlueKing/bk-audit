@@ -35,6 +35,18 @@ import ModuleBase from './module-base';
 import { getSceneSystemParams } from '@/utils/assist/scene-system-params';
 
 
+export interface RtPreviewParams {
+  table_id: string;
+  preview_context: 'strategy' | 'link_table';
+  binding_type: 'scene_binding' | 'platform_binding';
+  table_type: string;
+  scene_id?: string | number;
+  strategy_id?: string;
+  link_table_uid?: string;
+  link_table_version?: number;
+  system_ids?: string;
+}
+
 class Strategy extends ModuleBase {
   constructor() {
     super();
@@ -250,13 +262,12 @@ class Strategy extends ModuleBase {
     });
   }
   // 获取表格最后一条数据
-  getTableRtLastData(params: {
-    table_id: string
-  }) {
+  getTableRtLastData(params: RtPreviewParams) {
     return Request.get<{
       last_data: Array<Record<string, any>>;
     }>(`${this.path}/strategy_table/rt_last_data/`, {
       params,
+      payload: { catchError: true },
     });
   }
   // 批量获取表格的字段列表
