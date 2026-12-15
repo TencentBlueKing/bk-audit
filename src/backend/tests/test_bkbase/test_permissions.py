@@ -73,6 +73,8 @@ class PermissionTests(SimpleTestCase):
             with self.subTest(rows=rows), mock.patch.object(
                 permissions.api.bk_base_v4, "user_namespaces_list", return_value=rows
             ), mock.patch.object(permissions, "get_bkbase_context", return_value=self.context), mock.patch(
+                "services.web.bkbase.common.get_local_request", return_value=self.context["request"]
+            ), mock.patch(
                 "services.web.strategy_v2.utils.table.get_request_username", return_value="user_a"
             ):
                 with self.assertRaises(BKBaseResourceMappingError):
@@ -80,26 +82,169 @@ class PermissionTests(SimpleTestCase):
                 with self.assertRaises(BKBaseResourceMappingError):
                     MineBizRtTableHandler("MineBizRt").list_tables()
 
-    def test_business_fields_and_empty_authorized_tables_keep_their_menu_meaning(self):
-        for rows, expected in (([], []), ([{"bk_biz_id": 7}], [{"label": "Test(7)", "value": "7"}])):
-            with self.subTest(rows=rows), mock.patch.object(
-                permissions, "list_user_rts", return_value=rows
-            ), mock.patch.object(
-                permissions.resource.meta,
-                "get_spaces_mine",
-                return_value=[{"id": "7", "name": "Test", "space_type_id": permissions.SpaceType.BIZ.value}],
-            ), mock.patch.object(
-                permissions, "get_bkbase_context", return_value=self.context
+    def test_v4_uses_projects_for_bulk_read_and_returns_tables(self):
+        batches = [
+            {
+                "pages_num": 1,
+                "list": [{"name": "7_alpha", "alias": "Synthetic", "permission_result": {"query": True}}],
+            }
+        ]
+        for projects, expected in (
+            ([], []),
+            (["project_7"], [{"label": "Synthetic", "value": "7_alpha"}]),
+        ):
+            with self.subTest(projects=projects), mock.patch(
+                "services.web.strategy_v2.utils.table.get_bkbase_context", return_value=self.context
             ), mock.patch(
                 "services.web.strategy_v2.utils.table.get_request_username", return_value="user_a"
-            ):
-                self.assertEqual(MineBizRtTableHandler("MineBizRt").list_tables(), expected)
+            ), mock.patch.object(
+                permissions, "list_user_projects", return_value=projects
+            ) as listing, mock.patch(
+                "services.web.strategy_v2.utils.table.api.bk_base_v4.user_dataset_list_raw.bulk_request",
+                return_value=batches,
+            ) as bulk:
+                self.assertEqual(MineBizRtTableHandler("MineBizRt", namespace="audit").list_tables(), expected)
+            self.assertEqual(listing.call_args.kwargs, {"context": self.context})
+            if not projects:
+                bulk.assert_not_called()
+            else:
+                self.assertEqual(
+                    bulk.call_args.args[0],
+                    [
+                        {
+                            "tenant": "tenant_a",
+                            "namespace": "project_7",
+                            "_request": self.context["request"],
+                        }
+                    ],
+                )
+
+    def test_raw_dataset_rows_without_logical_id_do_not_raise_key_error(self):
+        batches = [
+            {
+                "list": [
+                    {"alias": "No logical ID", "permission_result": {"query": True}},
+                    {"name": "7_alpha", "alias": "Denied", "permission_result": {"query": False}},
+                    {"name": "7_alpha", "alias": "Synthetic", "permission_result": {"query": True}},
+                ]
+            }
+        ]
+        with mock.patch(
+            "services.web.strategy_v2.utils.table.get_bkbase_context", return_value=self.context
+        ), mock.patch(
+            "services.web.strategy_v2.utils.table.get_request_username", return_value="user_a"
+        ), mock.patch.object(
+            permissions, "list_user_projects", return_value=["project_7"]
+        ), mock.patch(
+            "services.web.strategy_v2.utils.table.api.bk_base_v4.user_dataset_list_raw.bulk_request",
+            return_value=batches,
+        ):
+            self.assertEqual(
+                MineBizRtTableHandler("MineBizRt", namespace="audit").list_tables(),
+                [{"label": "Synthetic", "value": "7_alpha"}],
+            )
+        with mock.patch(
+            "services.web.strategy_v2.utils.table.get_bkbase_context", return_value=self.context
+        ), mock.patch(
+            "services.web.strategy_v2.utils.table.get_request_username", return_value="user_a"
+        ), mock.patch.object(
+            permissions, "list_user_projects", return_value=["project_7"]
+        ), mock.patch(
+            "services.web.strategy_v2.utils.table.api.bk_base_v4.user_dataset_list_raw.bulk_request",
+            return_value=[{}],
+        ), self.assertRaises(
+            BKBaseResourceMappingError
+        ):
+            MineBizRtTableHandler("MineBizRt", namespace="audit").list_tables()
+
+    def test_raw_dataset_rows_use_name_and_alias(self):
+        batches = [
+            {
+                "list": [
+                    {
+                        "name": "5016887_empty_risk",
+                        "alias": "e——risk",
+                        "type": "channel",
+                        "permission_result": {"query": False},
+                    },
+                    {
+                        "name": "5016887_empty_risk",
+                        "alias": "e——risk",
+                        "type": "doris",
+                        "permission_result": {"query": True},
+                    },
+                    {"name": "xxxxxx", "alias": "exxxrisk", "type": "xxs", "permission_result": {"query": True}},
+                ],
+                "total": 2,
+                "pages_num": 1,
+            }
+        ]
+        with mock.patch(
+            "services.web.strategy_v2.utils.table.get_bkbase_context", return_value=self.context
+        ), mock.patch(
+            "services.web.strategy_v2.utils.table.get_request_username", return_value="user_a"
+        ), mock.patch.object(
+            permissions, "list_user_projects", return_value=["project_7"]
+        ), mock.patch(
+            "services.web.strategy_v2.utils.table.api.bk_base_v4.user_dataset_list_raw.bulk_request",
+            return_value=batches,
+        ), mock.patch.object(
+            permissions, "list_user_rts", side_effect=AssertionError("paginated fallback called")
+        ):
+            self.assertEqual(
+                MineBizRtTableHandler("MineBizRt", namespace="audit").list_tables(),
+                [
+                    {"label": "e——risk", "value": "5016887_empty_risk"},
+                    {"label": "exxxrisk", "value": "xxxxxx"},
+                ],
+            )
+
+    def test_bkbase_namespace_is_used_as_raw_path_parameter(self):
+        batches = [{"list": [{"name": "7_alpha", "alias": "Synthetic", "permission_result": {"query": True}}]}]
+        with mock.patch(
+            "services.web.strategy_v2.utils.table.get_bkbase_context", return_value=self.context
+        ), mock.patch(
+            "services.web.strategy_v2.utils.table.get_request_username", return_value="user_a"
+        ), mock.patch.object(
+            permissions, "list_user_projects", return_value=["project_7"]
+        ), mock.patch(
+            "services.web.strategy_v2.utils.table.api.bk_base_v4.user_dataset_list_raw.bulk_request",
+            return_value=batches,
+        ) as bulk:
+            self.assertEqual(
+                MineBizRtTableHandler("MineBizRt", namespace="audit", bkbase_namespace="project_7").list_tables(),
+                [{"label": "Synthetic", "value": "7_alpha"}],
+            )
+            self.assertEqual(
+                bulk.call_args.args[0],
+                [
+                    {
+                        "tenant": "tenant_a",
+                        "namespace": "project_7",
+                        "_request": self.context["request"],
+                    }
+                ],
+            )
+        with mock.patch(
+            "services.web.strategy_v2.utils.table.get_bkbase_context", return_value=self.context
+        ), mock.patch(
+            "services.web.strategy_v2.utils.table.get_request_username", return_value="user_a"
+        ), mock.patch.object(
+            permissions, "list_user_projects", return_value=["project_7"]
+        ), self.assertRaises(
+            PermissionDenied
+        ):
+            MineBizRtTableHandler("MineBizRt", namespace="audit", bkbase_namespace="other").list_tables()
 
     def test_menu_consumer_propagates_mapping_failure_instead_of_successful_empty_list(self):
-        with mock.patch.object(
+        with mock.patch(
+            "services.web.bkbase.common.get_local_request", return_value=self.context["request"]
+        ), mock.patch(
+            "services.web.strategy_v2.utils.table.get_request_username", return_value="user_a"
+        ), mock.patch.object(
             permissions,
-            "get_bizs_list",
-            side_effect=BKBaseResourceMappingError(message="Scope business fields missing"),
+            "list_user_projects",
+            side_effect=BKBaseResourceMappingError(message="Invalid Namespace identity"),
         ):
             with self.assertRaises(BKBaseResourceMappingError):
                 MineBizRtTableHandler("MineBizRt").list_tables()
