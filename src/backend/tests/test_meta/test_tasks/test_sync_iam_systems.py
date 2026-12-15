@@ -78,6 +78,16 @@ class TestSyncIamSystems(TestCase):
         sync_iam_systems()
         sync_system_paas_info()
 
+    def test_v4_sync_does_not_contact_v3(self):
+        with self.settings(IAM_PERMISSION_BACKEND="v4"), mock.patch(
+            "apps.meta.tasks.IAMV3SystemSyncer"
+        ) as v3, mock.patch("apps.meta.tasks.IAMV4SystemSyncer") as v4:
+            sync_iam_systems()
+        v3.assert_not_called()
+        v4.return_value.sync_systems.assert_called_once_with()
+        v4.return_value.sync_system_infos.assert_called_once_with()
+        v4.return_value.sync_resources_actions.assert_called_once_with()
+
     def test_sync_systems(self):
         """测试同步IAM V3系统"""
         # 1. 测试同步正常
