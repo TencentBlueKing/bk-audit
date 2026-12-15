@@ -18,8 +18,10 @@ to the current version of the project delivered to anyone in the future.
 
 import datetime
 import os
+from dataclasses import dataclass
+from functools import partial
 
-from bk_resource import api, resource
+from bk_resource import api
 from bk_resource.utils.common_utils import uniqid
 from blueapps.utils.logger import logger
 from django.conf import settings
@@ -30,6 +32,7 @@ from django.utils.translation import gettext
 from apps.exceptions import MetaConfigNotExistException
 from apps.meta.constants import ConfigLevelChoices, EtlConfigEnum
 from apps.meta.models import GlobalMetaConfig
+from core.exceptions import ApiResultError
 from core.utils.retry import FuncRunner
 from services.web.databus.constants import (
     DEFAULT_CATEGORY_ID,
@@ -43,7 +46,13 @@ from services.web.databus.constants import (
 )
 from services.web.databus.models import CollectorPlugin
 from services.web.databus.storage.handler.es import StorageConfig
+from services.web.query.search_data import SearchDataParser
+from services.web.query.serializers import (
+    EsQueryAttrSerializer,
+    EsQuerySearchAllAttrSerializer,
+)
 from services.web.query.utils.elastic import ElasticHandler
+from services.web.query.utils.es_search import es_config_id, search_es_page
 from services.web.query.utils.formatter import HitsFormatter
 from services.web.risk.constants import (
     BKAUDIT_EVENT_RT_INDEX_NAME_FORMAT,
@@ -55,6 +64,14 @@ from services.web.risk.constants import (
     WRITE_INDEX_FORMAT,
     EventMappingFields,
 )
+
+
+@dataclass(frozen=True)
+class EventSearchTarget:
+    index_set_id: int
+    storage_cluster_id: int
+    table_id: str
+    retention: int
 
 
 class EventHandler(ElasticHandler):
@@ -208,7 +225,7 @@ class EventHandler(ElasticHandler):
 
     @classmethod
     def get_search_index_set_id(cls) -> int:
-        return GlobalMetaConfig.get(config_key=BKAUDIT_EVENT_RT_INDEX_SET_ID)
+        return es_config_id(GlobalMetaConfig.get(config_key=BKAUDIT_EVENT_RT_INDEX_SET_ID, default=None))
 
     def _build_request_data(self, data: list) -> list:
         now = int(datetime.datetime.now().timestamp() * 1000)
@@ -233,15 +250,18 @@ class EventHandler(ElasticHandler):
 
     @classmethod
     def search_all_event(cls, namespace: str, start_time: str, end_time: str, page: int, page_size: int, **kwargs):
-        # 获取单次结果
-        resp = cls.search_event(
-            namespace=namespace,
-            start_time=start_time,
-            end_time=end_time,
-            page=page,
-            page_size=page_size,
-            scroll=RISK_SYNC_SCROLL,
-            **kwargs,
+        target = cls._get_search_target()
+        resp = cls._search_event(
+            target,
+            {
+                **kwargs,
+                "namespace": namespace,
+                "start_time": start_time,
+                "end_time": end_time,
+                "page": page,
+                "page_size": page_size,
+                "scroll": RISK_SYNC_SCROLL,
+            },
         )
         data: list = resp["results"]
         # 判断是否需要滚动查询
@@ -250,12 +270,14 @@ class EventHandler(ElasticHandler):
         # 滚动查询
         scroll_id = resp["scroll_id"]
         while True:
+            if not scroll_id:
+                raise ApiResultError(message=gettext("风险事件滚动查询缺少游标。"))
             resp = FuncRunner(
                 func=api.bk_log.es_query_scroll,
                 kwargs={
-                    "indices": cls.get_table_id().replace(".", "_"),
+                    "indices": target.table_id,
                     "scenario_id": "log",
-                    "storage_cluster_id": GlobalMetaConfig.get(EVENT_ES_CLUSTER_ID_KEY),
+                    "storage_cluster_id": target.storage_cluster_id,
                     "scroll": RISK_SYNC_SCROLL,
                     "scroll_id": scroll_id,
                 },
@@ -264,37 +286,55 @@ class EventHandler(ElasticHandler):
             if not hits:
                 break
             data.extend(hits)
-            scroll_id = resp["_scroll_id"]
+            scroll_id = resp.get("_scroll_id")
         return data
 
     @classmethod
     def search_event(cls, namespace: str, start_time: str, end_time: str, page: int, page_size: int, **kwargs):
-        """查询风险事件，对 BKLog 查询的短暂异常做轻量重试。"""
-
-        return FuncRunner(
-            func=cls._search_event_once,
-            kwargs={
+        """查询专用事件索引集。"""
+        return cls._search_event(
+            cls._get_search_target(),
+            {
+                **kwargs,
                 "namespace": namespace,
                 "start_time": start_time,
                 "end_time": end_time,
                 "page": page,
                 "page_size": page_size,
-                **kwargs,
             },
-        ).run()
+        )
 
     @classmethod
-    def _search_event_once(cls, namespace: str, start_time: str, end_time: str, page: int, page_size: int, **kwargs):
-        """单次查询风险事件；重试由 search_event 统一封装。"""
+    def _get_search_target(cls) -> EventSearchTarget:
+        index_set_id = cls.get_search_index_set_id()
+        storage_cluster_id = es_config_id(GlobalMetaConfig.get(EVENT_ES_CLUSTER_ID_KEY, default=None))
+        try:
+            plugin = CollectorPlugin.objects.get(index_set_id=index_set_id, plugin_scene=PluginSceneChoices.EVENT.value)
+        except (CollectorPlugin.DoesNotExist, CollectorPlugin.MultipleObjectsReturned) as exc:
+            raise MetaConfigNotExistException(message=gettext("风险事件索引集配置无效。")) from exc
+        if plugin.retention <= 0:
+            raise MetaConfigNotExistException(message=gettext("风险事件保留期配置无效。"))
+        return EventSearchTarget(index_set_id, storage_cluster_id, plugin.result_table_id, plugin.retention)
 
-        return resource.query.search_all(
-            namespace=namespace,
-            start_time=start_time,
-            end_time=end_time,
-            page=page,
-            page_size=page_size,
-            index_set_id=cls.get_search_index_set_id(),
-            storage_cluster_id=GlobalMetaConfig.get(EVENT_ES_CLUSTER_ID_KEY),
-            bind_system_info=False,
-            **kwargs,
+    @classmethod
+    def _search_event(cls, target: EventSearchTarget, search: dict):
+        search = EsQuerySearchAllAttrSerializer().run_validation({**search, "bind_system_info": False})
+        return search_es_page(
+            search,
+            earliest_start=timezone.now() - datetime.timedelta(days=target.retention),
+            fetch=partial(cls._query_event_index, target),
+            parse_data=SearchDataParser().parse_data,
         )
+
+    @staticmethod
+    def _query_event_index(target: EventSearchTarget, **kwargs):
+        params = EsQueryAttrSerializer().run_validation(kwargs)
+        return FuncRunner(
+            func=api.bk_log.es_query_search,
+            kwargs={
+                **params,
+                "index_set_id": target.index_set_id,
+                "storage_cluster_id": target.storage_cluster_id,
+                "use_time_range": True,
+            },
+        ).run()

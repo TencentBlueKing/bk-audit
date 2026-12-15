@@ -16,15 +16,12 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
-import datetime
 from typing import List, Set
 
-import arrow
 from django.db.models.enums import ChoicesMeta
 from django.utils.translation import gettext, gettext_lazy
 from rest_framework import serializers
 from rest_framework.fields import empty
-from rest_framework.settings import api_settings
 
 from api.bk_log.serializers import EsQueryFilterSerializer
 from apps.meta.permissions import SearchLogPermission
@@ -38,10 +35,7 @@ from core.exceptions import ValidationError
 from core.models import get_request_username
 from core.serializers import OrderBaseSerializer
 from core.sql.constants import FieldType
-from core.utils.time import format_date_string
 from services.web.common.serializers import ScopeQuerySerializer
-from services.web.databus.constants import PluginSceneChoices
-from services.web.databus.models import CollectorPlugin
 from services.web.query.ai_assistant.constants import AI_ASSISTANT_EXPORT_SOURCE
 from services.web.query.constants import (
     COLLECT_SEARCH_CONFIG,
@@ -64,6 +58,7 @@ from services.web.query.constants import (
     ResultCodeChoices,
 )
 from services.web.query.models import LogExportTask
+from services.web.query.utils.es_search import reject_es_target_fields
 from services.web.query.utils.field import LOG_SEARCH_ALL_FIELDS
 from services.web.query.utils.json_path import validate_log_json_keys
 from services.web.query.utils.search_config import QueryConditionOperator
@@ -89,8 +84,6 @@ class EsQueryAttrSerializer(serializers.Serializer):
     size = serializers.IntegerField(default=DEFAULT_PAGE_SIZE)
     aggs = serializers.JSONField(default={})
     time_field = serializers.CharField(required=False, default="", allow_blank=True, allow_null=True)
-    index_set_id = serializers.IntegerField(required=False)
-    storage_cluster_id = serializers.IntegerField(required=False)
     scroll = serializers.CharField(required=False)
     include_end_time = serializers.BooleanField(required=False)
 
@@ -112,13 +105,12 @@ class EsQuerySearchAllAttrSerializer(serializers.Serializer):
     sort_list = serializers.CharField(help_text=gettext_lazy("多个字段以半角逗号分隔"), allow_blank=True, default=str)
     page = serializers.IntegerField()
     page_size = serializers.IntegerField()
-    index_set_id = serializers.IntegerField(required=False)
-    storage_cluster_id = serializers.IntegerField(required=False)
     bind_system_info = serializers.BooleanField(default=True)
     scroll = serializers.CharField(required=False)
     include_end_time = serializers.BooleanField(required=False)
 
     def validate(self, attrs):
+        attrs = super().validate(attrs)
         # 检索数量
         attrs["start"] = (attrs["page"] - 1) * attrs["page_size"]
         attrs["size"] = max(
@@ -129,41 +121,22 @@ class EsQuerySearchAllAttrSerializer(serializers.Serializer):
             ),
             0,
         )
-        # 时间
-        start_time = arrow.get(format_date_string(attrs["start_time"]))
-        end_time = arrow.get(format_date_string(attrs["end_time"]))
-        # 指定index set id时不做校验，用于事件查询
-        if not attrs.get("index_set_id"):
-            retention = (
-                CollectorPlugin.objects.filter(
-                    namespace=attrs["namespace"], plugin_scene=PluginSceneChoices.COLLECTOR.value
-                )
-                .order_by("-retention")[0]
-                .retention
-            )
-            latest_start_time = arrow.get(
-                format_date_string(
-                    CollectorPlugin.objects.filter(
-                        namespace=attrs["namespace"], plugin_scene=PluginSceneChoices.COLLECTOR.value
-                    )
-                    .order_by("-created_at")[0]
-                    .created_at.astimezone()
-                    .strftime(api_settings.DATETIME_FORMAT)
-                )
-            )
-            # 若小于插件创建时间，则赋值插件创建时间
-            start_time = max(start_time, latest_start_time)
-            # 若小于数据过期时间，则赋值数据过期时间
-            start_time = max(start_time, arrow.now() - datetime.timedelta(days=retention))
-        # 结束时间不能小于开始时间
-        end_time = max(end_time, start_time)
-        attrs.update(
-            {
-                "start_time": start_time.strftime(api_settings.DATETIME_FORMAT),
-                "end_time": end_time.strftime(api_settings.DATETIME_FORMAT),
-            }
-        )
+        if attrs["end_time"] < attrs["start_time"]:
+            raise serializers.ValidationError({"end_time": gettext("结束时间不能早于开始时间。")})
         return attrs
+
+    def validate_start_time(self, value):
+        return self._parse_time(value)
+
+    def validate_end_time(self, value):
+        return self._parse_time(value)
+
+    @staticmethod
+    def _parse_time(value):
+        try:
+            return parse_log_time(value)
+        except (ValueError, OverflowError) as exc:
+            raise serializers.ValidationError(gettext("时间格式不合法。")) from exc
 
     def validate_sort_list(self, value: str) -> list:
         if not value:
@@ -179,6 +152,7 @@ class EsQuerySearchAllAttrSerializer(serializers.Serializer):
         return sort_list
 
     def to_internal_value(self, data: dict) -> dict:
+        reject_es_target_fields(data)
         validated_data = super().to_internal_value(data)
         validated_data["filter"] = []
         for key, val in data.items():

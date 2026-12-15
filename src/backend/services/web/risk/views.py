@@ -35,6 +35,7 @@ from core.utils.data import (
     validate_request_permission_targets,
 )
 from core.view_sets import APIGWViewSet
+from services.web.query.utils.es_search import reject_es_target_query_params
 from services.web.risk.permissions import (
     BatchRiskTicketPermission,
     BkSecTestTaskStatusPermission,
@@ -68,7 +69,7 @@ class EventsViewSet(ResourceViewSet):
 
     resource_routes = [
         ResourceRoute("POST", resource.risk.create_event),
-        ResourceRoute("GET", resource.risk.list_event),
+        ResourceRoute("GET", resource.risk.list_event, decorators=[reject_es_target_query_params]),
     ]
 
 
@@ -94,7 +95,7 @@ class EventAPIGWViewSet(APIGWViewSet):
     """
 
     resource_routes = [
-        ResourceRoute("GET", resource.risk.list_event_apigw),
+        ResourceRoute("GET", resource.risk.list_event_apigw, decorators=[reject_es_target_query_params]),
     ]
 
 
