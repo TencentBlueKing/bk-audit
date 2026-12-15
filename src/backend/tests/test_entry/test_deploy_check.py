@@ -1,0 +1,207 @@
+import json
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from django.core.management import call_command
+from django.core.management.base import CommandError
+from django.test import SimpleTestCase, override_settings
+from requests import Response
+
+import services.web.entry.deploy_checks.diagnostics as probe
+from api.bk_base_v4 import default as bk
+from api.user_manage.default import ListUserLeaders
+from services.web.entry.deploy_checks.diagnostics import (
+    gateway_reason,
+    inspect_result,
+    safe_url,
+    valid_route,
+)
+from services.web.entry.deploy_checks.probe import Probe
+
+
+@override_settings(BK_TENANT_ID="tenant_a")
+class ReadonlyTests(SimpleTestCase):
+    def test_error_detail_keeps_reason_not_auth_or_payload(self):
+        body = {
+            "message": "无权限访问该资源.",
+            "data": "private",
+            "messages": {
+                "details": [
+                    {"key": "error_detail", "value": "msg=namespace gateway requests require a verified user"},
+                    {"key": "other", "value": "private"},
+                ]
+            },
+        }
+        self.assertEqual(
+            probe.error_fields(body),
+            {"message": "无权限访问该资源.", "error_detail": "msg=namespace gateway requests require a verified user"},
+        )
+        for msg in [
+            'Invalid token: private',
+            'bk_app_secret="private"',
+            'Authorization: Bearer private',
+            'Cookie: session=private',
+            '{"password":"private"}',
+            'key=private',
+        ]:
+            self.assertNotIn("private", str(probe.error_fields({"error": {"message": msg}})))
+
+    def test_template_auto_select(self):
+        self.assertEqual(probe.template_sample([{"id": None}, {"id": 42}]), "42")
+        self.assertIsNone(probe.template_sample([]))
+
+    def test_tail_only_counts_string_rows(self):
+        self.assertEqual(inspect_result("tail", ["private"]), (True, {"count": 1}))
+        self.assertEqual(inspect_result("tail", []), (True, {"count": 0}))
+        self.assertFalse(inspect_result("tail", [{"private": 1}])[0])
+
+    def test_hosts(self):
+        for value in ({}, {"0": []}, {"0": [" "]}, {"0": "bad"}):
+            self.assertFalse(inspect_result("hosts", value)[0])
+        self.assertTrue(inspect_result("hosts", {"0": ["example.test"]})[0])
+
+    def test_token(self):
+        ok, info = inspect_result("token", {"bk_data_token": "private"})
+        self.assertTrue(ok)
+        self.assertNotIn("private", str(info))
+        self.assertFalse(inspect_result("token", {})[0])
+
+    def test_resource(self):
+        ref = dict(kind="Flow", tenant="tenant_a", namespace="bk_audit", name="test")
+        obj = dict(kind="Flow", metadata=dict(ref), status={"phase": "Ok"})
+        self.assertTrue(inspect_result(ref, obj)[0])
+        obj["metadata"]["tenant"] = "other"
+        self.assertFalse(inspect_result(ref, obj)[0])
+        obj["metadata"]["tenant"] = "tenant_a"
+        obj["status"]["phase"] = "Failed"
+        self.assertFalse(inspect_result(ref, obj)[0])
+
+    def test_routes(self):
+        self.assertFalse(valid_route("GET", "/api/bk-base/prod/system/v4/databus/data_source/notifies/", "system"))
+        self.assertFalse(valid_route("GET", "/api/bk-base/prod/system/v4/tenants/demo/namespaces/", "system"))
+        self.assertTrue(valid_route("GET", "/api/bk-base/prod/system/v4/tenants/tenant_a/namespaces/", "system"))
+        self.assertFalse(valid_route("GET", "/api/bk-base/prod/v4/tenants/tenant_a/namespaces", "system"))
+        self.assertTrue(valid_route("POST", "/api/bk-base/prod/v4/auth/users/direct_auth_by_resources/", "legacy"))
+        self.assertFalse(
+            valid_route("POST", "/api/bk-base/prod/system/v4/auth/users/direct_auth_by_resources/", "system")
+        )
+        self.assertFalse(valid_route("POST", "/api/bk-base/prod/system/v4/res_manage/assets/storage/", "system"))
+        self.assertFalse(valid_route("PUT", "/api/bk-base/prod/system/v4/flows/", "system"))
+
+    def test_es(self):
+        rows = [{"cluster_config": {"cluster_id": 11}}]
+        self.assertTrue(inspect_result(("es", 11), rows)[0])
+        self.assertFalse(inspect_result(("es", 12), rows)[0])
+
+    def test_permissions(self):
+        self.assertFalse(inspect_result(("allowed", "rt"), [{"resource_id": "rt", "allowed": False}])[0])
+        self.assertFalse(inspect_result(("allowed", "rt"), [{"resource_id": "other", "allowed": True}])[0])
+
+    def test_redaction(self):
+        url, masked = safe_url("https://example.test/a/?token=private&page=1")
+        self.assertTrue(masked)
+        self.assertNotIn("private", url)
+        self.assertEqual(gateway_reason(404, "1640401", {}), "GATEWAY_ROUTE_NOT_FOUND")
+
+
+@override_settings(
+    BKPAAS_MULTI_TENANT_MODE=True,
+    BK_TENANT_ID="tenant_a",
+    BKBASE_V4_TENANT="tenant_a",
+    IAM_PERMISSION_BACKEND="v4",
+    BKBASE_API_VERSION="v4",
+)
+class CommandTests(SimpleTestCase):
+    @override_settings(APP_CODE="app", SECRET_KEY="sensitive")
+    def test_user_lookup_masks_path_and_keeps_raw_leader_contract(self):
+        report = StringIO()
+        probe = Probe(StringIO(), report)
+        response = Response()
+        response.status_code = 200
+        response._content = json.dumps(
+            {"result": True, "code": 0, "data": [{"bk_username": "private_leader"}]}
+        ).encode()
+        with patch("api.user_manage.default.get_endpoint", return_value="https://gateway.test/api/users/prod"), patch(
+            "requests.adapters.HTTPAdapter.send", return_value=response
+        ):
+            result = probe.call(
+                "user.leaders", ListUserLeaders(), {"id": "private_user"}, actor="application", check="leaders"
+            )
+        self.assertEqual(result, [{"bk_username": "private_leader"}], report.getvalue())
+        self.assertNotIn("private", report.getvalue())
+        self.assertEqual(json.loads(report.getvalue())["status"], "OK")
+
+    def test_skip_missing_sample_without_any_request(self):
+        report = StringIO()
+        probe = Probe(StringIO(), report)
+        with patch("api.bk_base_v4.default.get_endpoint", return_value="https://gateway.test/api/base/prod"), patch(
+            "requests.adapters.HTTPAdapter.send"
+        ) as send:
+            probe.call("tail", bk.DataIdTail(), None, route="legacy", check="tail")
+        send.assert_not_called()
+        self.assertEqual(json.loads(report.getvalue())["status"], "SKIPPED")
+
+    @override_settings(APP_CODE="app", SECRET_KEY="sensitive")
+    def test_admin_get_uses_sdk_and_reports_only_safe_error(self):
+        report, stream = StringIO(), StringIO()
+        probe = Probe(stream, report)
+        probe.admin = "tenant_admin"
+        response = Response()
+        response.status_code = 403
+        response.headers["X-Bkapi-Request-Id"] = "req"
+        response._content = json.dumps(
+            {"error": {"code": "1640302", "message": "denied"}, "trace_id": "trace", "data": "sensitive"}
+        ).encode()
+        with patch("api.bk_base_v4.default.get_endpoint", return_value="https://gateway.test/api/base/prod"), patch(
+            "requests.adapters.HTTPAdapter.send", return_value=response
+        ) as send:
+            probe.bk("namespaces", bk.NamespacesList(), {"tenant": "tenant_a"})
+        self.assertEqual(send.call_count, 1, report.getvalue())
+        request = send.call_args.args[0]
+        self.assertEqual(request.url, "https://gateway.test/api/base/prod/system/v4/tenants/tenant_a/namespaces/")
+        self.assertEqual(request.headers["X-Bk-Tenant-Id"], "tenant_a")
+        self.assertEqual(json.loads(request.headers["X-Bkapi-Authorization"])["bk_username"], "tenant_admin")
+        self.assertNotIn("sensitive", report.getvalue() + stream.getvalue())
+        data = json.loads(report.getvalue())
+        self.assertEqual(
+            (data["http"], data["code"], data["message"], data["trace_id"], data["request_id"]),
+            (403, "1640302", "denied", "trace", "req"),
+        )
+
+    @override_settings(BKPAAS_MULTI_TENANT_MODE=False)
+    def test_unsupported_does_not_run_checks(self):
+        stream = StringIO()
+        call_command("deploy_check", stdout=stream)
+        self.assertIn("不适用", stream.getvalue())
+
+    def test_collect_failures_continue_and_do_not_log_exception_payload(self):
+        def broken(probe):
+            raise RuntimeError("sensitive")
+
+        def skipped(probe):
+            probe.emit("case2", "SKIPPED", reason="NO_TEST_SAMPLE")
+
+        with TemporaryDirectory() as folder, patch(
+            "services.web.entry.management.commands.deploy_check.sections", return_value=[broken, skipped]
+        ):
+            path = Path(folder) / "out.jsonl"
+            stream = StringIO()
+            with self.assertRaises(CommandError):
+                call_command("deploy_check", "--output", str(path), stdout=stream)
+            content = path.read_text()
+            self.assertNotIn("sensitive", content + stream.getvalue())
+            records = [json.loads(line) for line in content.splitlines()]
+            self.assertEqual(records[-1]["errors"], 1)
+            self.assertEqual(records[-2]["case"], "case2")
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_wrong_tenant_blocks_outbound(self):
+        with self.settings(BKBASE_V4_TENANT="other"), self.assertRaises(CommandError):
+            call_command("deploy_check", "--scope", "external", stdout=StringIO())
+
+    def test_ref_mismatch_blocks_outbound(self):
+        probe = Probe(StringIO(), None)
+        probe.resource("flow", "Flow", dict(kind="Flow", tenant="other", namespace="app", name="obj"))
+        self.assertEqual(probe.results["BLOCKED"], 1)

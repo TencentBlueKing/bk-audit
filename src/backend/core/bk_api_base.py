@@ -42,6 +42,11 @@ class AuditBkApiResource(BkApiResource):
     use_admin_username = False
     application_only = False
 
+    @staticmethod
+    def resolve_admin_username(tenant_id):
+        """允许只读检查在独立资源实例复用本轮查询结果，避免隐式二次出站。"""
+        return get_admin_username(tenant_id)
+
     def add_esb_info_before_request(self, params: dict) -> dict:
         # 纯应用接口不依赖登录态、旧平台凭据或租户管理员解析。
         if self.application_only and self.use_multi_tenant_mode():
@@ -101,7 +106,7 @@ class AuditBkApiResource(BkApiResource):
             elif self.use_admin_username:
                 raw_auth = headers.get("x-bkapi-authorization", "{}")
                 auth = json.loads(raw_auth) if isinstance(raw_auth, str) else raw_auth
-                admin_username = get_admin_username(tenant_id)
+                admin_username = self.resolve_admin_username(tenant_id)
                 # 应用态仅保留接口契约要求的凭据，不复用当前登录用户的 Token 或认证 Cookie
                 auth = {key: auth[key] for key in ("bk_app_code", "bk_app_secret") if key in auth}
                 if admin_username:

@@ -21,6 +21,30 @@ Chart MR 仅改三处（由 `init.mode: post-deploy` 控制，默认 `legacy` �
 
 新入口只检查配置、初始化业务资源并等待资源 Pending 结束，不在 Python 内探测 API 或 Puller 回调。V4 业务初始化的等待预算由 `BKAPP_BKBASE_V4_INIT_TIMEOUT_SECONDS` 控制（默认 300 秒）；Helm 外层超时须为工作负载 readiness 和 Hook 预留足够时间。Helm readiness 和 Job 成功不能替代真实租户回调或数据流验收。共享 IAM V4 模型按既有环境级流程单独维护；新入口不发布共享 IAM/APIGW，不创建或改绑 ITSM 默认套餐，不以 SOPS 模板作为发布门槛。
 
+## 发布后只读自检（独立 Job）
+
+多租户、IAM V4 和 BKBase V4 同时开启时，发布成功后再运行。Job 复用当前租户 API 的镜像、环境变量、数据库和网络配置。不要串进 `deploy_init`、Helm Hook 或发布成功条件。建议设置 `restartPolicy: Never`、`backoffLimit: 0`，避免接口异常时整轮重跑。
+
+```bash
+python manage.py deploy_check                                        # 全部检查，结果看 Job 日志
+python manage.py deploy_check --scope local                          # 只查本地配置和登记
+python manage.py deploy_check --scope external                       # 用本地登记检查三方接口
+python manage.py deploy_check --output /reports/deploy-check.jsonl    # 另存逐项报告，使用新文件名
+```
+
+- 本地核对默认场景、通知组、采集和事件插件、资产快照、默认策略、存储、网关与审批配置。外部检查只读接口及返回内容，不创建资源、不发起审批、不修复数据。
+- 退出码 `1` 表示有异常或命令执行失败，只影响自检 Job。退出码 `0` 表示未发现异常；跳过、需浏览器验证、不适用和仅本地组包都不代表线上验证通过。
+- 排查接口异常时，按检查项查看请求地址、返回码、原因和请求追踪 ID。需要留存报告时，把输出目录挂载到可持久化的卷；报告按内部诊断资料保管。
+
+默认无需新增部署配置。要补查以下样本，只在自检 Job 中提供已有记录的标识：
+
+| 检查项 | 可选环境变量 |
+| --- | --- |
+| BKLog 上报凭据是否可取（不输出凭据） | `AUDIT_PROBE_BKLOG_COLLECTOR_ID`，默认从本地 APIPush 采集项选取 |
+| ITSM 工单详情、日志 | `AUDIT_PROBE_ITSM_TICKET_ID` |
+| SOPS 模板、任务状态、节点数据 | `AUDIT_PROBE_SOPS_BIZ_ID`（默认审计业务）、`AUDIT_PROBE_SOPS_TEMPLATE_ID`（默认从列表选取）、`AUDIT_PROBE_SOPS_TASK_ID`、`AUDIT_PROBE_SOPS_NODE_ID` |
+| BKVision 分享配置、用户权限 | `AUDIT_PROBE_VISION_SHARE_UID`、`AUDIT_PROBE_VISION_USERNAME` |
+
 ## 调用与严格校验
 
 发布编排在验证镜像已包含该命令后调用统一入口，不区分环境名或地域 profile：
