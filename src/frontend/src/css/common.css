@@ -264,11 +264,20 @@
 
 /* 统一确认框。只作用在 .audit-confirm，不改其他 Dialog。对齐 Figma 弹窗梳理 848:3906 */
 
-/* InfoBox 默认层级低于侧滑（常见 2000~9999），从抽屉内弹出时遮罩会被挡住；统一抬到侧滑之上 */
+/*
+ * 全局浮层约定（项目覆盖，非 bkui 默认）：
+ *   侧滑常见 ≤9999 < audit-confirm 10060 < Message 10100
+ * InfoBox 默认约 2000，低于侧滑；抬到 10060 才能盖住抽屉。
+ * Message 默认约 6000，抬确认框后会被遮罩盖住；同步抬到 10100，弹窗内反馈仍可见。
+ */
 .bk-infobox.audit-confirm,
 .bk-infobox.audit-confirm .bk-modal-wrapper,
 .bk-infobox.audit-confirm .bk-modal-mask {
   z-index: 10060 !important;
+}
+
+.bk-message {
+  z-index: 10100 !important;
 }
 
 .audit-confirm .bk-infobox-header {
