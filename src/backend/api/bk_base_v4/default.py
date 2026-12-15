@@ -63,6 +63,7 @@ class BkBaseV4Resource(BkApiResource, abc.ABC):
     platform_authorization = True
     requires_platform_auth = False
     IS_STANDARD_FORMAT = False
+    budgeted_post = False
 
     def add_esb_info_before_request(self, params):
         """平台列表只从配置构造身份，缺配置时不得回退到操作者。"""
@@ -119,9 +120,9 @@ class BkBaseV4Resource(BkApiResource, abc.ABC):
         return payload
 
     def before_request(self, kwargs):
-        """隔离路径参数；仅在受控列表读取中为GET沿用剩余预算。"""
+        """隔离路径参数；受控列表读取（含只读数据集枚举 POST）沿用剩余预算。"""
         deadline = READ_DEADLINE.get()
-        if self.method == "GET" and deadline is not None:
+        if (self.method == "GET" or self.budgeted_post) and deadline is not None:
             remaining = deadline - monotonic()
             if remaining <= 0:
                 raise RequestTimeout("BKBase list read deadline exceeded")
@@ -261,6 +262,8 @@ class DatasetListRaw(DatasetResource):
     RequestSerializer = DatasetListRawRequestSerializer
     ResponseSerializer = ObjectResponseSerializer
     requires_platform_auth = True
+    # 只读数据集枚举，不属于写入；列表读范围内按剩余预算限制超时。
+    budgeted_post = True
 
 
 class StorageAssetCreate(RedactedRequestLogMixin, DatasetResource):

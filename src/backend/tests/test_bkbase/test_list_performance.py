@@ -478,11 +478,50 @@ class ListPerformanceTests(SimpleTestCase):
         send.assert_not_called()
 
     def test_raw_dataset_post_uses_sdk_default_timeout_inside_read_scope(self):
-        with metadata.list_read_scope():
-            _, sent = self.raw_dataset_request(
-                sdk.UserDatasetListRaw, body={"permissions": ["query"]}, _request=self.request
-            )
-        self.assertEqual(sent["timeout"], sdk.UserDatasetListRaw.TIMEOUT)
+        """目录成功后 raw POST 按剩余预算设超时，其他写入类 POST 仍用 SDK 默认超时。"""
+        captured = []
+        original_before = sdk.BkBaseV4Resource.before_request
+
+        def capture(resource, kwargs):
+            result = original_before(resource, kwargs)
+            if resource.action.endswith("/dataset_list_raw/") or isinstance(resource, sdk.DirectAuthByResources):
+                captured.append((resource, kwargs.get("timeout")))
+            return result
+
+        context = {
+            "version": "v4",
+            "tenant": "tenant_a",
+            "namespace": "audit",
+            "user": "user_a",
+            "request": self.request,
+        }
+        with mock.patch.object(sdk.BkBaseV4Resource, "before_request", capture):
+            with metadata.list_read_scope():
+                projects, request = table.v4_projects(context, namespace=None)
+                self.assertTrue(projects)
+                remaining = sdk.READ_DEADLINE.get() - time.monotonic()
+                self.assertGreater(remaining, 0)
+                self.assertTrue(table.list_v4_raw_tables(context, projects, request))
+            response = requests.Response()
+            response.status_code = 200
+            response.url = "https://bkbase_v4/v4/auth/users/direct_auth_by_resources/"
+            response.request = requests.Request("POST", response.url).prepare()
+            response._content = json.dumps({"result": True, "code": "00", "data": []}).encode()
+            write = sdk.DirectAuthByResources()
+            with mock.patch.object(write.session, "request", return_value=response):
+                write.request(
+                    {"tenant": "tenant_a", "user_id": "actual_user", "resource_ids": ["7_a"]},
+                    _request=self.request,
+                    _is_backend=True,
+                )
+        raw_timeouts = [timeout for resource, timeout in captured if resource.action.endswith("/dataset_list_raw/")]
+        write_timeouts = [timeout for resource, timeout in captured if isinstance(resource, sdk.DirectAuthByResources)]
+        self.assertTrue(raw_timeouts)
+        self.assertTrue(all(hasattr(timeout, "total") for timeout in raw_timeouts))
+        self.assertTrue(all(0 < timeout.total <= remaining for timeout in raw_timeouts))
+        self.assertTrue(all(timeout.total <= sdk.READ_MAX_TIMEOUT for timeout in raw_timeouts))
+        self.assertTrue(all(timeout.total < sdk.UserDatasetListRaw.TIMEOUT for timeout in raw_timeouts))
+        self.assertEqual(write_timeouts, [sdk.DirectAuthByResources.TIMEOUT])
         self.assertIsNone(sdk.READ_DEADLINE.get())
 
     def test_unselected_business_keeps_other_business_tables(self):
@@ -901,6 +940,36 @@ class ListPerformanceTests(SimpleTestCase):
         self.assertEqual([row["kind"] for row in self.calls], ["UserNamespacesList"])
         self.assertIsNone(sdk.READ_DEADLINE.get())
 
+    def test_in_flight_raw_post_is_interrupted_by_remaining_budget(self):
+        """预算耗尽后在途 raw POST 按剩余预算中断，不拖到自身 120ms 才返回。"""
+        self.projects = ["budget_a", "budget_b"]
+        original = self.transport
+        entered, timeouts = [], []
+
+        def slow_raw(method, url, **kwargs):
+            if url.endswith("/dataset_list_raw/"):
+                timeout = kwargs["timeout"]
+                self.assertTrue(hasattr(timeout, "total"))
+                timeouts.append(timeout.total)
+                entered.append(url)
+                # 模拟真实 requests 按 total 中断读；请求本身需要 120ms。
+                time.sleep(min(0.12, timeout.total))
+                raise requests.Timeout("Synthetic deadline-bound raw POST")
+            return original(method, url, **kwargs)
+
+        with mock.patch.object(metadata, "LIST_READ_BUDGET_SECONDS", 0.025), override_settings(
+            BKBASE_V4_LIST_READ_WORKERS=1
+        ), mock.patch("requests.sessions.Session.request", side_effect=slow_raw):
+            started = time.monotonic()
+            with self.assertRaises(BKBaseReadTimeout):
+                ListTables().request({"table_type": "MineBizRt", "bk_biz_id": 47})
+            elapsed = time.monotonic() - started
+        self.assertEqual(len(entered), 1)
+        self.assertTrue(all(0 < timeout <= 0.025 for timeout in timeouts))
+        self.assertLess(elapsed, 0.1)
+        self.assertFalse(any(thread.name.startswith("bkbase-list") for thread in threading.enumerate()))
+        self.assertIsNone(sdk.READ_DEADLINE.get())
+
     def test_single_http_timeout_is_a_clear_gateway_timeout(self):
         with mock.patch("requests.sessions.Session.request", side_effect=requests.Timeout("Synthetic timeout")):
             with self.assertRaises(BKBaseReadTimeout) as raised:
@@ -918,9 +987,9 @@ class ListPerformanceTests(SimpleTestCase):
                     if not url.endswith(endpoint):
                         return original(method, url, **kwargs)
                     deadline = sdk.READ_DEADLINE.get()
-                    # bulk_request 的子线程不继承列表预算 ContextVar，只校验主线程仍有预算。
-                    if deadline is not None:
-                        self.assertGreater(deadline - time.monotonic(), 1)
+                    # bounded_read_map 用 copy_context 传递预算，子线程同样读到有效截止时间。
+                    self.assertIsNotNone(deadline)
+                    self.assertGreater(deadline - time.monotonic(), 1)
                     response = requests.Response()
                     response.status_code = 200
                     response.raw = SimpleNamespace(stream=mock.Mock(side_effect=timeout))
