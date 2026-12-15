@@ -168,6 +168,7 @@ from apps.meta.serializers import (
     UploadDataMapFileRequestSerializer,
     UploadDataMapFileResponseSerializer,
 )
+from apps.meta.utils.builtin_assets import asset_callback_tenant_headers
 from apps.meta.utils.globals import Globals
 from apps.meta.utils.system import (
     PermissionSorter,
@@ -802,6 +803,10 @@ class SystemRoleListResource(SystemAttrAbstractResource):
     serializer_class = SystemRoleSerializer
     RequestSerializer = SystemRoleListRequestSerializer
 
+    @property
+    def queryset(self):
+        return self.model.for_current_backend()
+
 
 class GetGlobalsResource(Meta, Resource):
     name = gettext_lazy("获取全局配置")
@@ -933,7 +938,10 @@ class ResourceTypeSchema(Meta, CacheMixin, Resource):
             )
             return []
         request_body = {"type": resource_type.resource_type_id, "method": FETCH_INSTANCE_SCHEMA_METHOD}
-        request_header = {"Authorization": system.base64_token}
+        request_header = {
+            "Authorization": system.base64_token,
+            **asset_callback_tenant_headers(system.system_id, request_url),
+        }
         # 请求数据
         web = requests.session()
         try:

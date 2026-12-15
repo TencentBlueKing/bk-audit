@@ -37,13 +37,6 @@ class DirectAuthRequestSerializer(serializers.Serializer):
     resource = AuthResourceInstanceSerializer(required=False, allow_null=True)
 
 
-class DirectAuthByActionsRequestSerializer(serializers.Serializer):
-    system_id = serializers.CharField()
-    subject = SubjectSerializer()
-    action_ids = serializers.ListField(child=serializers.CharField(), allow_empty=False)
-    resource = AuthResourceInstanceSerializer(required=False, allow_null=True)
-
-
 class DirectAuthByResourcesRequestSerializer(serializers.Serializer):
     system_id = serializers.CharField()
     subject = SubjectSerializer()

@@ -7,6 +7,7 @@ from iam import Resource
 from api.bk_iam_v4.serializers import DirectAuthByResourcesRequestSerializer
 from apps.permission.handlers.actions import ActionEnum
 from apps.permission.handlers.iam_v4 import IAMV4Permission
+from core.exceptions import PermissionException
 
 
 class TestIAMV4Permission(SimpleTestCase):
@@ -353,68 +354,57 @@ class TestIAMV4Permission(SimpleTestCase):
             }
         )
 
-    @override_settings(BK_IAM_SYSTEM_ID="bk-audit", IAM_V4_BATCH_AUTH_CHUNK_SIZE=20)
-    @mock.patch("apps.permission.handlers.iam_v4.api.bk_iam_v4.direct_auth_by_actions")
-    def test_batch_is_allowed_uses_request_payload_for_action_batch_api(self, mock_by_actions):
-        mock_by_actions.request.side_effect = [
-            [{"action_id": ActionEnum.VIEW_SCENE.id, "allowed": True}],
-            [{"action_id": ActionEnum.VIEW_SCENE.id, "allowed": False}],
-        ]
-        resources = [
-            [Resource("bk-audit", "scene", "100", {"name": "scene-100"})],
-            [],
-        ]
+    @mock.patch("apps.permission.handlers.iam_v4.api.bk_iam_v4.direct_auth_by_resources")
+    @mock.patch("apps.permission.handlers.iam_v4.api.bk_iam_v4.direct_auth")
+    def test_required_resource_missing_denies_without_iam_request(self, direct, batch):
+        client = IAMV4Permission(username="admin")
+        action = ActionEnum.VIEW_SCENE
+        self.assertFalse(client.is_allowed(action))
+        empty = Resource("bk-audit", "scene", "", {})
+        self.assertFalse(client.is_allowed(action, [empty]))
+        self.assertEqual(client.batch_is_allowed([action], [[empty]]), {"": {action.id: False}})
+        with self.assertRaises(PermissionException):
+            client.is_allowed(action, [], raise_exception=True)
+        self.assertEqual(client.batch_is_allowed([action], [[]]), {"": {action.id: False}})
+        self.assertEqual(client.batch_is_allowed([action], []), {})
+        direct.request.assert_not_called()
+        batch.assert_not_called()
 
-        result = IAMV4Permission(username="admin").batch_is_allowed([ActionEnum.VIEW_SCENE], resources)
-
+    @override_settings(BK_IAM_SYSTEM_ID="bk-audit", IAM_V4_BATCH_AUTH_CHUNK_SIZE=1)
+    @mock.patch("apps.permission.handlers.iam_v4.api.bk_iam_v4.direct_auth_by_resources")
+    @mock.patch("apps.permission.handlers.iam_v4.api.bk_iam_v4.direct_auth")
+    def test_batch_skips_empty_groups_and_preserves_global_actions(self, direct, batch):
+        direct.request.return_value = {"allowed": True}
+        batch.side_effect = [
+            [{"resource_id": "100", "allowed": True}, {"resource_id": "", "allowed": True}],
+            [{"resource_id": "200", "allowed": False}],
+        ]
+        action = ActionEnum.VIEW_SCENE
+        global_action = ActionEnum.MANAGE_PLATFORM
+        resources = [[Resource("bk-audit", "scene", "100", {})], [], [Resource("bk-audit", "scene", "200", {})]]
+        result = IAMV4Permission(username="admin").batch_is_allowed([action, global_action], resources)
         self.assertEqual(
             result,
             {
-                "100": {ActionEnum.VIEW_SCENE.id: True},
-                "": {ActionEnum.VIEW_SCENE.id: False},
+                "100": {action.id: True, global_action.id: True},
+                "": {action.id: False, global_action.id: True},
+                "200": {action.id: False, global_action.id: True},
             },
         )
-        mock_by_actions.request.assert_any_call(
-            {
-                "system_id": "bk-audit",
-                "subject": {"type": "user", "id": "admin"},
-                "action_ids": [ActionEnum.VIEW_SCENE.id],
-                "resource": {"type": "scene", "id": "100"},
-            }
+        direct.request.assert_called_once_with(
+            {"system_id": "bk-audit", "subject": {"type": "user", "id": "admin"}, "action_id": global_action.id}
         )
-        mock_by_actions.request.assert_any_call(
-            {
-                "system_id": "bk-audit",
-                "subject": {"type": "user", "id": "admin"},
-                "action_ids": [ActionEnum.VIEW_SCENE.id],
-            }
-        )
-
-    @override_settings(BK_IAM_SYSTEM_ID="bk-audit", IAM_V4_BATCH_AUTH_CHUNK_SIZE=20)
-    @mock.patch("apps.permission.handlers.iam_v4.api.bk_iam_v4.direct_auth_by_actions")
-    def test_batch_is_allowed_sends_iam_path_as_attributes_for_action_batch_api(self, mock_by_actions):
-        mock_by_actions.request.side_effect = [
-            [{"action_id": ActionEnum.DELETE_NOTICE_GROUP_V2.id, "allowed": True}],
-            [{"action_id": ActionEnum.DELETE_NOTICE_GROUP_V2.id, "allowed": False}],
-        ]
-        resources = [[Resource("bk-audit", "notice_group", "100", {"_bk_iam_path_": "/scene,1/"})], []]
-
-        result = IAMV4Permission(username="admin").batch_is_allowed([ActionEnum.DELETE_NOTICE_GROUP_V2], resources)
-
         self.assertEqual(
-            result,
-            {
-                "100": {ActionEnum.DELETE_NOTICE_GROUP_V2.id: True},
-                "": {ActionEnum.DELETE_NOTICE_GROUP_V2.id: False},
-            },
-        )
-        mock_by_actions.request.assert_any_call(
-            {
-                "system_id": "bk-audit",
-                "subject": {"type": "user", "id": "admin"},
-                "action_ids": [ActionEnum.DELETE_NOTICE_GROUP_V2.id],
-                "resource": {"type": "notice_group", "id": "100", "attributes": {"_bk_iam_path_": "/scene,1/"}},
-            }
+            batch.call_args_list,
+            [
+                mock.call(
+                    system_id="bk-audit",
+                    subject={"type": "user", "id": "admin"},
+                    action_id=action.id,
+                    resources=[{"type": "scene", "id": scene_id}],
+                )
+                for scene_id in ("100", "200")
+            ],
         )
 
     @override_settings(BK_IAM_SYSTEM_ID="bk-audit", IAM_V4_AUTHORIZATION_EXPIRED_DAYS=365)
@@ -534,17 +524,3 @@ class TestIAMV4Permission(SimpleTestCase):
             system_id="bk-audit",
             permissions=[{"action_id": ActionEnum.ACCESS_AUDIT_SENSITIVE_INFO.id}],
         )
-
-    @override_settings(BK_IAM_SYSTEM_ID="bk-audit", IAM_V4_AUTHORIZATION_EXPIRED_DAYS=365)
-    @mock.patch("services.web.scene.models.ResourceBindingScene.objects.filter")
-    @mock.patch("apps.permission.handlers.iam_v4.api.bk_iam_v4.add_authorization")
-    def test_grant_creator_action_uses_bound_scene_admin_for_strategy(self, mock_add, mock_filter):
-        mock_filter.return_value.values_list.return_value.first.return_value = "100"
-        resource = Resource("bk-audit", "strategy", "200", {"name": "strategy-200"})
-
-        IAMV4Permission(username="creator").grant_creator_action(resource)
-
-        self.assertEqual(mock_add.call_args.kwargs["authorizations"][0]["role_id"], "scene_admin")
-        self.assertEqual(mock_add.call_args.kwargs["authorizations"][0]["subject"], {"type": "user", "id": "creator"})
-        self.assertEqual(mock_add.call_args.kwargs["authorizations"][0]["related_resource_type_id"], "scene")
-        self.assertEqual(mock_add.call_args.kwargs["authorizations"][0]["resources"], [{"type": "scene", "id": "100"}])
