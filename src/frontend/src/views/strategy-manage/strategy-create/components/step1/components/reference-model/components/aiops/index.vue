@@ -446,7 +446,7 @@
         display: flex;
         flex: 0 0 auto;
         width: auto;
-        height: 32px;
+        height: auto;
         margin-bottom: 0;
         line-height: 0;
 
@@ -456,7 +456,16 @@
         }
       }
 
-      .bk-form-content,
+      .bk-form-content {
+        display: flex;
+        height: 32px;
+      }
+
+      .bk-form-error {
+        top: 100%;
+        line-height: 1;
+      }
+
       .schedule-input,
       .schedule-select,
       .schedule-select .bk-input {
