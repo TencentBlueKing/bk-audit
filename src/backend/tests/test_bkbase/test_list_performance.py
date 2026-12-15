@@ -130,20 +130,28 @@ class ListPerformanceTests(SimpleTestCase):
             self.assertNotIn("cookie", {key.lower() for key in kwargs["headers"]})
         if path.endswith("/dataset_list_raw/"):
             self.assertEqual(method, "POST")
-            self.assertFalse(platform)
-            kind = "UserDatasetListRaw"
-            self.assertEqual(params, {})
-            self.assertNotIn("page", params)
-            self.assertNotIn("page_size", params)
+            kind = "DatasetListRaw" if platform else "UserDatasetListRaw"
             namespace = path.split("/dataset/", 1)[1].split("/", 1)[0]
-            # 不带 permissions 时上游按当前用户身份返回项目内可查询数据集。
-            rows = [
-                row
-                for row in deepcopy(self.rows.get(namespace, []))
-                if auth["bk_username"] != "user_b"
-                and row["dataset_name"] not in self.denied_for_all_users
-                and row["permissions"].get("query") is True
-            ]
+            if platform:
+                # 平台视角必须显式请求 query 判断，与正式 dataset_list 的 _queryable_tables 对齐。
+                self.assertEqual(params, {"permissions": ["query"]})
+                rows = [
+                    row
+                    for row in deepcopy(self.rows.get(namespace, []))
+                    if row["dataset_name"] not in self.denied_for_all_users and row["permissions"].get("query") is True
+                ]
+            else:
+                self.assertEqual(params, {})
+                self.assertNotIn("page", params)
+                self.assertNotIn("page_size", params)
+                # 不带 permissions 时上游按当前用户身份返回项目内可查询数据集。
+                rows = [
+                    row
+                    for row in deepcopy(self.rows.get(namespace, []))
+                    if auth["bk_username"] != "user_b"
+                    and row["dataset_name"] not in self.denied_for_all_users
+                    and row["permissions"].get("query") is True
+                ]
             for row in rows:
                 row["permission_result"] = {"query": True}
             data = {"pages_num": int(bool(rows)), "list": rows}

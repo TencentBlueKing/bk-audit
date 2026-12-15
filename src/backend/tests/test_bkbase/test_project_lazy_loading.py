@@ -82,10 +82,11 @@ class ProjectLazyLoadingTests(SimpleTestCase):
                 for i in range(62)
             ],
         )
-        lists = [c for c in self.calls if c["kind"] == "DatasetList"]
-        self.assertEqual([c["params"]["page"] for c in lists], [1, 2])
+        lists = [c for c in self.calls if c["kind"] == "DatasetListRaw"]
+        self.assertEqual(len(lists), 1)
+        self.assertEqual(lists[0]["params"], {"permissions": ["query"]})
         self.assertTrue(all("/project_999/" in c["path"] for c in lists))
-        self.assertFalse(any(c["kind"] == "NamespacesList" for c in self.calls))
+        self.assertFalse(any(c["kind"] in ("DatasetList", "NamespacesList") for c in self.calls))
         self.assertEqual(len({c["deadline"] for c in self.calls}), 1)
         self.assertIsNotNone(self.calls[0]["deadline"])
 
@@ -106,17 +107,12 @@ class ProjectLazyLoadingTests(SimpleTestCase):
         self.assertEqual(len(details), 1)
         self.assertIn(self.rt_id(0), details[0])
 
-    def test_later_page_failure_never_returns_partial_success(self):
-        original = metadata._dataset_page
-
-        def fail(*args, **kwargs):
-            if args[1] == 2:
-                raise BKBaseResourceMappingError(message="synthetic failure")
-            return original(*args, **kwargs)
-
-        with mock.patch.object(metadata, "_dataset_page", side_effect=fail), self.assertRaises(
-            BKBaseResourceMappingError
-        ):
+    def test_raw_read_failure_never_returns_partial_success(self):
+        with mock.patch.object(
+            table,
+            "list_platform_raw_tables",
+            side_effect=BKBaseResourceMappingError(message="synthetic failure"),
+        ), self.assertRaises(BKBaseResourceMappingError):
             self.request_resource(
                 "ListProjectTables", namespace="default", table_type="BizRt", bkbase_namespace="project_999"
             )
