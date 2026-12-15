@@ -29,10 +29,7 @@ from core.sql.model import Table as RawTable
 from core.sql.parser.model import SelectField, SqlVariable
 from services.web.common.caller_permission import CALLER_RESOURCE_TYPE_CHOICES
 from services.web.common.constants import ScopeQueryField, ScopeType
-from services.web.common.serializers import (
-    OptionalScopeQuerySerializer,
-    ScopeQuerySerializer,
-)
+from services.web.common.serializers import ScopeQuerySerializer
 from services.web.scene.constants import BindingType, PanelStatus, VisibilityScope
 from services.web.scene.serializers import ResourceBindingInputSerializer
 from services.web.tool.constants import (
@@ -255,14 +252,14 @@ class ToolRetrieveRequestSerializer(serializers.Serializer):
     system_id = serializers.CharField(required=False, allow_null=True, allow_blank=True, label=gettext_lazy("所属系统ID"))
 
 
-class PlatformSceneToolCreateRequestSerializer(ToolCreateRequestSerializer, OptionalScopeQuerySerializer):
-    """平台级工具创建请求。顶层 scope 用于采纳调试样例。"""
+class PlatformSceneToolCreateRequestSerializer(ToolCreateRequestSerializer):
+    """平台级工具创建请求。平台管理不使用当前页面的浏览范围。"""
 
     visibility = ResourceBindingInputSerializer(required=False)
 
 
-class PlatformSceneToolUpdateRequestSerializer(ToolUpdateRequestSerializer, OptionalScopeQuerySerializer):
-    """平台级工具更新请求。顶层 scope 用于采纳调试样例。"""
+class PlatformSceneToolUpdateRequestSerializer(ToolUpdateRequestSerializer):
+    """平台级工具更新请求。平台管理不使用当前页面的浏览范围。"""
 
     visibility = ResourceBindingInputSerializer(required=False)
 

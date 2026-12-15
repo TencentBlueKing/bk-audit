@@ -72,6 +72,7 @@ class ToolExecutionAutoSchema(BKResourceAutoSchema):
         ),
         "ToolExecuteDebug": (
             "调试 API 工具",
+            "管理页显式传 params.debug_stage，编辑时传 uid。场景管理传顶层 scene_id，平台管理省略，不使用浏览范围。"
             "提交试调、轮询试调各发一次请求且不记历史。轮询试调用 poll_params 数组按 position 和 name 各填写一次。"
             "完整调试复用执行协议并记录结果。同步完整调试返回 execution_id 时，通过执行详情的 status 和 message 判断最终结果。"
             f"{_SINGLE_PERSON_GUIDE}",
@@ -88,11 +89,11 @@ class ToolExecutionAutoSchema(BKResourceAutoSchema):
             "下载或预览执行附件",
             "按执行归属和当前权限校验。成功返回文件字节，缺省为下载；错误仍为 JSON。",
         ),
-        "ListToolDataSources": ("列出可用共享数据源", "返回当前管理范围有权使用的数据源及依赖声明。"),
+        "ListToolDataSources": ("列出可用共享数据源", "场景管理传 scene_id，平台管理省略。返回有权使用的数据源及依赖声明。"),
         "QueryToolDataSource": (
             "按表单依赖查询候选",
             "传当前表单的依赖值，返回 items 候选列表。后续查询依赖与执行均回传 value 的原始 JSON 标量。"
-            "未上架工具可由范围管理员按已保存的 uid 和 raw_name 查询，工具和数据源均须在范围内可用。"
+            "新建和编辑使用 data_source_uid，场景管理另传 scene_id。正式使用已保存工具时传 uid、raw_name 和当前 scope_type，具体范围还需 scope_id。"
             f"{_SINGLE_PERSON_GUIDE}",
         ),
     }

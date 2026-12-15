@@ -1,8 +1,5 @@
 """编排 API 工具执行、调试样例与附件发布。"""
 
-import hashlib
-import hmac
-import json
 import time
 from uuid import uuid4
 
@@ -14,11 +11,9 @@ from django.db import DatabaseError, transaction
 from django.utils.translation import gettext
 
 from core.exceptions import ValidationError
-from services.web.common.scope_permission import ScopeContext
 from services.web.tool import attachments
 from services.web.tool.constants import (
     ApiResultKind,
-    ApiToolConfig,
     ApiToolErrorType,
     ToolExecutionMode,
     ToolExecutionSource,
@@ -44,7 +39,6 @@ from services.web.tool.executor.model import ApiToolExecuteResult
 from services.web.tool.executor.response_projection import public_result
 from services.web.tool.models import ToolExecution, ToolExecutionAttachment
 from services.web.tool.observability import report_execution_stage
-from services.web.tool.permissions import validate_debug_sample_scope
 
 
 class PendingAttachments:
@@ -136,16 +130,13 @@ def input_summary(config, params):
     return {"summary": summary}
 
 
-def _debug_config_digest(config):
-    saved = config.model_dump(mode="json", exclude={"output_config": {"result_schema", "last_debug_execution_id"}})
-    canonical = json.dumps(saved, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return hmac.new(
-        settings.SECRET_KEY.encode("utf-8"), b"api-tool/debug-config/v1\0" + canonical, hashlib.sha256
-    ).hexdigest()
+def _execution_scope(scope):
+    """执行记录统一用空串表示未指定的范围字段，场景 ID 也按字符串存储。"""
+    return {"scope_type": scope.scope_type if scope else "", "scope_id": str(scope.scope_id or "") if scope else ""}
 
 
 def adopted_debug_execution(config, *, namespace, username, scope, tool_uid=None):
-    """Lock and verify the successful draft adopted by a tool save."""
+    """锁定当前用户为该工具生成的成功样例，避免多个草稿重复采纳。"""
     output = config.get("output_config", {})
     sample_id = output.get("last_debug_execution_id")
     if not sample_id:
@@ -159,16 +150,14 @@ def adopted_debug_execution(config, *, namespace, username, scope, tool_uid=None
             source=ToolExecutionSource.DEBUG,
             status=ToolExecutionStatus.SUCCEEDED,
             tool_uid=str(tool_uid or ""),
-            scope_type=scope.scope_type if scope else "",
-            scope_id=(str(scope.scope_id) if scope.scope_id else "") if scope else "",
         )
         .first()
     )
     if sample is None:
         raise ValidationError(gettext("调试样例不可用于当前工具或范围"))
-    config_model = ApiToolConfig.model_validate(config)
-    if sample.context_data.get("debug_config_digest") != _debug_config_digest(config_model):
-        raise ValidationError(gettext("工具配置已变更，请重新完整调试"))
+    # 先核对创建人，再提示范围差异，避免向其他用户泄露样例信息。
+    if _execution_scope(scope) != {"scope_type": sample.scope_type, "scope_id": sample.scope_id}:
+        raise ValidationError(gettext("调试样例与工具管理范围不一致，请在对应平台或场景重新调试"))
     actual_kind = sample.context_data.get("result_kind")
     if actual_kind not in ApiResultKind.values:
         raise ValidationError(gettext("调试样例缺少有效结果"))
@@ -180,30 +169,12 @@ def adopted_debug_execution(config, *, namespace, username, scope, tool_uid=None
     return sample
 
 
-def validate_saved_debug_sample_scope(config, binding):
-    """可见范围变更时重看已采纳样例的范围，保留原调试人和配置指纹。"""
-    sample_id = config.get("output_config", {}).get("last_debug_execution_id")
-    if not sample_id:
-        return
-    sample_scope = (
-        ToolExecution.objects.filter(uid=sample_id, tool_uid=binding.resource_id, source=ToolExecutionSource.DEBUG)
-        .values_list("scope_type", "scope_id")
-        .first()
-    )
-    if sample_scope and sample_scope[0]:
-        validate_debug_sample_scope(binding, ScopeContext(*sample_scope))
-
-
 def create_execution(*, namespace, tool_uid, username, scope, source, mode, config, params, **schedule):
-    if source == ToolExecutionSource.DEBUG:
-        context = schedule.setdefault("context_data", {})
-        context["debug_config_digest"] = _debug_config_digest(config)
     return ToolExecution.objects.create(
         namespace=namespace,
         tool_uid=tool_uid or "",
         created_by=username,
-        scope_type=scope.scope_type if scope else "",
-        scope_id=(scope.scope_id or "") if scope else "",
+        **_execution_scope(scope),
         source=source,
         execution_mode=mode,
         input_data=input_summary(config, params),

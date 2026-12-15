@@ -31,10 +31,7 @@ from services.web.tool.exceptions import ToolDoesNotExist, ToolExecutionUnavaila
 from services.web.tool.executor.model import APIToolExecuteParams
 from services.web.tool.executor.tool import ToolExecutorFactory
 from services.web.tool.models import Tool
-from services.web.tool.permissions import (
-    require_debug_tool_scope,
-    require_tool_management_scope,
-)
+from services.web.tool.permissions import require_tool_management_scope
 from services.web.tool.protocol import ExecutionProtocol
 from services.web.tool.serializer_execution import (
     ExecuteToolReqSerializer,
@@ -556,22 +553,18 @@ class ToolExecuteDebug(ToolBase):
         params = dict(validated_request_data["params"])
         protocol = ExecutionProtocol.for_debug(validated_request_data)
         stage = params.pop("debug_stage", ApiDebugStage.FULL) if tool_type == ToolTypeEnum.API else ApiDebugStage.FULL
-        scope = tool_request_scope(validated_request_data)
+        scope = None
         namespace = validated_request_data.get("namespace", "default")
         username = get_request_username()
         uid = validated_request_data.get("uid")
         extended = protocol != ExecutionProtocol.LEGACY_SYNC
+        tool = None
         if uid:
             tool = Tool.last_version_tool(uid)
             if not tool or tool.namespace != namespace or tool_type != tool.tool_type:
                 raise ToolDoesNotExist()
-            require_debug_tool_scope(
-                username, tool, scope.scope_type if scope else None, scope.scope_id if scope else None
-            )
-        elif scope or extended:
-            require_tool_management_scope(
-                username, scope.scope_type if scope else None, scope.scope_id if scope else None
-            )
+        if uid or extended or "scene_id" in validated_request_data:
+            scope = require_tool_management_scope(username, validated_request_data.get("scene_id"), tool=tool)
 
         if extended and stage != ApiDebugStage.POLL:
             params = _api_params(params)

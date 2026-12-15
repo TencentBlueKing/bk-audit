@@ -32,7 +32,8 @@ from services.web.tool.executor.model import (
 )
 from services.web.tool.serializer_fields import (
     ToolContractVariants,
-    validate_api_tool_config,
+    ToolManagementRequestSerializer,
+    parse_api_tool_config,
 )
 from services.web.tool.serializer_history import (
     ToolAttachmentMetadataSerializer,
@@ -225,7 +226,7 @@ class ToolDebugConfigField(serializers.DictField):
     pass
 
 
-class ToolExecuteDebugSerializer(OptionalScopeQuerySerializer):
+class ToolExecuteDebugSerializer(ToolManagementRequestSerializer):
     namespace = serializers.CharField(required=False, max_length=255)
     uid = serializers.CharField(required=False, max_length=64, label=gettext_lazy("编辑中的工具 UID"))
     tool_type = serializers.ChoiceField(choices=ToolTypeEnum.choices, label=gettext_lazy("工具类型"))
@@ -252,31 +253,31 @@ class ToolExecuteDebugSerializer(OptionalScopeQuerySerializer):
             params["debug_stage"] = stage
         if stage != ApiDebugStage.POLL and "poll_params" in params:
             raise serializers.ValidationError({"params": "poll_params 仅在轮询试调使用。"})
-        if stage == ApiDebugStage.FULL:
-            validate_api_tool_config(attrs["config"])
-            return attrs
-
         config = attrs["config"]
-        try:
-            if stage == ApiDebugStage.SUBMIT:
-                ApiToolRequestConfig.model_validate(config)
-            else:
-                poll_params = trial_params.validated_data.get("poll_params")
-                self._validate_poll_trial(config, poll_params)
-                params["poll_params"] = poll_params
-        except ValueError as exc:
-            raise serializers.ValidationError({"config": "提交或轮询试调配置无效。"}) from exc
+        if stage == ApiDebugStage.SUBMIT:
+            parse_api_tool_config(config, ApiToolRequestConfig)
+        elif stage == ApiDebugStage.POLL:
+            trial = parse_api_tool_config(config, ApiToolTrialConfig)
+            poll_params = trial_params.validated_data.get("poll_params")
+            self._validate_poll_trial(trial, poll_params)
+            params["poll_params"] = poll_params
+        else:
+            parse_api_tool_config(config, ApiToolConfig)
         return attrs
 
     @staticmethod
-    def _validate_poll_trial(config, poll_params):
-        trial = ApiToolTrialConfig.model_validate(config)
+    def _validate_poll_trial(trial, poll_params):
         polling = trial.output_config.polling if trial.output_config else None
+        path = "output_config.polling.poll_request"
         if not polling or not polling.poll_request:
-            raise ValueError("轮询试调必须指定请求地址和参数。")
+            raise serializers.ValidationError({"config": {path: "轮询试调必须指定请求地址和参数。"}})
         poll_request = polling.poll_request
-        if api_request_origin(trial.api_config.url) != api_request_origin(poll_request.url):
-            raise ValueError("轮询 URL 必须与提交 URL 同源。")
+        try:
+            origin = api_request_origin(trial.api_config.url)
+        except ValueError:
+            raise serializers.ValidationError({"config": {"api_config.url": "提交地址必须是有效的 HTTP(S) URL。"}}) from None
+        if origin != api_request_origin(poll_request.url):
+            raise serializers.ValidationError({"config": {f"{path}.url": "轮询 URL 必须与提交 URL 同源。"}})
         expected_params = {(param.position, param.name) for param in poll_request.parameters}
         provided = [(item["position"], item["name"]) for item in poll_params or ()]
         if poll_params is None or len(provided) != len(set(provided)) or set(provided) != expected_params:

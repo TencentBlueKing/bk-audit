@@ -98,7 +98,8 @@ class ToolViewSet(ToolExecuteContactMixin, ResourceViewSet):
         super().initial(request, *args, **kwargs)
         if self.action not in _EXECUTE_ACTIONS:
             return
-        _validate_tool_post_scope(request)
+        if self.action == "execute":
+            _validate_tool_post_scope(request)
         if "HTTP_X_ASYNC_TASK" in request.META and ExecutionProtocol.blocks_framework_async(
             request.data, uid=self.kwargs.get("uid") if self.action == "execute" else None
         ):
@@ -204,7 +205,7 @@ class ToolExecutionContractViewSet(ResourceViewSet):
 
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
-        if request.method == "POST":
+        if request.method == "POST" and "data_source_uid" not in request.data:
             _validate_tool_post_scope(request)
         if "HTTP_X_ASYNC_TASK" in request.META:
             raise ValidationError(gettext("该接口不接受 X-Async-Task 请求头"))

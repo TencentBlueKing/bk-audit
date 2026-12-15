@@ -100,11 +100,11 @@ def test_swagger_advertises_display_purpose_on_web_reads(schema, component):
 
 
 @pytest.mark.parametrize(("suffix", "method"), [("/platform/", "post"), ("/platform/{id}/", "put")])
-def test_platform_save_schema_has_optional_debug_scope(schema, suffix, method):
+def test_platform_save_schema_has_visibility_without_page_scope(schema, suffix, method):
     operation = schema["paths"][f"{TOOL_PATH}{suffix}"][method]
     body = _component(schema, operation["requestBody"]["content"]["application/json"]["schema"])
-    assert {"scope_type", "scope_id", "visibility"} <= set(body["properties"])
-    assert {"scope_type", "scope_id"}.isdisjoint(body.get("required", []))
+    assert "visibility" in body["properties"]
+    assert {"scope_type", "scope_id", "scene_id"}.isdisjoint(body["properties"])
 
 
 def test_history_schema_uses_actual_pagination_and_public_record_shape(schema):
@@ -164,7 +164,8 @@ def test_execution_and_debug_success_remain_200_and_keep_legacy_response(schema)
     assert {"scope_type", "scope_id", "record_history", "params"} <= set(request["properties"])
     assert "uid" not in request["properties"]
     debug_request = _component(schema, debug["requestBody"]["content"]["application/json"]["schema"])
-    assert {"uid", "scope_type", "scope_id", "params", "config"} <= set(debug_request["properties"])
+    assert {"uid", "scene_id", "params", "config"} <= set(debug_request["properties"])
+    assert {"scope_type", "scope_id"}.isdisjoint(debug_request["properties"])
     draft = _component(schema, debug_request["properties"]["config"])
     assert "ApiToolTrialConfigRequest" in {item["$ref"].rsplit("/", 1)[-1] for item in draft["anyOf"]}
 
@@ -187,7 +188,10 @@ def test_candidate_and_attachment_have_distinct_content_contracts(schema):
     paths = schema["paths"]
     catalog = paths[f"{TOOL_PATH}/data_sources/"]["get"]
     assert _response_data(catalog)["type"] == "array"
+    assert {item["name"] for item in catalog["parameters"] if item["in"] == "query"} == {"scene_id"}
     candidate = paths[f"{TOOL_PATH}/data_sources/query/"]["post"]
+    body = _component(schema, candidate["requestBody"]["content"]["application/json"]["schema"])
+    assert {"scene_id", "scope_id", "scope_type", "data_source_uid", "uid", "raw_name"} <= set(body["properties"])
     assert set(_component(schema, _response_data(candidate))["properties"]) == {"items"}
 
     attachment = paths[f"{TOOL_PATH}/execution_attachments/{{attachment_id}}/"]["get"]

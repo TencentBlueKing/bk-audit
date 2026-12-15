@@ -102,6 +102,20 @@ def history_scope():
 
 
 @pytest.mark.django_db
+def test_platform_admin_cannot_read_scene_debug_after_losing_scene_management(history_scope):
+    tool, first, _, visible = history_scope
+    binding = ResourceBinding.objects.get(resource_type=ResourceVisibilityType.TOOL, resource_id=tool.uid)
+    binding.binding_type = BindingType.SCENE_BINDING
+    binding.save(update_fields=["binding_type"])
+    records = [_execution(tool, first, source="debug", tool_uid=uid) for uid in ("", tool.uid)]
+    assert _get("executions/", {"source": "debug"}).data["total"] == 2
+    visible.clear()
+    assert _get("executions/", {"source": "debug"}).data["total"] == 0
+    for record in records:
+        assert _get(f"executions/{record.uid}/").status_code == 404
+
+
+@pytest.mark.django_db
 def test_execution_list_filters_permissions_and_hidden_history_before_pagination(history_scope):
     tool, first, second, visible = history_scope
     allowed = _execution(tool, first)

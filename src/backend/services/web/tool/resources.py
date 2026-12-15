@@ -90,7 +90,7 @@ from services.web.tool.constants import (  # noqa: F401
     api_tool_has_dynamic_fields,
     api_tool_requires_extended_execution,
 )
-from services.web.tool.data_sources import ToolDataSources, tool_request_scope
+from services.web.tool.data_sources import ToolDataSources
 from services.web.tool.exceptions import ToolExecutionUnavailable  # noqa: F401
 from services.web.tool.exceptions import DataSearchTablePermission
 from services.web.tool.exceptions import (
@@ -99,14 +99,8 @@ from services.web.tool.exceptions import (
 from services.web.tool.exceptions import ToolDoesNotExist, ToolTypeNotSupport
 from services.web.tool.executions import attachment_response  # noqa: F401
 from services.web.tool.executions import execution_detail  # noqa: F401
-from services.web.tool.executions import (
-    adopted_debug_execution,
-    validate_saved_debug_sample_scope,
-)
+from services.web.tool.executions import adopted_debug_execution
 from services.web.tool.models import Tool, ToolFavorite, ToolTag
-from services.web.tool.permissions import require_debug_tool_scope  # noqa: F401
-from services.web.tool.permissions import require_tool_management_scope  # noqa: F401
-from services.web.tool.permissions import validate_debug_sample_scope
 from services.web.tool.serializers import (
     GetMCPToolDetailByNameRequestSerializer,
     GetToolDetailByNameAPIGWRequestSerializer,
@@ -675,7 +669,7 @@ class CreateTool(ToolBase):
         config = validated_request_data.get("config", {})
         sample = None
         if validated_request_data["tool_type"] == ToolTypeEnum.API:
-            # 平台入口将在工具绑定落库后核验来源和可见范围。
+            # 平台数据源需等工具绑定落库后核验可见范围。
             if not platform_binding and api_tool_has_dynamic_fields(config):
                 ToolDataSources.for_management(namespace, scope).validate_config(config)
             sample = adopted_debug_execution(config, namespace=namespace, username=username, scope=scope)
@@ -817,14 +811,18 @@ class UpdateTool(ToolBase):
                         namespace, None if candidate_binding is not None else scope
                     )
                     sources.validate_config(effective_config, tool_binding=candidate_binding)
-                if config_changed:
-                    sample = adopted_debug_execution(
-                        config, namespace=namespace, username=get_request_username(), scope=scope, tool_uid=uid
+                # 已采纳的样例属于工具配置，协作编辑不要求编辑者是原调试人。
+                # 更换样例或命名空间时才重新核对新样例的归属。
+                sample_id = effective_config.get("output_config", {}).get("last_debug_execution_id")
+                previous_id = tool.config.get("output_config", {}).get("last_debug_execution_id")
+                if sample_id and (sample_id != previous_id or namespace != tool.namespace):
+                    adopted_debug_execution(
+                        effective_config,
+                        namespace=namespace,
+                        username=get_request_username(),
+                        scope=scope,
+                        tool_uid=uid,
                     )
-                    if sample is not None and tool_binding is not None:
-                        validate_debug_sample_scope(tool_binding, scope)
-                elif visibility_changed:
-                    validate_saved_debug_sample_scope(effective_config, tool_binding)
             if not config_changed:
                 validated_request_data.pop("config", None)
         # 如果配置有变更则创建新版本
@@ -1493,12 +1491,9 @@ class CreatePlatformSceneTool(CreateTool):
     @transaction.atomic
     def perform_request(self, validated_request_data):
         visibility_data = validated_request_data.pop("visibility", None) or {}
-        scope = tool_request_scope(validated_request_data)
-        validated_request_data.pop("scope_type", None)
-        validated_request_data.pop("scope_id", None)
         validated_request_data.setdefault("status", PanelStatus.UNPUBLISHED)
 
-        tool = super().perform_request(validated_request_data, scope=scope, platform_binding=True)
+        tool = super().perform_request(validated_request_data, platform_binding=True)
         binding = ResourceBinding.objects.create(
             resource_type=ResourceVisibilityType.TOOL,
             resource_id=tool.uid,
@@ -1510,11 +1505,8 @@ class CreatePlatformSceneTool(CreateTool):
         for sys_id in visibility_data.get("system_ids", []):
             ResourceBindingSystem.objects.create(binding=binding, system_id=sys_id)
         self._ensure_binding_integrity_or_raise(binding)
-        if tool.tool_type == ToolTypeEnum.API:
-            if api_tool_has_dynamic_fields(tool.config):
-                ToolDataSources.for_management(tool.namespace, None).validate_config(tool.config, tool_binding=binding)
-            if tool.config.get("output_config", {}).get("last_debug_execution_id"):
-                validate_debug_sample_scope(binding, scope)
+        if tool.tool_type == ToolTypeEnum.API and api_tool_has_dynamic_fields(tool.config):
+            ToolDataSources.for_management(tool.namespace, None).validate_config(tool.config, tool_binding=binding)
 
         return tool
 
@@ -1540,9 +1532,6 @@ class UpdatePlatformSceneTool(UpdateTool):
         except ResourceBinding.DoesNotExist:
             raise SceneToolNotExist()
 
-        scope = tool_request_scope(validated_request_data)
-        validated_request_data.pop("scope_type", None)
-        validated_request_data.pop("scope_id", None)
         visibility_data = validated_request_data.pop("visibility", None)
         visibility_changed = False
         if visibility_data:
@@ -1567,7 +1556,7 @@ class UpdatePlatformSceneTool(UpdateTool):
 
         # 动态候选在新可见范围落库后核验，失败时工具和绑定一起回滚。
         return super().perform_request(
-            validated_request_data, scope=scope, tool_binding=binding, visibility_changed=visibility_changed
+            validated_request_data, tool_binding=binding, visibility_changed=visibility_changed
         )
 
 

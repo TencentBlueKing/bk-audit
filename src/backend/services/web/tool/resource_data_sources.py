@@ -12,7 +12,6 @@ from services.web.common.caller_permission import (
 )
 from services.web.common.constants import BindingResourceType
 from services.web.common.scope_permission import ScopePermission
-from services.web.scene.constants import PanelStatus
 from services.web.tool.constants import SmartPageToolConfig, ToolTypeEnum
 from services.web.tool.data_sources import ToolDataSources, tool_request_scope
 from services.web.tool.exceptions import (
@@ -24,10 +23,7 @@ from services.web.tool.exceptions import (
 from services.web.tool.executor.model import SmartPageExecuteParams
 from services.web.tool.executor.tool import SmartPageSqlTemplateExecutor
 from services.web.tool.models import Tool
-from services.web.tool.permissions import (
-    require_debug_tool_scope,
-    require_tool_management_scope,
-)
+from services.web.tool.permissions import require_tool_management_scope
 from services.web.tool.serializer_data_sources import (
     ToolDataSourceListItemSerializer,
     ToolDataSourceListRequestSerializer,
@@ -119,8 +115,7 @@ class ListToolDataSources(_ToolExecutionContractResource):
 
     def perform_request(self, validated_request_data):
         username = get_request_username()
-        scope = tool_request_scope(validated_request_data)
-        require_tool_management_scope(username, scope.scope_type if scope else None, scope.scope_id if scope else None)
+        scope = require_tool_management_scope(username, validated_request_data.get("scene_id"))
         sources = ToolDataSources.for_management(validated_request_data["namespace"], scope).list_sources()
         return [
             {"uid": source.uid, "name": source.name, "parameter_schema": source.parameter_schema} for source in sources
@@ -136,7 +131,6 @@ class QueryToolDataSource(_ToolExecutionContractResource):
 
     def perform_request(self, validated_request_data):
         username = get_request_username()
-        scope = tool_request_scope(validated_request_data)
         namespace = validated_request_data["namespace"]
         values = validated_request_data["params"]
         uid = validated_request_data.get("uid")
@@ -144,21 +138,15 @@ class QueryToolDataSource(_ToolExecutionContractResource):
             tool = Tool.last_version_tool(uid)
             if not tool or tool.namespace != namespace or tool.tool_type != ToolTypeEnum.API:
                 raise ToolDoesNotExist()
-            raw_name = validated_request_data["raw_name"]
+            # 与正式执行共用使用权限。上下架只影响广场展示，无权时也不能回退到管理权限。
+            scope = tool_request_scope(validated_request_data)
             permission = ScopePermission(username)
-            if tool.status == PanelStatus.PUBLISHED and permission.check_resource_permission(
-                BindingResourceType.TOOL, uid, scope=scope, raise_exception=False
-            ):
-                items = ToolDataSources.for_consumer(namespace, scope, permission).query_field(tool, raw_name, values)
-            else:
-                require_debug_tool_scope(
-                    username, tool, scope.scope_type if scope else None, scope.scope_id if scope else None
-                )
-                items = ToolDataSources.for_management(namespace, scope).query_field(tool, raw_name, values)
-        else:
-            require_tool_management_scope(
-                username, scope.scope_type if scope else None, scope.scope_id if scope else None
+            permission.check_resource_permission(BindingResourceType.TOOL, uid, scope=scope)
+            items = ToolDataSources.for_consumer(namespace, scope, permission).query_field(
+                tool, validated_request_data["raw_name"], values
             )
+        else:
+            scope = require_tool_management_scope(username, validated_request_data.get("scene_id"))
             items = ToolDataSources.for_management(namespace, scope).query_draft(
                 validated_request_data["data_source_uid"], values
             )

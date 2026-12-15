@@ -21,7 +21,6 @@ from core.exceptions import ValidationError as BusinessValidationError
 from services.web.scene.models import ResourceBinding, ResourceBindingScene, Scene
 from services.web.tool import resources, serializers
 from services.web.tool.constants import ApiToolConfig
-from services.web.tool.executions import _debug_config_digest
 from services.web.tool.models import Tool, ToolExecution
 from services.web.tool.providers import ToolResourceProvider
 from tests.test_tool.test_api_tool_files import NAMESPACE, USER, UpstreamResponse
@@ -272,14 +271,6 @@ def test_tool_display_purpose_does_not_change_iam_resource_attributes():
     assert "display_purpose" not in schema.properties
 
 
-def test_display_purpose_preserves_existing_debug_sample_digest(api_config, settings):
-    settings.SECRET_KEY = "apitool-purpose-test-key"
-    api_config["output_config"]["display_purpose"] = "analysis"
-    config = ApiToolConfig.model_validate(api_config)
-
-    assert _debug_config_digest(config) == "8f71a9add37d38d0851b459b52d744647d5b2087c9cf70b15f2ff2546c7e1c25"
-
-
 def test_async_configuration_accepts_polling_and_defaults_to_ten_seconds(async_config):
     config = ApiToolConfig.model_validate(async_config).model_dump(mode="json")
     assert config["output_config"]["polling"]["poll_interval_seconds"] == 10
@@ -362,10 +353,62 @@ def test_history_scope_omitted_and_explicit_blank_are_distinct():
     assert not orphan_id.is_valid()
 
 
+@pytest.mark.django_db
+@pytest.mark.parametrize("stage", ["submit", "poll", "full"])
+def test_debug_reports_invalid_time_range_field_without_echoing_config(async_config, stage):
+    path = f"{API_PREFIX}/tool_execute_debug/"
+    route = resolve(path)
+    async_config["input_variable"][0]["split_config"]["start_field"] = ""
+    async_config["api_config"]["headers"] = [{"key": "Authorization", "value": "private-test-token"}]
+    request = APIRequestFactory().post(
+        path, {"tool_type": "api", "config": async_config, "params": {"debug_stage": stage}}, format="json"
+    )
+    force_authenticate(request, user=MagicMock(username=USER, is_authenticated=True))
+    with (
+        patch("apps.permission.handlers.service.PermissionService.is_allowed", return_value=True),
+        patch("services.web.tool.executor.tool.requests.request") as upstream,
+    ):
+        response = route.func(request, **route.kwargs)
+    upstream.assert_not_called()
+    assert response.status_code == 400
+    assert "input_variable.0.time_range_select.split_config.start_field" in str(response.data)
+    assert "private-test-token" not in str(response.data)
+
+
+def test_submit_reports_discriminator_without_echoing_invalid_value(api_config):
+    api_config["input_variable"][0]["field_category"] = "private-test-tag"
+    serializer = serializers.ToolExecuteDebugSerializer(
+        data={"tool_type": "api", "config": api_config, "params": {"debug_stage": "submit"}}
+    )
+    assert not serializer.is_valid()
+    assert "input_variable.0.field_category" in serializer.errors["config"]
+    assert "private-test-tag" not in str(serializer.errors)
+
+
+@pytest.mark.parametrize(
+    ("url", "field"),
+    [
+        (None, "output_config.polling.poll_request"),
+        ("https://other.example/{task_id}", "output_config.polling.poll_request.url"),
+    ],
+)
+def test_poll_trial_identifies_missing_or_cross_origin_request(async_config, url, field):
+    polling = async_config["output_config"]["polling"]
+    if url is None:
+        del polling["poll_request"]
+    else:
+        polling["poll_request"]["url"] = url
+    serializer = serializers.ToolExecuteDebugSerializer(
+        data={"tool_type": "api", "config": async_config, "params": {"debug_stage": "poll"}}
+    )
+    assert not serializer.is_valid()
+    assert field in serializer.errors["config"]
+
+
 def test_debug_stages_read_hand_entered_poll_values_without_a_response_mapping(async_config):
     config = deepcopy(async_config)
     del config["output_config"]["polling"]["poll_response"]
-    payload = {"tool_type": "api", "config": config, "uid": "tool-17", "scope_type": "scene", "scope_id": "17"}
+    payload = {"tool_type": "api", "config": config, "uid": "tool-17", "scene_id": 17}
     serializer = serializers.ToolExecuteDebugSerializer(
         data={
             **payload,
@@ -377,7 +420,7 @@ def test_debug_stages_read_hand_entered_poll_values_without_a_response_mapping(a
     )
     assert serializer.is_valid(), serializer.errors
     assert serializer.validated_data["uid"] == "tool-17"
-    assert serializer.validated_data["scope_id"] == "17"
+    assert serializer.validated_data["scene_id"] == 17
     assert serializer.validated_data["params"]["poll_params"] == [
         {"position": "path", "name": "task_id", "value": "sample-upstream"}
     ]
@@ -617,7 +660,7 @@ def test_draft_query_does_not_resolve_a_source_in_another_namespace():
     from services.web.tool.models import ToolDataSource
 
     source = ToolDataSource.objects.create(namespace="other", name="fixture", sql_template="SELECT 1")
-    with patch("services.web.tool.resource_data_sources.require_tool_management_scope"):
+    with patch("services.web.tool.resource_data_sources.require_tool_management_scope", return_value=None):
         with pytest.raises(resources.ToolDataSourceDoesNotExist):
             resources.QueryToolDataSource().request(
                 {"namespace": "sample", "data_source_uid": source.uid, "params": {}}
@@ -625,7 +668,7 @@ def test_draft_query_does_not_resolve_a_source_in_another_namespace():
 
 
 def test_new_web_scope_rejects_conflicting_query_and_body(api_config):
-    path = f"{API_PREFIX}/tool_execute_debug/"
+    path = f"{API_PREFIX}/test-tool/execute/"
     route = resolve(path)
     request = APIRequestFactory().post(
         f"{path}?scope_type=scene&scope_id=16",
@@ -639,7 +682,6 @@ def test_new_web_scope_rejects_conflicting_query_and_body(api_config):
     force_authenticate(request, user=MagicMock(is_authenticated=True))
     with (
         patch.object(route.func.cls, "get_permissions", return_value=[]),
-        patch.object(resources, "require_tool_management_scope"),
         patch("services.web.tool.executor.tool.requests.request") as upstream,
     ):
         response = route.func(request, **route.kwargs)

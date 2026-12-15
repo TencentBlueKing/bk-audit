@@ -37,17 +37,16 @@ class ExecutionProtocol(StrEnum):
         return cls.resolve(
             data.get("tool_type"),
             data.get("config"),
-            extended="uid" in data or bool(data.get("scope_type")) or "debug_stage" in params,
+            extended="uid" in data or "scene_id" in data or "debug_stage" in params,
             debug_stage=params.get("debug_stage"),
         )
 
     @classmethod
     def blocks_framework_async(cls, data, *, uid=None):
-        # 框架在 Resource 校验前派发。显式范围或历史字段须先经过 Web 入口的校验。
-        if any(field in data for field in ScopeQueryField.values):
-            return True
         if uid is None:
             return cls.for_debug(data) != cls.LEGACY_SYNC
+        if any(field in data for field in ScopeQueryField.values):
+            return True
         if "record_history" in data:
             return True
         tool = Tool.last_version_tool(uid)

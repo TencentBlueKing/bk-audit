@@ -165,26 +165,22 @@ class ToolExecutionAccess:
                     yield key
                 continue
 
-            if binding and binding.binding_type == BindingType.PLATFORM_BINDING:
-                # 平台工具按归属检查管理权，历史原范围只检查当前是否仍启用。
-                scene_management = False
-            elif binding:
-                if (
-                    not scope
-                    or scope.scope_type != ScopeType.SCENE
-                    or not any(link.scene_id == int(scope.scope_id) for link in binding.nondeleted_scene_links)
-                ):
-                    continue
-                scene_management = bool(self.permission.get_scene_ids(scope, ActionEnum.MANAGE_SCENE))
-            else:
-                # 尚未保存的调试草稿可以没有工具 UID。
-                scene_management = bool(scope and self.permission.get_scene_ids(scope, ActionEnum.MANAGE_SCENE))
-
+            # 新草稿按 scene_id 区分入口，已保存工具以绑定为准。旧平台记录可能带有当时的浏览范围。
             if scope and scope.scope_type == ScopeType.SCENE and int(scope.scope_id) not in active_scenes:
                 continue
             if scope and scope.scope_type == ScopeType.SYSTEM and scope.scope_id not in active_systems:
                 continue
-            if scene_management or platform_admin:
+            scene_scope = scope and scope.scope_type == ScopeType.SCENE
+            platform = binding.binding_type == BindingType.PLATFORM_BINDING if binding else not scene_scope
+            if platform:
+                if platform_admin:
+                    yield key
+                continue
+            if not scene_scope or (
+                binding and not any(link.scene_id == int(scope.scope_id) for link in binding.nondeleted_scene_links)
+            ):
+                continue
+            if self.permission.get_scene_ids(scope, ActionEnum.MANAGE_SCENE):
                 yield key
 
     def _assert_can_access(self, execution):

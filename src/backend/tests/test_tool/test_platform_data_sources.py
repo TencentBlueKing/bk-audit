@@ -131,9 +131,7 @@ def test_source_directory_returns_saved_fields_without_sql(candidate_permissions
     disabled.is_enabled = False
     disabled.save(update_fields=["is_enabled"])
 
-    result = resources.ListToolDataSources().request(
-        {"namespace": NAMESPACE, "scope_type": "scene", "scope_id": str(scene.scene_id)}
-    )
+    result = resources.ListToolDataSources().request({"namespace": NAMESPACE, "scene_id": scene.scene_id})
 
     assert result == [{"uid": source.uid, "name": source.name, "parameter_schema": []}]
 
@@ -601,17 +599,17 @@ def test_dynamic_platform_tool_cannot_be_saved_with_system_visibility(candidate_
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("status", [PanelStatus.UNPUBLISHED, PanelStatus.PUBLISHED])
-def test_management_candidate_query_uses_the_saved_binding_without_view_permission(candidate_permissions, status):
+def test_draft_candidates_are_independent_of_saved_tool_publication(candidate_permissions, status):
     from rest_framework.exceptions import PermissionDenied
 
     scene = Scene.objects.create(name="Managed candidate scope")
-    other_scene = Scene.objects.create(name="Outside managed candidate scope")
     source, _ = _source("Managed source", scene)
     tool = _tool("Managed candidate tool", scene, fields=[_dynamic_field("business", source)])
     tool.status = status
     tool.save(update_fields=["status"])
-    candidate_permissions.is_allowed.return_value = False
-    directory = {"namespace": NAMESPACE, "scope_type": "scene", "scope_id": str(scene.scene_id)}
+    candidate_permissions.is_allowed.side_effect = lambda action, *args, **kwargs: action == ActionEnum.MANAGE_SCENE
+    candidate_permissions.has_action_any_permission.return_value = False
+    directory = {"namespace": NAMESPACE, "scene_id": scene.scene_id}
     draft = {**directory, "data_source_uid": source.uid, "params": {}}
 
     with patch("services.web.bkbase.query.query_sync", return_value={"list": [{"value": 590, "label": "Managed"}]}):
@@ -619,20 +617,21 @@ def test_management_candidate_query_uses_the_saved_binding_without_view_permissi
             {"uid": source.uid, "name": source.name, "parameter_schema": []}
         ]
         assert resources.QueryToolDataSource().request(draft) == {"items": [{"value": 590, "label": "Managed"}]}
-        assert _query(tool, "business", scope_id=scene.scene_id) == {"items": [{"value": 590, "label": "Managed"}]}
-        with pytest.raises(ToolDataSourceDoesNotExist):
-            _query(tool, "business", scope_id=other_scene.scene_id)
-        candidate_permissions.has_action_any_permission.return_value = False
-        with pytest.raises(PermissionDenied):
+        with pytest.raises(PermissionException):
             _query(tool, "business", scope_id=scene.scene_id)
-        candidate_permissions.is_allowed.side_effect = lambda action, *args, **kwargs: action == ActionEnum.MANAGE_SCENE
-        assert len(resources.ListToolDataSources().request(directory)) == 1
         with pytest.raises(PermissionDenied):
-            resources.QueryToolDataSource().request({**draft, "scope_type": "cross_scene", "scope_id": ""})
+            resources.QueryToolDataSource().request(
+                {
+                    "namespace": NAMESPACE,
+                    "data_source_uid": source.uid,
+                    "params": {},
+                    "scope_type": "scene",
+                    "scope_id": str(scene.scene_id),
+                }
+            )
         candidate_permissions.is_allowed.side_effect = None
-        if status == PanelStatus.PUBLISHED:
-            candidate_permissions.is_allowed.return_value = True
-            assert _query(tool, "business", scope_id=scene.scene_id) == {"items": [{"value": 590, "label": "Managed"}]}
+        candidate_permissions.is_allowed.return_value = True
+        assert _query(tool, "business", scope_id=scene.scene_id) == {"items": [{"value": 590, "label": "Managed"}]}
 
 
 @pytest.mark.django_db
@@ -641,7 +640,7 @@ def test_dynamic_tool_management_without_scene_view_permission(candidate_permiss
     scene = Scene.objects.create(name="Managed tool scope")
     source, _ = _source("Managed candidate", scene)
     scope = {"scope_type": "scene", "scope_id": str(scene.scene_id)}
-    context = {"namespace": NAMESPACE, **scope}
+    context = {"namespace": NAMESPACE, **({"scene_id": scene.scene_id} if role == "scene" else scope)}
     config = _config(_dynamic_field("business", source))
     candidate_permissions.is_allowed.side_effect = lambda action, *args, **kwargs: (
         role == "scene" and action == ActionEnum.MANAGE_SCENE
@@ -694,7 +693,9 @@ def test_dynamic_tool_management_without_scene_view_permission(candidate_permiss
     tool.status = PanelStatus.PUBLISHED
     tool.save(update_fields=["status"])
     with pytest.raises(PermissionException):
-        resources.WebExecuteTool().request({**context, "uid": tool.uid, "params": {"tool_variables": []}})
+        resources.WebExecuteTool().request(
+            {"namespace": NAMESPACE, **scope, "uid": tool.uid, "params": {"tool_variables": []}}
+        )
 
 
 @pytest.mark.django_db

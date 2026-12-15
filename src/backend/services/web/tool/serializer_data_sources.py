@@ -5,9 +5,10 @@ from rest_framework import serializers
 
 from services.web.common.serializers import OptionalScopeQuerySerializer
 from services.web.tool.constants import FieldCategory
+from services.web.tool.serializer_fields import ToolManagementRequestSerializer
 
 
-class ToolDataSourceListRequestSerializer(OptionalScopeQuerySerializer):
+class ToolDataSourceListRequestSerializer(ToolManagementRequestSerializer):
     namespace = serializers.CharField(max_length=255)
 
 
@@ -96,12 +97,18 @@ class ToolDataSourceListItemSerializer(serializers.Serializer):
     parameter_schema = ToolDataSourceParameterSerializer(many=True)
 
 
-class ToolDataSourceQueryRequestSerializer(OptionalScopeQuerySerializer):
+class ToolDataSourceQueryRequestSerializer(ToolManagementRequestSerializer, OptionalScopeQuerySerializer):
     namespace = serializers.CharField(max_length=255)
     uid = serializers.CharField(max_length=64, required=False)
     raw_name = serializers.CharField(required=False)
     data_source_uid = serializers.UUIDField(required=False)
     params = serializers.DictField()
+
+    def to_internal_value(self, data):
+        # 草稿按管理入口查询，即使页面附带浏览范围，也不能影响鉴权或校验。
+        if isinstance(data, dict) and "data_source_uid" in data:
+            data = {k: v for k, v in data.items() if k not in ("scope_type", "scope_id")}
+        return super().to_internal_value(data)
 
     def validate(self, attrs):
         attrs = super().validate(attrs)
