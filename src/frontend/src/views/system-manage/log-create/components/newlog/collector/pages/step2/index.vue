@@ -79,12 +79,12 @@
             required>
             <bk-loading
               class="form-item-common"
-              :loading="isBizListLoading">
+              :loading="isBizListLoading || isSpacePermissionLoading">
               <bk-select
                 ref="bizSelectRef"
                 v-model="localFormData.bk_biz_id"
                 :clearable="false"
-                :disabled="isEditMode"
+                :disabled="isEditMode || isSpacePermissionLoading"
                 display-key="displayName"
                 enable-virtual-render
                 filterable
@@ -105,7 +105,7 @@
                     <auth-component
                       action-id="create_collection_v2_bk_log"
                       :label="`${item.name}(${item.id})`"
-                      :permission="item.permissionReady ? item.hasCreatePermission : true"
+                      :permission="isSpacePermissionLoading || !item.permissionReady ? true : item.hasCreatePermission"
                       :resource="item.id"
                       :value="item.id">
                       <div style="display: flex;">
@@ -223,6 +223,7 @@
 
   const isSubmiting = ref(false);
   const isEditDataLoading = ref(false);
+  const isSpacePermissionLoading = ref(false);
   const initBizList = ref<Array<BizModel>>([]);
   const renderCom = ref('physics');
   const localFormData = ref({ ...props.formData });
@@ -344,35 +345,38 @@
   });
 
   const handleFilterBizList = () => {
-    bizList.value.forEach((item) => {
-      const biz = item as Record<string, any>;
-      biz.permissionReady = false;
-      biz.hasCreatePermission = false;
-      biz.disabled = true;
-    });
-    bizList.value = [...bizList.value];
+    const spaces = bizList.value.slice();
+    if (!spaces.length) {
+      isSpacePermissionLoading.value = false;
+      return;
+    }
+    isSpacePermissionLoading.value = true;
 
-    // 用采集新建的 check 判断能否选择；申请链接只在确认无权后由权限弹窗获取
-    Promise.all(bizList.value.map(async (item) => {
-      const biz = item as Record<string, any>;
+    // 全部 check 完成前不写入单项权限，避免先显示无权再变成有权
+    Promise.all(spaces.map(async (item) => {
       try {
         const data = await IamManageService.check({
           action_ids: 'create_collection_v2_bk_log',
           resources: String(item.id),
         });
-        const allowed = Boolean(data.create_collection_v2_bk_log);
+        return Boolean(data.create_collection_v2_bk_log);
+      } catch {
+        return false;
+      }
+    })).then((results) => {
+      spaces.forEach((item, index) => {
+        const biz = item as Record<string, any>;
+        const allowed = results[index];
+        biz.permissionReady = true;
         biz.hasCreatePermission = allowed;
         biz.disabled = !allowed;
-      } catch {
-        biz.hasCreatePermission = false;
-        biz.disabled = true;
-      }
-      biz.permissionReady = true;
-    })).finally(() => {
-      const allowedList = bizList.value.filter(item => (item as Record<string, any>).hasCreatePermission);
-      const deniedList = bizList.value.filter(item => !(item as Record<string, any>).hasCreatePermission);
+      });
+      const allowedList = spaces.filter(item => (item as Record<string, any>).hasCreatePermission);
+      const deniedList = spaces.filter(item => !(item as Record<string, any>).hasCreatePermission);
       bizList.value = allowedList.concat(deniedList);
       initBizList.value = _.cloneDeep(bizList.value);
+    }).finally(() => {
+      isSpacePermissionLoading.value = false;
     });
   };
 
