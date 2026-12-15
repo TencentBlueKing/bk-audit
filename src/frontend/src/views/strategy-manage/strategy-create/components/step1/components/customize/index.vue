@@ -2130,9 +2130,13 @@
       margin-bottom: 0;
 
       :deep(.bk-form-content) {
-        display: flex;
-        align-items: center;
         min-height: 0;
+        line-height: 16px;
+      }
+
+      :deep(.bk-form-error) {
+        position: static;
+        margin-top: var(--bk-theme-space-4);
         line-height: 16px;
       }
     }
