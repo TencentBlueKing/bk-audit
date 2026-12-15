@@ -218,8 +218,12 @@ BKSEC_PLUGIN_CONFIG_API_URL = os.getenv("BKAPP_BKSEC_PLUGIN_CONFIG_API_URL")
 BKSEC_MOCK_ENABLED = strtobool(os.getenv("BKAPP_BKSEC_MOCK_ENABLED", "False"))
 BK_ITSM_APIGW_NAME = os.getenv("BKAPP_BK_ITSM_APIGW_NAME", "bk-itsm")
 BKIAM_APIGW_NAME = os.getenv("BKAPP_BKIAM_APIGW_NAME", "bkiam")
-# IAM V4 API 地址覆盖；默认由 api.domains 解析到预发布网关，本地 dev e2e 可临时指定 dev 地址。
+# IAM V4 运行时网关覆盖，模型同步命令要求显式配置。
 BK_IAM_V4_API_URL = os.getenv("BKAPP_BK_IAM_V4_API_URL", "")
+# 不同环境的 IAM V4 系统详情路由可能不同；默认保留已有的 rabc 路径。
+BK_IAM_V4_SYSTEM_DETAIL_ACTION = os.getenv(
+    "BKAPP_BK_IAM_V4_SYSTEM_DETAIL_ACTION", "/api/v1/open/rabc/share/model/systems/{system_id}/"
+)
 BK_ITSM_V4_APIGW_NAME = os.getenv("BKAPP_BK_ITSM_V4_APIGW_NAME", "bk-itsm4")
 # ITSM V4 接入系统标识与系统 token（仅 system_workflow_list 服务列表接口需要）。
 # 二者均为接入系统级凭据，由后端配置读取，前端不感知。
@@ -431,17 +435,21 @@ HTTP_PULL_REDIS_TIMEOUT = os.getenv("BKAPP_HTTP_PULL_REDIS_TIMEOUT", "360d")
 
 # IAM
 BK_IAM_SYSTEM_ID = os.getenv("BKAPP_IAM_SYSTEM_ID", "bk-audit")
+# 本地内置资产身份与 IAM 后端解耦；仅纯 V4 新装显式使用 iam_v4_bk-audit。
+BUILTIN_ASSET_SYSTEM_ID = os.getenv("BKAPP_BUILTIN_ASSET_SYSTEM_ID", "")
 BK_IAM_SYSTEM_NAME = os.getenv("BKAPP_IAM_SYSTEM_NAME", "审计中心")
 BK_IAM_USE_APIGATEWAY = True
 BK_IAM_APIGATEWAY_URL = os.getenv("BKAPP_BK_IAM_APIGATEWAY_URL")
 BK_IAM_RESOURCE_API_HOST = os.getenv("BKAPP_BK_IAM_RESOURCE_API_HOST")
+# 显式指定完整回调地址时，模型注册和运行时的自有端点校验使用同一配置。
+IAM_V4_CALLBACK_URL = os.getenv("BKAPP_IAM_V4_CALLBACK_URL", "").strip()
 # 权限主链路后端：v3 使用现有 IAM V3 SDK，v4 使用审计中心 IAM V4 兼容层。
 IAM_PERMISSION_BACKEND = os.getenv("BKAPP_IAM_PERMISSION_BACKEND", "v3")
 # V3 主链路下是否额外执行 V4 影子鉴权对比；仅记录差异，不影响线上返回结果。
 IAM_V4_SHADOW_COMPARE = strtobool(os.getenv("BKAPP_IAM_V4_SHADOW_COMPARE", "False"))
 # V4 影子鉴权采样率，取值 0-100；0 表示关闭采样，100 表示全量对比。
 IAM_V4_SHADOW_SAMPLE_RATE = int(os.getenv("BKAPP_IAM_V4_SHADOW_SAMPLE_RATE", "0"))
-# IAM V4 角色授权有效期天数，用于创建者授权和本地用户组同步写入。
+# IAM V4 场景成员授权有效期，接口要求最多 365 天。
 IAM_V4_AUTHORIZATION_EXPIRED_DAYS = int(os.getenv("BKAPP_IAM_V4_AUTHORIZATION_EXPIRED_DAYS", "365"))
 # IAM V4 批量鉴权接口单次请求大小，避免大候选集触发网关/接口 payload 限制。
 IAM_V4_BATCH_AUTH_CHUNK_SIZE = int(os.getenv("BKAPP_IAM_V4_BATCH_AUTH_CHUNK_SIZE", "20"))
@@ -672,8 +680,31 @@ BK_AUDIT_SETTINGS = {
 # 全局配置
 BK_SHARED_RES_URL = os.getenv("BKAPP_BK_SHARED_RES_URL", os.getenv("BKPAAS_SHARED_RES_URL", ""))
 
-# 租户id
-BK_TENANT_ID = os.getenv("BKPAAS_APP_TENANT_ID") or "tencent"
+# 多租户配置
+# 多租户模式总开关（取值 1/true/yes/on 视为开启）
+BKPAAS_MULTI_TENANT_MODE = str(os.getenv("BKPAAS_MULTI_TENANT_MODE", "False")).lower() in ("1", "true", "yes", "on")
+
+# 全租户应用注册所在的租户，与审计实例绑定的租户无关。
+SYSTEM_TENANT_ID = os.getenv("BKAPP_SYSTEM_TENANT_ID", "").strip() or "system"
+
+# 实例绑定租户：由部署控制面注入，只读、非空
+# 多租户开启时必须设置；关闭时可留空（兼容模式）
+AUDIT_INSTANCE_TENANT_ID = os.getenv("BKAPP_AUDIT_INSTANCE_TENANT_ID", "").strip().lower()
+
+# 启动期 fail-fast：多租户模式下实例必须绑定目标租户
+if BKPAAS_MULTI_TENANT_MODE and not AUDIT_INSTANCE_TENANT_ID:
+    raise RuntimeError(
+        "多租户模式已开启（BKPAAS_MULTI_TENANT_MODE=true），但实例绑定租户未设置。"
+        "请在部署控制面注入 BKAPP_AUDIT_INSTANCE_TENANT_ID 后启动，"
+        "禁止回退到应用归属租户或默认值，以免破坏租户隔离。"
+    )
+
+# 外部调用 X-Bk-Tenant-Id Header 取值
+# 多租户模式 = AUDIT_INSTANCE_TENANT_ID（不可为空，已 fail-fast 校验）
+# 非多租户模式保留原有 PaaS 租户及 tencent 缺省值，忽略实例绑定配置。
+BK_TENANT_ID = (
+    AUDIT_INSTANCE_TENANT_ID if BKPAAS_MULTI_TENANT_MODE else (os.getenv("BKPAAS_APP_TENANT_ID") or "tencent")
+)
 
 # CORS 允许的 header
 CORS_ALLOW_HEADERS = [

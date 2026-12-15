@@ -22,6 +22,9 @@ def backfill_scene_iam_groups(apps, schema_editor):
         IAMGroupManager,
     )
 
+    if IAMGroupManager.is_v4_backend():
+        return
+
     Scene = apps.get_model("scene", "Scene")
     scenes = Scene.objects.filter(Q(iam_manager_group_id__isnull=True) | Q(iam_viewer_group_id__isnull=True))
 

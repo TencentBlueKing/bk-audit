@@ -21,10 +21,15 @@ from unittest.mock import patch
 from django.core.management.base import BaseCommand
 from iam.contrib.iam_migration.migrator import IAMMigrator
 
+from apps.permission.handlers.backends import is_iam_v4_backend
+
 
 class Command(BaseCommand):
     @patch("sys.argv", ["migrate"])
     def handle(self, **options):
+        if is_iam_v4_backend():
+            self.stdout.write("Skipping IAM V3 migration. Use iam_v4_migrate for the V4 model.")
+            return
         migrator = IAMMigrator("initial.json")
         migrator.migrate()
         print("[IAM_MIGRATE] finished")
