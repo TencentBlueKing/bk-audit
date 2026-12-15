@@ -522,17 +522,3 @@ class TestIAMV4Permission(SimpleTestCase):
             system_id="bk-audit",
             permissions=[{"action_id": ActionEnum.ACCESS_AUDIT_SENSITIVE_INFO.id}],
         )
-
-    @override_settings(BK_IAM_SYSTEM_ID="bk-audit", IAM_V4_AUTHORIZATION_EXPIRED_DAYS=365)
-    @mock.patch("services.web.scene.models.ResourceBindingScene.objects.filter")
-    @mock.patch("apps.permission.handlers.iam_v4.api.bk_iam_v4.add_authorization")
-    def test_grant_creator_action_uses_bound_scene_admin_for_strategy(self, mock_add, mock_filter):
-        mock_filter.return_value.values_list.return_value.first.return_value = "100"
-        resource = Resource("bk-audit", "strategy", "200", {"name": "strategy-200"})
-
-        IAMV4Permission(username="creator").grant_creator_action(resource)
-
-        self.assertEqual(mock_add.call_args.kwargs["authorizations"][0]["role_id"], "scene_admin")
-        self.assertEqual(mock_add.call_args.kwargs["authorizations"][0]["subject"], {"type": "user", "id": "creator"})
-        self.assertEqual(mock_add.call_args.kwargs["authorizations"][0]["related_resource_type_id"], "scene")
-        self.assertEqual(mock_add.call_args.kwargs["authorizations"][0]["resources"], [{"type": "scene", "id": "100"}])

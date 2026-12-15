@@ -64,8 +64,6 @@ class ResourceTypeMeta(metaclass=abc.ABCMeta):
     iam_v4_batch_scope: bool = False
     # “是否有任意权限”检查使用的 V4 授权资源类型，适用于权限挂在父资源上的场景。
     iam_v4_auth_resource_type: Optional[str] = None
-    # 创建场景下资源后默认授予创建者的 V4 角色 ID；为空表示该资源不做创建者授权。
-    iam_v4_creator_role_id: Optional[str] = None
 
     @classmethod
     def to_json(cls):
@@ -106,11 +104,6 @@ class ResourceTypeMeta(metaclass=abc.ABCMeta):
     def list_all_ids(cls) -> List[str]:
         """List all active IDs for wildcard IAM V4 reverse-lookup expansion."""
         return []
-
-    @classmethod
-    def get_iam_v4_creator_authorization_resource(cls, resource: Resource) -> Resource:
-        """Return the resource that should carry creator role authorization."""
-        return resource
 
     @classmethod
     def batch_create_by_instances(cls, instances, attribute=None, cache_key=None):

@@ -39,6 +39,7 @@ from apps.meta.handlers.system_sync import (
     IAMV4SystemSyncer,
 )
 from apps.meta.models import System, SystemDiagnosisConfig
+from apps.permission.handlers.backends import is_iam_v4_backend
 from core.lock import lock
 from core.utils.data import group_by
 
@@ -150,7 +151,10 @@ def sync_iam_systems():
     同步 IAM 系统
     """
 
-    syncers: List[Type[IamSystemSyncer]] = [IAMV3SystemSyncer, IAMV4SystemSyncer]
+    # V3 环境保留既有双源同步，纯 V4 环境不再访问 V3。
+    syncers: List[Type[IamSystemSyncer]] = (
+        [IAMV4SystemSyncer] if is_iam_v4_backend() else [IAMV3SystemSyncer, IAMV4SystemSyncer]
+    )
     for syncer in syncers:
         try:
             syncer().sync_systems()
