@@ -78,11 +78,11 @@
             property="bk_biz_id">
             <bk-loading
               class="form-item-common"
-              :loading="isBizListLoading">
+              :loading="isBizListLoading || isSpacePermissionLoading">
               <bk-select
                 v-model="localFormData.bk_biz_id"
                 :clearable="false"
-                :disabled="isEditMode"
+                :disabled="isEditMode || isSpacePermissionLoading"
                 display-key="displayName"
                 enable-virtual-render
                 filterable
@@ -98,16 +98,18 @@
                 @change="handleBizIdChange">
                 <template #virtualScrollRender="{ item }">
                   <auth-component
-                    action-id="view_business_v2_bk_log"
+                    action-id="create_collection_v2_bk_log"
                     :label="`${item.name}(${item.id})`"
-                    :permission="item.permission.view_business_v2_bk_log"
+                    :permission="isSpacePermissionLoading || !item.permissionReady ? true : item.hasCreatePermission"
                     :resource="item.id"
                     :value="item.id">
                     <div style="display: flex;">
                       <span>{{ item.name }}({{ item.id }})</span>
+                      <!-- bk-tag 会拦截点击，点标签时选项收不到事件，下拉关掉但不选中 -->
                       <bk-tag
                         :style="{
                           'margin-left': '12px',
+                          'pointer-events': 'none',
                           'background': item.space_type_id !== 'bkcc' ? '#f0f1f5' : ''
                         }"
                         theme="danger">
@@ -172,6 +174,7 @@
 
   import BizService from '@service/biz-manage';
   import CollectorManageService from '@service/collector-manage';
+  import IamManageService from '@service/iam-manage';
 
   import type BizModel from '@model/biz/biz';
   import CollectorCreateResultModel from '@model/collector/collector-create-result';
@@ -196,6 +199,11 @@
     (e: 'next', step?: number): void;
     (e: 'previous', step?: number): void;
   }
+  interface SpaceCreatePermission {
+    hasCreatePermission?: boolean;
+    permissionReady?: boolean;
+    disabled?: boolean;
+  }
 
   const props = defineProps<Props>();
   const emit = defineEmits<Emits>();
@@ -214,6 +222,7 @@
 
   const isSubmiting = ref(false);
   const isEditDataLoading = ref(false);
+  const isSpacePermissionLoading = ref(false);
   const initBizList = ref<Array<BizModel>>([]);
   const renderCom = ref('physics');
   const localFormData = ref({ ...props.formData });
@@ -289,10 +298,39 @@
   });
 
   const handleFilterBizList = () => {
-    const onAuthList = bizList.value.filter(item => item.permission.view_business_v2_bk_log); // 有权限
-    const unAuthList = bizList.value.filter(item => !item.permission.view_business_v2_bk_log); // 无权限
-    bizList.value = onAuthList.concat(unAuthList);
-    initBizList.value = _.cloneDeep(bizList.value);
+    const spaces = bizList.value.slice();
+    if (!spaces.length) {
+      isSpacePermissionLoading.value = false;
+      return;
+    }
+    isSpacePermissionLoading.value = true;
+
+    // 全部 check 完成前不写入单项权限，避免先显示无权再变成有权
+    Promise.all(spaces.map(async (item) => {
+      try {
+        const data = await IamManageService.check({
+          action_ids: 'create_collection_v2_bk_log',
+          resources: String(item.id),
+        });
+        return Boolean(data.create_collection_v2_bk_log);
+      } catch {
+        return false;
+      }
+    })).then((results) => {
+      spaces.forEach((item, index) => {
+        const biz = item as BizModel & SpaceCreatePermission;
+        const allowed = results[index];
+        biz.permissionReady = true;
+        biz.hasCreatePermission = allowed;
+        biz.disabled = !allowed;
+      });
+      const allowedList = spaces.filter(item => (item as BizModel & SpaceCreatePermission).hasCreatePermission);
+      const deniedList = spaces.filter(item => !(item as BizModel & SpaceCreatePermission).hasCreatePermission);
+      bizList.value = allowedList.concat(deniedList);
+      initBizList.value = _.cloneDeep(bizList.value);
+    }).finally(() => {
+      isSpacePermissionLoading.value = false;
+    });
   };
 
   const {
@@ -326,7 +364,17 @@
   });
 
   // 切换业务时需要重置采集目标数据
+  let lastValidBizId = localFormData.value.bk_biz_id;
   const handleBizIdChange = () => {
+    const selected = bizList.value.find(item => item.id === localFormData.value.bk_biz_id) as
+      | (BizModel & SpaceCreatePermission)
+      | undefined;
+    // 校验未返回，或 check 确认无权时，不保留这次选择
+    if (selected && (!selected.permissionReady || !selected.hasCreatePermission)) {
+      localFormData.value.bk_biz_id = lastValidBizId;
+      return;
+    }
+    lastValidBizId = localFormData.value.bk_biz_id;
     localFormData.value.target_node_type = '';
     localFormData.value.target_nodes = [];
   };
