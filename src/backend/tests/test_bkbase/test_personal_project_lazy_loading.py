@@ -64,9 +64,10 @@ class PersonalProjectLazyLoadingTests(SimpleTestCase):
         self.assertEqual([c["params"] for c in raw], [{}])
         self.assertTrue(all("/project_999/" in c["path"] for c in raw))
         self.assertTrue(all(call.args[0] is self.request for call in self.auth.call_args_list))
-        # bulk_request 子线程不继承列表预算 ContextVar，只校验目录读取仍在预算内。
+        # raw 读取在 bounded_read_map 子线程中沿用同一列表预算，不再丢失 READ_DEADLINE。
+        self.assertEqual(len({c["deadline"] for c in self.calls}), 1)
         self.assertIsNotNone(self.calls[0]["deadline"])
-        self.assertIsNone(raw[0]["deadline"])
+        self.assertEqual(raw[0]["deadline"], self.calls[0]["deadline"])
 
     def test_strict_query_true_and_logical_id_dedup_preserve_personal_scope(self):
         self.rows["project_999"] = [
@@ -155,6 +156,38 @@ class PersonalProjectLazyLoadingTests(SimpleTestCase):
         self.assertEqual(len(result), 152)
         self.assertTrue(all(set(row) == {"label", "value"} for row in result))
         self.assertTrue(all(call["kind"].startswith("User") for call in self.calls))
+
+    @override_settings(BKBASE_API_VERSION="v3")
+    def test_v3_legacy_personal_requests_keep_business_parameters_and_route(self):
+        with mock.patch.object(
+            permissions.api.bk_base, "get_bizs_list", return_value=[{"bk_biz_id": 47, "bk_biz_name": "biz"}]
+        ) as biz, mock.patch.object(
+            permissions.api.bk_base,
+            "get_mine_result_tables",
+            return_value=[{"result_table_id": "47_existing", "result_table_name": "Saved"}],
+        ) as mine:
+            result = resources.ListTables().request(table_type="MineBizRt", namespace="default", bk_biz_id="47")
+            directory = resources.ListTables().request(table_type="MineBizRt", namespace="default")
+        self.assertEqual(result, [{"label": "Saved", "value": "47_existing"}])
+        self.assertEqual(directory, [{"label": "biz(47)", "value": "47"}])
+        self.assertEqual(biz.call_args.kwargs["bk_username"], "user_a")
+        self.assertEqual(mine.call_args.kwargs["bk_biz_id"], "47")
+        self.assertEqual(mine.call_args.kwargs["bk_username"], "user_a")
+        self.assertEqual(self.calls, [])
+
+    @override_settings(BKBASE_API_VERSION="v3")
+    def test_v3_personal_failures_keep_legacy_empty_list_fallback(self):
+        error = RuntimeError("synthetic legacy failure")
+        with mock.patch.object(permissions.api.bk_base, "get_bizs_list", side_effect=error) as biz, mock.patch.object(
+            permissions.api.bk_base, "get_mine_result_tables"
+        ) as mine:
+            self.assertEqual(
+                resources.ListTables().request(table_type="MineBizRt", namespace="default", bk_biz_id="47"), []
+            )
+            self.assertEqual(resources.ListTables().request(table_type="MineBizRt", namespace="default"), [])
+        biz.assert_called()
+        mine.assert_not_called()
+        self.assertEqual(self.calls, [])
 
     def test_project_cache_separates_personal_and_platform_types_and_users(self):
         store = {}
