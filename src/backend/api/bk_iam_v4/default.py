@@ -46,6 +46,8 @@ from core.tenant import TENANT_ID_HEADER, get_platform_operator
 
 class IAMV4BaseResource(AuditBkApiResource, abc.ABC):
     module_name = "bk_iam_v4"
+    # 多租户只向网关发送应用凭据，鉴权主体和业务操作人由 subject、X-Bkiam-Operator 指定。
+    application_only = True
 
     @property
     def base_url(self):
@@ -90,7 +92,7 @@ class IAMV4OperatorResource(IAMV4BaseResource, abc.ABC):
     """带 X-Bkiam-Operator 的角色管理接口（授权/撤销/成员查询）。
 
     审批回调、Celery 轮询与成员同步等后台链路调用这些接口时没有 Web request，
-    网关身份沿用 SDK 鉴权。业务操作人优先使用显式 operator，
+    业务操作人优先使用显式 operator，
     未传时多租户使用租户管理员，单租户使用原平台账号。
     """
 
