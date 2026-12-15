@@ -2176,10 +2176,13 @@ class AIOPSConfigSerializer(serializers.Serializer):
 class ListTablesRequestSerializer(serializers.Serializer):
     """
     List Tables
+
+    V4 直接返回结果表；bkbase_namespace 作为 dataset_list_raw 的路径项目名，bk_biz_id 已不参与业务层级。
     """
 
     table_type = serializers.ChoiceField(label=gettext_lazy("Table Type"), choices=ListTableType.choices)
     namespace = serializers.CharField(label=gettext_lazy("Namespace"), required=False)
+    bkbase_namespace = serializers.RegexField(r"^[A-Za-z0-9_-]+$", required=False)
     scene_id = serializers.CharField(
         label=gettext_lazy("Scene ID"),
         required=False,

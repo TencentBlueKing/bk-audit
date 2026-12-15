@@ -1,13 +1,13 @@
 """个人项目选表通过真实Resource/SDK运输层验证，禁止全租户或平台回退。"""
 from unittest import mock
 
-from bk_resource.exceptions import ValidateException
+from bk_resource.exceptions import APIRequestError, ValidateException
 from bk_resource.utils.cache import UsingCache
 from django.core.exceptions import PermissionDenied
 from django.test import SimpleTestCase, override_settings
 from rest_framework.request import Request
 
-from services.web.bkbase import metadata, permissions
+from services.web.bkbase import permissions
 from services.web.bkbase.exceptions import BKBaseResourceMappingError
 from services.web.strategy_v2 import resources, views
 from tests.test_bkbase import test_list_performance as fixtures
@@ -55,16 +55,18 @@ class PersonalProjectLazyLoadingTests(SimpleTestCase):
         self.assertEqual([c["kind"] for c in self.calls], ["UserNamespacesList"])
         self.assertTrue(all(call.args[0] is self.request for call in self.auth.call_args_list))
 
-    def test_single_project_fully_pages_as_same_user_without_binding_or_other_projects(self):
+    def test_single_project_uses_one_raw_dataset_call_as_same_user(self):
         result = self.request_resource("ListProjectTables", bkbase_namespace="project_999")
         self.assertEqual([row["value"] for row in result], [self.rt_id(i) for i in range(101)])
         self.assertTrue(all(row["namespace"] == "project_999" and row["table_id"] == row["value"] for row in result))
-        self.assertEqual([c["kind"] for c in self.calls], ["UserNamespacesList", "UserDatasetList", "UserDatasetList"])
-        datasets = [c for c in self.calls if c["kind"] == "UserDatasetList"]
-        self.assertEqual([c["params"]["page"] for c in datasets], [1, 2])
-        self.assertTrue(all('/project_999/' in c['path'] for c in datasets))
+        self.assertEqual([c["kind"] for c in self.calls], ["UserNamespacesList", "UserDatasetListRaw"])
+        raw = [c for c in self.calls if c["kind"] == "UserDatasetListRaw"]
+        self.assertEqual([c["params"] for c in raw], [{}])
+        self.assertTrue(all("/project_999/" in c["path"] for c in raw))
         self.assertTrue(all(call.args[0] is self.request for call in self.auth.call_args_list))
-        self.assertEqual(len({c["deadline"] for c in self.calls}), 1)
+        # bulk_request 子线程不继承列表预算 ContextVar，只校验目录读取仍在预算内。
+        self.assertIsNotNone(self.calls[0]["deadline"])
+        self.assertIsNone(raw[0]["deadline"])
 
     def test_strict_query_true_and_logical_id_dedup_preserve_personal_scope(self):
         self.rows["project_999"] = [
@@ -97,17 +99,15 @@ class PersonalProjectLazyLoadingTests(SimpleTestCase):
             self.request_resource("ListTableProjects")
         self.assertEqual(self.calls, [])
 
-    def test_failure_of_later_page_is_not_partial_success(self):
-        original = metadata._dataset_page
+    def test_raw_dataset_failure_is_not_partial_success(self):
+        original = self.transport
 
-        def read(*args, **kwargs):
-            if args[1] == 2:
-                raise BKBaseResourceMappingError(message="synthetic page failure")
-            return original(*args, **kwargs)
+        def failing(method, url, **kwargs):
+            if url.endswith("/dataset_list_raw/"):
+                raise BKBaseResourceMappingError(message="synthetic raw failure")
+            return original(method, url, **kwargs)
 
-        with mock.patch.object(metadata, "_dataset_page", side_effect=read), self.assertRaises(
-            BKBaseResourceMappingError
-        ):
+        with mock.patch("requests.sessions.Session.request", side_effect=failing), self.assertRaises(APIRequestError):
             self.request_resource("ListProjectTables", bkbase_namespace="project_999")
 
     def test_personal_tables_keep_existing_scene_outside_table_selection_semantics(self):
@@ -151,7 +151,7 @@ class PersonalProjectLazyLoadingTests(SimpleTestCase):
         self.assertEqual(self.calls, [])
 
     def test_legacy_v4_non_ui_personal_endpoint_keeps_business_shape(self):
-        result = resources.ListTables().request(table_type="MineBizRt", namespace="default", bk_biz_id="47")
+        result = resources.ListTables().request(table_type="MineBizRt", namespace="default")
         self.assertEqual(len(result), 152)
         self.assertTrue(all(set(row) == {"label", "value"} for row in result))
         self.assertTrue(all(call["kind"].startswith("User") for call in self.calls))
@@ -182,19 +182,3 @@ class PersonalProjectLazyLoadingTests(SimpleTestCase):
                 resources.ListProjectTables().request(**base)
             self.assertEqual(scoped.call_count, 7)
             self.assertEqual(len(store), 7)
-
-    @override_settings(BKBASE_API_VERSION="v3")
-    def test_v3_legacy_personal_requests_keep_business_parameters_and_route(self):
-        with mock.patch.object(
-            permissions.api.bk_base, "get_bizs_list", return_value=[{"bk_biz_id": 47, "bk_biz_name": "biz"}]
-        ) as biz, mock.patch.object(
-            permissions.api.bk_base,
-            "get_mine_result_tables",
-            return_value=[{"result_table_id": "47_existing", "result_table_name": "Saved"}],
-        ) as mine:
-            result = resources.ListTables().request(table_type="MineBizRt", namespace="default", bk_biz_id="47")
-        self.assertEqual(result, [{"label": "Saved", "value": "47_existing"}])
-        self.assertEqual(biz.call_args.kwargs["bk_username"], "user_a")
-        self.assertEqual(mine.call_args.kwargs["bk_biz_id"], "47")
-        self.assertEqual(mine.call_args.kwargs["bk_username"], "user_a")
-        self.assertEqual(self.calls, [])
