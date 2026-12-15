@@ -18,8 +18,10 @@ from services.web.scene.constants import BindingType, VisibilityScope
 from services.web.scene.filters import BindingMetadataHelper
 from services.web.tool.constants import (
     ApiDynamicSelectInputVariable,
+    ApiFieldCategory,
     ApiToolRequestConfig,
     FieldCategory,
+    api_input_is_empty,
     normalize_single_person,
 )
 from services.web.tool.exceptions import (
@@ -48,7 +50,33 @@ def _field_error(field, message):
 
 
 def _is_candidate_value(value):
-    return type(value) in (str, int, bool) or (isinstance(value, float) and math.isfinite(value))
+    if isinstance(value, str):
+        return bool(value.strip())
+    return type(value) in (int, bool) or (isinstance(value, float) and math.isfinite(value))
+
+
+def _category(parameter):
+    source = parameter["source"]
+    return ApiFieldCategory.DYNAMIC_SELECT if source["kind"] == "platform" else source["field_category"]
+
+
+def _is_multiple(parameter):
+    category = _category(parameter)
+    return category == FieldCategory.MULTISELECT or (
+        category == FieldCategory.PERSON_SELECT and parameter["source"].get("multiple", False)
+    )
+
+
+def _sample_value(parameter):
+    """Admin 只试渲染模板。平台父选项的真实类型在查询时由候选决定。"""
+    category = _category(parameter)
+    if category == FieldCategory.TIME_RANGE_SELECT:
+        return [1700000000000, 1700000000001]
+    if category == FieldCategory.TIME_SELECT:
+        return 1700000000000
+    if category == FieldCategory.NUMBER_INPUT:
+        return 1
+    return ["1", "2"] if _is_multiple(parameter) else "1"
 
 
 def render_candidate_sql(template, params, field):
@@ -211,9 +239,9 @@ class ToolDataSources:
 
         for field in dynamic_fields:
             selected = values.get(field.raw_name)
-            if selected is None:
+            if field.is_empty(selected):
                 if field.required:
-                    raise _field_error(field.raw_name, gettext("请选择有效选项"))
+                    raise _field_error(field.raw_name, gettext("缺少必填选项"))
                 continue
             dependencies = {
                 parameter: values.get(raw_name) for parameter, raw_name in field.data_source.param_bindings.items()
@@ -266,23 +294,30 @@ class ToolDataSources:
 
     @staticmethod
     def _bound_value(parameter, value):
-        origin = parameter["source"]
-        value_type = parameter["value_type"]
-        if origin["kind"] == "platform":
+        category = _category(parameter)
+        if category == ApiFieldCategory.DYNAMIC_SELECT:
             # 平台依赖的类型由父候选决定，交给 SQL 模板按原类型绑定。
             if not _is_candidate_value(value):
                 raise ValueError
             return value
-        if value_type == "time_range":
+        if category == FieldCategory.NUMBER_INPUT:
+            if type(value) not in (int, float) or not _is_candidate_value(value):
+                raise ValueError
+            return value
+        if category == FieldCategory.TIME_SELECT:
+            if type(value) is not int:
+                raise ValueError
+            return value
+        if category == FieldCategory.TIME_RANGE_SELECT:
             if not isinstance(value, list) or len(value) != 2 or any(type(item) is not int for item in value):
                 raise ValueError
             if value[0] > value[1]:
                 raise ValueError
             return value
-        if origin["field_category"] == FieldCategory.SINGLE_PERSON_SELECT:
+        if category == FieldCategory.SINGLE_PERSON_SELECT:
             return normalize_single_person(value)
-        is_person = origin["field_category"] == FieldCategory.PERSON_SELECT
-        if value_type == "string_list":
+        is_person = category == FieldCategory.PERSON_SELECT
+        if _is_multiple(parameter):
             if is_person and isinstance(value, str):
                 # 存量 API 工具执行会把人员列表提交为逗号分隔字符串。
                 value = value.split(",")
@@ -310,7 +345,7 @@ class ToolDataSources:
         bound = {}
         for name, parameter in schema.items():
             value = values.get(name)
-            if value is None or (parameter["source"]["kind"] == "builtin" and value in ("", [])):
+            if api_input_is_empty(_category(parameter), value):
                 if parameter["required"]:
                     raise _field_error(field, gettext("缺少参数 %(parameter)s") % {"parameter": name})
                 continue
@@ -318,7 +353,7 @@ class ToolDataSources:
                 value = self._bound_value(parameter, value)
             except ValueError:
                 raise _field_error(field, gettext("参数 %(parameter)s 格式错误") % {"parameter": name}) from None
-            if parameter["value_type"] == "time_range":
+            if _category(parameter) == FieldCategory.TIME_RANGE_SELECT:
                 split = parameter["split_config"]
                 bound[split["start_field"]], bound[split["end_field"]] = value
             else:
@@ -330,8 +365,7 @@ class ToolDataSources:
         schema = self._schema(source)
         if not source.sql_template:
             return platform_dependencies(schema.values())
-        samples = {"string": "1", "string_list": ["1", "2"], "time_range": [1700000000000, 1700000000001]}
-        values = {name: samples[parameter["value_type"]] for name, parameter in schema.items()}
+        values = {name: _sample_value(parameter) for name, parameter in schema.items()}
         required_values = {name: values[name] for name, parameter in schema.items() if parameter["required"]}
         for example in (values, required_values) if required_values != values else (values,):
             render_candidate_sql(source.sql_template, self._params(source, example, source.name), source.name)

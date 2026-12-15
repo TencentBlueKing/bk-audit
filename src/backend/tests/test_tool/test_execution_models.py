@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 
+import json
+
 import pytest
 from django.apps import apps
 from django.contrib import admin
@@ -145,3 +147,31 @@ def test_data_source_admin_normalizes_valid_parameter_declarations():
 
     assert form.is_valid(), form.errors
     assert form.cleaned_data["parameter_schema"][0]["source"]["uid"] == "350a143e-09fa-4b08-87b8-01e444024d91"
+
+
+@pytest.mark.parametrize("metadata", [{}, {"value_type": "time_range"}, {"value_type": "custom"}])
+def test_admin_persists_optional_parameter_metadata(metadata):
+    source_model = apps.get_model("tool", "ToolDataSource")
+    request = RequestFactory().post("/admin/tool/tooldatasource/add/")
+
+    params = [
+        {
+            "name": "amount",
+            "source": {"kind": "builtin", "field_category": "number_input"},
+            "required": True,
+            **metadata,
+        }
+    ]
+    form = admin.site._registry[source_model].get_form(request)(
+        {
+            "namespace": "sample",
+            "name": "Number source",
+            "is_enabled": True,
+            "sql_template": "SELECT {{ bind('amount') }} AS value, 'sample' AS label",
+            "parameter_schema": json.dumps(params),
+        }
+    )
+    assert form.is_valid(), form.errors
+    source = form.save()
+    source.refresh_from_db()
+    assert source.parameter_schema == params

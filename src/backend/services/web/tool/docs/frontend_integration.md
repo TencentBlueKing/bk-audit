@@ -24,6 +24,20 @@
 - `time_range_select` 接收 `[开始毫秒时间戳, 结束毫秒时间戳]`，起止均为整数。`split_config` 指定传给上游的两个参数名，上游请求体中的值仍为毫秒整数。`output_format` 默认且仅支持 `epoch_ms`。已有的 `time_select` 是单时间组件。历史的 `submitted_at`、`updated_at`、`finished_at` 是独立的 ISO 8601 字段。
 - 工具详情对普通使用者提供 `config.output_config.response_mode` 和渲染配置，旧配置默认为 `sync`。管理端按现有管理权限读取请求认证、轮询配置和 `config.output_config.last_debug_execution_id`。
 
+## 表单空值与默认值
+
+前端可以直接提交组件原值。可省略整个未填变量。传入变量对象时仍须提供 `raw_name` 和 `value`。所有组件都将 `null`、空串和纯空白字符串视为未填。
+
+| 组件 | 其他未填形式 |
+| --- | --- |
+| `input`、`number_input`、`time_select` | 无，空数组仍按组件类型处理 |
+| `person_select`、`single_person_select`、`multiselect`、`dynamic_select` | `[]` |
+| `time_range_select` | `[]` 或两个端点都空，如 `[null, ""]`。只填一端会报错 |
+
+任意组件的 `default_value` 都可以留空，保存后为空值。提交试调、完整调试和正式执行按字段的 `required` 判断是否必填。选填空值不重查该字段的候选、不自动回填、不发往上游，也不写入历史条件摘要。隐藏参数仍须通过默认值权限检查。固定配置、分页及 `poll_params` 沿用各自协议。
+
+`0`、`false`、`"null"`、`{}`、`[""]` 和 `[null]` 都不是空值，是否有效由组件决定。动态单选仅引用平台数据源，候选值为非空白字符串、有限数字或布尔值。原样回传，数字 `0` 与布尔值 `false` 不通用。
+
 ## 从正式执行到结果
 
 ```mermaid
@@ -439,7 +453,12 @@ sequenceDiagram
 
 ## 共享数据源
 
-平台侧先登记启用的数据源，通过场景绑定授予使用范围。`GET /data_sources/?scene_id=17` 供管理表单读取已授权且启用的数据源及依赖，仅返回 `uid`、`name` 和 `parameter_schema`。`source.kind=builtin` 依赖匹配的内置字段类型，输入遵循 `value_type`，暂不支持绑定数字输入框（`number_input`）。`source.kind=platform` 依赖绑定了指定数据源 UID 的动态单选字段，直接提交父候选的 `value` 原值，即使目录仍沿用 `value_type: "string"`。
+平台侧先登记启用的数据源，通过场景绑定授予使用范围。`GET /data_sources/?scene_id=17` 供管理表单读取已授权且启用的数据源及依赖，仅返回 `uid`、`name` 和 `parameter_schema`。依赖的 `value_type` 是可选兼容元数据，声明时原样返回，省略时不补齐。它不决定校验或 SQL 绑定类型。
+
+- 内置依赖按 `source.field_category` 解析。`number_input` 传数字，`time_select` 传毫秒整数。`time_range_select` 用参数声明中的 `split_config` 拆分 SQL 绑定名，工具输入字段里的同名配置独立指定上游参数名。
+- `single_person_select` 传单个 RTX。`person_select` 的 `source.multiple=true` 表示列表，SQL 接收人员列表，上游 API 接收逗号串。存量单人声明继续支持单人值。多选下拉仅兼容存量配置。
+- 平台依赖只声明 `source.kind=platform` 和 `uid`，按父候选实际类型绑定，工具引用和平台依赖均不配置多选。当前平台数据源组件为单选。
+- 候选查询按每个依赖自己的 `required` 判断是否必填。选填空值不生成 SQL 绑定，模板应按变量是否存在决定是否拼接对应条件。
 
 工具的动态单选定义使用 `field_category: "dynamic_select"`。`data_source.uid` 引用数据源 UID，`data_source.param_bindings` 的键为 `parameter_schema[].name`，值为工具配置内对应字段的 `raw_name`。候选请求的 `params` 使用依赖名作键，取绑定字段的当前表单值。正式执行和完整调试提交 `params.tool_variables`，由后端按绑定再次查询并校验所选值。
 
@@ -449,7 +468,7 @@ sequenceDiagram
 
 带动态单选字段的平台工具仅支持 `all_scenes` 或 `specific_scenes`。创建、修改 API 执行配置或调整 `visibility` 时，工具、各动态字段引用的数据源及其依赖须至少共享一个启用场景。范围类型不符返回 400。无交集时保存失败并回滚本次改动。
 
-候选数据包含 `value` 和 `label`。内置时间范围使用 `time_range`，提交两个毫秒整数，由 `split_config` 指定起止参数名。`string_list` 仅适用于声明 `multiple: true` 的人员选择器或多选下拉。单选人员选择器 `single_person_select` 使用 `string`，默认值、候选参数和执行值均为一个 RTX 字符串，禁止数组和逗号串。原有 `person_select` 支持多选，存量单人依赖仍兼容单元素列表。正式执行也兼容存量页面提交的逗号分隔人员值。管理表单应按目录声明约束选择数量。
+候选数据包含 `value` 和 `label`。单选人员非空时只接受一个 RTX 字符串。存量 `person_select` 单人依赖仍兼容单元素列表，多人依赖也兼容逗号分隔的人员值。
 
 ```json
 {
@@ -458,9 +477,9 @@ sequenceDiagram
     {
       "uid": "350a143e-09fa-4b08-87b8-01e444024d91", "name": "示例项目账号",
       "parameter_schema": [
-        {"name": "operator", "value_type": "string", "required": true, "source": {"kind": "builtin", "field_category": "single_person_select"}},
-        {"name": "project_id", "value_type": "string", "required": true, "source": {"kind": "platform", "uid": "62fa0e20-650f-4069-b5e4-5056608cf0c6"}},
-        {"name": "time_range", "value_type": "time_range", "required": true, "source": {"kind": "builtin", "field_category": "time_range_select"}, "split_config": {"start_field": "start_time", "end_field": "end_time"}}
+        {"name": "operator", "required": true, "source": {"kind": "builtin", "field_category": "single_person_select"}},
+        {"name": "project_id", "required": true, "source": {"kind": "platform", "uid": "62fa0e20-650f-4069-b5e4-5056608cf0c6"}},
+        {"name": "time_range", "required": true, "source": {"kind": "builtin", "field_category": "time_range_select"}, "split_config": {"start_field": "start_time", "end_field": "end_time"}}
       ]
     }
   ],

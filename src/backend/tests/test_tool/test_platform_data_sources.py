@@ -7,6 +7,7 @@ import pytest
 
 from apps.permission.handlers.actions import ActionEnum
 from core.exceptions import PermissionException, ValidationError
+from services.web.common.default_value_validator import _values_are_equal_for_empty
 from services.web.common.scope_permission import ScopeContext, ScopePermission
 from services.web.scene.constants import (
     BindingType,
@@ -16,14 +17,19 @@ from services.web.scene.constants import (
 )
 from services.web.scene.models import ResourceBinding, ResourceBindingScene, Scene
 from services.web.tool import resources
-from services.web.tool.constants import ApiToolConfig
+from services.web.tool.constants import ApiToolConfig, api_input_is_empty
+from services.web.tool.data_sources import ToolDataSources
 from services.web.tool.exceptions import (
+    InputVariableMissingError,
     InvalidVariableFormatError,
     ToolDataSourceDoesNotExist,
 )
-from services.web.tool.executor.model import ToolVariable
+from services.web.tool.executions import input_summary
+from services.web.tool.executor.model import APIToolExecuteParams, ToolVariable
 from services.web.tool.executor.parser import ApiVariableParser
+from services.web.tool.executor.tool import ApiToolExecutor
 from services.web.tool.models import Tool, ToolDataSource, ToolExecution
+from services.web.tool.serializers import ToolDataSourceParameterSerializer
 from tests.test_tool.test_api_tool_files import UpstreamResponse
 
 NAMESPACE = "platform-candidate-test"
@@ -275,7 +281,8 @@ def test_account_candidate_rejects_forged_or_missing_dependency(account_tool, na
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    ("selected", "sql_value"), [("590", "'590'"), (590, "590"), (59.5, "59.5"), (0, "0"), (True, "TRUE")]
+    ("selected", "sql_value"),
+    [("590", "'590'"), (590, "590"), (59.5, "59.5"), (0, "0"), (False, "FALSE"), (True, "TRUE")],
 )
 def test_dynamic_candidates_keep_the_selected_type_through_execution(account_tool, selected, sql_value):
     tool, scene = account_tool
@@ -315,6 +322,8 @@ def test_dynamic_candidates_keep_the_selected_type_through_execution(account_too
                 },
             }
         )["data"]["result"] == {"ok": True}
+    assert upstream.call_args.kwargs["json"]["start"] == ACCOUNT_PARAMS["time_range"][0]
+    assert upstream.call_args.kwargs["json"]["end"] == ACCOUNT_PARAMS["time_range"][1]
     assert type(upstream.call_args.kwargs["json"]["game_biz"]) is type(selected)
     assert upstream.call_args.kwargs["json"]["game_biz"] == selected
 
@@ -322,8 +331,6 @@ def test_dynamic_candidates_keep_the_selected_type_through_execution(account_too
 @pytest.mark.django_db
 @pytest.mark.parametrize("unlisted", ["1", True, 2])
 def test_execution_checks_dynamic_dependencies_before_querying_dependent_field(account_tool, unlisted):
-    from services.web.tool.data_sources import ToolDataSources
-
     tool, scene = account_tool
     variables = [
         {"raw_name": "account", "value": "openid-1"},
@@ -531,8 +538,6 @@ def test_platform_candidates_do_not_expand_scene_grants_to_system_scope(candidat
     ],
 )
 def test_data_source_parameter_schema_rejects_colliding_sql_bind_names(colliding_parameter):
-    from services.web.tool.serializers import ToolDataSourceParameterSerializer
-
     first_period = {
         "name": "period",
         "value_type": "time_range",
@@ -548,9 +553,6 @@ def test_data_source_parameter_schema_rejects_colliding_sql_bind_names(colliding
 @pytest.mark.parametrize(
     ("value_type", "origin", "split"),
     [
-        ("string", {"kind": "builtin", "field_category": "number_input"}, None),
-        ("string", {"kind": "builtin", "field_category": "person_select", "multiple": True}, None),
-        ("string_list", {"kind": "builtin", "field_category": "person_select", "multiple": False}, None),
         ("string_list", {"kind": "builtin", "field_category": "input", "multiple": True}, None),
         ("string", {"kind": "builtin", "field_category": "time_range_select"}, None),
         (
@@ -558,12 +560,10 @@ def test_data_source_parameter_schema_rejects_colliding_sql_bind_names(colliding
             {"kind": "builtin", "field_category": "time_range_select", "multiple": False},
             {"start_field": "start", "end_field": "end"},
         ),
-        ("string_list", {"kind": "platform", "uid": "c28fa9de-af1f-4a27-8d1e-aa0ef7e82f91"}, None),
+        ("string_list", {"kind": "platform", "uid": "c28fa9de-af1f-4a27-8d1e-aa0ef7e82f91", "multiple": True}, None),
     ],
 )
 def test_source_parameter_schema_rejects_incompatible_declarations(value_type, origin, split):
-    from services.web.tool.serializers import ToolDataSourceParameterSerializer
-
     field = {"name": "selection", "value_type": value_type, "required": True, "source": origin}
     if split:
         field["split_config"] = split
@@ -701,8 +701,6 @@ def test_dynamic_tool_management_without_scene_view_permission(candidate_permiss
 @pytest.mark.django_db
 @pytest.mark.parametrize("selected", [["alice", "bob"], "alice,bob"])
 def test_multi_person_dependency_renders_the_same_sql_for_list_and_legacy_execution(candidate_permissions, selected):
-    from services.web.tool.data_sources import ToolDataSources
-
     scene = Scene.objects.create(name="Multi-person dependency scope")
     source, _ = _source(
         "Multi-person dependency",
@@ -739,8 +737,6 @@ def test_multi_person_dependency_renders_the_same_sql_for_list_and_legacy_execut
 
 @pytest.mark.django_db
 def test_candidate_date_format_uses_the_same_local_boundary_for_query_and_execution(candidate_permissions, settings):
-    from services.web.tool.data_sources import ToolDataSources
-
     settings.TIME_ZONE = "Asia/Shanghai"
     scene = Scene.objects.create(name="Candidate date scope")
     source, _ = _source(
@@ -843,8 +839,6 @@ def test_dynamic_tool_publish_rechecks_latest_source_authorization(candidate_per
 def test_directory_batches_bindings_and_requires_common_scene_across_dependencies():
     from django.db import connection
     from django.test.utils import CaptureQueriesContext
-
-    from services.web.tool.data_sources import ToolDataSources
 
     first = Scene.objects.create(name="Candidate inherited permission")
     second = Scene.objects.create(name="Candidate independently visible")
@@ -1063,3 +1057,202 @@ def test_single_person_dependency_uses_one_rtx_for_candidates_and_execution(cand
             with pytest.raises(ValueError):
                 ApiToolConfig.model_validate(_config({**field, "default_value": value}))
         query.assert_called_once()
+
+
+@pytest.mark.parametrize("metadata", [{}, {"value_type": "string_list"}, {"value_type": "legacy"}])
+def test_candidate_sql_types_and_admin_samples_come_from_components(metadata):
+    def param(name, category, **extra):
+        return {
+            "name": name,
+            "required": True,
+            "source": {"kind": "builtin", "field_category": category},
+            **metadata,
+            **extra,
+        }
+
+    params = [
+        param("number", "number_input"),
+        param("time", "time_select"),
+        param("range", "time_range_select", split_config={"start_field": "a", "end_field": "b"}),
+        param("person", "person_select"),
+        param("team", "person_select"),
+        param("optional", "single_person_select", required=False),
+        {
+            "name": "parent",
+            "source": {"kind": "platform", "uid": "c28fa9de-af1f-4a27-8d1e-aa0ef7e82f91"},
+            "required": True,
+            **metadata,
+        },
+    ]
+    params[4]["source"]["multiple"] = True
+    serializer = ToolDataSourceParameterSerializer(data=params, many=True)
+    assert serializer.is_valid(), serializer.errors
+    assert serializer.data == params
+    source = ToolDataSource(
+        name="fixture",
+        parameter_schema=params,
+        sql_template=(
+            "SELECT {{ bind('number') }}, {{ bind('time') }}, {{ bind('a') }}, {{ bind('b') }}, {{ bind('parent') }}"
+        ),
+    )
+    sources = ToolDataSources(NAMESPACE, [])
+    assert sources.validate_template(source)
+    values = {
+        "number": 0.5,
+        "time": 0,
+        "range": [0, 1000],
+        "person": ["a"],
+        "team": "a,b",
+        "optional": "   ",
+        "parent": False,
+    }
+    actual = sources._params(source, values, "test")
+    assert actual == {"number": 0.5, "time": 0, "a": 0, "b": 1000, "person": "a", "team": ["a", "b"], "parent": False}
+    assert actual["parent"] is False
+    for key, value in (
+        ("number", True),
+        ("time", "123"),
+        ("range", [None, 1]),
+        ("person", ["a", "b"]),
+        ("parent", "  "),
+    ):
+        with pytest.raises(ValidationError, match=key):
+            sources._params(source, {**values, key: value}, "test")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("stage", ["submit", "full", "execute"])
+def test_empty_optional_person_and_dynamic_selection_are_not_sent(candidate_permissions, stage):
+    scene = Scene.objects.create(name="Optional inputs")
+    source, _ = _source("Optional source", scene)
+    fields = [
+        _field("owner", "single_person_select", required=False, default_value=""),
+        {**_dynamic_field("choice", source), "required": False, "default_value": "stored"},
+    ]
+    tool = _tool("Optional test", scene, fields=fields)
+    params = {"tool_variables": [{"raw_name": "owner", "value": ""}, {"raw_name": "choice", "value": " "}]}
+    with patch("services.web.bkbase.query.query_sync") as query, patch(
+        "services.web.tool.executor.tool.requests.request",
+        return_value=UpstreamResponse("application/json", b'{"ok":true}'),
+    ) as upstream:
+        if stage == "execute":
+            resources.WebExecuteTool().request(
+                {
+                    "namespace": NAMESPACE,
+                    "uid": tool.uid,
+                    "params": params,
+                    "scope_type": "scene",
+                    "scope_id": str(scene.scene_id),
+                    "record_history": True,
+                }
+            )
+        else:
+            resources.ToolExecuteDebug().request(
+                {
+                    "namespace": NAMESPACE,
+                    "tool_type": "api",
+                    "config": tool.config,
+                    "params": {**params, "debug_stage": stage},
+                }
+            )
+        query.assert_not_called()
+        upstream.assert_called_once()
+        assert "json" not in upstream.call_args.kwargs
+        if stage != "submit":
+            assert ToolExecution.objects.get(namespace=NAMESPACE).input_data["summary"] == []
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("candidate", ["", "   ", float("inf"), float("nan"), None, [], {}])
+def test_invalid_candidate_values_are_not_selectable(candidate_permissions, candidate):
+    scene = Scene.objects.create(name="Invalid candidates")
+    source, _ = _source("Invalid candidate", scene)
+    with patch("services.web.bkbase.query.query_sync", return_value={"list": [{"value": candidate, "label": "test"}]}):
+        with pytest.raises(ValidationError, match="value"):
+            resources.QueryToolDataSource().request(
+                {"namespace": NAMESPACE, "data_source_uid": source.uid, "params": {}}
+            )
+
+
+@pytest.mark.parametrize(
+    "category",
+    [
+        "input",
+        "number_input",
+        "time_select",
+        "time_range_select",
+        "person_select",
+        "single_person_select",
+        "multiselect",
+        "dynamic_select",
+    ],
+)
+def test_api_component_empty_defaults_execution_and_history(category):
+    field = _field("entry", category)
+    blanks = [None, "", "  "]
+    if category == "time_range_select":
+        field["split_config"] = {"start_field": "from", "end_field": "to"}
+        blanks.extend([[None, None], ["", " "], [" ", None]])
+    if category == "dynamic_select":
+        field["data_source"] = {"uid": "c28fa9de-af1f-4a27-8d1e-aa0ef7e82f91"}
+    if category not in ("input", "number_input", "time_select"):
+        blanks.append([])
+    else:
+        assert not api_input_is_empty(category, [])
+    for value in (0, 0.0, False, "0", "false", "null", {}, [""], [None], " a "):
+        assert not api_input_is_empty(category, value)
+    for value in blanks:
+        executor = ApiToolExecutor(_config({**field, "default_value": value}))
+        variable = executor.config.input_variable[0]
+        assert variable.default_value is None
+        params = APIToolExecuteParams(tool_variables=[ToolVariable(raw_name="entry", value=value)])
+        for submitted in (params, APIToolExecuteParams()):
+            variable.required = True
+            with pytest.raises(InputVariableMissingError, match="entry"):
+                executor.prepare_request(submitted)
+            variable.required = False
+            assert "json" not in executor.prepare_request(submitted)
+            assert input_summary(executor.config, submitted) == {"summary": []}
+
+
+@pytest.mark.parametrize("value", [[None, 1], [0, " "], ["", 1000]])
+def test_incomplete_time_range_is_invalid_even_when_optional(value):
+    field = _field("period", "time_range_select", required=False, split_config={"start_field": "a", "end_field": "b"})
+    with pytest.raises(ValueError):
+        ApiToolConfig.model_validate(_config({**field, "default_value": value}))
+    with pytest.raises(InvalidVariableFormatError):
+        ApiToolExecutor(_config(field)).prepare_request({"tool_variables": [{"raw_name": "period", "value": value}]})
+
+
+@pytest.mark.parametrize("category", ["single_person_select", "dynamic_select"])
+def test_hidden_selection_checks_empty_against_permission_default(category):
+    assert _values_are_equal_for_empty([], None, category)
+    assert not _values_are_equal_for_empty([], "restricted", category)
+    assert not _values_are_equal_for_empty(False, 0, category)
+    assert not _values_are_equal_for_empty([""], None, category)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("selected, candidate", [(0, False), (False, 0)])
+def test_dynamic_selection_separates_boolean_and_number(candidate_permissions, selected, candidate):
+    scene = Scene.objects.create(name="Typed values")
+    source, _ = _source("Typed", scene)
+    sources = ToolDataSources(NAMESPACE, [scene.scene_id])
+    config = _config(_dynamic_field("business", source))
+    with patch(
+        "services.web.bkbase.query.query_sync", return_value={"list": [{"label": "test", "value": candidate}]}
+    ) as query:
+        with pytest.raises(ValidationError, match="business.*必填"):
+            sources.validate_execution(config, [ToolVariable(raw_name="business", value=[])])
+        query.assert_not_called()
+        with pytest.raises(ValidationError, match="失效"):
+            sources.validate_execution(config, [ToolVariable(raw_name="business", value=selected)])
+
+
+def test_nonempty_inputs_do_not_lose_precision_or_whitespace():
+    executor = ApiToolExecutor(_config(_field("amount", "number_input"), _field("text", "input")))
+    values = {"amount": 1.25, "text": " hello "}
+    assert (
+        executor.prepare_request({"tool_variables": [{"raw_name": k, "value": v} for k, v in values.items()]})["json"]
+        == values
+    )

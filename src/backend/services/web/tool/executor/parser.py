@@ -16,8 +16,9 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 import abc
+import math
 import numbers
-from typing import Any, Callable
+from typing import Any, Callable, Union
 
 from arrow import ParserError
 from blueapps.utils.logger import logger
@@ -146,6 +147,14 @@ class ApiVariableParser(BaseVariableParser):
 
     def __init__(self, variable: ApiInputVariableUnion):
         super().__init__(variable.field_category)
+
+    def _format_number_input(self, value: Any) -> Union[int, float]:
+        # 与候选 SQL 所用的数字一致，避免上游收到截断后的小数。存量字符串仍按原规则解析。
+        if isinstance(value, float):
+            if not math.isfinite(value):
+                raise InvalidVariableFormatError(var_type=self.field_type, value=value)
+            return value
+        return super()._format_number_input(value)
 
     def _format_dynamic_select(self, value: Any) -> Any:
         """选值已按当前范围和依赖查验，保留原类型以便写入上游 JSON。"""

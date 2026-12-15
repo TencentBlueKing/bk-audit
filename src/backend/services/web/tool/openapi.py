@@ -56,7 +56,10 @@ class ApiToolConfigurationOpenApiExtension(PydanticExtension):
                 field["anyOf"] = [*concrete, {"type": "string", "nullable": True, "enum": [None]}]
 
 
-_SINGLE_PERSON_GUIDE = "单选人员选择器 single_person_select 只传一个 RTX 字符串，不接受数组或逗号分隔的多人值。"
+_SINGLE_PERSON_GUIDE = "单选人员选择器 single_person_select 非空时只传一个 RTX 字符串，不接受非空数组或逗号分隔的多人值。"
+
+
+_FORM_INPUT_GUIDE = "表单可直接提交组件原值。缺省、null、空白字符串表示未填，人员、下拉和时间范围还可传空数组。时间范围两端均空表示未填，单端为空报错。必填项在执行时校验，选填空值不回填、不发送。"
 
 
 class ToolExecutionAutoSchema(BKResourceAutoSchema):
@@ -68,14 +71,14 @@ class ToolExecutionAutoSchema(BKResourceAutoSchema):
             "广场扩展执行在请求体顶层传 scope_type，具体场景或系统还须传 scope_id。仅在页面 URL 携带范围无效。"
             "同步保留原结果。异步返回审计侧 execution_id、业务状态和即时失败说明 message。"
             "HTTP 200 不表示任务完成。用原 ID 查询执行详情，不因提交结果未知而自动重发。"
-            f"成功后按 attachments 逐个预览或下载文件。{_SINGLE_PERSON_GUIDE}",
+            f"成功后按 attachments 逐个预览或下载文件。{_FORM_INPUT_GUIDE}{_SINGLE_PERSON_GUIDE}",
         ),
         "ToolExecuteDebug": (
             "调试 API 工具",
             "管理页显式传 params.debug_stage，编辑时传 uid。场景管理传顶层 scene_id，平台管理省略，不使用浏览范围。"
             "提交试调、轮询试调各发一次请求且不记历史。轮询试调用 poll_params 数组按 position 和 name 各填写一次。"
             "完整调试复用执行协议并记录结果。同步完整调试返回 execution_id 时，通过执行详情的 status 和 message 判断最终结果。"
-            f"{_SINGLE_PERSON_GUIDE}",
+            f"{_FORM_INPUT_GUIDE}{_SINGLE_PERSON_GUIDE}",
         ),
         "ListToolExecutions": (
             "查询执行历史",
@@ -92,6 +95,7 @@ class ToolExecutionAutoSchema(BKResourceAutoSchema):
         "ListToolDataSources": ("列出可用共享数据源", "场景管理传 scene_id，平台管理省略。返回有权使用的数据源及依赖声明。"),
         "QueryToolDataSource": (
             "按表单依赖查询候选",
+            "依赖类型由 source 声明，value_type 仅为兼容元数据。按参数自身的 required 校验，选填空值不绑定 SQL。"
             "传当前表单的依赖值，返回 items 候选列表。后续查询依赖与执行均回传 value 的原始 JSON 标量。"
             "新建和编辑使用 data_source_uid，场景管理另传 scene_id。正式使用已保存工具时传 uid、raw_name 和当前 scope_type，具体范围还需 scope_id。"
             f"{_SINGLE_PERSON_GUIDE}",
