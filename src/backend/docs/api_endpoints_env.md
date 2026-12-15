@@ -59,7 +59,7 @@
 - 用户管理、CMSI、SOPS、ITSM V4 和 BKSEC：见下表的租户选路。
 - BkBase：`BK_BASE_API_URL`：
     - 多租户固定 APIGW `api_name`=`BKAPP_BK_BASE_APIGW_NAME`，`stage="prod"`（忽略 `BKAPP_BASE_API_URL`）
-    - 多租户 V4 应用态除按资源名查 DataID 和结果表外，走 `/system/v4/...`，路径和授权清单见 [BKBase V4](../api/docs/data-platform.md#bk_base_v4)。
+    - 多租户 V4 应用态通常走 `/system/v4/...`。以下四项走 `/v4/...`：按资源名查 DataID、按资源名查结果表、读取 DataID 最新数据（`tail_kafka`）、权限核验（`direct_auth_by_resources`）。见 [BKBase V4 路径表](../api/docs/data-platform.md#bk_base_v4)。
     - 单租户优先 `BKAPP_BASE_API_URL`；否则 APIGW `api_name`=`BKAPP_BK_BASE_APIGW_NAME`，`stag="test"`
 - 监控：`BK_MONITOR_API_URL`：
     - 多租户固定 APIGW `api_name`=`BKAPP_BK_MONITOR_APIGW_NAME`，`stage="prod"`（不走 ESB）
@@ -73,7 +73,7 @@
 - IAM V4：`BK_IAM_V4_API_URL` 优先使用 `BKAPP_BK_IAM_V4_API_URL`；未填则按 `BKAPP_BKIAM_APIGW_NAME` 构造 APIGW 地址。
     - 多租户用 `prod`；单租户生产用 `prod`，非生产用 `stage`。
     - 启用 IAM V4 时，在加载配置时校验最终地址：必须是带 stage 路径的 HTTPS URL，不允许包含账号密码、查询参数或片段。不合法直接报错。
-    - V4 回调取 token 也使用该地址；模型同步命令必须显式设置 `BKAPP_BK_IAM_V4_API_URL`，不会使用默认地址。
+    - 系统详情与回调取 token 共用 `BKAPP_BK_IAM_V4_SYSTEM_DETAIL_ACTION`，按[网关实际发布的详情路径](../api/docs/identity-and-workflow.md#bk_iam_v4)配置。模型同步命令必须显式设置 `BKAPP_BK_IAM_V4_API_URL`，不会使用默认地址。
     - 多租户 IAM V4 调用 `POST /api/v1/iam/resources/` 时，请求头 `X-Bk-Tenant-Id` 必须等于接收实例的 `BKAPP_AUDIT_INSTANCE_TENANT_ID`。例如发给 `demo` 实例就带 `demo`；Basic token 正确但租户头缺失或错误仍返回 403。审计出站取共享 token 时仍使用 system 租户。
 
 ## 相关网关的租户选路

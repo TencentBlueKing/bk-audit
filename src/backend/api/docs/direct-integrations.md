@@ -40,9 +40,7 @@ IAM V4 并不保证所有 V3 授权都可撤掉；兼容入口和影子对比以
 ## IAM 入站资源回调
 
 - **方向**：IAM → 审计，`POST /api/v1/iam/resources/`。网关 API 的出站授权不能代替回调入口的网络可达、租户路由和回调凭据。
-- **校验**：V3 使用 SDK；V4 使用审计应用身份向注册租户读取同一系统的回调令牌，复用系统详情路径
-  `GET /api/v1/open/rabc/share/model/systems/{system_id}/`、`fields=system_info`
-  。取令牌的注册租户和入站资源的目标租户不是一回事。[鉴权实现](../../apps/permission/handlers/iam_v4.py) · [路由注册](../../apps/permission/urls.py)
+- **校验**：V3 使用 SDK；V4 由审计应用在注册租户调用 [GET 系统详情](identity-and-workflow.md#bk_iam_v4)，传 `fields=system_info` 读取回调令牌。多租户入站回调的租户头应与接收实例一致。[鉴权实现](../../apps/permission/handlers/iam_v4.py) · [路由注册](../../apps/permission/urls.py)
 - **验收**：使用上游合法的测试回调，确认回调命中正确的租户实例；系统模型写入成功不等于资源回调成功。
 
 ## 其他直连或独立认证

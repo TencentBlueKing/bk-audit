@@ -32,6 +32,8 @@
 `subject` 与网关认证主体不是一回事。回调读取令牌为应用态，使用 `BKAPP_SYSTEM_TENANT_ID`（默认 `system`
 ）；普通运行时接口仍按实例租户。模型同步是 [独立管理权限](direct-integrations.md#iam-v4-模型同步)。
 
+系统详情和回调取令牌共用 `BKAPP_BK_IAM_V4_SYSTEM_DETAIL_ACTION`。网关发布的是 `rbac` 时填 `/api/v1/open/rbac/share/model/systems/{system_id}/`；未配置时使用下表的 `rabc` 路径。只申请环境实际使用的详情路径，系统列表仍走 `rbac`。
+
 | Resource                           | 方法     | 相对路径或配置项                                                                     | 审计侧身份          | 已见引用                                         |
 |------------------------------------|----------|--------------------------------------------------------------------------------------|---------------------|--------------------------------------------------|
 | `ListSystemResource`               | `GET`    | `/api/v1/open/rbac/share/model/systems/`                                             | SDK 默认            | [代码](../../apps/meta/handlers/system_sync.py)  |
