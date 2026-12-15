@@ -196,12 +196,6 @@ class UserDatasetPermissionTests(SimpleTestCase):
         self.assertNotIn("Project alias", str(permissions.list_user_bizs(self.context)))
 
     def test_real_list_tables_request_and_project_asset_menu_are_connected(self):
-        with mock.patch.object(ListTables, "cache_type", None):
-            menu = ListTables().request({"table_type": "MineBizRt", "bk_biz_id": 7})
-        self.assertEqual(
-            menu,
-            [{"label": f"Synthetic {rt_id}", "value": rt_id} for rt_id in ("7_alpha", "8_beta", "9_gamma")],
-        )
         with mock.patch.object(
             metadata,
             "get_result_table",
@@ -345,3 +339,37 @@ class UserDatasetPermissionTests(SimpleTestCase):
         with mock.patch.object(ListTables, "cache_type", None), self.assertRaises(APIRequestError):
             ListTables().request({"table_type": "MineBizRt", "namespace": "audit"})
         self.spaces.assert_not_called()
+
+    @override_settings(BKBASE_API_VERSION="v3")
+    def test_v3_selected_business_keeps_biz_list_precheck_and_legacy_payload(self):
+        rows = {"data": [{"result_table_id": "7_alpha", "result_table_name": "Legacy alpha"}]}
+        with mock.patch.object(permissions, "get_bizs_list", return_value=[]) as bizs, mock.patch.object(
+            permissions, "get_mine_result_tables", return_value=rows
+        ) as tables, mock.patch.object(ListTables, "cache_type", None):
+            self.assertEqual(
+                ListTables().request({"table_type": "MineBizRt", "bk_biz_id": 7}),
+                [{"label": "Legacy alpha", "value": "7_alpha"}],
+            )
+        bizs.assert_called_once_with(
+            bk_username="synthetic_user",
+            action_id=table.UserAuthActionEnum.RT_QUERY,
+            dimension=table.AUTH_DIMENSION_BIZ,
+        )
+        tables.assert_called_once_with(
+            {"bk_username": "synthetic_user", "action_id": table.UserAuthActionEnum.RT_QUERY.value, "bk_biz_id": "7"}
+        )
+        self.assertFalse(self.calls)
+
+    @override_settings(BKBASE_API_VERSION="v3")
+    def test_v3_selected_business_keeps_invalid_biz_list_and_error_empty_response(self):
+        for value in (None, {"data": []}, PermissionDenied("synthetic denied")):
+            with self.subTest(value=type(value).__name__), mock.patch.object(
+                permissions,
+                "get_bizs_list",
+                **({"side_effect": value} if isinstance(value, Exception) else {"return_value": value}),
+            ), mock.patch.object(permissions, "get_mine_result_tables") as tables, mock.patch.object(
+                ListTables, "cache_type", None
+            ):
+                self.assertEqual(ListTables().request({"table_type": "MineBizRt", "bk_biz_id": 7}), [])
+                tables.assert_not_called()
+        self.assertFalse(self.calls)

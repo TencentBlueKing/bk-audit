@@ -1,8 +1,10 @@
 """验证个人权限与平台权限隔离，指定负责人不被冒充。"""
+from copy import deepcopy
+from types import SimpleNamespace
 from unittest import mock
 
 from django.core.exceptions import PermissionDenied
-from django.test import SimpleTestCase, override_settings
+from django.test import RequestFactory, SimpleTestCase, override_settings
 
 from services.web.bkbase import permissions
 from services.web.bkbase.common import get_bkbase_context
@@ -13,14 +15,24 @@ from services.web.strategy_v2.utils.table import MineBizRtTableHandler
 @override_settings(BKBASE_API_VERSION="v4")
 class PermissionTests(SimpleTestCase):
     def setUp(self):
+        self.request = RequestFactory().get("/synthetic/")
+        self.request.user = SimpleNamespace(bk_username="user_a", is_authenticated=True)
+        self.request.COOKIES["bk_token"] = "synthetic"
         self.context = {
             "version": "v4",
             "user": "user_a",
-            "request": mock.Mock(),
+            "request": self.request,
             "tenant": "tenant_a",
             "namespace": "audit",
         }
-        self.context["request"].user.bk_username = "user_a"
+        self.enterContext(mock.patch("blueapps.utils.request_provider.get_local_request", return_value=self.request))
+        self.enterContext(
+            mock.patch.object(
+                permissions.api.bk_base_v4.UserBkBaseV4Resource,
+                "build_auth_args",
+                return_value={"bk_token": "synthetic"},
+            )
+        )
 
     def test_platform_cannot_stand_for_personal_user(self):
         with self.assertRaises(PermissionDenied):
@@ -100,23 +112,21 @@ class PermissionTests(SimpleTestCase):
             ), mock.patch.object(
                 permissions, "list_user_projects", return_value=projects
             ) as listing, mock.patch(
-                "services.web.strategy_v2.utils.table.api.bk_base_v4.user_dataset_list_raw.bulk_request",
-                return_value=batches,
-            ) as bulk:
+                "services.web.strategy_v2.utils.table.api.bk_base_v4.user_dataset_list_raw",
+                return_value=deepcopy(batches[0]),
+            ) as raw:
                 self.assertEqual(MineBizRtTableHandler("MineBizRt", namespace="audit").list_tables(), expected)
             self.assertEqual(listing.call_args.kwargs, {"context": self.context})
             if not projects:
-                bulk.assert_not_called()
+                raw.assert_not_called()
             else:
                 self.assertEqual(
-                    bulk.call_args.args[0],
-                    [
-                        {
-                            "tenant": "tenant_a",
-                            "namespace": "project_7",
-                            "_request": self.context["request"],
-                        }
-                    ],
+                    raw.call_args.kwargs,
+                    {
+                        "tenant": "tenant_a",
+                        "namespace": "project_7",
+                        "_request": self.context["request"],
+                    },
                 )
 
     def test_raw_dataset_rows_without_logical_id_do_not_raise_key_error(self):
@@ -136,8 +146,8 @@ class PermissionTests(SimpleTestCase):
         ), mock.patch.object(
             permissions, "list_user_projects", return_value=["project_7"]
         ), mock.patch(
-            "services.web.strategy_v2.utils.table.api.bk_base_v4.user_dataset_list_raw.bulk_request",
-            return_value=batches,
+            "services.web.strategy_v2.utils.table.api.bk_base_v4.user_dataset_list_raw",
+            return_value=deepcopy(batches[0]),
         ):
             self.assertEqual(
                 MineBizRtTableHandler("MineBizRt", namespace="audit").list_tables(),
@@ -150,8 +160,8 @@ class PermissionTests(SimpleTestCase):
         ), mock.patch.object(
             permissions, "list_user_projects", return_value=["project_7"]
         ), mock.patch(
-            "services.web.strategy_v2.utils.table.api.bk_base_v4.user_dataset_list_raw.bulk_request",
-            return_value=[{}],
+            "services.web.strategy_v2.utils.table.api.bk_base_v4.user_dataset_list_raw",
+            return_value={},
         ), self.assertRaises(
             BKBaseResourceMappingError
         ):
@@ -186,16 +196,16 @@ class PermissionTests(SimpleTestCase):
         ), mock.patch.object(
             permissions, "list_user_projects", return_value=["project_7"]
         ), mock.patch(
-            "services.web.strategy_v2.utils.table.api.bk_base_v4.user_dataset_list_raw.bulk_request",
-            return_value=batches,
+            "services.web.strategy_v2.utils.table.api.bk_base_v4.user_dataset_list_raw",
+            return_value=deepcopy(batches[0]),
         ), mock.patch.object(
             permissions, "list_user_rts", side_effect=AssertionError("paginated fallback called")
         ):
+            # 保存链路只接受标准逻辑 RT ID，非标准 name 不进入候选。
             self.assertEqual(
                 MineBizRtTableHandler("MineBizRt", namespace="audit").list_tables(),
                 [
                     {"label": "e——risk", "value": "5016887_empty_risk"},
-                    {"label": "exxxrisk", "value": "xxxxxx"},
                 ],
             )
 
@@ -208,22 +218,20 @@ class PermissionTests(SimpleTestCase):
         ), mock.patch.object(
             permissions, "list_user_projects", return_value=["project_7"]
         ), mock.patch(
-            "services.web.strategy_v2.utils.table.api.bk_base_v4.user_dataset_list_raw.bulk_request",
-            return_value=batches,
-        ) as bulk:
+            "services.web.strategy_v2.utils.table.api.bk_base_v4.user_dataset_list_raw",
+            return_value=deepcopy(batches[0]),
+        ) as raw:
             self.assertEqual(
                 MineBizRtTableHandler("MineBizRt", namespace="audit", bkbase_namespace="project_7").list_tables(),
                 [{"label": "Synthetic", "value": "7_alpha"}],
             )
             self.assertEqual(
-                bulk.call_args.args[0],
-                [
-                    {
-                        "tenant": "tenant_a",
-                        "namespace": "project_7",
-                        "_request": self.context["request"],
-                    }
-                ],
+                raw.call_args.kwargs,
+                {
+                    "tenant": "tenant_a",
+                    "namespace": "project_7",
+                    "_request": self.context["request"],
+                },
             )
         with mock.patch(
             "services.web.strategy_v2.utils.table.get_bkbase_context", return_value=self.context
