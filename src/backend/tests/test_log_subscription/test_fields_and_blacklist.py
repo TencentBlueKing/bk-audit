@@ -26,7 +26,7 @@ from services.web.log_subscription.constants import (
     GLOBAL_FIELD_BLACKLIST_SOURCE_ID,
     LOG_SUBSCRIPTION_FIELD_BLACKLIST_KEY,
 )
-from services.web.log_subscription.exceptions import FieldNotAllowed
+from services.web.log_subscription.exceptions import FieldNotAllowed, NoAvailableFields
 from services.web.log_subscription.models import (
     LogDataSource,
     LogSubscription,
@@ -318,6 +318,78 @@ class TestDataSourceFields(TestCase):
 
         # 验证 count_sql
         self.assertIn("SELECT COUNT(*)", count_sql)
+
+    def test_query_all_allowed_fields_blacklisted_rejected(self):
+        """测试查询：允许字段全部被黑名单过滤 -> 查询前拒绝，不调用下游"""
+        blacklist_config = {
+            GLOBAL_FIELD_BLACKLIST_SOURCE_ID: ["event_id", "username", "action_id", "system_id", "start_time"],
+        }
+        request_data = {
+            "token": self.token,
+            "source_id": "audit_log_with_fields",
+            "start_time": 1734589800000,
+            "end_time": 1734593400000,
+            "page": 1,
+            "page_size": 10,
+        }
+
+        validated_data = self.resource.validate_request_data(request_data)
+        with patch.object(GlobalMetaConfig, "get", return_value=blacklist_config), patch(
+            "services.web.log_subscription.resources.subscription.bkbase_query.query_sync_bulk"
+        ) as mock_query:
+            with self.assertRaises(NoAvailableFields):
+                self.resource.perform_request(validated_data)
+
+        mock_query.assert_not_called()
+
+    def test_query_partial_blacklisted_fields_uses_remaining(self):
+        """测试查询：部分允许字段被黑名单过滤 -> SELECT 使用剩余允许字段"""
+        blacklist_config = {
+            GLOBAL_FIELD_BLACKLIST_SOURCE_ID: ["event_id", "username"],
+        }
+        request_data = {
+            "token": self.token,
+            "source_id": "audit_log_with_fields",
+            "start_time": 1734589800000,
+            "end_time": 1734593400000,
+            "page": 1,
+            "page_size": 10,
+            "raw": True,
+        }
+
+        validated_data = self.resource.validate_request_data(request_data)
+        with patch.object(GlobalMetaConfig, "get", return_value=blacklist_config):
+            result = self.resource.perform_request(validated_data)
+
+        query_sql = result["query_sql"]
+        select_clause = query_sql.split("FROM")[0]
+        self.assertNotIn("SELECT *", query_sql)
+        self.assertNotIn("`event_id`", select_clause)
+        self.assertNotIn("`username`", select_clause)
+        self.assertIn("`action_id`", select_clause)
+        self.assertIn("`system_id`", select_clause)
+        self.assertIn("`start_time`", select_clause)
+
+    def test_query_without_fields_config_keeps_select_star_with_blacklist(self):
+        """测试查询：数据源未配置字段限制 -> 存在黑名单时仍保持 SELECT *"""
+        blacklist_config = {
+            GLOBAL_FIELD_BLACKLIST_SOURCE_ID: ["any_field"],
+        }
+        request_data = {
+            "token": self.token,
+            "source_id": "audit_log_without_fields",
+            "start_time": 1734589800000,
+            "end_time": 1734593400000,
+            "page": 1,
+            "page_size": 10,
+            "raw": True,
+        }
+
+        validated_data = self.resource.validate_request_data(request_data)
+        with patch.object(GlobalMetaConfig, "get", return_value=blacklist_config):
+            result = self.resource.perform_request(validated_data)
+
+        self.assertIn("SELECT *", result["query_sql"])
 
 
 class TestFieldBlacklist(TestCase):

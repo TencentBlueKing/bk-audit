@@ -36,6 +36,7 @@ from services.web.log_subscription.exceptions import (
     DataSourceNotInSubscription,
     FieldNotAllowed,
     LogSubscriptionNotFound,
+    NoAvailableFields,
 )
 from services.web.log_subscription.models import LogDataSource, LogSubscription
 from services.web.log_subscription.serializers import (
@@ -466,6 +467,7 @@ class QueryLogSubscription(LogSubscriptionMeta):
 
         Raises:
             FieldNotAllowed: 请求字段不在数据源允许的字段范围内
+            NoAvailableFields: 数据源已配置字段限制，但允许字段全部被黑名单过滤
         """
         # 数据源配置的允许字段列表
         allowed_fields = data_source.fields or []
@@ -499,10 +501,16 @@ class QueryLogSubscription(LogSubscriptionMeta):
             # 用户字段校验通过，使用用户指定的字段
             fields_to_select = custom_fields
         else:
-            # 用户未指定字段，使用数据源配置的字段（如果配置了），并剔除黑名单字段
-            fields_to_select = (
-                [name for name in allowed_fields if name not in blacklist_fields] if allowed_fields else []
-            )
+            # 用户未指定字段：
+            # - 数据源未配置字段限制：返回空列表，保持 SELECT * 语义
+            # - 数据源已配置字段限制：按配置字段剔除黑名单后返回，
+            #   过滤后无可用字段时拒绝查询
+            if not allowed_fields:
+                fields_to_select = []
+            else:
+                fields_to_select = [name for name in allowed_fields if name not in blacklist_fields]
+                if not fields_to_select:
+                    raise NoAvailableFields(source_id=data_source.source_id)
 
         # 如果没有字段列表，返回空（表示 SELECT *）
         if not fields_to_select:
