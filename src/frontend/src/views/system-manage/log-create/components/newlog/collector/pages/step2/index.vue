@@ -105,7 +105,7 @@
                     <auth-component
                       action-id="create_collection_v2_bk_log"
                       :label="`${item.name}(${item.id})`"
-                      :permission="item.hasCreatePermission"
+                      :permission="item.permissionReady ? item.hasCreatePermission : true"
                       :resource="item.id"
                       :value="item.id">
                       <div style="display: flex;">
@@ -344,24 +344,35 @@
   });
 
   const handleFilterBizList = () => {
-    const onAuthList = bizList.value.filter(item => item.permission.view_business_v2_bk_log); // 有权限
-    const unAuthList = bizList.value.filter(item => !item.permission.view_business_v2_bk_log); // 无权限
-    bizList.value = onAuthList.concat(unAuthList);
-    initBizList.value = _.cloneDeep(bizList.value);
-
-    // 与提交时权限校验同源：按「采集新建」权限判断空间能否选择
     bizList.value.forEach((item) => {
       const biz = item as Record<string, any>;
+      biz.permissionReady = false;
       biz.hasCreatePermission = false;
       biz.disabled = true;
-      IamManageService.getApplyData({
-        action_ids: 'create_collection_v2_bk_log',
-        resources: String(item.id),
-      }).then((data) => {
-        biz.hasCreatePermission = data.hasPermission;
-        biz.disabled = !data.hasPermission;
-        bizList.value = [...bizList.value];
-      }).catch(() => {});
+    });
+    bizList.value = [...bizList.value];
+
+    // 用采集新建的 check 判断能否选择；申请链接只在确认无权后由权限弹窗获取
+    Promise.all(bizList.value.map(async (item) => {
+      const biz = item as Record<string, any>;
+      try {
+        const data = await IamManageService.check({
+          action_ids: 'create_collection_v2_bk_log',
+          resources: String(item.id),
+        });
+        const allowed = Boolean(data.create_collection_v2_bk_log);
+        biz.hasCreatePermission = allowed;
+        biz.disabled = !allowed;
+      } catch {
+        biz.hasCreatePermission = false;
+        biz.disabled = true;
+      }
+      biz.permissionReady = true;
+    })).finally(() => {
+      const allowedList = bizList.value.filter(item => (item as Record<string, any>).hasCreatePermission);
+      const deniedList = bizList.value.filter(item => !(item as Record<string, any>).hasCreatePermission);
+      bizList.value = allowedList.concat(deniedList);
+      initBizList.value = _.cloneDeep(bizList.value);
     });
   };
 
@@ -403,9 +414,9 @@
   // 切换业务时需要重置采集目标数据
   let lastValidBizId = localFormData.value.bk_biz_id;
   const handleBizIdChange = () => {
-    const selected = bizList.value.find(item => item.id === localFormData.value.bk_biz_id);
-    // 兜底：键盘等绕过遮罩的路径也不允许选中无权限空间
-    if (selected && !(selected as Record<string, any>).hasCreatePermission) {
+    const selected = bizList.value.find(item => item.id === localFormData.value.bk_biz_id) as Record<string, any> | undefined;
+    // 校验未返回，或 check 确认无权时，不保留这次选择
+    if (selected && (!selected.permissionReady || !selected.hasCreatePermission)) {
       localFormData.value.bk_biz_id = lastValidBizId;
       return;
     }
