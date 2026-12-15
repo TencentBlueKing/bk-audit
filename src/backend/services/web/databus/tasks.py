@@ -20,11 +20,13 @@ import datetime
 import os
 import time
 import traceback
-from typing import Dict, Optional, Type
+from functools import partial
+from typing import Any, Dict, List, Optional, Tuple, Type
 
 import requests
 from bk_resource import resource
 from bk_resource.exceptions import APIRequestError
+from bk_resource.utils.thread_backend import ThreadPool
 from blueapps.contrib.celery_tools.periodic import periodic_task
 from blueapps.core.celery import celery_app
 from blueapps.utils.logger import logger
@@ -36,6 +38,7 @@ from django.utils import timezone
 from django.utils.translation import gettext
 
 from api.bk_base.constants import StorageType
+from api.bk_monitor.constants import BKMONITOR_METRIC_MAX_BATCH_SIZE
 from apps.exceptions import CoreException
 from apps.meta.constants import ConfigLevelChoices
 from apps.meta.models import GlobalMetaConfig, ResourceType, System
@@ -53,8 +56,16 @@ from services.web.bkbase.constants import BKBaseVersion
 from services.web.common.monitor import (
     AssetSyncAnomalyEvent,
     AssetSyncCheckAnomalyEvent,
+    LogCollectFlowMetric,
 )
 from services.web.databus.collector.check.handlers import ReportCheckHandler
+from services.web.databus.collector.check.log_flow_sampler import (
+    SAMPLE_CUSTOM_TYPES,
+    STORAGE_TYPES,
+    build_storage_sample,
+    sample_source,
+    sample_storage_watermarks,
+)
 from services.web.databus.collector.etl.base import EtlClean
 from services.web.databus.collector.handlers import TailLogHandler
 from services.web.databus.collector.snapshot.join.base import (
@@ -72,16 +83,22 @@ from services.web.databus.constants import (
     ASSET_RISK_BKBASE_RT_ID_KEY,
     ASSET_STRATEGY_BKBASE_RT_ID_KEY,
     ASSET_STRATEGY_TAG_BKBASE_RT_ID_KEY,
+    ASSET_SYNC_CHECK_STAT_MAX_AGE,
+    ASSET_SYNC_STATUS_MSG_ALERT_MAX_LENGTH,
     ASSET_TICKET_NODE_BKBASE_RT_ID_KEY,
     ASSET_TICKET_PERMISSION_BKBASE_RT_ID_KEY,
+    CHECK_FAILED_STORAGE_ALL,
+    CHECK_METRIC_NONE,
     COLLECTOR_PLUGIN_ID,
     PULL_HANDLER_PRE_CHECK_TIMEOUT,
     AssetSyncAnomalyReason,
+    CheckErrorReason,
     CheckErrorType,
     EtlConfigEnum,
     JoinDataType,
     PluginSceneChoices,
     SnapshotRunningStatus,
+    SourcePlatformChoices,
 )
 from services.web.databus.models import (
     CollectorConfig,
@@ -493,6 +510,29 @@ def create_or_update_plugin_etl(collector_plugin_id: int = None, *, retry_failed
             bkbase_clean.record_plugin_failure(plugin, error)
 
 
+def _check_error_reason(err: Exception) -> str:
+    """把校验任务捕获到的异常收敛成固定的失败原因，作为监控指标的维度。"""
+
+    if isinstance(err, requests.exceptions.Timeout):
+        return CheckErrorReason.TIMEOUT.value
+    if isinstance(err, requests.exceptions.ConnectionError):
+        return CheckErrorReason.CONNECTION_ERROR.value
+    if isinstance(err, (requests.exceptions.HTTPError, APIRequestError)):
+        return CheckErrorReason.QUERY_FAILED.value
+    return CheckErrorReason.UNKNOWN.value
+
+
+def _query_storage_count(count_sql: str, storage_type: str) -> Tuple[Optional[int], Optional[Exception]]:
+    """对单种存储执行 count(*)，返回 (数量, 异常)；查询失败时数量为 None。"""
+
+    try:
+        resp = bkbase_query.query_sync(count_sql, prefer_storage=storage_type)
+        return (resp or {}).get("list", [{}])[0].get("count", 0), None
+    except Exception as e:  # NOCC:broad-except(需要处理所有错误)
+        logger.exception("[JoinDataCheckFailed] Error while querying storage(%s): %s", storage_type, e)
+        return None, e
+
+
 @periodic_task(run_every=crontab(minute="0", hour="5"), time_limit=settings.DEFAULT_CACHE_LOCK_TIMEOUT)
 @lock(lock_name="celery:check_join_data")
 def check_join_data():
@@ -506,7 +546,12 @@ def check_join_data():
         join_data_type = snapshot.join_data_type
 
         # 获取系统和资源类型信息
-        system = System.objects.get(system_id=system_id)
+        try:
+            system = System.objects.get(system_id=system_id)
+        except System.DoesNotExist:
+            # 只跳过这一个资产。整个任务若在这里中断，排在后面的资产会沿用前一天的统计被上报
+            logger.error("[JoinDataCheckFailed] System Not Found => %s/%s", system_id, resource_type_id)
+            continue
         try:
             resource_type = ResourceType.objects.get(system_id=system_id, resource_type_id=resource_type_id)
         except ResourceType.DoesNotExist:
@@ -522,6 +567,7 @@ def check_join_data():
         }
 
         error_type = None
+        error_reason = None
         try:
             # 设置 HttpPullHandler
             pull_handler = HttpPullHandler(system, resource_type, Snapshot(), join_data_type)
@@ -536,43 +582,44 @@ def check_join_data():
             resp.raise_for_status()  # 检查请求是否成功
             content = resp.json()
             result = content.get("result", True)
-            http_pull_count = content.get("data", {}).get("count", 0)
+            http_pull_count = (content.get("data") or {}).get("count")
+            if not isinstance(http_pull_count, int):
+                # 返回成功却没有带数量时，不能记成“源端数量为 0”：那样该资产的差异率是 0，真实缺口会被掩盖
+                http_pull_count = 0
+                result = False
             if not result:
                 error_type = CheckErrorType.SOURCE.value
+                error_reason = CheckErrorReason.QUERY_FAILED.value
         except Exception as e:  # NOCC:broad-except(需要处理所有错误)
             # 如果发生异常，将 storage_count 设置为 0，并且 result 设置为 False
             logger.exception("[JoinDataCheckFailed] Error while querying source: %s", e)
             http_pull_count = 0
             result = False
             error_type = CheckErrorType.SOURCE.value
+            error_reason = _check_error_reason(e)
         # 请求存储中的数据总数
         count_sql = f"select count(*) as count from {snapshot.bkbase_table_id} limit 1"
-        bulk_req_params = [
-            {
-                "sql": count_sql,
-                "prefer_storage": StorageType.DORIS.value,
-            },
-            {
-                "sql": count_sql,
-                "prefer_storage": StorageType.HDFS.value,
-            },
-        ]
+        # Doris 和 HDFS 分开查询：一边失败不影响另一边，并能记录是哪种存储失败
+        doris_storage_count, doris_error = _query_storage_count(count_sql, StorageType.DORIS.value)
+        hdfs_storage_count, hdfs_error = _query_storage_count(count_sql, StorageType.HDFS.value)
 
-        try:
-            # 尝试发送请求获取存储中的 count 数据
-            bulk_resp = bkbase_query.query_sync_bulk(bulk_req_params)
-            doris_count_resp, hdfs_count_resp = bulk_resp
-            doris_storage_count = doris_count_resp.get("list", [{}])[0].get("count", 0)
-            hdfs_storage_count = hdfs_count_resp.get("list", [{}])[0].get("count", 0)
-        except Exception as e:  # NOCC:broad-except(需要处理所有错误)
-            # 如果发生异常，将 storage_count 设置为 0，并且 result 设置为 False
-            logger.exception("[JoinDataCheckFailed] Error while querying storage: %s", e)
-            doris_storage_count = 0
-            hdfs_storage_count = 0
+        failed_storage = None
+        if doris_error is not None and hdfs_error is not None:
+            failed_storage = CHECK_FAILED_STORAGE_ALL
+        elif doris_error is not None:
+            failed_storage = StorageType.DORIS.value
+        elif hdfs_error is not None:
+            failed_storage = StorageType.HDFS.value
+
+        if failed_storage is not None:
+            # 查询失败的存储数量记 0，成功的另一边如实保留；任一存储失败，整次检查即视为失败
+            doris_storage_count = doris_storage_count or 0
+            hdfs_storage_count = hdfs_storage_count or 0
             result = False
             # 仅当源端未失败时才标记为存储失败，避免覆盖先发生的源端故障
             if not error_type:
                 error_type = CheckErrorType.STORAGE.value
+                error_reason = _check_error_reason(doris_error or hdfs_error)
 
         # 将结果保存到 JoinDataCheckStatistic 表
         SnapshotCheckStatistic.objects.update_or_create(
@@ -585,6 +632,9 @@ def check_join_data():
                 "hdfs_storage_count": hdfs_storage_count,
                 "result": result,
                 "error_type": error_type,
+                "error_reason": error_reason,
+                "failed_storage": failed_storage,
+                "checked_at": timezone.now(),
             },
         )
 
@@ -819,6 +869,8 @@ def report_asset_sync_status():
             dedup_key = f"asset_sync:alert:{snap.system_id}:{snap.resource_type_id}:{reason}"
             if not cache.add(dedup_key, "1", dedup_ttl):
                 continue
+            # 失败原因只拼进告警正文（extra 不进入维度），让看告警的人不用进后台查 status_msg
+            status_msg = (snap.status_msg or "")[:ASSET_SYNC_STATUS_MSG_ALERT_MAX_LENGTH]
             AssetSyncAnomalyEvent(
                 target=f"{snap.system_id}_{snap.resource_type_id}",
                 context={
@@ -827,6 +879,7 @@ def report_asset_sync_status():
                     "join_data_type": snap.join_data_type,
                     "reason": reason,
                 },
+                extra={"status_msg": status_msg} if status_msg else None,
             ).report()
         except Exception as err:
             logger.exception(
@@ -835,12 +888,20 @@ def report_asset_sync_status():
     logger.info("[AssetSyncReport] status anomaly events reported")
 
 
+def _is_current_round_stat(stat: SnapshotCheckStatistic) -> bool:
+    """统计是否由最近一轮校验写入。校验任务中断或资产被跳过时留下的旧统计，不能当作当天结果上报。"""
+
+    return stat.checked_at is not None and timezone.now() - stat.checked_at <= datetime.timedelta(
+        seconds=ASSET_SYNC_CHECK_STAT_MAX_AGE
+    )
+
+
 @periodic_task(run_every=crontab(minute="0", hour="6"), time_limit=settings.DEFAULT_CACHE_LOCK_TIMEOUT)
 @lock(lock_name="celery:report_asset_sync_count")
 def report_asset_sync_count():
     """
     资产同步「数量差异」上报(复用check_join_data结果）
-    上报数量差异指标 + 数据类事件（SOURCE_PULL_FAILED / STORAGE_QUERY_FAILED）
+    上报数量差异指标 + 检查结果指标 + 数据类事件（SOURCE_PULL_FAILED / STORAGE_QUERY_FAILED）
     """
     # 仅上报未关闭的「资产(asset)」快照
     active_keys = set(
@@ -849,11 +910,37 @@ def report_asset_sync_count():
         ).values_list("system_id", "resource_type_id")
     )
     metric_records = []
-    stats = list(SnapshotCheckStatistic.objects.all())
+    # 检查结果指标：成功和失败都报，监控侧可按资产统计失败次数、失败原因和失败的存储
+    check_records = []
+    # 只采用最近一轮校验写入的统计：检查结果指标、差异率指标和检查失败事件都以它为准
+    all_stats = list(SnapshotCheckStatistic.objects.all())
+    stats = [stat for stat in all_stats if _is_current_round_stat(stat)]
+    if len(stats) != len(all_stats):
+        logger.info("[AssetSyncReport] stale check statistics skipped: %s records", len(all_stats) - len(stats))
     for stat in stats:
         if stat.join_data_type != JoinDataType.ASSET.value:
             continue
         if (stat.system_id, stat.resource_type_id) not in active_keys:
+            continue
+        check_records.append(
+            {
+                "target": f"{stat.system_id}_{stat.resource_type_id}",
+                "metrics": {
+                    "asset_sync_check_failed": 0 if stat.result else 1,
+                    "http_pull_count": stat.http_pull_count,
+                },
+                "dimension": {
+                    "system_id": stat.system_id,
+                    "resource_type_id": stat.resource_type_id,
+                    "join_data_type": stat.join_data_type,
+                    "error_type": stat.error_type or CHECK_METRIC_NONE,
+                    "error_reason": stat.error_reason or CHECK_METRIC_NONE,
+                    "failed_storage": stat.failed_storage or CHECK_METRIC_NONE,
+                },
+            }
+        )
+        # 检查失败不是数据丢失：失败的资产只走异常事件，不进入差异率
+        if not stat.result:
             continue
         for storage_type, storage_count in (
             (StorageType.DORIS.value, stat.doris_storage_count),
@@ -880,16 +967,25 @@ def report_asset_sync_count():
                 }
             )
 
-    if not metric_records:
-        logger.info("[AssetSyncReport] no metric records to report")
-        return
+    if check_records:
+        # 检查结果与差异率是不同的指标名，沿用「一类指标一个上报实例」的惯例
+        check_metric = Metric(records=check_records)
+        if not check_metric.is_configured:
+            logger.warning("[AssetSyncReport] check metric skipped, metric data_id unset")
+        else:
+            check_metric.report()
+            logger.info("[AssetSyncReport] check metric reported: %s records", len(check_records))
 
-    metric = Metric(records=metric_records)
-    if not metric.is_configured:
-        logger.warning("[AssetSyncReport] count metric skipped, metric data_id unset")
+    if not metric_records:
+        # 所有资产都检查失败时差异率记录为空。这里不能直接返回：下方的检查失败事件仍要上报
+        logger.info("[AssetSyncReport] no metric records to report")
     else:
-        metric.report()
-        logger.info("[AssetSyncReport] count metric reported: %s records", len(metric_records))
+        metric = Metric(records=metric_records)
+        if not metric.is_configured:
+            logger.warning("[AssetSyncReport] count metric skipped, metric data_id unset")
+        else:
+            metric.report()
+            logger.info("[AssetSyncReport] count metric reported: %s records", len(metric_records))
 
     # ---------- 事件 ---------
     stat_map = {(s.system_id, s.resource_type_id, s.join_data_type): s for s in stats}
@@ -935,3 +1031,157 @@ def poll_bkbase_v4_clean_operations():
     """V4清洗/删源每次只做一次观测，避免请求线程等待。"""
     bkbase_clean.poll_clean_operations()
     bkbase_source.poll_source_operations()
+
+
+# BK Log -> Doris 水位监控：只上报指标，不判定断流、不写阈值、不落库、不发事件。
+# 并发采样后按 BKM 批量上限统一上报；字段口径见 LogCollectFlowMetric。
+
+
+def _build_flow_dimension(collector: CollectorConfig, storage_type: Optional[str] = None) -> Dict[str, str]:
+    """维度统一转字符串并补空串：Metric 会静默丢弃 None 维度，避免维度集不一致。"""
+    dimension = {
+        "system_id": collector.system_id or "",
+        "collector_config_id": str(collector.collector_config_id),
+        "bk_data_id": "" if collector.bk_data_id is None else str(collector.bk_data_id),
+    }
+    if storage_type:
+        dimension["storage_type"] = storage_type
+    return dimension
+
+
+def _build_flow_records(
+    collector: CollectorConfig,
+    source: Dict[str, Any],
+    storage_type: str,
+    storage: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """组装单个采集项的单条存储记录（源端记录由调用方单独组装一次）。"""
+    dimension = _build_flow_dimension(collector, storage_type)
+    metrics: Dict[str, int] = {
+        "log_collect_storage_query_ok": storage["query_ok"],
+        "log_collect_storage_has_watermark": storage["has_watermark"],
+    }
+    if storage["receive_time"] is not None:
+        metrics["log_collect_storage_receive_time"] = storage["receive_time"]
+    # 至少两侧均查询成功且有可用水位才计算延迟；算不出就不报（缺值不补 0）
+    if (
+        source["query_ok"] == 1
+        and storage["query_ok"] == 1
+        and source["receive_time"] is not None
+        and storage["receive_time"] is not None
+    ):
+        metrics["log_collect_lag_seconds"] = source["receive_time"] - storage["receive_time"]
+        metrics["log_collect_lag_source_receive_time"] = source["receive_time"]
+    return [{"target": str(collector.collector_config_id), "metrics": metrics, "dimension": dimension}]
+
+
+FLOW_SAMPLE_WORKERS = 8
+
+
+def _sample_flow_collector(collector: CollectorConfig, storage_snapshot: Dict[str, Any]) -> Dict[str, Any]:
+    """一个采集项一个工作单元：1 次 tail + 内存水位查表；任何异常都返回失败状态。"""
+    source = {"query_ok": 0, "receive_time": None, "age_seconds": None}
+    records: List[Dict[str, Any]] = []
+    failed = False
+    try:
+        try:
+            source = sample_source(collector, timeout=settings.LOG_FLOW_SOURCE_QUERY_TIMEOUT)
+        except Exception:  # NOCC:broad-except(单采集项失败不能中断整轮)
+            failed = True
+            logger.exception("[CollectorLogFlowCheck] source failed, collector=%s", collector.collector_config_id)
+
+        source_metrics: Dict[str, int] = {"log_collect_source_query_ok": source["query_ok"]}
+        if source["receive_time"] is not None:
+            source_metrics["log_collect_source_receive_time"] = source["receive_time"]
+        if source["age_seconds"] is not None:
+            source_metrics["log_collect_source_age_seconds"] = source["age_seconds"]
+        records.append(
+            {
+                "target": str(collector.collector_config_id),
+                "metrics": source_metrics,
+                "dimension": _build_flow_dimension(collector),
+            }
+        )
+
+        for storage_type in STORAGE_TYPES:
+            storage = build_storage_sample(storage_snapshot, collector, storage_type)
+            records.extend(_build_flow_records(collector, source, storage_type, storage))
+    except Exception:  # NOCC:broad-except(结果组装异常也不能中断整轮)
+        failed = True
+        logger.exception("[CollectorLogFlowCheck] work unit failed, collector=%s", collector.collector_config_id)
+
+    return {"records": records, "failed": failed}
+
+
+def _report_flow_records(records: List[Dict[str, Any]]) -> int:
+    """轮末按 BKM 批量上限统一上报，返回失败批次数。"""
+    metric = LogCollectFlowMetric(records=records)
+    if not metric.is_configured:
+        logger.warning("[CollectorLogFlowCheck] metric skipped, data_id/access_token unset")
+        return 0
+    chunk_size = min(max(settings.LOG_FLOW_METRIC_CHUNK_SIZE, 1), BKMONITOR_METRIC_MAX_BATCH_SIZE)
+    failed = 0
+    for start in range(0, len(metric.records), chunk_size):
+        chunk = metric.records[start : start + chunk_size]
+        if Metric(records=chunk).report() is None:
+            failed += 1
+            logger.warning("[CollectorLogFlowCheck] metric report failed, records=%s", len(chunk))
+    return failed
+
+
+@periodic_task(
+    # timedelta 对任意周期都保持等间隔。
+    run_every=datetime.timedelta(seconds=settings.LOG_FLOW_PERIOD_MINUTES * 60),
+    time_limit=settings.LOG_FLOW_TIME_LIMIT,
+)
+@lock(lock_name="celery:collector_log_flow_check", timeout=settings.LOG_FLOW_LOCK_TIMEOUT)
+def collector_log_flow_check():
+    """BK Log -> Doris 水位监控（并发采样、轮末统一上报）"""
+    started_at = time.time()
+    # SoftDeleteModelManager 自动过滤 is_deleted=False
+    collectors = sorted(
+        CollectorConfig.objects.filter(
+            source_platform=SourcePlatformChoices.BKLOG.value,
+            custom_type__in=SAMPLE_CUSTOM_TYPES,
+        ),
+        key=lambda collector: collector.collector_config_id,
+    )
+    total = len(collectors)
+    # 轮首一次聚合，工作单元只做 tail + 查表；空轮不查。
+    if collectors:
+        storage_snapshot = sample_storage_watermarks([c.collector_config_id for c in collectors])
+    else:
+        storage_snapshot = {"query_ok": 1, "watermarks": {}}
+    if not storage_snapshot["query_ok"]:
+        logger.warning("[CollectorLogFlowCheck] storage watermark query failed, collectors=%s", total)
+    worker = partial(_sample_flow_collector, storage_snapshot=storage_snapshot)
+    # map_async 继承 local/时区/DB；chunksize=1 动态分派。
+    with ThreadPool(processes=FLOW_SAMPLE_WORKERS) as pool:
+        results = pool.map_async(worker, collectors, chunksize=1).get()
+
+    records: List[Dict[str, Any]] = []
+    failed = 0
+    for result in results:
+        records.extend(result["records"])
+        failed += int(result["failed"])
+    heartbeat: Dict[str, int] = {
+        "log_collect_check_heartbeat": 1,
+        "log_collect_check_duration_seconds": int(time.time() - started_at),
+        "log_collect_collector_total": total,
+        "log_collect_collector_failed": failed,
+    }
+    # 空轮未查询，不报聚合状态
+    if collectors:
+        heartbeat["log_collect_storage_round_query_ok"] = int(storage_snapshot["query_ok"])
+    records.append({"target": "collector_log_flow_check", "metrics": heartbeat, "dimension": {"stage": "round"}})
+
+    metric_report_failed = _report_flow_records(records)
+    logger.info(
+        "[CollectorLogFlowCheck] finished: collectors=%s failed=%s storage_query_ok=%s "
+        "metric_report_failed=%s cost=%ss",
+        total,
+        failed,
+        int(storage_snapshot["query_ok"]) if collectors else "skipped",
+        metric_report_failed,
+        int(time.time() - started_at),
+    )

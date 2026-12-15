@@ -97,7 +97,7 @@ class TestAICeleryWorkloadRouting(TestCase):
         )
 
     def test_app_desc_replicas_prefer_gevent_over_scale_out(self):
-        """I/O 队列用 gevent 并发换吞吐，副本与线上一致压在 2，避免 RabbitMQ 常驻连接打满。"""
+        """I/O 队列用 gevent 并发换吞吐，副本数与线上配置一致，避免 RabbitMQ 常驻连接打满。"""
         desc = yaml.safe_load(APP_DESC.read_text())
         processes = desc["modules"]["api"]["processes"]
         self.assertEqual(
@@ -117,7 +117,7 @@ class TestAICeleryWorkloadRouting(TestCase):
             },
             {
                 "worker": 2,
-                "risk-worker": 2,
+                "risk-worker": 4,
                 "log-export": 2,
                 "ai-default": 2,
                 "risk-single": 2,

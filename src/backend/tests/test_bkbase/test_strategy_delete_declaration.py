@@ -22,6 +22,8 @@ from django.http import Http404
 from django.test import RequestFactory, override_settings
 
 from apps.meta.models import Tag
+from apps.permission.handlers.actions import ActionEnum
+from apps.permission.handlers.service import PermissionService
 from services.web.analyze import tasks
 from services.web.analyze.constants import BaseControlTypeChoices, ControlTypeChoices
 from services.web.analyze.controls.rule_audit import RuleAuditController
@@ -287,7 +289,14 @@ class StrategyDeleteDeclarationTests(FlowFixture, FastTransactionTestCase):
 
     def test_draft_and_proven_no_flow_use_local_path(self):
         Strategy.objects.filter(pk=self.strategy.pk).update(status=StrategyStatusChoices.DRAFT, backend_data={})
-        self.delete_successfully()
+        request = RequestFactory().delete("/synthetic-delete/")
+        request.user = SimpleNamespace(username="synthetic_platform_admin", is_authenticated=True)
+        with (
+            mock.patch.object(request_local, "request", request, create=True),
+            mock.patch.object(PermissionService, "is_allowed", return_value=True) as check_permission,
+        ):
+            self.delete_successfully()
+        check_permission.assert_called_once_with(action=ActionEnum.MANAGE_PLATFORM, raise_exception=True)
         self.assertEqual(self.calls, [])
         self.assertTrue(self.current().is_deleted)
 

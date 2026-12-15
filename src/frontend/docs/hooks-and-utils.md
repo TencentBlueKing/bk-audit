@@ -78,7 +78,8 @@ flowchart LR
 | 文件 | 职责 |
 | --- | --- |
 | `index.ts` | 门面。对 get/delete/post/put/patch/download 六个方法用 `defineProperty` 生成 `handler[method](url, {params, payload})`；`download` 特化为 `downloadUrl(...)`。导出 `IRequestResponsePaginationData<T>` 与 `setCancelTokenSource` / `getCancelTokenSource` |
-| `lib/request.ts` | `Request` 类。`baseURL = window.PROJECT_CONFIG.AJAX_URL_PREFIX`、60s 超时、`withCredentials`、自定义 `paramsSerializer`；CSRF（`bk-audit_csrftoken` 经 `csrfHashCode` 写入 `X-CSRFToken`）；GET 结果缓存；支持外部注入 `cancelToken` 以便批量取消 |
+| `lib/request.ts` | `Request` 类。使用 `AJAX_URL_PREFIX`、60 秒超时、`withCredentials` 和自定义参数序列化，支持 GET 缓存和取消请求。受保护的审计 API 请求通过 `X-CSRFToken` 携带令牌。 |
+| `lib/csrf.ts` | 保存在初始化 `GET /` 中取得的会话令牌，普通请求从页面内存读取。加载 BKVision 时将该令牌写入当前 Web 主机的会话 Cookie `bk-audit_bkvision_csrf`，通过 `window.csrf_cookie_name` 让 SDK 自行设置请求头。HTTPS 下启用 Secure。后端校验和环境变量配置见[浏览器会话与跨域](../../backend/README.md#浏览器会话与跨域)。 |
 | `lib/cache.ts` | 基于 `taskKey = method_url_params` 的内存缓存，仅缓存带 `payload.cache` 的 GET |
 | `lib/request-error.ts` | `RequestError extends Error`，携带 `code` / `message` / `response` |
 | `lib/utils.ts` | `paramsSerializer`、`processedParams`（URLSearchParams 序列化） |

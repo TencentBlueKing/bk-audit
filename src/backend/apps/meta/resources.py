@@ -739,15 +739,24 @@ class SystemFilter(Meta, Resource, ABC):
     RequestSerializer = SystemSearchBaseSerialzier
 
     def perform_request(self, validated_request_data):
-        authorized_systems = SearchLogPermission.get_auth_systems(validated_request_data["namespace"])[1]
-        if not validated_request_data.get("system_ids"):
-            validated_request_data["system_ids"] = authorized_systems
+        namespace = validated_request_data["namespace"]
+        scope_type = validated_request_data.get("scope_type")
+        if scope_type:
+            systems = resource.meta.system_list_all(
+                namespace=namespace,
+                audit_status__in=SystemAuditStatusEnum.ACCESSED.value,
+                scope_type=scope_type,
+                scope_id=validated_request_data.get("scope_id"),
+            )
+            authorized_system_ids = {system["id"] for system in systems}
         else:
-            validated_request_data["system_ids"] = [
-                system_id for system_id in validated_request_data["system_ids"] if system_id in authorized_systems
-            ]
-        query_params = {"system_id__in": validated_request_data["system_ids"]}
-        instances = self.model.objects.filter(**query_params).order_by(self.instance_id_field)
+            authorized_system_ids = set(SearchLogPermission.get_auth_systems(namespace)[1])
+
+        selected_system_ids = validated_request_data.get("system_ids")
+        if selected_system_ids:
+            authorized_system_ids.intersection_update(selected_system_ids)
+
+        instances = self.model.objects.filter(system_id__in=authorized_system_ids).order_by(self.instance_id_field)
         data = defaultdict(set)
         for instance in instances:
             instance_id = getattr(instance, self.instance_id_field)

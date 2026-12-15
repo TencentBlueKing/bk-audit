@@ -48,10 +48,16 @@ from services.web.risk.constants import (
     RISK_SYNC_BATCH_SIZE,
     RISK_SYNC_START_TIME_KEY,
     RiskDisplayStatus,
+    RiskEventDropReason,
+    RiskEventProcessResult,
     RiskStatus,
 )
 from services.web.risk.handlers import EventHandler
 from services.web.risk.models import Risk, UserType
+from services.web.risk.observability import (
+    RiskEventProcessCounter,
+    build_invalid_reason,
+)
 from services.web.risk.parser import RiskNoticeParser
 from services.web.risk.serializers import CreateRiskSerializer
 from services.web.scene.constants import (
@@ -81,15 +87,27 @@ class RiskHandler:
             queryset = queryset.filter(extra_filter)
         return set(queryset.values_list("strategy_id", flat=True))
 
-    def generate_risk(self, event: dict, eligible_strategy_ids: Set[str], manual: bool = False):
+    def generate_risk(
+        self,
+        event: dict,
+        eligible_strategy_ids: Set[str],
+        manual: bool = False,
+        counter: Optional[RiskEventProcessCounter] = None,
+    ):
         """
         生成风险
         :param event: 事件
         :param eligible_strategy_ids: 可用策略ID集合
         :param manual: 是否手动创建
+        :param counter: 处理结果计数器；不传时自建并在本条处理完后上报（单条入口）
         """
+        own_counter = counter is None
+        counter = counter if counter is not None else RiskEventProcessCounter()
+        # create_risk 正常返回时各出口已记过结果；之后的渲染、通知失败不重复记异常
+        create_finished = False
         try:
-            is_create, risk = self.create_risk(event, eligible_strategy_ids, manual=manual)
+            is_create, risk = self.create_risk(event, eligible_strategy_ids, manual=manual, counter=counter)
+            create_finished = True
             if risk:
                 # 触发渲染任务
                 self.trigger_render_task(risk)
@@ -101,6 +119,8 @@ class RiskHandler:
                 process_risk_ticket(risk_id=risk.risk_id, manual=manual)
             return risk.risk_id if risk else None
         except Exception as err:  # NOCC:broad-except(需要处理所有错误)
+            if not create_finished:
+                counter.record(event, RiskEventProcessResult.FAILED.value, RiskEventDropReason.EXCEPTION.value)
             logger.exception("[CreateRiskFailed] Event: %s; Error: %s", json.dumps(event), err)
             ErrorMsgHandler(
                 title=gettext("Create Risk Failed"),
@@ -112,6 +132,9 @@ class RiskHandler:
             ).send()
             if manual:
                 raise err
+        finally:
+            if own_counter:
+                counter.flush()
 
     def generate_risk_from_event(
         self, start_time: datetime.datetime, end_time: datetime.datetime, extra_filter: Optional[Q] = None
@@ -121,8 +144,20 @@ class RiskHandler:
         """
         eligible_strategy_ids = self.fetch_eligible_strategy_ids(extra_filter=extra_filter)
         events = self.load_events(start_time, end_time)
-        for event in events:
-            self.generate_risk(event, eligible_strategy_ids)
+        # 一个时间片共用一个计数器，处理完后聚合上报一次，避免逐条投递监控任务
+        counter = RiskEventProcessCounter()
+        try:
+            for event in events:
+                self.generate_risk(event, eligible_strategy_ids, counter=counter)
+        finally:
+            counter.flush()
+
+    @staticmethod
+    def _record(counter: Optional[RiskEventProcessCounter], event: dict, result: str, reason: str = "") -> None:
+        """把处理结果记入计数器；未传计数器（如直接调用 create_risk）时不做任何事"""
+
+        if counter is not None:
+            counter.record(event, result, reason)
 
     def load_events(self, start_time: datetime.datetime, end_time: datetime.datetime) -> List[dict]:
         """
@@ -181,7 +216,11 @@ class RiskHandler:
             )
             return title_template
 
-    def gen_risk_create_params(self, event: dict) -> dict:
+    def gen_risk_create_params(self, event: dict, counter: Optional[RiskEventProcessCounter] = None) -> dict:
+        """
+        构造建单参数；传入 counter 时，事件因规则问题被丢弃会记入计数器
+        """
+
         create_params = {
             "event_content": event.get("event_content"),
             "raw_event_id": event["raw_event_id"],
@@ -206,6 +245,9 @@ class RiskHandler:
                     strategy_rule_id,
                     event["strategy_id"],
                 )
+                self._record(
+                    counter, event, RiskEventProcessResult.DROPPED.value, RiskEventDropReason.RULE_MISMATCH.value
+                )
                 return None
             if rule is None:
                 # 规则已删除：延迟事件应丢弃，避免使用已删除规则建单
@@ -213,6 +255,9 @@ class RiskHandler:
                     "[CreateRisk] rule %s not found (deleted?), discard event for strategy %s",
                     strategy_rule_id,
                     event["strategy_id"],
+                )
+                self._record(
+                    counter, event, RiskEventProcessResult.DROPPED.value, RiskEventDropReason.RULE_DELETED.value
                 )
                 return None
         # 存量事件strategy_rule_id为空，需要从本地DB去查rule
@@ -241,16 +286,22 @@ class RiskHandler:
         return create_params
 
     def create_risk(
-        self, event: dict, eligible_strategy_ids: Set[str], manual: bool = False
+        self,
+        event: dict,
+        eligible_strategy_ids: Set[str],
+        manual: bool = False,
+        counter: Optional[RiskEventProcessCounter] = None,
     ) -> Tuple[bool, Optional[Risk]]:
         """
         创建或更新风险
+        :param counter: 处理结果计数器，由 generate_risk 传入；返回值保持二元组不变
         """
 
         # 校验数据
         serializer = CreateRiskSerializer(data=event)
         if not serializer.is_valid():
             logger.error("[CreateRiskFailed] Event Invalid: %s", json.dumps(event))
+            self._record(counter, event, RiskEventProcessResult.DROPPED.value, build_invalid_reason(serializer.errors))
             return False, None
         event = serializer.validated_data
 
@@ -262,10 +313,12 @@ class RiskHandler:
                 event["strategy_id"],
                 event.get("raw_event_id"),
             )
+            self._record(counter, event, RiskEventProcessResult.SKIPPED.value)
             return False, None
 
         # 构建建单参数，避免旧 SQL 未重建窗口期事件因规则 ID 为空导致去重错位、重复建单
-        create_params = self.gen_risk_create_params(event)
+        # 因规则问题丢弃时，gen_risk_create_params 内部已记入计数器
+        create_params = self.gen_risk_create_params(event, counter=counter)
         if create_params is None:
             return False, None
 
@@ -285,6 +338,7 @@ class RiskHandler:
         from services.web.risk.whitelist.service import intercept_whitelist
 
         if intercept_whitelist(event, create_params, target_scene_id):
+            self._record(counter, event, RiskEventProcessResult.DROPPED.value, RiskEventDropReason.WHITELIST_HIT.value)
             return False, None
 
         # 检查是否有已存在的
@@ -336,6 +390,7 @@ class RiskHandler:
             if risk.scene_id != target_scene_id:
                 risk.scene_id = target_scene_id
                 risk.save(update_fields=["scene_id"])
+            self._record(counter, event, RiskEventProcessResult.UPDATED.value)
             return False, risk
 
         # 不存在则创建
@@ -361,6 +416,7 @@ class RiskHandler:
                 # 场景策略：生成时固化关注人名单与通知组快照（含通知方式，供后续通知与追溯）
                 self._snapshot_scene_followers(risk)
         logger.info("[CreateRisk] Risk created. risk_id=%s", risk.risk_id)
+        self._record(counter, event, RiskEventProcessResult.CREATED.value)
 
         if dispatch_result is not None and dispatch_result.dispatch_mode == DispatchMode.AFTER_CONFIRM:
             # 待确认阶段不渲染报告、不通知关注人/处理人、不自动流转（确认后触发），

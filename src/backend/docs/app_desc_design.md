@@ -37,3 +37,14 @@ Agent 总配额由公共出站 client 的 Redis 全局限流器按 `AIAgentCode`
 | `beat` | 无 | 定时任务调度 |
 | `gen-risk` | 无 | 风险生成 |
 | `log-export` | `log_export` | 日志导出 |
+
+## Celery Worker 与 RabbitMQ 连接规划
+
+增加或拆分 Worker 进程前，先按 **进程数 × 4** 估算 RabbitMQ 连接占用。参考 [app_desc.yaml](../app_desc.yaml)，
+按目标环境的实际副本数和每副本的 Worker 进程数计算。Worker 命令中的 `-c` 调整单进程并发，
+连接数不随 gevent 协程数或单次处理的风险、日志数量线性增长。
+
+Web 进程首次投递 Celery 任务时建立连接，随后连接会保持。容量规划应以有投递流量时的连接数为
+基准，并计入新增进程所需连接。以 RabbitMQ 连接上限的 70% 作为规划水位。预计超过该水位时，
+优先复用 `default` 等现有队列，或先扩容 Broker。只有下游限流、长任务隔离或独立容量治理确有
+需要时再新增专属 Worker。

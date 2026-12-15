@@ -462,11 +462,11 @@ def sync_plugin_config(
 
 def _ensure_plugin_config_synced(strategy: Strategy, config: BkSecConfig, as_platform: bool = False) -> None:
     """
-    启用路径的插件 Config 同步：失败抛出 BkSecPluginSyncError，带重试。
+    插件 Config 同步：失败抛出 BkSecPluginSyncError，带重试。
 
     重试解决短暂抖动（插件服务不可用/网络异常等）。
-    失败后本函数所在的规则事务回滚，调用方把 bksec_config 写回保存前的值。
-    as_platform 由调用场景决定：请求路径用用户身份，后台任务用平台身份。
+    失败后的处理由调用方决定：策略保存路径回滚配置，手工发单路径直接返回失败。
+    as_platform 由调用场景决定：策略保存用用户身份，后台任务/手工补发用平台身份。
     """
     import time
 

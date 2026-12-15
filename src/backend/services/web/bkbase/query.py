@@ -13,11 +13,13 @@ def _resource(debug=False, safe=False):
     return service.debug_query_sync if debug else service.query_sync
 
 
-def query_sync(sql, *, prefer_storage=None, debug=False, safe=False):
+def query_sync(sql, *, prefer_storage=None, request_timeout=None, debug=False, safe=False):
     """查询已构造SQL，不改变业务COUNT和分页语义。"""
     params = {"sql": sql}
     if prefer_storage is not None:
         params["prefer_storage"] = prefer_storage
+    if request_timeout is not None:
+        params["request_timeout"] = request_timeout
     return _resource(debug, safe)(**params)
 
 

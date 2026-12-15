@@ -20,6 +20,7 @@ from datetime import timedelta
 from typing import Dict
 from unittest import mock
 
+import requests
 from bk_resource.exceptions import APIRequestError
 from django.conf import settings
 from django.utils import timezone
@@ -31,9 +32,13 @@ from services.web.databus.constants import (
     ASSET_RISK_BKBASE_RT_ID_KEY,
     ASSET_STRATEGY_BKBASE_RT_ID_KEY,
     ASSET_STRATEGY_TAG_BKBASE_RT_ID_KEY,
+    ASSET_SYNC_STATUS_MSG_ALERT_MAX_LENGTH,
     ASSET_TICKET_NODE_BKBASE_RT_ID_KEY,
     ASSET_TICKET_PERMISSION_BKBASE_RT_ID_KEY,
+    CHECK_FAILED_STORAGE_ALL,
+    CHECK_METRIC_NONE,
     AssetSyncAnomalyReason,
+    CheckErrorReason,
     JoinDataType,
     SnapshotRunningStatus,
 )
@@ -44,7 +49,9 @@ from services.web.databus.models import (
     SnapshotCheckStatistic,
 )
 from services.web.databus.tasks import (
+    _check_error_reason,
     change_storage_cluster,
+    check_join_data,
     create_api_push_etl,
     refresh_system_snapshots,
     report_asset_sync_count,
@@ -426,6 +433,35 @@ class ReportAssetSyncStatusTests(TestCase):
     @mock.patch("services.web.databus.tasks.Metric")
     @mock.patch("django.core.cache.cache.add")
     @mock.patch("services.web.databus.tasks.AssetSyncAnomalyEvent")
+    def test_event_status_failed_carries_status_msg(self, event_class_mock, cache_add_mock, metric_class_mock):
+        """FAILED 告警正文应带上截断后的 status_msg，维度不受影响。"""
+        metric_class_mock.return_value = mock.Mock()
+        event_class_mock.return_value = mock.Mock()
+        cache_add_mock.return_value = True
+        Snapshot.objects.filter(pk=self.snapshot_failed.pk).update(status_msg="x" * 500)
+
+        report_asset_sync_status()
+
+        extra = event_class_mock.call_args[1]["extra"]
+        self.assertEqual(extra, {"status_msg": "x" * ASSET_SYNC_STATUS_MSG_ALERT_MAX_LENGTH})
+        self.assertNotIn("status_msg", event_class_mock.call_args[1]["context"])
+
+    @mock.patch("services.web.databus.tasks.Metric")
+    @mock.patch("django.core.cache.cache.add")
+    @mock.patch("services.web.databus.tasks.AssetSyncAnomalyEvent")
+    def test_event_without_status_msg_has_no_extra(self, event_class_mock, cache_add_mock, metric_class_mock):
+        """status_msg 为空时不带 extra，正文不出现 None。"""
+        metric_class_mock.return_value = mock.Mock()
+        event_class_mock.return_value = mock.Mock()
+        cache_add_mock.return_value = True
+
+        report_asset_sync_status()
+
+        self.assertIsNone(event_class_mock.call_args[1]["extra"])
+
+    @mock.patch("services.web.databus.tasks.Metric")
+    @mock.patch("django.core.cache.cache.add")
+    @mock.patch("services.web.databus.tasks.AssetSyncAnomalyEvent")
     def test_event_preparing_timeout(self, event_class_mock, cache_add_mock, metric_class_mock):
         """PREPARING 超过阈值应上报 PREPARING_TIMEOUT 事件。"""
         # 绕过 auto_now，将 updated_at 置为 7 小时前（默认阈值 6h）
@@ -512,9 +548,48 @@ class ReportAssetSyncCountTests(TestCase):
             doris_storage_count=100,
             hdfs_storage_count=100,
             result=True,
+            checked_at=timezone.now(),
         )
         defaults.update(kwargs)
         return SnapshotCheckStatistic.objects.create(**defaults)
+
+    @staticmethod
+    def _records_of(metric_class_mock, has_storage_type: bool):
+        """Metric 最多被调用两次（检查结果、差异率），按记录是否带 storage_type 维度取对应的那次。"""
+
+        for call in metric_class_mock.call_args_list:
+            records = call[1]["records"]
+            if records and ("storage_type" in records[0]["dimension"]) == has_storage_type:
+                return records
+        return []
+
+    def _diff_records(self, metric_class_mock):
+        return self._records_of(metric_class_mock, has_storage_type=True)
+
+    def _check_records(self, metric_class_mock):
+        return self._records_of(metric_class_mock, has_storage_type=False)
+
+    @mock.patch("services.web.databus.tasks.AssetSyncCheckAnomalyEvent")
+    @mock.patch("services.web.databus.tasks.Metric")
+    def test_stale_statistic_is_not_reported(self, metric_class_mock, event_class_mock):
+        """超过时限的旧统计不上报检查结果、差异率，也不发检查失败事件。"""
+        self._create_stat(checked_at=timezone.now() - timedelta(days=2), result=False, error_type="storage")
+
+        report_asset_sync_count()
+
+        self.assertEqual(metric_class_mock.call_args_list, [])
+        event_class_mock.assert_not_called()
+
+    @mock.patch("services.web.databus.tasks.AssetSyncCheckAnomalyEvent")
+    @mock.patch("services.web.databus.tasks.Metric")
+    def test_statistic_without_checked_at_is_not_reported(self, metric_class_mock, event_class_mock):
+        """旧版本写入的统计没有校验时间，同样不采用。"""
+        self._create_stat(checked_at=None, result=False, error_type="storage")
+
+        report_asset_sync_count()
+
+        self.assertEqual(metric_class_mock.call_args_list, [])
+        event_class_mock.assert_not_called()
 
     @mock.patch("services.web.databus.tasks.Metric")
     def test_metric_calculates_diff_correctly(self, metric_class_mock):
@@ -524,8 +599,7 @@ class ReportAssetSyncCountTests(TestCase):
 
         report_asset_sync_count()
 
-        metric_class_mock.assert_called_once()
-        records = metric_class_mock.call_args[1]["records"]
+        records = self._diff_records(metric_class_mock)
         self.assertEqual(len(records), 2)
         doris = next(r for r in records if r["dimension"]["storage_type"] == StorageType.DORIS.value)
         hdfs = next(r for r in records if r["dimension"]["storage_type"] == StorageType.HDFS.value)
@@ -542,7 +616,7 @@ class ReportAssetSyncCountTests(TestCase):
 
         report_asset_sync_count()
 
-        records = metric_class_mock.call_args[1]["records"]
+        records = self._diff_records(metric_class_mock)
         for record in records:
             self.assertEqual(record["metrics"]["diff_rate"], 0)
 
@@ -555,7 +629,7 @@ class ReportAssetSyncCountTests(TestCase):
 
         report_asset_sync_count()
 
-        records = metric_class_mock.call_args[1]["records"]
+        records = self._diff_records(metric_class_mock)
         for record in records:
             self.assertGreaterEqual(record["metrics"]["diff_count"], 0)
             self.assertEqual(record["metrics"]["diff_count"], 0)
@@ -674,3 +748,348 @@ class ReportAssetSyncCountTests(TestCase):
 
         # basic 不应触发任何事件
         event_class_mock.assert_not_called()
+
+    @mock.patch("services.web.databus.tasks.Metric")
+    def test_check_metric_reports_success_and_failure(self, metric_class_mock):
+        """检查结果指标：成功和失败都各报一条，维度取统计表里的失败信息。"""
+        metric_class_mock.return_value = mock.Mock()
+        self._create_stat()
+        Snapshot.objects.create(
+            system_id="test_system",
+            resource_type_id="rt_failed_check",
+            status=SnapshotRunningStatus.RUNNING.value,
+            join_data_type=JoinDataType.ASSET.value,
+        )
+        self._create_stat(
+            resource_type_id="rt_failed_check",
+            http_pull_count=40000,
+            result=False,
+            error_type="storage",
+            error_reason="timeout",
+            failed_storage="doris",
+        )
+
+        report_asset_sync_count()
+
+        records = {
+            (r["dimension"]["system_id"], r["dimension"]["resource_type_id"]): r
+            for r in self._check_records(metric_class_mock)
+        }
+        self.assertEqual(len(records), 2)
+
+        ok = records[("test_system", "rt_running")]
+        self.assertEqual(ok["metrics"], {"asset_sync_check_failed": 0, "http_pull_count": 100})
+        self.assertEqual(ok["dimension"]["error_type"], CHECK_METRIC_NONE)
+        self.assertEqual(ok["dimension"]["error_reason"], CHECK_METRIC_NONE)
+        self.assertEqual(ok["dimension"]["failed_storage"], CHECK_METRIC_NONE)
+
+        failed = records[("test_system", "rt_failed_check")]
+        self.assertEqual(failed["metrics"], {"asset_sync_check_failed": 1, "http_pull_count": 40000})
+        self.assertEqual(failed["dimension"]["error_type"], "storage")
+        self.assertEqual(failed["dimension"]["error_reason"], "timeout")
+        self.assertEqual(failed["dimension"]["failed_storage"], "doris")
+
+    @mock.patch("services.web.databus.tasks.Metric")
+    def test_check_metric_source_failure(self, metric_class_mock):
+        """源端失败的检查结果：error_type=source，源端数量为 0。"""
+        metric_class_mock.return_value = mock.Mock()
+        self._create_stat(
+            http_pull_count=0, doris_storage_count=0, hdfs_storage_count=0, result=False, error_type="source"
+        )
+
+        report_asset_sync_count()
+
+        record = self._check_records(metric_class_mock)[0]
+        self.assertEqual(record["metrics"], {"asset_sync_check_failed": 1, "http_pull_count": 0})
+        self.assertEqual(record["dimension"]["error_type"], "source")
+        # 统计表没有原因和存储时填 none，不能让维度缺失
+        self.assertEqual(record["dimension"]["error_reason"], CHECK_METRIC_NONE)
+        self.assertEqual(record["dimension"]["failed_storage"], CHECK_METRIC_NONE)
+
+    @mock.patch("services.web.databus.tasks.Metric")
+    def test_diff_excludes_failed_stat(self, metric_class_mock):
+        """检查失败的资产不进差异率，只报成功的资产。"""
+        metric_class_mock.return_value = mock.Mock()
+        Snapshot.objects.create(
+            system_id="test_system",
+            resource_type_id="rt_failed_check",
+            status=SnapshotRunningStatus.RUNNING.value,
+            join_data_type=JoinDataType.ASSET.value,
+        )
+        self._create_stat(resource_type_id="rt_failed_check", result=False, error_type="storage")
+        self._create_stat()
+
+        report_asset_sync_count()
+
+        diff_records = self._diff_records(metric_class_mock)
+        self.assertEqual(len(diff_records), 2)
+        self.assertEqual({r["dimension"]["resource_type_id"] for r in diff_records}, {"rt_running"})
+
+    @mock.patch("services.web.databus.tasks.Metric")
+    @mock.patch("services.web.databus.tasks.AssetSyncCheckAnomalyEvent")
+    def test_all_failed_still_reports_event_and_check_metric(self, event_class_mock, metric_class_mock):
+        """全部资产检查失败：差异率不报，但检查结果指标和检查失败事件都要报。"""
+        metric_class_mock.return_value = mock.Mock()
+        event_class_mock.return_value = mock.Mock()
+        self._create_stat(http_pull_count=100, result=False, error_type="storage")
+
+        report_asset_sync_count()
+
+        self.assertEqual(self._diff_records(metric_class_mock), [])
+        self.assertEqual(len(self._check_records(metric_class_mock)), 1)
+        event_class_mock.assert_called_once()
+        event_class_mock.return_value.report.assert_called_once()
+
+    @mock.patch("services.web.databus.tasks.Metric")
+    def test_no_running_asset_reports_nothing(self, metric_class_mock):
+        """没有运行中的资产时，两个指标都不上报。"""
+        metric_class_mock.return_value = mock.Mock()
+        Snapshot.objects.filter(pk=self.snapshot_running.pk).update(status=SnapshotRunningStatus.CLOSED.value)
+        self._create_stat()
+
+        report_asset_sync_count()
+
+        metric_class_mock.assert_not_called()
+
+
+class CheckJoinDataTests(TestCase):
+    """资产对账校验任务（check_join_data）：失败原因与失败存储的记录。"""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.snapshot = Snapshot.objects.create(
+            system_id="test_system",
+            resource_type_id="rt_check",
+            status=SnapshotRunningStatus.RUNNING.value,
+            join_data_type=JoinDataType.ASSET.value,
+            bkbase_table_id="result_table",
+        )
+
+    def _run_check(self, source, storages):
+        """
+        :param source: 源端请求的返回值（dict）或要抛出的异常
+        :param storages: 依次对应 Doris、HDFS 查询的返回值（dict）或要抛出的异常
+        """
+        system_mock = mock.Mock()
+        resource_type_mock = mock.Mock()
+        pull_handler = mock.Mock(url="http://source.example.com/api", authorization="auth")
+        source_resp = mock.Mock()
+        if isinstance(source, Exception):
+            source_resp.raise_for_status.side_effect = source
+        else:
+            source_resp.raise_for_status.return_value = None
+            source_resp.json.return_value = source
+
+        with mock.patch("services.web.databus.tasks.System.objects") as system_objects_mock, mock.patch(
+            "services.web.databus.tasks.ResourceType.objects"
+        ) as resource_type_objects_mock, mock.patch(
+            "services.web.databus.tasks.HttpPullHandler", return_value=pull_handler
+        ), mock.patch(
+            "services.web.databus.tasks.requests.session"
+        ) as session_mock, mock.patch(
+            "services.web.databus.tasks.bkbase_query.query_sync", side_effect=storages
+        ) as query_sync_mock:
+            system_objects_mock.get.return_value = system_mock
+            resource_type_objects_mock.get.return_value = resource_type_mock
+            session_mock.return_value.post.return_value = source_resp
+
+            check_join_data()
+
+        self.assertEqual(query_sync_mock.call_count, 2)
+        self.assertEqual(query_sync_mock.call_args_list[0].kwargs["prefer_storage"], StorageType.DORIS.value)
+        self.assertEqual(query_sync_mock.call_args_list[1].kwargs["prefer_storage"], StorageType.HDFS.value)
+        return SnapshotCheckStatistic.objects.get(system_id="test_system", resource_type_id="rt_check")
+
+    def test_all_success(self):
+        stat = self._run_check(
+            {"result": True, "data": {"count": 100}}, [{"list": [{"count": 98}]}, {"list": [{"count": 99}]}]
+        )
+
+        self.assertTrue(stat.result)
+        self.assertIsNone(stat.error_type)
+        self.assertIsNone(stat.error_reason)
+        self.assertIsNone(stat.failed_storage)
+        self.assertIsNotNone(stat.checked_at)
+        self.assertEqual((stat.http_pull_count, stat.doris_storage_count, stat.hdfs_storage_count), (100, 98, 99))
+
+    def test_source_read_timeout(self):
+        stat = self._run_check(
+            requests.exceptions.ReadTimeout("read timed out"), [{"list": [{"count": 98}]}, {"list": [{"count": 99}]}]
+        )
+
+        self.assertFalse(stat.result)
+        self.assertEqual(stat.error_type, "source")
+        self.assertEqual(stat.error_reason, CheckErrorReason.TIMEOUT.value)
+        self.assertEqual(stat.http_pull_count, 0)
+        self.assertIsNone(stat.failed_storage)
+
+    def test_source_returns_failure(self):
+        stat = self._run_check({"result": False}, [{"list": [{"count": 98}]}, {"list": [{"count": 99}]}])
+
+        self.assertFalse(stat.result)
+        self.assertEqual(stat.error_type, "source")
+        self.assertEqual(stat.error_reason, CheckErrorReason.QUERY_FAILED.value)
+
+    def test_source_success_without_count_is_failure(self):
+        """返回成功但没带数量：记为源端失败，不能记成“成功、数量 0”。"""
+        stat = self._run_check({"result": True, "data": {}}, [{"list": [{"count": 98}]}, {"list": [{"count": 99}]}])
+
+        self.assertFalse(stat.result)
+        self.assertEqual(stat.error_type, "source")
+        self.assertEqual(stat.error_reason, CheckErrorReason.QUERY_FAILED.value)
+        self.assertEqual(stat.http_pull_count, 0)
+
+    def test_source_success_with_zero_count_is_success(self):
+        stat = self._run_check(
+            {"result": True, "data": {"count": 0}}, [{"list": [{"count": 0}]}, {"list": [{"count": 0}]}]
+        )
+
+        self.assertTrue(stat.result)
+        self.assertIsNone(stat.error_type)
+        self.assertEqual(stat.http_pull_count, 0)
+
+    def test_source_data_none_is_query_failed(self):
+        stat = self._run_check({"result": True, "data": None}, [{"list": [{"count": 98}]}, {"list": [{"count": 99}]}])
+
+        self.assertFalse(stat.result)
+        self.assertEqual(stat.error_type, "source")
+        self.assertEqual(stat.error_reason, CheckErrorReason.QUERY_FAILED.value)
+
+    def test_missing_system_skips_only_that_asset(self):
+        """某个资产的系统已不存在：跳过它并继续检查后面的资产，任务不中断。"""
+        Snapshot.objects.create(
+            system_id="test_system_gone",
+            resource_type_id="rt_gone",
+            status=SnapshotRunningStatus.RUNNING.value,
+            join_data_type=JoinDataType.ASSET.value,
+            bkbase_table_id="result_table_gone",
+        )
+        pull_handler = mock.Mock(url="http://source.example.com/api", authorization="auth")
+        source_resp = mock.Mock()
+        source_resp.raise_for_status.return_value = None
+        source_resp.json.return_value = {"result": True, "data": {"count": 100}}
+
+        def get_system(system_id):
+            if system_id == "test_system_gone":
+                raise System.DoesNotExist
+            return mock.Mock()
+
+        with mock.patch("services.web.databus.tasks.System.objects") as system_objects_mock, mock.patch(
+            "services.web.databus.tasks.ResourceType.objects"
+        ), mock.patch("services.web.databus.tasks.HttpPullHandler", return_value=pull_handler), mock.patch(
+            "services.web.databus.tasks.requests.session"
+        ) as session_mock, mock.patch(
+            "services.web.databus.tasks.bkbase_query.query_sync", return_value={"list": [{"count": 100}]}
+        ) as query_sync_mock:
+            system_objects_mock.get.side_effect = get_system
+            session_mock.return_value.post.return_value = source_resp
+
+            check_join_data()
+
+        # 只有系统存在的那个资产发起了源端请求和存储查询
+        self.assertEqual(query_sync_mock.call_count, 2)
+        self.assertFalse(SnapshotCheckStatistic.objects.filter(system_id="test_system_gone").exists())
+        self.assertTrue(SnapshotCheckStatistic.objects.filter(system_id="test_system").exists())
+
+    @mock.patch("services.web.databus.tasks.System.objects")
+    @mock.patch("services.web.databus.tasks.Metric")
+    def test_skipped_asset_does_not_report_previous_statistic(self, metric_class_mock, system_objects_mock):
+        """系统不存在的资产被跳过后，它已有的统计不能被 06:00 的上报当作当天结果。"""
+        SnapshotCheckStatistic.objects.create(
+            system_id="test_system",
+            resource_type_id="rt_check",
+            join_data_type=JoinDataType.ASSET.value,
+            http_pull_count=100,
+            doris_storage_count=90,
+            hdfs_storage_count=80,
+            result=True,
+        )
+        system_objects_mock.get.side_effect = System.DoesNotExist
+
+        check_join_data()
+        report_asset_sync_count()
+
+        for call in metric_class_mock.call_args_list:
+            for record in call[1]["records"]:
+                self.assertNotEqual(record["dimension"]["system_id"], "test_system")
+
+    def test_source_http_error(self):
+        stat = self._run_check(
+            requests.exceptions.HTTPError("500"), [{"list": [{"count": 98}]}, {"list": [{"count": 99}]}]
+        )
+
+        self.assertEqual(stat.error_type, "source")
+        self.assertEqual(stat.error_reason, CheckErrorReason.QUERY_FAILED.value)
+
+    def test_doris_fails_hdfs_ok(self):
+        """Doris 超时、HDFS 成功：HDFS 数量如实保留，整次检查记失败，失败存储为 doris。"""
+        stat = self._run_check(
+            {"result": True, "data": {"count": 100}}, [requests.exceptions.ReadTimeout("t"), {"list": [{"count": 50}]}]
+        )
+
+        self.assertFalse(stat.result)
+        self.assertEqual(stat.error_type, "storage")
+        self.assertEqual(stat.error_reason, CheckErrorReason.TIMEOUT.value)
+        self.assertEqual(stat.failed_storage, StorageType.DORIS.value)
+        self.assertEqual(stat.http_pull_count, 100)
+        self.assertEqual(stat.doris_storage_count, 0)
+        self.assertEqual(stat.hdfs_storage_count, 50)
+
+    def test_hdfs_query_failed(self):
+        stat = self._run_check(
+            {"result": True, "data": {"count": 100}}, [{"list": [{"count": 50}]}, APIRequestError("查询失败")]
+        )
+
+        self.assertFalse(stat.result)
+        self.assertEqual(stat.error_type, "storage")
+        self.assertEqual(stat.error_reason, CheckErrorReason.QUERY_FAILED.value)
+        self.assertEqual(stat.failed_storage, StorageType.HDFS.value)
+        self.assertEqual(stat.doris_storage_count, 50)
+
+    def test_both_storages_fail(self):
+        stat = self._run_check(
+            {"result": True, "data": {"count": 100}},
+            [requests.exceptions.ConnectionError("refused"), requests.exceptions.ConnectionError("refused")],
+        )
+
+        self.assertFalse(stat.result)
+        self.assertEqual(stat.error_reason, CheckErrorReason.CONNECTION_ERROR.value)
+        self.assertEqual(stat.failed_storage, CHECK_FAILED_STORAGE_ALL)
+        self.assertEqual((stat.doris_storage_count, stat.hdfs_storage_count), (0, 0))
+
+    def test_unknown_error(self):
+        stat = self._run_check({"result": True, "data": {"count": 100}}, [{"list": []}, {"list": [{"count": 50}]}])
+
+        self.assertFalse(stat.result)
+        self.assertEqual(stat.error_type, "storage")
+        self.assertEqual(stat.error_reason, CheckErrorReason.UNKNOWN.value)
+        self.assertEqual(stat.failed_storage, StorageType.DORIS.value)
+
+    def test_source_failure_takes_priority_over_storage(self):
+        """源端和存储都失败时，失败类型仍记源端，失败存储照记。"""
+        stat = self._run_check(
+            requests.exceptions.ReadTimeout("t"), [requests.exceptions.ReadTimeout("t"), {"list": [{"count": 50}]}]
+        )
+
+        self.assertEqual(stat.error_type, "source")
+        self.assertEqual(stat.error_reason, CheckErrorReason.TIMEOUT.value)
+        self.assertEqual(stat.failed_storage, StorageType.DORIS.value)
+
+    def test_previous_failure_is_cleared_after_success(self):
+        self._run_check({"result": False}, [{"list": [{"count": 98}]}, {"list": [{"count": 99}]}])
+
+        stat = self._run_check(
+            {"result": True, "data": {"count": 100}}, [{"list": [{"count": 100}]}, {"list": [{"count": 100}]}]
+        )
+
+        self.assertTrue(stat.result)
+        self.assertIsNone(stat.error_type)
+        self.assertIsNone(stat.error_reason)
+        self.assertIsNone(stat.failed_storage)
+        self.assertEqual(SnapshotCheckStatistic.objects.count(), 1)
+
+    def test_check_error_reason_connect_timeout_is_timeout(self):
+        error = requests.exceptions.ConnectTimeout("connect timed out")
+
+        self.assertEqual(_check_error_reason(error), CheckErrorReason.TIMEOUT.value)
+        self.assertEqual(_check_error_reason(ValueError("x")), CheckErrorReason.UNKNOWN.value)

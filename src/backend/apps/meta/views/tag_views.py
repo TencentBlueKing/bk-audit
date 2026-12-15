@@ -17,14 +17,22 @@ to the current version of the project delivered to anyone in the future.
 """
 from bk_resource import resource
 from bk_resource.viewsets import ResourceRoute, ResourceViewSet
-from rest_framework.permissions import IsAuthenticated
+from django.shortcuts import get_object_or_404
+from django.utils.translation import gettext
 
 from apps.meta.constants import TagBindingResourceType
 from apps.meta.handlers.tag_binding import get_tool_binding_info
 from apps.permission.handlers.actions import ActionEnum
 from apps.permission.handlers.drf import IAMPermission, InstanceActionPermission
 from apps.permission.handlers.resource_types import ResourceEnum
-from core.utils.data import get_value_by_request
+from core.exceptions import ValidationError
+from core.utils.data import (
+    get_request_permission_value,
+    validate_request_permission_targets,
+)
+from services.web.scene.constants import BindingType
+from services.web.strategy_v2.models import Strategy
+from services.web.strategy_v2.permissions import get_strategy_binding_type
 
 
 class TagViewSet(ResourceViewSet):
@@ -41,27 +49,39 @@ class TagBindingsViewSet(ResourceViewSet):
     """
 
     def get_resource_type(self):
-        return get_value_by_request(self.request, "resource_type")
+        return get_request_permission_value(self.request, "resource_type")
 
     def get_resource_id(self):
-        return get_value_by_request(self.request, "resource_id")
+        return get_request_permission_value(self.request, "resource_id")
 
-    def get_strategy_id(self):
-        resource_id = self.get_resource_id()
-        return resource_id if resource_id and resource_id.isdigit() else None
+    @staticmethod
+    def get_strategy_id(resource_id):
+        resource_id = str(resource_id)
+        if not resource_id.isascii() or not resource_id.isdecimal():
+            raise ValidationError(gettext("策略 ID 无效"))
+        return int(resource_id)
 
     def get_tool_scene_id(self):
         return self._tool_scene_id
 
     def get_permissions(self):
+        if getattr(self, "swagger_fake_view", False):
+            return []
+        validate_request_permission_targets(self.request, namespace=self.kwargs["namespace"])
         resource_type = self.get_resource_type()
+        resource_id = self.get_resource_id()
 
         if resource_type == TagBindingResourceType.STRATEGY:
+            strategy = get_object_or_404(
+                Strategy, namespace=self.kwargs["namespace"], strategy_id=self.get_strategy_id(resource_id)
+            )
+            if get_strategy_binding_type(strategy) == BindingType.PLATFORM_BINDING:
+                return [IAMPermission(actions=[ActionEnum.MANAGE_PLATFORM])]
             return [
                 InstanceActionPermission(
                     actions=[ActionEnum.EDIT_STRATEGY],
                     resource_meta=ResourceEnum.STRATEGY,
-                    get_instance_id=self.get_strategy_id,
+                    get_instance_id=lambda: strategy.strategy_id,
                 )
             ]
 
@@ -70,12 +90,12 @@ class TagBindingsViewSet(ResourceViewSet):
                 InstanceActionPermission(
                     actions=[ActionEnum.EDIT_LINK_TABLE],
                     resource_meta=ResourceEnum.LINK_TABLE,
-                    get_instance_id=self.get_resource_id,
+                    get_instance_id=lambda: resource_id,
                 )
             ]
 
         if resource_type == TagBindingResourceType.TOOL:
-            is_scene_tool, self._tool_scene_id = get_tool_binding_info(self.get_resource_id())
+            is_scene_tool, self._tool_scene_id = get_tool_binding_info(resource_id)
             if is_scene_tool:
                 return [
                     InstanceActionPermission(
@@ -86,7 +106,7 @@ class TagBindingsViewSet(ResourceViewSet):
                 ]
             return [IAMPermission(actions=[ActionEnum.MANAGE_PLATFORM])]
 
-        return [IsAuthenticated()]
+        raise ValidationError(gettext("不支持的标签绑定资源类型"))
 
     resource_routes = [
         ResourceRoute("PUT", resource.meta.save_tag_bindings, endpoint="bindings"),

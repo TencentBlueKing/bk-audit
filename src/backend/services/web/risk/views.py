@@ -29,7 +29,11 @@ from apps.permission.handlers.drf import (
     insert_permission_field,
 )
 from apps.permission.handlers.resource_types import ResourceEnum
-from core.utils.data import get_value_by_request, get_value_by_request_or_path
+from core.utils.data import (
+    get_request_permission_value,
+    get_value_by_request_or_path,
+    validate_request_permission_targets,
+)
 from core.view_sets import APIGWViewSet
 from services.web.risk.permissions import (
     BatchRiskTicketPermission,
@@ -148,6 +152,7 @@ class RisksViewSet(ResourceViewSet):
             "bulk_unmisreport",
             "bulk_auto_process",
             "batch_actions/preview",
+            "bksec_dispatch",
         ]:
             return [BatchRiskTicketPermission(get_risk_ids=self.get_bulk_risk_ids)]
         # 二次确认：确认人，或平台管理员
@@ -268,6 +273,8 @@ class RisksViewSet(ResourceViewSet):
         ResourceRoute("POST", resource.risk.bulk_misreport, endpoint="bulk_misreport"),
         ResourceRoute("POST", resource.risk.bulk_unmisreport, endpoint="bulk_unmisreport"),
         ResourceRoute("POST", resource.risk.bulk_auto_process, endpoint="bulk_auto_process"),
+        # 手动发送 BKSEC 工单（单条/批量共用）
+        ResourceRoute("POST", resource.risk.bk_sec_dispatch, endpoint="bksec_dispatch"),
     ]
 
 
@@ -317,14 +324,14 @@ class RiskExperiencesViewSet(ResourceViewSet):
 
 class ProcessApplicationsViewSet(ResourceViewSet):
     def get_scene_id(self):
-        return get_value_by_request(self.request, "scene_id")
+        return get_request_permission_value(self.request, "scene_id")
 
     def get_scene_id_by_pa(self):
         """详情类流程应用接口优先使用 path 主键，再反查所属场景。"""
-        pa_id = get_value_by_request_or_path(self.request, "id") or get_value_by_request_or_path(self.request, "pk")
+        pa_id = self.kwargs.get("pk")
         if not pa_id:
             return None
-        return (
+        scene_id = (
             ResourceBindingScene.objects.filter(
                 scene__is_deleted=False,
                 binding__resource_type=ResourceVisibilityType.PROCESS_APPLICATION,
@@ -333,6 +340,10 @@ class ProcessApplicationsViewSet(ResourceViewSet):
             .values_list("scene_id", flat=True)
             .first()
         )
+
+        if self.action in {"update", "toggle"}:
+            validate_request_permission_targets(self.request, id=pa_id, scene_id=scene_id)
+        return scene_id
 
     def get_scene_id_for_pa_rules(self):
         """套餐规则列表的鉴权场景。
@@ -399,16 +410,14 @@ class ProcessApplicationsViewSet(ResourceViewSet):
 
 class RiskRulesViewSet(ResourceViewSet):
     def get_scene_id(self):
-        return get_value_by_request(self.request, "scene_id")
+        return get_request_permission_value(self.request, "scene_id")
 
     def get_scene_id_by_rule(self):
         """兼容 rule_id/pk 两种主键名，并支持从路由参数中反查所属场景。"""
-        rule_id = get_value_by_request_or_path(self.request, "rule_id") or get_value_by_request_or_path(
-            self.request, "pk"
-        )
+        rule_id = self.kwargs.get("pk")
         if not rule_id:
             return None
-        return (
+        scene_id = (
             ResourceBindingScene.objects.filter(
                 scene__is_deleted=False,
                 binding__resource_type=ResourceVisibilityType.RISK_RULE,
@@ -417,6 +426,10 @@ class RiskRulesViewSet(ResourceViewSet):
             .values_list("scene_id", flat=True)
             .first()
         )
+
+        if self.action in {"update", "toggle", "destroy"}:
+            validate_request_permission_targets(self.request, rule_id=rule_id, scene_id=scene_id)
+        return scene_id
 
     def get_permissions(self):
         if self.action in ["list"]:
@@ -567,8 +580,37 @@ class TicketViewSet(ResourceViewSet):
 
         return strategy_id_of_risk(self.get_sample_risk_id())
 
+    def has_preview_config(self) -> bool:
+        """策略页保存前预览会传未保存配置；手动发单预览只传 risk_id。"""
+
+        data = getattr(self.request, "data", None) or {}
+        return bool(isinstance(data, dict) and data.get("bksec_config"))
+
     def get_permissions(self):
-        if self.action in ["preview", "test_send"]:
+        if self.action == "preview":
+            if self.has_preview_config():
+                # 策略页保存前预览：保持原有策略编辑 + 风险查看口径。
+                return [
+                    InstanceActionPermission(
+                        actions=[ActionEnum.EDIT_STRATEGY],
+                        resource_meta=ResourceEnum.STRATEGY,
+                        get_instance_id=self.get_sample_strategy_id,
+                    ),
+                    RiskViewPermission(
+                        actions=[ActionEnum.LIST_RISK],
+                        resource_meta=ResourceEnum.RISK,
+                        get_instance_id=self.get_sample_risk_id,
+                    ),
+                ]
+            # 手动发单预览：只需要风险查看权限。
+            return [
+                RiskViewPermission(
+                    actions=[ActionEnum.LIST_RISK],
+                    resource_meta=ResourceEnum.RISK,
+                    get_instance_id=self.get_sample_risk_id,
+                ),
+            ]
+        if self.action == "test_send":
             return [
                 InstanceActionPermission(
                     actions=[ActionEnum.EDIT_STRATEGY],

@@ -4,6 +4,7 @@ from unittest import mock
 
 from django.test import TestCase
 
+from core.exceptions import ValidationError
 from services.web.scene.constants import (
     BindingType,
     PanelStatus,
@@ -204,7 +205,7 @@ class TestSceneManageViewSetPermission(TestCase):
         from services.web.vision.views import ScenePanelManageViewSet
 
         view = ScenePanelManageViewSet()
-        view.request = mock.MagicMock(query_params={"scene_id": "123"}, data={})
+        view.request = mock.MagicMock(method="GET", query_params={"scene_id": "123"}, data={})
 
         self.assertEqual(view.get_scene_id(), "123")
 
@@ -213,7 +214,7 @@ class TestSceneManageViewSetPermission(TestCase):
 
         view = SceneReportGroupManageViewSet()
         view.action = "create"
-        view.request = mock.MagicMock(query_params={}, data={"scene_id": "456"})
+        view.request = mock.MagicMock(method="POST", query_params={}, data={"scene_id": "456"})
         view.kwargs = {}
         permission = view.get_permissions()[0]
 
@@ -234,7 +235,7 @@ class TestSceneManageViewSetPermission(TestCase):
 
         self.assertEqual(permission._get_instance_id(view.request, view), str(scene.scene_id))
 
-    def test_scene_group_manage_destroy_prefers_group_scene_id_over_request_scene_id(self):
+    def test_scene_group_manage_destroy_rejects_conflicting_scene_id(self):
         from services.web.vision.views import SceneReportGroupManageViewSet
 
         scene = Scene.objects.create(name="真实归属场景")
@@ -247,9 +248,10 @@ class TestSceneManageViewSetPermission(TestCase):
         view.kwargs = {"group_id": str(group.id)}
         permission = view.get_permissions()[0]
 
-        self.assertEqual(permission._get_instance_id(view.request, view), str(scene.scene_id))
+        with self.assertRaises(ValidationError):
+            permission._get_instance_id(view.request, view)
 
-    def test_scene_panel_manage_update_permission_uses_panel_scene_id(self):
+    def test_scene_panel_manage_update_rejects_conflicting_scene_id(self):
         from services.web.vision.views import ScenePanelManageViewSet
 
         scene = Scene.objects.create(name="报表归属场景")
@@ -272,14 +274,15 @@ class TestSceneManageViewSetPermission(TestCase):
         view.kwargs = {"panel_id": str(panel.id)}
         permission = view.get_permissions()[0]
 
-        self.assertEqual(permission._get_instance_id(view.request, view), str(scene.scene_id))
+        with self.assertRaises(ValidationError):
+            permission._get_instance_id(view.request, view)
 
     def test_scene_panel_manage_create_permission_uses_request_scene_id(self):
         from services.web.vision.views import ScenePanelManageViewSet
 
         view = ScenePanelManageViewSet()
         view.action = "create"
-        view.request = SimpleNamespace(query_params={}, data={"scene_id": "789"})
+        view.request = SimpleNamespace(method="POST", query_params={}, data={"scene_id": "789"})
         view.kwargs = {}
         permission = view.get_permissions()[0]
 

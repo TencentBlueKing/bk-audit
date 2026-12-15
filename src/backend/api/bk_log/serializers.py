@@ -183,6 +183,8 @@ class GetSubscriptTaskStatusRequestSerializer(serializers.Serializer):
 
 class CollectorRequestSerializer(serializers.Serializer):
     collector_config_id = serializers.IntegerField(label=gettext_lazy("采集项ID"))
+    # 内部参数：固定 HTTP 预算，不发给 BK Log。
+    request_timeout = serializers.FloatField(required=False, min_value=0.001, max_value=300, write_only=True)
 
 
 class NullCharAllowedCharField(serializers.CharField):

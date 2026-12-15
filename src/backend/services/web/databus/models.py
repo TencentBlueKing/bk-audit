@@ -99,18 +99,18 @@ class CollectorPlugin(OperateRecordModel):
         return self.build_result_table_id(self.bkdata_biz_id, self.collector_plugin_name_en)
 
     @classmethod
-    def build_collector_rt(cls, namespace: str):
-        """
-        根据namespace获取采集插件的result_table_id
-        """
-
+    def get_namespace_collector(cls, namespace: str):
         collector_plugin_id = GlobalMetaConfig.get(
             config_key=COLLECTOR_PLUGIN_ID,
             config_level=ConfigLevelChoices.NAMESPACE.value,
             instance_key=namespace,
         )
-        plugin = CollectorPlugin.objects.get(collector_plugin_id=collector_plugin_id)
-        return plugin.result_table_id
+        return cls.objects.get(collector_plugin_id=collector_plugin_id)
+
+    @classmethod
+    def build_collector_rt(cls, namespace: str) -> str:
+        """根据命名空间的采集配置获取操作日志结果表 ID。"""
+        return cls.get_namespace_collector(namespace).result_table_id
 
 
 class CollectorConfig(SoftDeleteModel):
@@ -317,6 +317,26 @@ class SnapshotCheckStatistic(models.Model):
         blank=True,
         default=None,
         verbose_name="失败类型：None=成功，source=源系统拉取失败，storage=存储查询失败",
+    )
+    error_reason = models.CharField(
+        max_length=32,
+        null=True,
+        blank=True,
+        default=None,
+        verbose_name="失败原因：timeout=超时，connection_error=连接失败，query_failed=查询返回失败，unknown=其他；成功为空",
+    )
+    failed_storage = models.CharField(
+        max_length=32,
+        null=True,
+        blank=True,
+        default=None,
+        verbose_name="查询失败的存储类型：doris/hdfs/all（两种都失败）；非存储查询失败为空",
+    )
+    checked_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        default=None,
+        verbose_name="最近一轮校验写入这条统计的时间；为空表示旧版本写入，上报时不再采用",
     )
 
     class Meta:

@@ -29,6 +29,7 @@ from redis.client import Redis
 
 from api.ai_agent_codes import AIAgentCode
 from core.kms import DEFAULT_PLATFORM_AUTH_ACCESS_USERNAME, get_secret, get_secret_json
+from core.log_flow_config import resolve_log_flow_budget
 from core.observability import BKResourceAPIInstrumentor
 from core.utils.distutils import strtobool
 from core.utils.environ import get_env_or_raise
@@ -64,7 +65,6 @@ LOG_LARGE_REQUEST_BODY = os.getenv("BKAPP_LOG_LARGE_REQUEST_BODY", "true").strip
 
 MIDDLEWARE = (
     "core.middleware.request_size.RequestSizeLoggingMiddleware",
-    "core.middleware.csrf.CSRFExemptMiddleware",
     "corsheaders.middleware.CorsMiddleware",
     "core.middleware.login_exempt.LoginExemptMiddleware",
 ) + MIDDLEWARE
@@ -161,7 +161,7 @@ REST_FRAMEWORK = {
     "DEFAULT_PAGINATION_CLASS": "blueapps.contrib.drf.utils.pagination.CustomPageNumberPagination",
     "PAGE_SIZE": 100,
     "TEST_REQUEST_DEFAULT_FORMAT": "json",
-    "DEFAULT_AUTHENTICATION_CLASSES": ("rest_framework.authentication.SessionAuthentication",),
+    "DEFAULT_AUTHENTICATION_CLASSES": ("core.authentication.SessionAuthentication",),
     "DEFAULT_FILTER_BACKENDS": ("django_filters.rest_framework.DjangoFilterBackend",),
     "DATETIME_FORMAT": "%Y-%m-%d %H:%M:%S",
     "NON_FIELD_ERRORS_KEY": "params_error",
@@ -346,7 +346,7 @@ DEFAULT_NAMESPACE = os.getenv("BKAPP_DEFAULT_NAMESPACE", "default")
 DEFAULT_BK_BIZ_ID = int(os.getenv("BKAPP_DEFAULT_BK_BIZ_ID", 2))
 
 SESSION_COOKIE_DOMAIN = os.getenv("BKAPP_SESSION_COOKIE_DOMAIN", os.getenv("BKPAAS_BK_DOMAIN"))
-CSRF_COOKIE_DOMAIN = SESSION_COOKIE_DOMAIN
+CSRF_USE_SESSIONS = True
 LANGUAGE_COOKIE_DOMAIN = SESSION_COOKIE_DOMAIN
 
 BK_RESOURCE = {
@@ -715,6 +715,15 @@ PROCESS_ONE_RISK_PERIODIC_TASK_MINUTE = os.getenv("BKAPP_PROCESS_ONE_RISK_PERIOD
 # 同步处理套餐结果定时任务调度周期(分)
 SYNC_AUTO_RESULT_PERIODIC_TASK_MINUTE = os.getenv("BKAPP_SYNC_AUTO_RESULT_PERIODIC_TASK_MINUTE", "*/10")
 
+# sync_auto_result 扇出：按候选数在排空窗口内自适应计算速率，避免单轮瞬间打满 SOPS 配额。
+# 目标速率 = 候选数 / (排空窗口秒 × 安全系数)，再夹在 [MIN, MAX]（MAX 应低于网关配额）。
+SOPS_SYNC_FANOUT_WINDOW_SECONDS = int(os.getenv("BKAPP_SOPS_SYNC_FANOUT_WINDOW_SECONDS", "600"))
+SOPS_SYNC_FANOUT_SAFETY = float(os.getenv("BKAPP_SOPS_SYNC_FANOUT_SAFETY", "0.8"))
+SOPS_SYNC_FANOUT_RATE_MIN = int(os.getenv("BKAPP_SOPS_SYNC_FANOUT_RATE_MIN", "1"))
+SOPS_SYNC_FANOUT_RATE_MAX = int(os.getenv("BKAPP_SOPS_SYNC_FANOUT_RATE_MAX", "40"))
+# 每个任务额外加 0~JITTER 秒随机抖动，避免整齐同步
+SOPS_SYNC_FANOUT_JITTER = float(os.getenv("BKAPP_SOPS_SYNC_FANOUT_JITTER", "1"))
+
 # 图表结果缓存时间(秒)
 VISION_CACHE_TIMEOUT = int(os.getenv("BKAPP_VISION_CACHE_TIMEOUT", "86400"))
 
@@ -815,6 +824,28 @@ LOG_EXPORT_STATUS_DATA_ID = int(os.getenv("BKAPP_LOG_EXPORT_STATUS_DATA_ID", 0))
 
 # 共享 BKM 自定义 Metric 数据源访问令牌，必须与 LOG_EXPORT_STATUS_DATA_ID 配对使用。
 LOG_EXPORT_STATUS_ACCESS_TOKEN = get_secret("BKAPP_LOG_EXPORT_STATUS_ACCESS_TOKEN", "")
+
+# BK Log -> Doris 水位采样周期（分钟）
+LOG_FLOW_PERIOD_MINUTES = max(int(os.getenv("BKAPP_LOG_FLOW_PERIOD_MINUTES", 60)), 1)
+# 最近 N 个 thedate 分区日（含今天）
+LOG_FLOW_STORAGE_LOOKBACK_DAYS = int(os.getenv("BKAPP_LOG_FLOW_STORAGE_LOOKBACK_DAYS", 7))
+# 整轮 Doris 聚合查询 HTTP 预算（秒），上限 300s
+LOG_FLOW_STORAGE_AGGREGATE_TIMEOUT = int(os.getenv("BKAPP_LOG_FLOW_STORAGE_AGGREGATE_TIMEOUT", 120))
+# 单次聚合 IN 的 ID 上限
+LOG_FLOW_STORAGE_AGGREGATE_ID_BATCH = max(int(os.getenv("BKAPP_LOG_FLOW_STORAGE_AGGREGATE_ID_BATCH", 500)), 1)
+# 单批指标上报上限，运行时再按 BKM 上限裁剪
+LOG_FLOW_METRIC_CHUNK_SIZE = int(os.getenv("BKAPP_LOG_FLOW_METRIC_CHUNK_SIZE", 500))
+# 单轮耗时上限（秒），默认 0.75 × 采样周期
+LOG_FLOW_TIME_LIMIT = int(os.getenv("BKAPP_LOG_FLOW_TIME_LIMIT", LOG_FLOW_PERIOD_MINUTES * 60 * 3 // 4))
+# 防重入锁 TTL（秒），默认与 time_limit 对齐
+LOG_FLOW_LOCK_TIMEOUT = int(os.getenv("BKAPP_LOG_FLOW_LOCK_TIMEOUT", LOG_FLOW_TIME_LIMIT))
+LOG_FLOW_TIME_LIMIT, LOG_FLOW_LOCK_TIMEOUT = resolve_log_flow_budget(
+    LOG_FLOW_PERIOD_MINUTES,
+    LOG_FLOW_TIME_LIMIT,
+    LOG_FLOW_LOCK_TIMEOUT,
+)
+# 单次 BK Log tail HTTP 预算（秒）
+LOG_FLOW_SOURCE_QUERY_TIMEOUT = int(os.getenv("BKAPP_LOG_FLOW_SOURCE_QUERY_TIMEOUT", 60))
 
 # Asset Observability（资产可观测性）
 # 卡在启动中超过该时长（秒）视为异常，默认 6 小时

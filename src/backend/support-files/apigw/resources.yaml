@@ -4364,10 +4364,9 @@ paths:
     post:
       operationId: report_bk_sec_ticket_sent
       description: >-
-        上报 BKSEC 推送成功。由发单插件在 BKSEC 推单接口返回 2xx 那一刻调用，仅正式单首次发单上报
-        （测试单、轮询更新工单、推送失败均不上报）。SOPS 侧无法判断该事实：发单发生在长驻的
-        回调/轮询节点内部，节点始终 RUNNING。审计侧据此把风险单标记为「推送成功」；
-        「推送失败」由套餐任务终态失败时置位。重复上报幂等。
+        上报 BKSEC 推送/办结状态。由发单插件调用：stage=sent 表示推单返回 2xx；
+        stage=finished 表示 WeSec 工单已办结；stage=unfinished 用于插件发现旧工单未办结时收敛状态。
+        审计侧据此维护推送状态与工单办结标记，重复上报幂等。
       tags: []
       parameters:
         - in: body
@@ -4386,7 +4385,11 @@ paths:
                 description: WeSec 事件 ID（非工单号），用于排查
               trace_id:
                 type: string
-                description: 发单 TraceID，仅用于日志排查
+                description: 发单 TraceID，用于日志排查和办结校验
+              stage:
+                type: string
+                enum: [sent, unfinished, finished]
+                description: 上报阶段；默认 sent
       responses:
         "200":
           description: 成功
@@ -4399,6 +4402,9 @@ paths:
               push_status:
                 type: string
                 description: 推送状态（not_pushed / success / failed）
+              ticket_finished:
+                type: boolean
+                description: 工单是否已办结；null 表示存量未知
               updated:
                 type: boolean
                 description: 是否实际更新（false 表示状态未变化）

@@ -106,6 +106,11 @@ class UnifiedQueryRoutingTests(SimpleTestCase):
                         self.assertEqual(self.sent[-1][1]["json"]["prefer_storage"], "")
                         self.assert_bulk_contract(debug, safe, action)
 
+    def test_request_timeout_reaches_http_layer(self):
+        query.query_sync(self.sql, request_timeout=2.5)
+        self.assertEqual(self.sent[-1][1]["timeout"].total, 2.5)
+        self.assertNotIn("request_timeout", self.sent[-1][1]["json"])
+
     def test_upstream_failure_propagates_without_another_route(self):
         self.failed = True
         for version in ("v3", "v4"):
