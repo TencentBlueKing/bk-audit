@@ -28,6 +28,7 @@ from django.utils.translation import gettext_lazy
 from redis.client import Redis
 
 from api.ai_agent_codes import AIAgentCode
+from core.csrf import parse_trusted_dev_hosts, trusted_dev_origin_regexes
 from core.kms import DEFAULT_PLATFORM_AUTH_ACCESS_USERNAME, get_secret, get_secret_json
 from core.log_flow_config import resolve_log_flow_budget
 from core.observability import BKResourceAPIInstrumentor
@@ -62,6 +63,12 @@ INSTALLED_APPS += (
 
 # SEC-012 临时观测请求声明长度，默认开启。
 LOG_LARGE_REQUEST_BODY = os.getenv("BKAPP_LOG_LARGE_REQUEST_BODY", "true").strip().lower() in ("true", "1", "yes", "on")
+TRUSTED_DEV_HOSTS = parse_trusted_dev_hosts(os.getenv("BKAPP_TRUSTED_DEV_HOSTS", ""))
+TRUSTED_DEV_ORIGIN_REGEXES = trusted_dev_origin_regexes(TRUSTED_DEV_HOSTS)
+CORS_ALLOWED_ORIGIN_REGEXES = [
+    *globals().get("CORS_ALLOWED_ORIGIN_REGEXES", ()),
+    *TRUSTED_DEV_ORIGIN_REGEXES,
+]
 
 MIDDLEWARE = (
     "core.middleware.request_size.RequestSizeLoggingMiddleware",
