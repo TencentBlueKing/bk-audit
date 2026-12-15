@@ -25,6 +25,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from core.observability import start_observation_span
+from services.web.risk.handlers.event_provider_sql import RiskEventAggregateSqlBuilder
 from services.web.risk.report.providers import (
     EventProvider,
     Provider,
@@ -42,6 +43,21 @@ from .constants import (
     SIMPLE_TEMPLATE,
     TEST_TEMPLATE,
 )
+
+# 事件结果表 ID 由全局配置读取，测试库未配置时为空；表名需满足标识符白名单，
+# 故此处提供符合真实形态的结果表 ID（查询接口本身由 mock 接管）。
+MOCK_EVENT_RT_ID = "591_bkaudit_event.doris"
+
+
+def _start_event_rt_id_patch():
+    """固定事件结果表 ID，返回已启动的 patcher（由调用方 addCleanup 停止）。"""
+    patcher = mock.patch.object(
+        RiskEventAggregateSqlBuilder,
+        "get_rt_id",
+        return_value=MOCK_EVENT_RT_ID,
+    )
+    patcher.start()
+    return patcher
 
 
 def create_event_provider_with_mock_api(
@@ -159,6 +175,10 @@ def mock_bkbase_query(events: list[dict]):
 
 class TestEventProviderWithMockAPI(TestCase):
     """测试 EventProvider（使用 mock API）"""
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(_start_event_rt_id_patch().stop)
 
     @mock.patch("services.web.risk.report.providers.api.bk_base.query_sync")
     def test_first_aggregation(self, mock_query):
@@ -419,6 +439,10 @@ class TestTemplateParser(TestCase):
 
 class TestRenderTemplate(TestCase):
     """测试render_template函数"""
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(_start_event_rt_id_patch().stop)
 
     def test_render_simple_variables(self):
         """测试渲染简单变量（无Provider调用）"""
