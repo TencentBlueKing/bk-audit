@@ -126,6 +126,26 @@ def list_v4_raw_tables(context, projects, request):
     return [{"result_table_id": rt_id, "result_table_name": alias} for rt_id, alias in sorted(tables.items())]
 
 
+def list_platform_raw_tables(context, namespace):
+    """按平台身份读取单个项目的可查询数据集，用原始列表接口一次返回替代 dataset_list 全量翻页。"""
+    # 带 permissions 才能按 query=True 收敛，与正式 dataset_list 的 _queryable_tables 语义一致。
+    def read(ns):
+        return api.bk_base_v4.dataset_list_raw(tenant=context["tenant"], namespace=ns, permissions=["query"])
+
+    tables = {}
+    for batch in bkbase_metadata.bounded_read_map(read, [namespace]):
+        for rt_id, alias in _raw_tables(batch).items():
+            tables[rt_id] = alias
+    return [
+        {
+            "result_table_id": rt_id,
+            "result_table_name": alias,
+            "bk_biz_id": int(rt_id.split("_", 1)[0]),
+        }
+        for rt_id, alias in sorted(tables.items())
+    ]
+
+
 def v4_projects(context, *, namespace=None):
     """取当前用户项目目录；显式项目名必须先核权，再作为 dataset_list_raw 的路径参数。"""
     request = bkbase_permissions.require_user(context)
@@ -150,7 +170,7 @@ def list_scoped_v4_tables(
         return list_v4_raw_tables(context, projects, request) if projects else []
     context = {**get_bkbase_context(), "rt_namespaces": {}}
     tables = (
-        bkbase_permissions.list_namespace_result_tables(bkbase_namespace, context=context)
+        list_platform_raw_tables(context, bkbase_namespace)
         if bkbase_namespace is not None
         else bkbase_permissions.list_queryable_result_tables(
             result_table_ids or [], context=context, skip_missing=skip_missing
