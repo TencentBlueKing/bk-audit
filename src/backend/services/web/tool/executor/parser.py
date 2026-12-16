@@ -88,6 +88,16 @@ class BaseVariableParser(abc.ABC):
         except (ValueError, TypeError):
             raise InvalidVariableFormatError(var_type=self.field_type, value=value)
 
+    def _format_single_person_select(self, value: Any) -> str:
+        """
+        单选人员选择器只接受一个 RTX 字符串，不接受数组或逗号串。
+        """
+        if isinstance(value, list) or (isinstance(value, str) and "," in value):
+            raise InvalidVariableFormatError(var_type=self.field_type, value=value)
+        if value is None:
+            return ""
+        return str(value).strip()
+
     def _format_person_select(self, value: Any) -> list:
         """
         格式化人员选择器 (默认保持列表)

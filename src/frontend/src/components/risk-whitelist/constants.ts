@@ -209,13 +209,6 @@ export const getOperatorsForField = (field?: string, fieldType?: string | null) 
   return meta.operators;
 };
 
-export const getFieldMeta = (field: string) => (
-  FALLBACK_CONDITION_FIELDS.find(item => item.field === field)
-);
-
-/** V1 统一返回等于；保留方法签名便于后续放开 */
-export const getOperatorsForField = (_field?: string) => OPERATOR_OPTIONS;
-
 export const createCondition = (
   field = FALLBACK_CONDITION_FIELDS.find(item => item.field === 'raw_event_id')
     || FALLBACK_CONDITION_FIELDS[1],

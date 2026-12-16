@@ -297,6 +297,14 @@ export const getSceneSystemParams = (): SceneSystemParams => {
   };
 };
 
+/** 当前具体场景的数字 ID。跨场景、系统范围和不合法 ID 不返回。 */
+export const getConcreteSceneId = (): number | undefined => {
+  const { scope_type: scopeType, scope_id: scopeId } = getSceneSystemParams();
+  if (scopeType !== 'scene' || !scopeId) return undefined;
+  const sceneId = Number(scopeId);
+  return Number.isInteger(sceneId) && sceneId > 0 ? sceneId : undefined;
+};
+
 export interface SceneSystemScopeParams {
   scope_type?: string;
   scope_id?: string;

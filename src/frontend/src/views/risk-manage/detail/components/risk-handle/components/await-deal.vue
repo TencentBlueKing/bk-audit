@@ -234,7 +234,7 @@
     type Ref,
   } from 'vue';
   import { useI18n } from 'vue-i18n';
-  import { onBeforeRouteLeave } from 'vue-router';
+  import { onBeforeRouteLeave, useRouter } from 'vue-router';
 
   import MetaManageService from '@service/meta-manage';
   import ProcessApplicationManageService from '@service/process-application-manage';

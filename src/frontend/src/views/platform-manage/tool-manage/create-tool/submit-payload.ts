@@ -423,6 +423,7 @@ export function buildPlatformToolSubmitPayload(formData: FormData, isEditMode: b
   delete data.scene_param_overrides;
   delete data.scope_id;
   delete data.scene_id;
+  delete data.usage_scene;
 
   return data as PlatformToolSubmitPayload;
 }
