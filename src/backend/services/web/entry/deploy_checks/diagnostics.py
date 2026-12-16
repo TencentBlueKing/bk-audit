@@ -1,4 +1,5 @@
 """检查响应契约并提取可安全展示的证据。"""
+
 import re
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -103,6 +104,14 @@ def gateway_reason(http, code, body):
 
 def valid_route(method, path, route):
     if method == "POST":
+        if route == "iam_readonly":
+            return bool(
+                re.fullmatch(
+                    r"/(?:[\w.-]+/)*?api/v1/open/rbac/authorization/systems/[\w-]+/"
+                    r"(?:auth/|auth-by-actions/|auth-by-resources/|relation/authorized-resources/)",
+                    path,
+                )
+            )
         return route == "legacy" and bool(
             re.fullmatch(r"/(?:[\w.-]+/)*?prod/v4/auth/users/direct_auth_by_resources/", path)
         )
@@ -156,6 +165,28 @@ def inspect_result(check, value):
         return bool(enabled), {"enabled_supported_channels": enabled}
     if isinstance(check, tuple):
         key, expected = check
+        if key == "iam_readonly":
+            if expected == "authorized":
+                return (
+                    isinstance(value, list)
+                    and all(
+                        isinstance(r, dict) and isinstance(r.get("type"), str) and isinstance(r.get("ids"), list)
+                        for r in value
+                    ),
+                    info,
+                )
+            if expected == "auth":
+                return type(payload.get("allowed")) is bool, {
+                    "allowed": payload.get("allowed") if type(payload.get("allowed")) is bool else None
+                }
+            field, ids = expected
+            return (
+                isinstance(value, list)
+                and len(value) == len(ids)
+                and all(isinstance(r, dict) and r.get(field) in ids and type(r.get("allowed")) is bool for r in value)
+                and {r[field] for r in value} == set(ids),
+                info,
+            )
         if key == "iam_system":
             return obj(payload.get("system_info")).get("id") == expected, info
         if key == "paas_app":

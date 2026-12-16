@@ -1,4 +1,5 @@
 """以单次、无重定向的 SDK 会话检查依赖。"""
+
 import json
 from collections import Counter
 from urllib.parse import urlsplit
@@ -223,6 +224,8 @@ class Probe:
                     reason=gateway_reason(response.status_code, code, envelope)
                     or ("NON_JSON_RESPONSE" if body is None else None),
                 )
+                if route == "iam_readonly" and (not isinstance(body, dict) or "data" not in body or bool(error)):
+                    observed["reason"] = observed.get("reason") or "SDK_RESPONSE_PARSE_ERROR"
                 if observed["reason"]:
                     observed.update(error_fields(envelope))
                 elif case.startswith(("user.", "cmsi.")):

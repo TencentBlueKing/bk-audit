@@ -1,9 +1,19 @@
 """直接读取当前实例登记和绑定，不调用初始化或修复逻辑。"""
+
+import os
+
 from apigw_manager.apigw.models import Context
 from django.conf import settings
 from django.db.models import Q
 
-from apps.meta.models import Field, GlobalMetaConfig, Namespace, ResourceType, System
+from apps.meta.models import (
+    Action,
+    Field,
+    GlobalMetaConfig,
+    Namespace,
+    ResourceType,
+    System,
+)
 from apps.meta.utils.builtin_assets import (
     BUILTIN_ASSET_RESOURCE_TYPES,
     get_builtin_asset_system_id,
@@ -13,6 +23,7 @@ from apps.notice.constants import ADMIN_NOTICE_GROUP_ID
 from apps.notice.models import NoticeGroup
 from apps.permission.handlers.resource_types import ResourceEnum
 from core.kms import get_secret_json
+from core.tenant import use_multi_tenant_mode
 from services.web.analyze.constants import (
     DEFAULT_HDFS_STORAGE_CLUSTER_KEY,
     DEFAULT_QUEUE_STORAGE_CLUSTER_KEY,
@@ -149,6 +160,18 @@ class LocalChecks:
                 f"通知组 {ADMIN_NOTICE_GROUP_ID} 应绑定且只绑定默认场景 {scene.pk}",
             )
 
+    def deployment_contract(self):
+        if not (use_multi_tenant_mode() and settings.IAM_PERMISSION_BACKEND == "v4"):
+            return
+        for key in ("BKAPP_BKBASE_UDF_BUILD_ORIGIN_DATA_FUNC", "BKAPP_BKBASE_UDF_JSON_EXTRACT_FUNC"):
+            self.require("config." + key, nonblank(os.environ.get(key)), "需显式配置 " + key)
+        system = get_builtin_asset_system_id()
+        self.require(
+            "iam.actions",
+            Action.objects.filter(system_id=system).exclude(action_id__isnull=True).exclude(action_id="").exists(),
+            "审计系统本地 Action 登记非空",
+        )
+
     def plugins(self):
         # 默认插件：DataID 可以接自同租户其他项目，不能与审计 Flow 项目强行比较。
         plugin_ids = {}
@@ -218,6 +241,12 @@ class LocalChecks:
                 "resource_type_id", flat=True
             )
         )
+        missing_types = sorted(required_assets - available_types)
+        self.require(
+            "asset.resource_types",
+            not missing_types,
+            "缺少：" + ", ".join(missing_types) if missing_types else "内置资源类型齐全",
+        )
         self.require("asset.system", System.objects.filter(system_id=system).exists(), "内置资产 System 登记")
         snapshots = {
             snap.resource_type_id: snap
@@ -233,7 +262,9 @@ class LocalChecks:
                 self.add(f"asset.{asset}", "MISSING", "核对本地资源类型、快照和快照结果表登记")
             else:
                 self.compare(
-                    f"asset.{asset}", snap.status == SnapshotRunningStatus.RUNNING, f"快照 {snap.pk} 本地状态应为 running"
+                    f"asset.{asset}",
+                    snap.status == SnapshotRunningStatus.RUNNING,
+                    f"快照 {snap.pk} 本地状态应为 running",
                 )
         manual = snapshots.get(ResourceEnum.MANUAL_EVENT.id)
         manual_rt = manual.bkbase_table_id if manual else None
@@ -372,6 +403,7 @@ def local(probe):
     checks = LocalChecks(probe)
     for check in (
         checks.base,
+        checks.deployment_contract,
         checks.gateway_and_approval,
         checks.load_config,
         checks.plugins,

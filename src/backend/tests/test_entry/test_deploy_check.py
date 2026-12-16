@@ -2,7 +2,7 @@ import json
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from django.core.management import call_command
 from django.core.management.base import CommandError
@@ -18,12 +18,112 @@ from services.web.entry.deploy_checks.diagnostics import (
     safe_url,
     valid_route,
 )
-from services.web.entry.deploy_checks.external import dependencies
+from services.web.entry.deploy_checks.external import (
+    dependencies,
+    iam_authorization_checks,
+)
+from services.web.entry.deploy_checks.local import LocalChecks
 from services.web.entry.deploy_checks.probe import Probe
 
 
 @override_settings(BK_TENANT_ID="tenant_a")
 class ReadonlyTests(SimpleTestCase):
+    @override_settings(BKPAAS_MULTI_TENANT_MODE=True, IAM_PERMISSION_BACKEND="v4", BUILTIN_ASSET_SYSTEM_ID="asset-v4")
+    def test_iam_local_contract_requires_explicit_udfs_and_builtin_actions(self):
+        probe = Mock()
+        with (
+            patch.dict(
+                "os.environ",
+                {"BKAPP_BKBASE_UDF_BUILD_ORIGIN_DATA_FUNC": "custom", "BKAPP_BKBASE_UDF_JSON_EXTRACT_FUNC": " "},
+                clear=True,
+            ),
+            patch("services.web.entry.deploy_checks.local.Action.objects.filter") as actions,
+        ):
+            actions.return_value.exclude.return_value.exclude.return_value.exists.return_value = False
+            LocalChecks(probe).deployment_contract()
+        rows = {call.args[0]: call.args[1] for call in probe.emit.call_args_list}
+        self.assertEqual(rows["local.config.BKAPP_BKBASE_UDF_BUILD_ORIGIN_DATA_FUNC"], "OK")
+        self.assertEqual(rows["local.config.BKAPP_BKBASE_UDF_JSON_EXTRACT_FUNC"], "MISSING")
+        self.assertEqual(rows["local.iam.actions"], "MISSING")
+        actions.assert_called_once_with(system_id="asset-v4")
+
+    @override_settings(
+        APP_CODE="audit_app", SECRET_KEY="fixture", BK_IAM_SYSTEM_ID="audit", BKPAAS_MULTI_TENANT_MODE=True
+    )
+    @patch("api.bk_iam_v4.default.BK_IAM_V4_API_URL", "https://gateway.test/iam/prod")
+    def test_iam_readonly_sdk_probes(self):
+        def respond(request, **kwargs):
+            response = Response()
+            response.status_code = 200
+            response.request = request
+            if request.url.endswith("authorized-resources/"):
+                data = []
+            elif request.url.endswith("auth/"):
+                data = {"allowed": False}
+            elif request.url.endswith("auth-by-actions/"):
+                data = [{"action_id": "view_scene", "allowed": False}]
+            else:
+                data = [{"resource_id": "12", "allowed": False}]
+            response._content = json.dumps({"data": data}).encode()
+            return response
+
+        users = Mock()
+        users.objects.filter.return_value.order_by.return_value.values_list.return_value.first.return_value = "sample"
+        scenes = Mock()
+        scenes.objects.filter.return_value.values_list.return_value.first.return_value = 12
+        report = StringIO()
+        with (
+            patch("services.web.entry.deploy_checks.external.get_user_model", return_value=users),
+            patch("services.web.entry.deploy_checks.external.Scene", scenes),
+            patch("requests.adapters.HTTPAdapter.send", side_effect=respond) as send,
+        ):
+            iam_authorization_checks(Probe(StringIO(), report))
+        rows = list(map(json.loads, report.getvalue().splitlines()))
+        self.assertEqual(len(send.call_args_list), 5)
+        self.assertTrue(all(row["status"] == "OK" for row in rows), rows)
+
+    @override_settings(
+        APP_CODE="audit_app", SECRET_KEY="fixture", BK_IAM_SYSTEM_ID="audit", BKPAAS_MULTI_TENANT_MODE=True
+    )
+    @patch("api.bk_iam_v4.default.BK_IAM_V4_API_URL", "https://gateway.test/iam/prod")
+    def test_iam_gateway_denial_is_not_empty_authorization(self):
+        def forbidden(request, **kwargs):
+            response = Response()
+            response.status_code = 403
+            response.request = request
+            response._content = b'{"code":1640301,"message":"App has no permission","request_id":"req-1"}'
+            return response
+
+        report = StringIO()
+        with (
+            patch("services.web.entry.deploy_checks.external.active_username", return_value="sample"),
+            patch("services.web.entry.deploy_checks.external.Scene") as scenes,
+            patch("requests.adapters.HTTPAdapter.send", side_effect=forbidden) as send,
+        ):
+            scenes.objects.filter.return_value.values_list.return_value.first.return_value = None
+            iam_authorization_checks(Probe(StringIO(), report))
+        rows = list(map(json.loads, report.getvalue().splitlines()))
+        self.assertEqual(send.call_count, 2)
+        self.assertEqual([r["status"] for r in rows], ["FAILED"] * 2 + ["SKIPPED"] * 3)
+        for row in rows[:2]:
+            self.assertEqual(row["code"], "1640301")
+            self.assertEqual(row["request_id"], "req-1")
+
+    def test_iam_readonly_routes_and_results(self):
+        prefix = "/iam/prod/api/v1/open/rbac/authorization/systems/audit/"
+        for suffix in ("auth/", "auth-by-actions/", "auth-by-resources/", "relation/authorized-resources/"):
+            self.assertTrue(valid_route("POST", prefix + suffix, "iam_readonly"))
+        for suffix in ("relation/authorize/", "auth/extra/", "roles/"):
+            self.assertFalse(valid_route("POST", prefix + suffix, "iam_readonly"))
+        self.assertTrue(inspect_result(("iam_readonly", "authorized"), [])[0])
+        self.assertTrue(inspect_result(("iam_readonly", "auth"), {"allowed": False})[0])
+        self.assertFalse(inspect_result(("iam_readonly", "auth"), {"allowed": "false"})[0])
+        for field in ("action_id", "resource_id"):
+            check = ("iam_readonly", (field, ["sample"]))
+            self.assertTrue(inspect_result(check, [{field: "sample", "allowed": False}])[0])
+            self.assertFalse(inspect_result(check, [])[0])
+            self.assertFalse(inspect_result(check, [{field: "other", "allowed": True}])[0])
+
     def test_error_detail_keeps_reason_not_auth_or_payload(self):
         body = {
             "message": "无权限访问该资源.",
@@ -134,7 +234,10 @@ class CommandTests(SimpleTestCase):
             return response
 
         report = StringIO()
-        with patch("requests.adapters.HTTPAdapter.send", side_effect=respond):
+        with (
+            patch("requests.adapters.HTTPAdapter.send", side_effect=respond),
+            patch("services.web.entry.deploy_checks.external.iam_authorization_checks"),
+        ):
             dependencies(Probe(StringIO(), report))
         rows = {r["case"]: r for r in map(json.loads, report.getvalue().splitlines())}
         for case in ("iam.system", "paas.app", "iam_callback_token"):
@@ -158,8 +261,9 @@ class CommandTests(SimpleTestCase):
         response._content = json.dumps(
             {"result": True, "code": 0, "data": [{"bk_username": "private_leader"}]}
         ).encode()
-        with patch("api.user_manage.default.get_endpoint", return_value="https://gateway.test/api/users/prod"), patch(
-            "requests.adapters.HTTPAdapter.send", return_value=response
+        with (
+            patch("api.user_manage.default.get_endpoint", return_value="https://gateway.test/api/users/prod"),
+            patch("requests.adapters.HTTPAdapter.send", return_value=response),
         ):
             result = probe.call(
                 "user.leaders", ListUserLeaders(), {"id": "private_user"}, actor="application", check="leaders"
@@ -171,9 +275,10 @@ class CommandTests(SimpleTestCase):
     def test_skip_missing_sample_without_any_request(self):
         report = StringIO()
         probe = Probe(StringIO(), report)
-        with patch("api.bk_base_v4.default.get_endpoint", return_value="https://gateway.test/api/base/prod"), patch(
-            "requests.adapters.HTTPAdapter.send"
-        ) as send:
+        with (
+            patch("api.bk_base_v4.default.get_endpoint", return_value="https://gateway.test/api/base/prod"),
+            patch("requests.adapters.HTTPAdapter.send") as send,
+        ):
             probe.call("tail", bk.DataIdTail(), None, route="legacy", check="tail")
         send.assert_not_called()
         self.assertEqual(json.loads(report.getvalue())["status"], "SKIPPED")
@@ -189,9 +294,10 @@ class CommandTests(SimpleTestCase):
         response._content = json.dumps(
             {"error": {"code": "1640302", "message": "denied"}, "trace_id": "trace", "data": "sensitive"}
         ).encode()
-        with patch("api.bk_base_v4.default.get_endpoint", return_value="https://gateway.test/api/base/prod"), patch(
-            "requests.adapters.HTTPAdapter.send", return_value=response
-        ) as send:
+        with (
+            patch("api.bk_base_v4.default.get_endpoint", return_value="https://gateway.test/api/base/prod"),
+            patch("requests.adapters.HTTPAdapter.send", return_value=response) as send,
+        ):
             probe.bk("namespaces", bk.NamespacesList(), {"tenant": "tenant_a"})
         self.assertEqual(send.call_count, 1, report.getvalue())
         request = send.call_args.args[0]
@@ -218,8 +324,9 @@ class CommandTests(SimpleTestCase):
         def skipped(probe):
             probe.emit("case2", "SKIPPED", reason="NO_TEST_SAMPLE")
 
-        with TemporaryDirectory() as folder, patch(
-            "services.web.entry.management.commands.deploy_check.sections", return_value=[broken, skipped]
+        with (
+            TemporaryDirectory() as folder,
+            patch("services.web.entry.management.commands.deploy_check.sections", return_value=[broken, skipped]),
         ):
             path = Path(folder) / "out.jsonl"
             stream = StringIO()

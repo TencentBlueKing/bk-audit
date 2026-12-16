@@ -1,4 +1,5 @@
 """外部依赖只读检查及本地样本选择。"""
+
 import json
 import os
 
@@ -8,6 +9,10 @@ from django.contrib.auth import get_user_model
 from api.bk_base_v4 import default as bk
 from api.bk_cmsi import default as cmsi
 from api.bk_iam_v4.default import (
+    DirectAuthByActionsResource,
+    DirectAuthByResourcesResource,
+    DirectAuthResource,
+    ListAuthorizedResourceResource,
     ListSystemResource,
     RetrieveCallbackSystemResource,
     RetrieveSystemResource,
@@ -22,7 +27,7 @@ from api.user_manage.default import BatchLookupVirtualUserResource
 from apps.itsm.utils import get_itsm_v4_system_id
 from apps.meta.models import GlobalMetaConfig
 from apps.meta.utils.builtin_assets import get_builtin_asset_system_id
-from core.tenant import TENANT_ID_HEADER
+from core.tenant import TENANT_ID_HEADER, use_multi_tenant_mode
 from services.web.databus.constants import (
     COLLECTOR_PLUGIN_ID,
     DEFAULT_STORAGE_CONFIG_KEY,
@@ -32,7 +37,12 @@ from services.web.databus.constants import (
 from services.web.databus.models import CollectorConfig, CollectorPlugin, Snapshot
 from services.web.entry.constants import INIT_SYSTEM_RULE_AUDIT_STRATEGY_ID_KEY
 from services.web.risk.constants import BKAUDIT_EVENT_RT_INDEX_SET_ID
-from services.web.scene.constants import SCENE_PERMISSION_WORKFLOW_KEY
+from services.web.scene.constants import (
+    DEFAULT_SCENE_NAME,
+    SCENE_PERMISSION_WORKFLOW_KEY,
+    SceneStatus,
+)
+from services.web.scene.models import Scene
 from services.web.strategy_v2.models import Strategy
 
 from .diagnostics import identifier, obj, positive_id, safe_url, template_sample
@@ -164,15 +174,19 @@ def env_id(name):
     return value or None
 
 
-def user_checks(probe):
-    # 使用本租户最近登录的用户，不为自检申请全员目录权限。
-    username = identifier(
+def active_username():
+    return identifier(
         get_user_model()
         .objects.filter(tenant_id=settings.BK_TENANT_ID, is_active=True, last_login__isnull=False)
         .order_by("-last_login", "pk")
         .values_list("username", flat=True)
         .first()
     )
+
+
+def user_checks(probe):
+    # 使用本租户最近登录的用户，不为自检申请全员目录权限。
+    username = active_username()
     params = {"id": username} if username else None
     for key, cls, check in [
         ("departments", user.ListUserDepartments, "user_departments"),
@@ -250,6 +264,55 @@ def dependencies(probe):
         actor="application",
         check=("paas_app", settings.APP_CODE),
     )
+    if use_multi_tenant_mode() and settings.IAM_PERMISSION_BACKEND == "v4":
+        iam_authorization_checks(probe)
+
+
+def iam_authorization_checks(probe):
+    username = active_username()
+    scene_id = (
+        Scene.objects.filter(name=DEFAULT_SCENE_NAME, status=SceneStatus.ENABLED).values_list("pk", flat=True).first()
+    )
+    system_id = settings.BK_IAM_SYSTEM_ID
+    subject = {"type": "user", "id": username} if username else None
+    base = {"system_id": system_id, "subject": subject}
+    for action in ("view_system", "view_scene"):
+        probe.call(
+            f"iam.{action}.authorized",
+            ListAuthorizedResourceResource(),
+            dict(base, action_id=action),
+            route="iam_readonly",
+            method="POST",
+            actor="application",
+            check=("iam_readonly", "authorized"),
+            skip=None if subject else "NO_TEST_SAMPLE",
+        )
+    resource = {"type": "scene", "id": str(scene_id)} if scene_id is not None else None
+    for operation, cls, extra, check in (
+        ("auth", DirectAuthResource, {"action_id": "view_scene", "resource": resource}, "auth"),
+        (
+            "actions",
+            DirectAuthByActionsResource,
+            {"action_ids": ["view_scene"], "resource": resource},
+            ("action_id", ["view_scene"]),
+        ),
+        (
+            "resources",
+            DirectAuthByResourcesResource,
+            {"action_id": "view_scene", "resources": [resource]},
+            ("resource_id", [str(scene_id)]),
+        ),
+    ):
+        probe.call(
+            f"iam.view_scene.{operation}",
+            cls(),
+            dict(base, **extra),
+            route="iam_readonly",
+            method="POST",
+            actor="application",
+            check=("iam_readonly", check),
+            skip=None if subject and resource else "NO_TEST_SAMPLE",
+        )
 
 
 def itsm_checks(probe):
