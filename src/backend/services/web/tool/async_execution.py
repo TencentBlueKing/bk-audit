@@ -15,7 +15,7 @@ from django.utils import timezone
 from django.utils.translation import gettext
 
 from core.exceptions import ApiResultError
-from core.redacted_log import redact_free_text
+from core.utils.tool_errors import upstream_error, upstream_failed
 from services.web.tool.constants import (
     INVALID_POLL_PATH_MESSAGE,
     ApiConfig,
@@ -51,7 +51,6 @@ from services.web.tool.executor.http_response import (
 )
 from services.web.tool.executor.response_projection import (
     public_result,
-    redact_credential_text,
     request_credentials,
 )
 from services.web.tool.executor.tool import ApiToolExecutor
@@ -182,30 +181,11 @@ def _async_response(execution, fallback):
     }
 
 
-def _upstream_error(result, request, auth_config, upstream_id=None):
-    """返回有长度限制的业务错误提示，移除本次请求中的敏感回显。"""
-    error = result.get("error") if isinstance(result, dict) else None
-    message = error.get("message") if isinstance(error, dict) else None
-    if not isinstance(message, str) or not message.strip():
-        message = (
-            next(
-                (
-                    result[key]
-                    for key in ("message", "detail", "msg")
-                    if isinstance(result.get(key), str) and result[key].strip()
-                ),
-                None,
-            )
-            if isinstance(result, dict)
-            else None
-        )
-    if not isinstance(message, str) or not message.strip():
-        return gettext("上游接口返回失败")
-    _, credentials = request_credentials(request, auth_config)
+def _upstream_error(result, request, auth_config, upstream_id=None, *, status=None, stage="poll"):
+    _, secrets = request_credentials(request, auth_config)
     if upstream_id is not None:
-        credentials.append(str(upstream_id))
-    message = redact_free_text(redact_credential_text(message, credentials))
-    return message[: settings.API_TOOL_EXECUTE_DEFAULT_MAX_RETURN_CHAR]
+        secrets.append(str(upstream_id))
+    return upstream_error(result, status, stage, secrets)
 
 
 def execute_api_tool(executor, params, *, namespace, tool_uid, username, scope, source, record_history, protocol=None):
@@ -254,11 +234,17 @@ def submit_async(executor, params, *, namespace, tool_uid, username, scope, sour
             http_status = response.status_code
             stage = "response"
             payload = parse_http_payload(response, deadline=body_deadline)
-        if not 200 <= http_status < 300:
+        if upstream_failed(http_status, payload.result):
             finish_execution(
                 execution,
                 ToolExecutionStatus.FAILED,
-                message=_upstream_error(payload.result, request, executor.config.api_config.auth_config.model_dump()),
+                message=_upstream_error(
+                    payload.result,
+                    request,
+                    executor.config.api_config.auth_config.model_dump(),
+                    status=http_status,
+                    stage="submit",
+                ),
                 expected=ToolExecutionStatus.SUBMITTING,
             )
             return _async_response(execution, ToolExecutionStatus.SUBMIT_UNKNOWN)
@@ -426,15 +412,21 @@ def poll_execution(execution_id):
                 _retry_poll(execution, snapshot, "retryable_upstream_error")
             else:
                 _finish_poll_failure(
-                    execution, _upstream_error(payload.result, request, auth_config, snapshot["upstream_id"])
+                    execution,
+                    _upstream_error(payload.result, request, auth_config, snapshot["upstream_id"], status=http_status),
                 )
             return
         value = _path_value(payload.result, rules.status_path)
         upstream_status = str(value) if value is not None and value is not _MISSING else None
         # 明确的上游状态优先。文件可以独立表示完成，混合结果只有缺状态时才沿用文件语义。
-        if upstream_status in rules.failure_values or payload.kind is None:
+        if (
+            upstream_status in rules.failure_values
+            or payload.kind is None
+            or (upstream_status is None and upstream_failed(http_status, payload.result))
+        ):
             _finish_poll_failure(
-                execution, _upstream_error(payload.result, request, auth_config, snapshot["upstream_id"])
+                execution,
+                _upstream_error(payload.result, request, auth_config, snapshot["upstream_id"], status=http_status),
             )
         elif (
             upstream_status in rules.success_values
@@ -499,9 +491,19 @@ def execute_debug_trial(config, params, stage, username):
         raise ApiResultError(gettext("无法读取试调响应")) from None
     except ApiHttpPayloadError as error:
         raise ApiResultError(str(error)) from None
+    auth_config = api_config.auth_config.model_dump()
+    # 轮询试调时尚未配置任务 ID 映射，不能假定参数名一定是 task_id。
+    failed = upstream_failed(status_code, payload.result)
+    result = public_result(
+        payload.result,
+        request,
+        auth_config,
+        failure=failed,
+        identifiers=values.values() if failed and stage == ApiDebugStage.POLL else (),
+    )
     return {
         "debug_stage": stage,
         "http_status": status_code,
-        "result": public_result(payload.result, request, api_config.auth_config.model_dump()),
+        "result": result,
         "attachments": payload.attachments,
     }

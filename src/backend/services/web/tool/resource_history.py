@@ -76,4 +76,6 @@ class DownloadToolExecutionAttachment(_ToolExecutionReadResource):
         attachment = self.execution_access(validated_request_data).get_attachment(
             validated_request_data["attachment_id"]
         )
-        return attachment_response(attachment, validated_request_data["disposition"])
+        return attachment_response(
+            attachment, validated_request_data["disposition"], validated_request_data.get("export_format")
+        )

@@ -25,6 +25,7 @@ from werkzeug.sansio.multipart import (
     NeedData,
 )
 
+from core.utils.tool_errors import safe_error_text
 from services.web.tool.constants import ApiResultKind, ApiToolErrorType
 from services.web.tool.executor.model import ApiToolExecuteResult
 
@@ -89,7 +90,7 @@ def legacy_sync_result(status_code, payload):
         status_code=status_code,
         result=payload.result,
         err_type=ApiToolErrorType.NONE if payload.kind == ApiResultKind.JSON else ApiToolErrorType.NON_JSON_RESPONSE,
-        message=payload.non_json_excerpt,
+        message=payload.non_json_excerpt if 200 <= status_code < 300 else safe_error_text(payload.non_json_excerpt),
     )
 
 

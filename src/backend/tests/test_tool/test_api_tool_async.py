@@ -11,7 +11,11 @@ from django.core.cache import cache
 from django.core.cache.backends import base, locmem
 from django.utils import timezone
 
-from services.web.tool.async_execution import _public_poll_result, _upstream_error
+from services.web.tool.async_execution import (
+    _public_poll_result,
+    _upstream_error,
+    poll_execution,
+)
 from services.web.tool.constants import ApiPollResponse
 from services.web.tool.models import ToolExecution
 from tests.test_tool.test_api_tool_files import BOUNDARY, MIXED, UpstreamResponse, _run
@@ -819,3 +823,24 @@ def test_upstream_error_uses_safe_top_level_message(settings):
     assert "could not" in message
     assert "upstream-id" not in message
     assert len(message) == 24
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "status,body,expected",
+    [
+        (404, {}, "轮询接口返回 404，请检查任务 ID 及轮询地址"),
+        (403, {"detail": "denied fixture-original"}, "denied ***"),
+        (200, {"data": {"status": "FAILED"}, "error": {"message": "task upstream-fixture failed"}}, "task *** failed"),
+    ],
+)
+def test_terminal_poll_message_is_safe(async_tool, status, body, expected):
+    tool, scene = async_tool
+    receipt = _response(202, {"data": {"id": "upstream-fixture"}})
+    with patch("services.web.tool.executor.tool.requests.request", side_effect=[receipt, _response(status, body)]):
+        record = ToolExecution.objects.get(uid=_run(tool, scene, True)["data"]["execution_id"])
+        _due(record)
+        poll_execution(record.pk)
+    record.refresh_from_db()
+    assert record.status == "failed"
+    assert record.message == expected

@@ -27,6 +27,7 @@ from pydantic import BaseModel
 from api.bk_base.constants import UserAuthActionEnum
 from core.models import get_request_username
 from core.sql.parser.praser import SqlQueryAnalysis
+from core.utils.tool_errors import upstream_failed
 from services.web.bkbase import permissions as bkbase_permissions
 from services.web.bkbase import query as bkbase_query
 from services.web.scene.constants import ResourceVisibilityType
@@ -75,6 +76,7 @@ from services.web.tool.executor.model import (
     SmartPageSqlTemplateExecuteResult,
 )
 from services.web.tool.executor.parser import ApiVariableParser, SqlVariableParser
+from services.web.tool.executor.response_projection import public_result
 from services.web.tool.executor.smart_page import render_sql_template
 from services.web.tool.models import Tool
 from services.web.tool.permissions import check_bkvision_share_permission
@@ -517,7 +519,12 @@ class ApiToolExecutor(BaseToolExecutor[ApiToolConfig, APIToolExecuteParams, ApiT
             logger.info("API tool upstream request: method=%s", request["method"].upper())
             response = send_api_request(request, allow_redirects=True)
             try:
-                return legacy_sync_result(response.status_code, read_legacy_sync_json(response))
+                payload = read_legacy_sync_json(response)
+                if upstream_failed(response.status_code, payload.result):
+                    payload.result = public_result(
+                        payload.result, request, self.config.api_config.auth_config.model_dump(), failure=True
+                    )
+                return legacy_sync_result(response.status_code, payload)
             finally:
                 response.close()
         except requests.RequestException as e:

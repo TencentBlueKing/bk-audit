@@ -537,3 +537,24 @@ def test_submit_path_parameter_is_one_encoded_segment(file_tool, value, segment)
     request = ApiToolExecutor(tool).prepare_request({"tool_variables": [{"raw_name": "condition", "value": value}]})
 
     assert request["url"] == f"https://files.example.invalid/report/{segment}"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "body,expected",
+    [
+        (b'{"result":false,"code":400,"message":"invalid"}', "failed"),
+        (b'{"result":false,"message":"example"}', "succeeded"),
+        (b'{"code":400,"message":"example"}', "succeeded"),
+    ],
+)
+def test_sync_history_respects_explicit_failure_envelope(file_tool, body, expected):
+    tool, scene = file_tool
+    with patch(
+        "services.web.tool.executor.tool.requests.request", return_value=UpstreamResponse("application/json", body)
+    ):
+        data = _run(tool, scene, True)["data"]
+    assert data["status_code"] == 200
+    record = ToolExecution.objects.get(namespace=NAMESPACE)
+    assert record.status == expected
+    assert record.message == ("invalid" if expected == "failed" else "")
