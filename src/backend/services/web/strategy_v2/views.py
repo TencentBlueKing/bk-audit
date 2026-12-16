@@ -20,6 +20,9 @@ from bk_resource import resource
 from bk_resource.viewsets import ResourceRoute, ResourceViewSet
 from django.http import Http404
 from django.shortcuts import get_object_or_404
+from django.utils.translation import gettext
+from rest_framework.exceptions import ValidationError
+from rest_framework.permissions import IsAuthenticated
 
 from apps.permission.handlers.actions import ActionEnum
 from apps.permission.handlers.drf import (
@@ -204,6 +207,14 @@ class StrategyTableViewSet(ResourceViewSet):
         return get_value_by_request(self.request, "scene_id")
 
     def get_permissions(self):
+        if self.action == "rt_last_data":
+            if "HTTP_X_ASYNC_TASK" in self.request.META:
+                raise ValidationError(gettext("结果表预览仅支持同步请求"))
+            if any(
+                namespace != self.kwargs["namespace"] for namespace in self.request.query_params.getlist("namespace")
+            ):
+                raise ValidationError({"namespace": gettext("预览命名空间与 URL 不一致")})
+            return [IsAuthenticated()]
         if self.action == "scene_permission_tables" or (
             self.action in ("projects", "project_tables")
             and self.get_scene_id()

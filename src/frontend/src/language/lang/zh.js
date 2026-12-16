@@ -15,6 +15,7 @@
   to the current version of the project delivered to anyone in the future.
 */
 export default {
+  样例数据暂不可用: '样例数据暂不可用',
   '': ' ',
   ' ': ' ',
   蓝鲸审计中心: '蓝鲸审计中心',

@@ -116,7 +116,7 @@
   import { useI18n } from 'vue-i18n';
 
   import RootManageService from '@service/root-manage';
-  import StrategyManageService from '@service/strategy-manage';
+  import StrategyManageService, { type RtPreviewParams } from '@service/strategy-manage';
 
   import ConfigModel from '@model/root/config';
   import RtMetaModel from '@model/strategy/rt-meta';
@@ -130,6 +130,7 @@
   import useRequest from '@/hooks/use-request';
 
   interface Props {
+    previewParams?: RtPreviewParams;
     rtId: string | Array<string>;
     currentViewField: string;
   }
@@ -249,6 +250,7 @@
   // 获取表格最后一条数据
   const {
     data: rtLastData,
+    error: previewError,
     run: fetchTableRtLastData,
   } = useRequest(StrategyManageService.fetchTableRtLastData, {
     defaultValue: {
@@ -258,6 +260,9 @@
 
   const columns = computed(() => {
     const lastRecord = getLastDataRecord();
+    const sampleLabel = previewError.value || !props.previewParams
+      ? t('样例数据暂不可用')
+      : t('最新一条数据');
     return [
       {
         label: () => t('序号'),
@@ -280,7 +285,7 @@
         field: () => 'spec_field_type',
       },
       {
-        label: () => t('最新一条数据'),
+        label: () => sampleLabel,
         field: () => '',
         minWidth: 320,
         render: ({ data }: {data: Record<string, any>}) => h(Tooltips, {
@@ -294,15 +299,21 @@
   watch(
     [() => props.rtId, showStructure],
     ([rtId, visible]) => {
-      if (!visible || !rtId || (Array.isArray(rtId) && !rtId.length)) {
-        return;
+      if (!visible || !rtId || (Array.isArray(rtId) && !rtId.length)) return;
+      fetchTableRtMeta({ table_id: rtId });
+    },
+  );
+
+  watch(
+    [() => props.previewParams, showStructure],
+    ([params, visible]) => {
+      rtLastData.value = { last_data: [] };
+      previewError.value = false;
+      if (visible && params) {
+        fetchTableRtLastData(params).catch(() => {
+          // 样例请求失败时，仍可查看字段结构。
+        });
       }
-      fetchTableRtMeta({
-        table_id: rtId,
-      });
-      fetchTableRtLastData({
-        table_id: rtId,
-      });
     },
   );
 

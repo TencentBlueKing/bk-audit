@@ -15,6 +15,7 @@
   to the current version of the project delivered to anyone in the future.
 */
 export default {
+  样例数据暂不可用: 'Sample data is temporarily unavailable',
   '': ' ',
   ' ': ' ',
   蓝鲸审计中心: 'BK Audit Center',

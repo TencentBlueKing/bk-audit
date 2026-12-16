@@ -76,7 +76,8 @@
             property="links">
             <links
               ref="linksRef"
-              v-model:links="formData.config.links" />
+              v-model:links="formData.config.links"
+              :link-table-uid="editUid" />
           </bk-form-item>
         </audit-form>
       </bk-loading>

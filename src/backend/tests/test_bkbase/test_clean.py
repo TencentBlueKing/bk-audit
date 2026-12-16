@@ -6,7 +6,7 @@ from unittest import mock
 
 from django.test import SimpleTestCase, override_settings
 
-from apps.meta.utils.fields import FIELD_TYPE_OBJECT, FIELD_TYPE_STRING
+from apps.meta.utils.fields import FIELD_TYPE_LONG, FIELD_TYPE_OBJECT, FIELD_TYPE_STRING
 from services.web.bkbase import clean
 from services.web.bkbase.constants import BKBASE_V4_MAX_POLLS, TaskState
 from services.web.bkbase.exceptions import (
@@ -198,6 +198,26 @@ class CleanTests(SimpleTestCase):
                 self.assertNotIn("fallback", time_rule)
                 self.assertNotIn("time_fallback", time_rule)
 
+    def test_api_push_retry_preserves_nested_field_paths(self):
+        producer = JsonConfig.__new__(JsonConfig)
+        producer.label_ids = set()
+        producer.fields = [
+            {
+                "field_name": name,
+                "field_type": field_type,
+                "option": {"key": f"attributes/{name}", "path": f"attributes/{name}"},
+            }
+            for name, field_type in (("start_time", FIELD_TYPE_LONG), ("instance_data", FIELD_TYPE_OBJECT))
+        ]
+        original = deepcopy(producer.fields)
+        for _ in range(2):
+            scalar, objects, nested, nested_objects = producer.check_field_level()
+            self.assertEqual((scalar, objects), ([], []))
+            self.assertEqual(nested_objects["attributes"][0]["option"]["path"], "instance_data")
+            [time_rule] = producer.add_next_assign_start_time(nested["attributes"])
+            self.assertEqual(time_rule["assign"][0]["key"], "start_time")
+            self.assertEqual(producer.fields, original)
+
     def test_log_collectors_and_api_push_only_null_optional_audit_json_decoders(self):
         optional_json = ("instance_data", "instance_origin_data", "extend_data")
         field_names = ("timestamp", *optional_json, "other")
@@ -248,9 +268,12 @@ class CleanTests(SimpleTestCase):
                     "services.web.databus.collector.etl.etl_config_handler.base.system_snapshot_table",
                     return_value=None,
                 ):
-                    producer.fields = deepcopy(fields)
-                    config = producer.json_config
+                    original_fields = deepcopy(fields)
                     producer.fields = fields
+                    config = producer.json_config
+                    # API Push 下发失败时会复用原始参数，重试必须保留二级字段的父路径。
+                    self.assertEqual(fields, original_fields)
+                    self.assertEqual(clean.convert_rules(producer.json_config), clean.convert_rules(config))
                     with self.settings(BKBASE_API_VERSION="v3"):
                         legacy_config = producer.json_config
 

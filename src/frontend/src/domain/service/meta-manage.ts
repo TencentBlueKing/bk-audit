@@ -24,7 +24,7 @@ import UserModel from '@model/meta/user';
 
 import { readStoredAuditConfig } from '@utils/feature-toggle';
 
-import MetaManageSource from '../source/meta-manage';
+import MetaManageSource, { type SystemSearchParams } from '../source/meta-manage';
 
 export default {
   /**
@@ -180,7 +180,7 @@ export default {
    * @desc 操作列表(搜索)
    * @param { String } system_ids
    */
-  fetchBatchSystemActionList(params: Record<'system_ids', string>) {
+  fetchBatchSystemActionList(params: SystemSearchParams = {}) {
     return MetaManageSource.getBatchActionBySystemIds(params)
       .then(({ data }) => data);
   },
@@ -238,7 +238,7 @@ export default {
    * @desc 资源类型列表(搜索)
    * @param { String } system_ids
    */
-  fetchBatchSystemResourceTypeList(params: Record<'system_ids', string>) {
+  fetchBatchSystemResourceTypeList(params: SystemSearchParams = {}) {
     return MetaManageSource.getBatchResourceTypeBySysetemIds(params)
       .then(({ data }) => data);
   },
