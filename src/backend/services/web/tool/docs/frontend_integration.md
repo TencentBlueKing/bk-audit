@@ -252,7 +252,7 @@ sequenceDiagram
 | `submitting`、`processing` | 显示进度，继续刷新同一个 ID 的详情 |
 | `succeeded` | 分别判断 `result` 和 `attachments`，展示已保存的内容 |
 | `failed` | 显示 `message` |
-| `timed_out` | 显示等待超时 |
+| `timed_out` | 异步任务等待超时，或同步执行未能及时写入终态。展示 `message`，上游结果可能未知，避免自动重提 |
 | `submit_unknown` | 显示提交结果未知，由用户决定是否重新提交 |
 
 下面每个键对应一套完整 HTTP 200 响应，可选其中一个作为详情 Mock。无保存结构化结果时用 `result: null`，无文件用 `attachments: []`。耗时以毫秒计，处理中按查询时刻计算。
@@ -383,7 +383,7 @@ sequenceDiagram
 
 ### 试调轮询
 
-`params.poll_params` 是对象数组。每项必填 `position`、`name` 和非 `null` 的 `value`。`position` 可取 `path`、`query` 或 `body`。路径值须是非空字符串或整数，且不能为 `.` 或 `..`。Query 和 Body 值仍按各自位置接收 JSON 值。按 `poll_request.parameters` 的位置和名称组合各填一项。不同位置的同名参数可填不同值。缺项、多项、重复组合或非法值均返回 400。没有轮询参数时传空数组。可先省略任务 ID 提取、状态和结果映射。
+`params.poll_params` 是对象数组。每项必填 `position`、`name` 和非 `null` 的 `value`。`position` 可取 `path`、`query` 或 `body`。保存配置时的固定路径值与试调路径值均须是非空字符串或整数，且不能为 `.` 或 `..`。Query 和 Body 值仍按各自位置接收 JSON 值。按 `poll_request.parameters` 的位置和名称组合各填一项。不同位置的同名参数可填不同值。缺项、多项、重复组合或非法值均返回 400。没有轮询参数时传空数组。可先省略任务 ID 提取、状态和结果映射。
 
 ```json
 {

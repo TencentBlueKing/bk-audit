@@ -823,6 +823,9 @@ class ApiPollingParameter(BaseModel):
         if self.source == ApiPollingParameterSource.SUBMIT_RESPONSE and self.path and not has_value:
             return self
         if self.source == ApiPollingParameterSource.LITERAL and has_value and not self.path:
+            # 固定值在保存时已知，避免上游受理后才发现无法构造轮询路径。
+            if self.position == ApiVariablePosition.PATH and not is_valid_poll_path_value(self.value):
+                raise ValueError(str(INVALID_POLL_PATH_MESSAGE))
             return self
         if self.source == ApiPollingParameterSource.TASK_ID and not self.path and not has_value:
             return self
