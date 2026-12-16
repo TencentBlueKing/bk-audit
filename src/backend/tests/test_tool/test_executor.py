@@ -25,6 +25,7 @@ from services.web.tool.constants import (
     ToolTypeEnum,
 )
 from services.web.tool.exceptions import (
+    ApiToolExecuteError,
     BkbaseApiRequestError,
     DataSearchTablePermission,
     InputVariableMissingError,
@@ -2500,3 +2501,231 @@ class TestApiToolExecutorTimeRange(TestCase):
         self.assertIn("end_time", query_params)
         self.assertEqual(query_params["start_time"], 1704067200000)
         self.assertEqual(query_params["end_time"], 1704153600000)
+
+
+class TestApiToolPathParamValidation(TestCase):
+    """测试 API 工具路径参数处理与 URL 校验"""
+
+    TEMPLATE = "https://api.example.com/v1/users/{user_id}/profile"
+
+    def _build_config(self, url=None, auth_config=None, input_variable=None):
+        from services.web.tool.constants import (
+            ApiAuthMethod,
+            ApiConfig,
+            ApiOutputConfiguration,
+            ApiRequestMethod,
+            ApiStandardInputVariable,
+            ApiToolConfig,
+            ApiVariablePosition,
+            NoAuthItem,
+        )
+
+        if url is None:
+            url = self.TEMPLATE
+        if auth_config is None:
+            auth_config = NoAuthItem(method=ApiAuthMethod.NONE)
+        if input_variable is None:
+            input_variable = [
+                ApiStandardInputVariable(
+                    raw_name="user_id",
+                    display_name="用户ID",
+                    description="",
+                    var_name="user_id",
+                    required=True,
+                    field_category=FieldCategory.INPUT,
+                    is_show=True,
+                    position=ApiVariablePosition.PATH,
+                )
+            ]
+        return ApiToolConfig(
+            api_config=ApiConfig(
+                url=url,
+                method=ApiRequestMethod.GET,
+                auth_config=auth_config,
+                headers=[],
+            ),
+            input_variable=input_variable,
+            output_config=ApiOutputConfiguration(enable_grouping=False, groups=[]),
+        )
+
+    def _mock_response(self):
+        response = mock.Mock()
+        response.status_code = 200
+        response.json.return_value = {"ok": True}
+        return response
+
+    def test_execute_keeps_normal_path_value(self):
+        executor = ApiToolExecutor(self._build_config().model_dump())
+
+        with mock.patch(
+            'services.web.tool.executor.tool.requests.request',
+            return_value=self._mock_response(),
+        ) as mock_request:
+            result = executor.execute({"tool_variables": [{"raw_name": "user_id", "value": "12345"}]})
+
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(
+            mock_request.call_args[1]["url"],
+            "https://api.example.com/v1/users/12345/profile",
+        )
+
+    def test_execute_url_encodes_path_param(self):
+        cases = {
+            "user name@example.com": "user%20name%40example.com",
+            "a:b+c,d;e": "a%3Ab%2Bc%2Cd%3Be",
+            "张三": "%E5%BC%A0%E4%B8%89",
+        }
+        executor = ApiToolExecutor(self._build_config().model_dump())
+
+        for raw_value, encoded_value in cases.items():
+            with self.subTest(raw_value=raw_value), mock.patch(
+                'services.web.tool.executor.tool.requests.request',
+                return_value=self._mock_response(),
+            ) as mock_request:
+                executor.execute({"tool_variables": [{"raw_name": "user_id", "value": raw_value}]})
+                self.assertEqual(
+                    mock_request.call_args[1]["url"],
+                    f"https://api.example.com/v1/users/{encoded_value}/profile",
+                )
+
+    def test_execute_rejects_invalid_path_param(self):
+        invalid_values = [
+            "a/b",
+            "/segment",
+            "a\\b",
+            ".",
+            "..",
+            "../segment",
+            "123?x=1",
+            "123#frag",
+            "a&b=c",
+            "x=1",
+        ]
+        executor = ApiToolExecutor(self._build_config().model_dump())
+
+        for value in invalid_values:
+            with self.subTest(value=value), mock.patch(
+                'services.web.tool.executor.tool.requests.request',
+                return_value=self._mock_response(),
+            ) as mock_request:
+                with self.assertRaises(ApiToolExecuteError) as cm:
+                    executor.execute({"tool_variables": [{"raw_name": "user_id", "value": value}]})
+                self.assertEqual(cm.exception.status_code, 400)
+                self.assertIn("路径参数", cm.exception.detail)
+                mock_request.assert_not_called()
+
+    def test_execute_rejects_empty_required_path_param(self):
+        executor = ApiToolExecutor(self._build_config().model_dump())
+
+        with mock.patch('services.web.tool.executor.tool.requests.request') as mock_request:
+            with self.assertRaises(InputVariableMissingError):
+                executor.execute({"tool_variables": [{"raw_name": "user_id", "value": ""}]})
+            mock_request.assert_not_called()
+
+    def test_rejected_path_param_skips_auth_and_request(self):
+        from services.web.tool.constants import (
+            ApiAuthMethod,
+            BkAppAuthConfig,
+            BkAuthItem,
+        )
+
+        auth_config = BkAuthItem(
+            method=ApiAuthMethod.BK_APP_AUTH,
+            config=BkAppAuthConfig(**{"bk_app_code": "test_app", "bk_app_secret": "dummy"}),
+        )
+        executor = ApiToolExecutor(self._build_config(auth_config=auth_config).model_dump())
+
+        with mock.patch('services.web.tool.executor.tool.requests.request') as mock_request, mock.patch(
+            'services.web.tool.executor.tool.AuthHandlerFactory.get_handler'
+        ) as mock_get_handler:
+            with self.assertRaises(ApiToolExecuteError):
+                executor.execute({"tool_variables": [{"raw_name": "user_id", "value": "../segment"}]})
+            mock_get_handler.assert_not_called()
+            mock_request.assert_not_called()
+
+    def test_query_and_body_params_are_unchanged(self):
+        from services.web.tool.constants import (
+            ApiStandardInputVariable,
+            ApiVariablePosition,
+        )
+
+        input_variable = [
+            ApiStandardInputVariable(
+                raw_name="user_id",
+                display_name="用户ID",
+                description="",
+                var_name="user_id",
+                required=True,
+                field_category=FieldCategory.INPUT,
+                is_show=True,
+                position=ApiVariablePosition.PATH,
+            ),
+            ApiStandardInputVariable(
+                raw_name="query_param",
+                display_name="查询参数",
+                description="",
+                var_name="query_param",
+                required=False,
+                field_category=FieldCategory.INPUT,
+                is_show=True,
+                position=ApiVariablePosition.QUERY,
+            ),
+            ApiStandardInputVariable(
+                raw_name="body_param",
+                display_name="请求体参数",
+                description="",
+                var_name="body_param",
+                required=False,
+                field_category=FieldCategory.INPUT,
+                is_show=True,
+                position=ApiVariablePosition.BODY,
+            ),
+        ]
+        executor = ApiToolExecutor(self._build_config(input_variable=input_variable).model_dump())
+
+        with mock.patch(
+            'services.web.tool.executor.tool.requests.request',
+            return_value=self._mock_response(),
+        ) as mock_request:
+            executor.execute(
+                {
+                    "tool_variables": [
+                        {"raw_name": "user_id", "value": "123"},
+                        {"raw_name": "query_param", "value": "a/b?c=d"},
+                        {"raw_name": "body_param", "value": {"path": "a/b"}},
+                    ]
+                }
+            )
+
+        call_kwargs = mock_request.call_args[1]
+        self.assertEqual(call_kwargs["url"], "https://api.example.com/v1/users/123/profile")
+        self.assertEqual(call_kwargs["params"]["query_param"], "a/b?c=d")
+        self.assertEqual(call_kwargs["json"]["body_param"], {"path": "a/b"})
+
+    def test_validate_rendered_url_rejects_mismatch(self):
+        template = self.TEMPLATE
+        cases = [
+            ("http://api.example.com/v1/users/1/profile", "协议"),
+            ("https://other.example.com/v1/users/1/profile", "主机"),
+            ("https://api.example.com:8443/v1/users/1/profile", "主机"),
+            ("https://api.example.com/v2/users/1/profile", "路径前缀"),
+        ]
+        for rendered_url, keyword in cases:
+            with self.subTest(rendered_url=rendered_url):
+                with self.assertRaises(ApiToolExecuteError) as cm:
+                    ApiToolExecutor._validate_rendered_url(template, rendered_url)
+                self.assertIn(keyword, cm.exception.detail)
+
+        ApiToolExecutor._validate_rendered_url(template, "https://api.example.com/v1/users/1/profile")
+
+    def test_execute_rejects_host_placeholder_mismatch(self):
+        executor = ApiToolExecutor(self._build_config(url="https://{user_id}.api.example.com/v1/users").model_dump())
+
+        with mock.patch(
+            'services.web.tool.executor.tool.requests.request',
+            return_value=self._mock_response(),
+        ) as mock_request:
+            with self.assertRaises(ApiToolExecuteError) as cm:
+                executor.execute({"tool_variables": [{"raw_name": "user_id", "value": "other"}]})
+            self.assertIn("主机", cm.exception.detail)
+            mock_request.assert_not_called()

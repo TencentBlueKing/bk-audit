@@ -17,6 +17,7 @@ to the current version of the project delivered to anyone in the future.
 """
 import abc
 from typing import Any, Dict, Generic, List, Optional, Type, TypeVar, Union
+from urllib.parse import quote, urlsplit
 
 import requests
 from bk_resource.exceptions import APIRequestError
@@ -45,7 +46,6 @@ from services.web.tool.constants import (
     SQLDataSearchConfig,
     SQLDataSearchInputVariable,
     ToolTypeEnum,
-    encode_api_path_parameter,
 )
 from services.web.tool.exceptions import (
     ApiToolExecuteError,
@@ -377,6 +377,44 @@ class BkVisionExecutor(BaseToolExecutor[BkVisionConfig, None, BkVisionExecuteRes
 class ApiToolExecutor(BaseToolExecutor[ApiToolConfig, APIToolExecuteParams, ApiToolExecuteResult]):
     """API 工具执行器"""
 
+    PATH_PARAM_FORBIDDEN_CHARS = ("/", "\\", "?", "#", "&", "=")
+    PATH_PARAM_DOT_SEGMENTS = {".", ".."}
+
+    @classmethod
+    def _encode_path_param(cls, name: str, value: Any) -> str:
+        """
+        校验并编码路径参数，保证参数值作为单个路径段使用
+        """
+        raw_value = str(value)
+        if raw_value in cls.PATH_PARAM_DOT_SEGMENTS or any(
+            char in raw_value for char in cls.PATH_PARAM_FORBIDDEN_CHARS
+        ):
+            raise ApiToolExecuteError(
+                status_code=400,
+                detail=gettext("URL 路径参数“%s”包含非法字符或路径段") % name,
+            )
+        return quote(raw_value, safe="")
+
+    @staticmethod
+    def _validate_rendered_url(template_url: str, rendered_url: str) -> None:
+        """
+        校验渲染后的 URL 与模板的协议、主机及路径前缀一致
+        """
+        template = urlsplit(template_url)
+        rendered = urlsplit(rendered_url)
+        if template.scheme.lower() != rendered.scheme.lower() or template.netloc.lower() != rendered.netloc.lower():
+            raise ApiToolExecuteError(
+                status_code=400,
+                detail=gettext("渲染后的 URL 与模板的协议或主机不一致"),
+            )
+        placeholder_index = template.path.find("{")
+        path_prefix = template.path[:placeholder_index] if placeholder_index >= 0 else template.path
+        if not rendered.path.startswith(path_prefix):
+            raise ApiToolExecuteError(
+                status_code=400,
+                detail=gettext("渲染后的 URL 路径前缀与模板不一致"),
+            )
+
     @classmethod
     def _parse_config(cls, config: Any) -> TConfig:
         return ApiToolConfig.model_validate(config)
@@ -477,7 +515,7 @@ class ApiToolExecutor(BaseToolExecutor[ApiToolConfig, APIToolExecuteParams, ApiT
 
         for param in request_params:
             if param.position == ApiVariablePosition.PATH:
-                path_params[param.name] = encode_api_path_parameter(param.value)
+                path_params[param.name] = self._encode_path_param(param.name, param.value)
             elif param.position == ApiVariablePosition.QUERY:
                 query_params[param.name] = param.value
             elif param.position == ApiVariablePosition.BODY:
@@ -489,6 +527,7 @@ class ApiToolExecutor(BaseToolExecutor[ApiToolConfig, APIToolExecuteParams, ApiT
             url = api_config.url.format(**path_params)
         except KeyError as e:
             raise ApiToolExecuteError(status_code=400, detail=gettext("URL 路径参数缺失: %s") % e)
+        self._validate_rendered_url(api_config.url, url)
 
         method = api_config.method.lower()
         headers = {h.key: h.value for h in api_config.headers}

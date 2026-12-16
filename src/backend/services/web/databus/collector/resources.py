@@ -30,6 +30,7 @@ from bk_resource import api, resource
 from bk_resource.contrib.model import ModelResource
 from bk_resource.settings import bk_resource_settings
 from bk_resource.utils.common_utils import uniqid
+from bk_resource.utils.request import get_local_username
 from blueapps.utils.logger import logger
 from blueapps.utils.request_provider import get_local_request
 from django.conf import settings
@@ -56,7 +57,10 @@ from apps.meta.permissions import SystemPermissionHandler
 from apps.meta.utils.saas import get_saas_url
 from apps.permission.constants import RESOURCE_PRECHECK_HEADER
 from apps.permission.handlers.actions import ActionEnum
+from apps.permission.handlers.resource_types import ResourceEnum
+from apps.permission.handlers.service import PermissionService
 from core.cache import CacheType
+from core.exceptions import ValidationError
 from core.tenant import TENANT_ID_HEADER
 from core.utils.data import replenish_params
 from core.utils.time import format_date_string
@@ -346,6 +350,8 @@ class UpdateBcsCollectorResource(CollectorMeta):
         collector_config = CollectorConfig.objects.get(
             collector_config_id=validated_request_data["collector_config_id"]
         )
+        if validated_request_data["system_id"] != collector_config.system_id:
+            raise ValidationError(message=gettext("请求参数中的系统ID与采集项所属系统不一致"))
         validated_request_data.update(
             {
                 "collector_scenario_id": DEFAULT_COLLECTOR_SCENARIO,
@@ -1048,8 +1054,18 @@ class ApplyDataIdSource(DataIdResource):
         bk_data_id = validated_request_data["bk_data_id"]
         system_id = validated_request_data["system_id"]
         is_v4 = get_bkbase_version() == BKBaseVersion.V4
-        if is_v4:
-            request = get_local_request()
+        request = get_local_request()
+        if not is_v4 and request is None and self._task_manager is not None:
+            # 通用 Celery 任务只恢复原请求的用户名。
+            username = get_local_username()
+            if not username:
+                raise PermissionDenied("Authenticated system user required")
+            system = get_object_or_404(System, system_id=system_id)
+            if username not in system.managers_list:
+                PermissionService(username=username).is_allowed(
+                    ActionEnum.EDIT_SYSTEM, [ResourceEnum.SYSTEM.create_instance(system_id)], raise_exception=True
+                )
+        else:
             if not getattr(getattr(request, "user", None), "is_authenticated", False):
                 raise PermissionDenied("Authenticated system user required")
             permission = SystemPermissionHandler.generate_permission(

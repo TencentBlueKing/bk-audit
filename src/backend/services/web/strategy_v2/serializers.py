@@ -2225,12 +2225,31 @@ class GetRTMetaRequestSerializer(serializers.Serializer):
 
 
 class GetRTLastDataRequestSerializer(serializers.Serializer):
-    """
-    Get RT Last Data
-    """
+    namespace = serializers.CharField(max_length=32)
+    table_id = serializers.RegexField(r"\A[A-Za-z0-9_]+\Z", max_length=255, label=gettext_lazy("Table ID"))
+    limit = serializers.IntegerField(label=gettext_lazy("Limit"), required=False, default=5, min_value=1, max_value=100)
+    preview_context = serializers.ChoiceField(choices=["strategy", "link_table"])
+    binding_type = serializers.ChoiceField(choices=[BindingType.SCENE_BINDING, BindingType.PLATFORM_BINDING])
+    scene_id = serializers.IntegerField(required=False, min_value=1)
+    strategy_id = serializers.IntegerField(required=False, min_value=1)
+    link_table_uid = serializers.UUIDField(required=False)
+    link_table_version = serializers.IntegerField(required=False, min_value=1)
+    table_type = serializers.ChoiceField(choices=LinkTableTableType.choices)
+    system_ids = serializers.CharField(required=False, max_length=8192)
 
-    table_id = serializers.CharField(label=gettext_lazy("Table ID"))
-    limit = serializers.IntegerField(label=gettext_lazy("Limit"), required=False, default=5)
+    def validate(self, attrs):
+        platform = attrs["binding_type"] == BindingType.PLATFORM_BINDING
+        strategy = attrs["preview_context"] == "strategy"
+        link_uid = attrs.get("link_table_uid")
+        link_version = attrs.get("link_table_version")
+        if platform and (not strategy or attrs.get("scene_id")):
+            raise serializers.ValidationError(gettext_lazy("Invalid platform preview context"))
+        if not strategy and (attrs.get("strategy_id") or link_version):
+            raise serializers.ValidationError(gettext_lazy("Invalid link table preview context"))
+        if strategy and bool(link_uid) != bool(link_version):
+            raise serializers.ValidationError(gettext_lazy("Link table preview requires both UID and version"))
+        attrs["system_ids"] = attrs["system_ids"].split(",") if "system_ids" in attrs else []
+        return attrs
 
 
 class BulkGetRTFieldsRequestSerializer(serializers.Serializer):

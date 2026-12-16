@@ -16,10 +16,6 @@ from services.web.ai_assistant.exceptions import (
     FeedbackSourceNotFound,
     InvalidFeedbackSourceState,
 )
-from services.web.ai_assistant.handlers import (
-    attachment_handler_registry,
-    message_handler_registry,
-)
 from services.web.ai_assistant.models import Attachment, Feedback, Message
 from services.web.ai_assistant.services.feedback import FeedbackService
 from services.web.common.scope_permission import ScopePermission
@@ -32,7 +28,8 @@ from tests.test_ai_assistant.handlers import (
     EchoSyncHandler,
     FeedbackAttachmentEchoHandler,
     FeedbackEchoSyncHandler,
-    register_test_message_handler,
+    use_attachment_handler,
+    use_message_handler,
 )
 
 
@@ -46,14 +43,10 @@ class FeedbackServiceTest(TestCase):
         self.scope_permission_patcher.start()
         self.addCleanup(self.scope_permission_patcher.stop)
         self.conversation = create_test_conversation(created_by=self.user, updated_by=self.user)
-        register_test_message_handler(FeedbackEchoSyncHandler())
-        attachment_handler_registry.register(FeedbackAttachmentEchoHandler())
+        use_message_handler(self, FeedbackEchoSyncHandler())
+        use_attachment_handler(self, FeedbackAttachmentEchoHandler())
         self.message = self.create_message()
         self.attachment = self.create_attachment()
-
-    def tearDown(self):
-        message_handler_registry.unregister(MessageType.SYSTEM_SELECTION)
-        attachment_handler_registry.unregister(AttachmentType.FIELD_STATISTICS)
 
     def create_message(self, *, conversation=None, user=None, status=ExecutionStatus.SUCCESS):
         owner = user or self.user
@@ -157,8 +150,7 @@ class FeedbackServiceTest(TestCase):
                     feedback_type=FeedbackType.LIKE,
                 )
 
-        message_handler_registry.unregister(MessageType.SYSTEM_SELECTION)
-        register_test_message_handler(EchoSyncHandler())
+        use_message_handler(self, EchoSyncHandler())
         with self.assertRaises(FeedbackNotSupported):
             self.service.upsert(
                 source_type=FeedbackSourceType.MESSAGE,
@@ -191,8 +183,7 @@ class FeedbackServiceTest(TestCase):
                     feedback_type=FeedbackType.LIKE,
                 )
 
-        attachment_handler_registry.unregister(AttachmentType.FIELD_STATISTICS)
-        attachment_handler_registry.register(EchoAttachmentSyncHandler())
+        use_attachment_handler(self, EchoAttachmentSyncHandler())
         with self.assertRaises(FeedbackNotSupported):
             self.service.upsert(
                 source_type=FeedbackSourceType.ATTACHMENT,
