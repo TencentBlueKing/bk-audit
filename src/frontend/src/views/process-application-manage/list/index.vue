@@ -381,7 +381,7 @@
     {
       label: () => t('最近更新人'),
       field: () => 'updated_by',
-      render: ({ data }: { data: ProcessApplicationManageModel }) => data.updated_by || '--',
+      render: ({ data }: { data: ProcessApplicationManageModel }) => <audit-user-display user-id={data.updated_by} />,
     },
     {
       label: () => t('最近更新时间'),
@@ -394,7 +394,7 @@
       label: () => t('创建人'),
       field: () => 'created_by',
       width: 180,
-      render: ({ data }: { data: ProcessApplicationManageModel }) => data.created_by || '--',
+      render: ({ data }: { data: ProcessApplicationManageModel }) => <audit-user-display user-id={data.created_by} />,
     },
     {
       label: () => t('创建时间'),

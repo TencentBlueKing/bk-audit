@@ -202,7 +202,7 @@
             v-for="(user, userIndex) in linkUsers"
             :key="user"
             @click="handleOpenUserWx(user)">
-            {{ user }}
+            <audit-user-display :user-id="user" />
             <span v-if="linkUsers.length > 1 && userIndex !== linkUsers.length - 1">、</span>
           </span>
         </div>

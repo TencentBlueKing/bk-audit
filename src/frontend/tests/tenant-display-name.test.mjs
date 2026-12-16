@@ -44,11 +44,16 @@ test('official display-name element queries the bound tenant and preserves an un
   });
   const {
     configureTenantDisplayName,
+    isDisplayableUserId,
     isTenantDisplayNameReady,
     subscribeTenantDisplayNameReady,
   } = await import(`data:text/javascript;base64,${Buffer.from(bundle.contents).toString('base64')}`);
 
   const readyEvents = [];
+  for (const id of ['', '-', '--', '$OPERATOR', '$OPERATOR_LEADER']) {
+    assert.equal(isDisplayableUserId(id), false);
+  }
+  assert.equal(isDisplayableUserId('123456'), true);
   const unsubscribe = subscribeTenantDisplayNameReady(ready => readyEvents.push(ready));
 
   assert.equal(isTenantDisplayNameReady(), false);

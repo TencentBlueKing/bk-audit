@@ -8,7 +8,7 @@
       <render-info-item
         :label="t('评论人')"
         :label-width="labelWidth">
-        <span>{{ experience.created_by || '--' }}</span>
+        <audit-user-display :user-id="experience.created_by" />
         <audit-icon
           v-if="showEditBtn"
           class="edit-icon"

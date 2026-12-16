@@ -29,7 +29,10 @@
         :label="t('处理方法')">
         <span v-if="data.custom_action === 'CloseRisk'">{{ t('人工关单') }}</span>
         <span v-else-if="data.custom_action === 'TransOperator'">
-          {{ t('转单给') }} {{ data.new_operators?.join(',') }}
+          {{ t('转单给') }} <audit-user-names
+            empty-text=""
+            separator=","
+            :users="data.new_operators || []" />
         </span>
         <span v-else>{{ t('处理套餐') }} </span>
       </render-info-item>
@@ -41,6 +44,7 @@
           <edit-tag
             v-if="field.displayType === 'tag'"
             :data="field.displayValue"
+            is-user
             :show-copy="false"
             style="display: inline-block;" />
           <span v-else>{{ field.displayValue || '--' }}</span>

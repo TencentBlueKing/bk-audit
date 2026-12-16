@@ -441,7 +441,7 @@
       colKey: 'updated_by',
       width: 120,
       cell: (_: any, { row }: { row: SceneModel }) => (
-      <span>{row.updated_by || '--'}</span>
+      <audit-user-display user-id={row.updated_by} />
     ),
     },
     {

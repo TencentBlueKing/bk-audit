@@ -41,7 +41,12 @@
       </div>
       <div class="detail-row">
         <span class="detail-label">{{ t('数据管理员') }}：</span>
-        <span class="detail-value">{{ rtMeta.managers?.join(',') || '-' }}</span>
+        <span class="detail-value">
+          <audit-user-names
+            empty-text="-"
+            separator=","
+            :users="rtMeta.managers" />
+        </span>
       </div>
       <div class="detail-row detail-row-tags">
         <span class="detail-label">{{ t('业务运维人员') }}：</span>
@@ -49,6 +54,7 @@
           <edit-tag
             v-if="bizRoleMembers.length"
             :data="bizRoleMembers"
+            is-user
             :show-copy="false" />
           <template v-else>
             -

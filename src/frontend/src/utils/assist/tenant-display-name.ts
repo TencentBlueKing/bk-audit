@@ -15,6 +15,9 @@ const setTenantDisplayNameReady = (ready: boolean) => {
 
 export const isTenantDisplayNameReady = () => tenantDisplayNameReady;
 
+// 通知变量（如 $OPERATOR）和空值占位符不是用户账号。
+export const isDisplayableUserId = (id: string) => !!id && !id.startsWith('$') && id !== '-' && id !== '--';
+
 export const subscribeTenantDisplayNameReady = (listener: ReadyListener) => {
   readyListeners.add(listener);
   return () => {

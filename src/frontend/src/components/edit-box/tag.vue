@@ -102,6 +102,7 @@
 
   import { execCopy } from '@utils/assist';
   import {
+    isDisplayableUserId,
     isTenantDisplayNameReady,
     subscribeTenantDisplayNameReady,
   } from '@utils/assist/tenant-display-name';
@@ -301,8 +302,13 @@
           if (index > 0) {
             container.appendChild(document.createTextNode(', '));
           }
+          const id = String(item).trim();
+          if (!isDisplayableUserId(id)) {
+            container.appendChild(document.createTextNode(id));
+            return;
+          }
           const el = document.createElement('bk-user-display-name');
-          el.setAttribute('user-id', String(item).trim());
+          el.setAttribute('user-id', id);
           container.appendChild(el);
         });
       } else {

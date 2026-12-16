@@ -814,7 +814,7 @@
       width: 120,
       ellipsis: true,
       cell: (_h: any, { row }: { row: ToolModel }) => (
-        <span>{formatCellText(row.updated_by)}</span>
+        <audit-user-display user-id={row.updated_by} />
       ),
     },
     {

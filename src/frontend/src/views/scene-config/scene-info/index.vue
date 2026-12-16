@@ -183,7 +183,7 @@
       width: 180,
       resizable: true,
       cell: (_h: any, { row }: { row: any }) => (
-        <EditTag data={row.managers || []} />
+        <EditTag data={row.managers || []} is-user />
       ),
     },
     {
@@ -248,7 +248,7 @@
       width: 180,
       resizable: true,
       cell: (_h: any, { row }: { row: any }) => (
-        <EditTag data={row.managers || []} />
+        <EditTag data={row.managers || []} is-user />
       ),
     },
     {

@@ -16,7 +16,7 @@
 -->
 <template>
   <bk-user-display-name
-    v-if="displayNameReady && normalizedUserId"
+    v-if="displayNameReady && isDisplayableUserId(normalizedUserId)"
     :key="normalizedUserId"
     :user-id="normalizedUserId" />
   <span v-else>{{ normalizedUserId || emptyText }}</span>
@@ -29,6 +29,7 @@
   } from 'vue';
 
   import {
+    isDisplayableUserId,
     isTenantDisplayNameReady,
     subscribeTenantDisplayNameReady,
   } from '@utils/assist/tenant-display-name';

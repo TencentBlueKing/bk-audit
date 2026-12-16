@@ -75,6 +75,7 @@
                 class="user-info">
                 <edit-tag
                   :data="row.rawValue"
+                  is-user
                   :max="5" />
                 <audit-icon
                   v-if="canEdit && savingField !== row.key"
@@ -130,6 +131,9 @@
                 type="loading" />
             </span>
             <!-- 普通字段 -->
+            <audit-user-display
+              v-else-if="row.key === 'updatedBy'"
+              :user-id="row.value" />
             <template v-else>
               {{ row.value }}
             </template>

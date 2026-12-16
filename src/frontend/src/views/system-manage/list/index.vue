@@ -152,7 +152,7 @@
     {
       label: () => t('系统负责人'),
       field: () => 'managers',
-      render: ({ data }: {data: SyetemModel}) => <EditTag data={data.managers} key={data.id}/>,
+      render: ({ data }: {data: SyetemModel}) => <EditTag data={data.managers} isUser key={data.id}/>,
     },
     {
       label: () => t('系统来源'),
@@ -304,7 +304,7 @@
       label: () => t('创建人'),
       field: () => 'created_by',
       width: 140,
-      render: ({ data }: {data: SyetemModel}) => data.created_by || '--',
+      render: ({ data }: {data: SyetemModel}) => <audit-user-display user-id={data.created_by} />,
     },
     // 操作列 文字按钮
     {

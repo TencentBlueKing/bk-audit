@@ -161,13 +161,13 @@
                         v-bk-tooltips="{
                           content: t('创建人'),
                           theme: 'light',
-                        }">{{ item.created_by }}</span>
+                        }"><audit-user-display :user-id="item.created_by" /></span>
                       <span class="line" />
                       <span
                         v-bk-tooltips="{
                           content: t('更新人'),
                           theme: 'light',
-                        }">{{ item.updated_by }}</span>
+                        }"><audit-user-display :user-id="item.updated_by" /></span>
                     </div>
                     <span
                       v-bk-tooltips="{
@@ -292,14 +292,14 @@
                       v-bk-tooltips="{
                         content: t('创建人'),
                         theme: 'light',
-                      }">{{ item.created_by }}</span>
+                      }"><audit-user-display :user-id="item.created_by" /></span>
                     <span class="line" />
 
                     <span
                       v-bk-tooltips="{
                         content: t('更新人'),
                         theme: 'light',
-                      }">{{ item.updated_by }}</span>
+                      }"><audit-user-display :user-id="item.updated_by" /></span>
                   </div>
                   <span
                     v-bk-tooltips="{
