@@ -3,6 +3,7 @@ import json
 import os
 
 from django.conf import settings
+from django.contrib.auth import get_user_model
 
 from api.bk_base_v4 import default as bk
 from api.bk_cmsi import default as cmsi
@@ -164,35 +165,20 @@ def env_id(name):
 
 
 def user_checks(probe):
-    users = probe.call(
-        "user.list",
-        user.ListUsers(),
-        {"page": 1, "page_size": 1, "fields": "id,username,display_name"},
-        actor="application",
-        check="users",
+    # 使用本租户最近登录的用户，不为自检申请全员目录权限。
+    username = identifier(
+        get_user_model()
+        .objects.filter(tenant_id=settings.BK_TENANT_ID, is_active=True, last_login__isnull=False)
+        .order_by("-last_login", "pk")
+        .values_list("username", flat=True)
+        .first()
     )
-    username = identifier(obj((obj(users).get("results") or [{}])[0]).get("username"))
-    # 不让详情隐式再查上级，确保每一条请求各自留下 URL 和追踪 ID。
+    params = {"id": username} if username else None
     for key, cls, check in [
-        ("detail", user.RetrieveUser, ("username", username)),
         ("departments", user.ListUserDepartments, "user_departments"),
         ("leaders", user.ListUserLeaders, "leaders"),
     ]:
-        params = {"id": username}
-        if key == "detail":
-            params["fields"] = "username,display_name"
-        probe.call("user." + key, cls(), params if username else None, actor="application", check=check)
-    depts = probe.call(
-        "department.list", user.ListDepartments(), {"page": 1, "page_size": 1}, actor="application", check="list"
-    )
-    dept = identifier(obj((obj(depts).get("results") or [{}])[0]).get("id"))
-    probe.call(
-        "department.detail",
-        user.RetrieveDepartment(),
-        {"id": dept} if dept else None,
-        actor="application",
-        check=("department", dept),
-    )
+        probe.call("user." + key, cls(), params, actor="application", check=check)
 
 
 def cmsi_checks(probe):

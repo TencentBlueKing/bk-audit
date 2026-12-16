@@ -45,25 +45,13 @@ class UserManageResource(AuditBkApiResource, abc.ABC):
 class ListUsers(UserManageResource):
     name = gettext_lazy("获取用户列表")
     method = "GET"
-
-    @property
-    def action(self):
-        if self.use_multi_tenant_mode():
-            return "/api/v3/open/tenant/users/"
-        return "/list_users/"
+    action = "/list_users/"
 
     def perform_request(self, validated_request_data):
-        if not self.use_multi_tenant_mode():
-            return super().perform_request(validated_request_data)
-        params = dict(validated_request_data)
-        fields = params.pop("fields", None)
-        data = super().perform_request(params)
-        requested = set(fields.split(",")) if fields else {"username", "display_name"}
-        results = []
-        for user in data["results"]:
-            item = {"username": user["bk_username"], "display_name": user["display_name"]}
-            results.append({key: value for key, value in item.items() if key in requested})
-        return {"count": data["count"], "results": results}
+        if self.use_multi_tenant_mode():
+            # 多租户由前端通过 bk-user-web 搜索，旧页面请求列表时返回空页。
+            return {"count": 0, "results": []}
+        return super().perform_request(validated_request_data)
 
 
 def _department_with_path(department):
@@ -91,32 +79,24 @@ class ListUserLeaders(UserDetailResource):
     action = "/api/v3/open/tenant/users/{bk_username}/leaders/"
 
 
-class RetrieveUser(UserDetailResource):
+class RetrieveUser(UserManageResource):
     name = gettext_lazy("获取单个用户信息")
     method = "GET"
-
-    @property
-    def action(self):
-        if self.use_multi_tenant_mode():
-            return "/api/v3/open/tenant/users/{bk_username}/"
-        return "/retrieve_user/"
+    action = "/retrieve_user/"
 
     def perform_request(self, validated_request_data):
         if not self.use_multi_tenant_mode():
             return super().perform_request(validated_request_data)
-        params = dict(validated_request_data)
-        fields = params.pop("fields", None)
-        params.pop("lookup_field", None)
-        user = super().perform_request(params)
-        result = {"username": user["bk_username"]}
-        result.update({key: user[key] for key in ("display_name", "status") if key in user})
-        # 通知成员解析只传 id，也需要上级；部门仅在详情明确要求时查询。
+        # 多租户用户资料由浏览器按登录态查询，后端只取所需关联信息。
+        username = validated_request_data["id"]
+        result = {"username": username}
+        fields = validated_request_data.get("fields")
         requested = set(fields.split(",")) if fields else {"leader"}
         if "leader" in requested:
-            leaders = ListUserLeaders().request(params)
+            leaders = ListUserLeaders().request(id=username)
             result["leader"] = [{**leader, "username": leader["bk_username"]} for leader in leaders]
         if "departments" in requested:
-            result["departments"] = ListUserDepartments().request(params)
+            result["departments"] = ListUserDepartments().request(id=username)
         return result
 
 

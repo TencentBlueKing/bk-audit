@@ -64,8 +64,62 @@ test('单租户继续走审计接口，保留数字 ID 和原展示格式', asyn
   assert.deepEqual(results.map(u => [u.id, u.username, u.label]), [[7, 'alice', 'alice(Alice)']]);
 });
 
-test('多租户不带关键词的分页读取仍走审计接口', async () => {
+test('多租户空关键词不请求人员搜索或用户列表', async (t) => {
   configure(tenant);
+  t.mock.method(globalThis, 'auditGet', () => assert.fail('不应请求审计列表'));
+  t.mock.method(globalThis, 'fetch', () => assert.fail('不应请求人员搜索'));
+  for (const params of [{}, { page: 2, page_size: 30 }, { fuzzy_lookups: '   ' }]) {
+    assert.deepEqual(await service.fetchUserList(params), { count: 0, results: [] });
+  }
+});
+
+test('单租户不带关键词的分页读取仍走审计接口', async () => {
+  configure({ ...tenant, BKPAAS_MULTI_TENANT_MODE: false });
   const { results } = await service.fetchUserList({ page_size: 30 });
   assert.equal(results[0].id, 7);
+});
+
+test('多租户详情精确匹配操作人，前端查组织，后端只查上级', async (t) => {
+  configure(tenant);
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const request = new URL(url);
+    assert.equal(request.pathname, '/bk-user-web/prod/api/v3/open-web/tenant/users/-/lookup/');
+    assert.deepEqual(Object.fromEntries(request.searchParams), {
+      lookup_fields: 'bk_username', lookups: 'uid1', with_organization_paths: 'true',
+    });
+    assert.equal(options.credentials, 'include');
+    assert.equal(options.headers['X-Bk-Tenant-Id'], 'lingxi');
+    return Response.json({ data: [
+      { bk_username: 'other', display_name: 'Other' },
+      { bk_username: 'uid1', display_name: 'alice(Alice)', organization_paths: ['A/B'] },
+    ] });
+  });
+  t.mock.method(globalThis, 'auditGet', async (url, { params }) => {
+    assert.equal(url, '/api/v1/meta/namespaces/default/user_manage/retrieve_user/');
+    assert.deepEqual(params, { id: 'uid1', fields: 'leader' });
+    return { data: { leader: [{ username: 'uid2', display_name: 'bob(Bob)' }] } };
+  });
+  const user = await service.fetchRetrieveUser({ id: 'uid1' });
+  assert.deepEqual([user.name, user.departmentText, user.leaders], ['alice(Alice)', 'A/B', 'bob(Bob)']);
+});
+
+test('用户未命中或上级请求失败时不串用其他人的展示信息', async (t) => {
+  configure(tenant);
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ data: [
+    { bk_username: 'other', display_name: 'Other', organization_paths: ['Other'] },
+  ] }));
+  t.mock.method(globalThis, 'auditGet', async () => { throw new Error('unavailable'); });
+  const user = await service.fetchRetrieveUser({ id: 'uid1' });
+  assert.deepEqual([user.name, user.departmentText, user.leaders], ['uid1', undefined, undefined]);
+});
+
+test('单租户详情仍由审计接口提供', async (t) => {
+  configure({ ...tenant, BKPAAS_MULTI_TENANT_MODE: false });
+  t.mock.method(globalThis, 'fetch', () => assert.fail('不应请求用户网关'));
+  t.mock.method(globalThis, 'auditGet', async (url, { params }) => {
+    assert.deepEqual(params, { id: 'alice' });
+    return { data: { username: 'alice', display_name: 'Alice', departments: [{ full_name: 'A' }] } };
+  });
+  const user = await service.fetchRetrieveUser({ id: 'alice' });
+  assert.deepEqual([user.name, user.departmentText], ['alice(Alice)', 'A']);
 });

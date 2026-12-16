@@ -53,19 +53,24 @@
 
 **用户管理** · [接口定义](../user_manage/default.py)
 
-单租户常规接口走 ESB，多租户用 `BKAPP_BK_USER_APIGW_NAME`（默认 `bk-user`）的 `prod`，仅传应用凭据和实例租户头。用户详情按需查询上级和部门；通知解析上级也需授权 `list_user_leader`。
+多租户：申请 `BKAPP_BK_USER_APIGW_NAME`（默认 `bk-user`）下 `prod` 环境的 3 个 P0 接口。均为 GET，使用应用凭据和当前实例租户头。仅在启用 BKVision 按组织架构授权时申请 P2。
 
-多租户下，场景列表等筛选项输入关键词时，前端直接调用 `bk-user-web` 的 `/api/v3/open-web/tenant/users/-/search/`；无关键词时通过审计的 `ListUsers` 分页查询。
+| 优先级 | 多租户路径 | 用途 |
+|---|---|---|
+| P0 | `/api/v3/open/tenant/virtual-users/-/lookup/` | [解析本租户虚拟用户 bk_admin](../../core/tenant.py)，供平台调用使用 |
+| P0 | `/api/v3/open/tenant/users/{bk_username}/leaders/` | [风险通知解析直属上级](../../apps/user_manage/resources.py)、操作人详情 |
+| P0 | `/api/v3/open/tenant/users/{bk_username}/departments/` | [场景权限申请填充申请人部门](../../services/web/scene/resources.py) |
+| P2 | `/api/v3/open/tenant/departments/` | BKVision 权限申请：[部门全路径转 ID](../../apps/permission/handlers/resource_types/dept_bk_usermgr.py) |
+| P2 | `/api/v3/open/tenant/departments/{department_id}/` | BKVision 授权策略：[部门 ID 转全路径](../../services/web/vision/handlers/convertor.py) |
 
-| Resource                         | 方法   | 相对路径或配置项                                                                           | 审计侧身份               | 已见引用                                                                 |
-|----------------------------------|--------|--------------------------------------------------------------------------------------------|--------------------------|--------------------------------------------------------------------------|
-| `ListUsers`                      | `GET`  | 单 `/list_users/`；多 `/api/v3/open/tenant/users/`                                         | 单：SDK 默认；多：应用 | [代码](../../apps/meta/resources.py)                                     |
-| `RetrieveUser`                   | `GET`  | 单 `/retrieve_user/`；多 `/api/v3/open/tenant/users/{bk_username}/`                        | 单：SDK 默认；多：应用 | [代码](../../apps/meta/resources.py)                                     |
-| `ListUserLeaders` | `GET` | 多 `/api/v3/open/tenant/users/{bk_username}/leaders/` | 多：应用 | [代码](../../apps/user_manage/resources.py) |
-| `ListUserDepartments`            | `GET`  | 单 `/list_profile_departments/`；多 `/api/v3/open/tenant/users/{bk_username}/departments/` | 单：SDK 默认；多：应用 | [代码](../../services/web/scene/resources.py)                            |
-| `ListDepartments`                | `GET`  | 单 `/list_departments/`；多 `/api/v3/open/tenant/departments/`                             | 单：平台；多：应用 | [代码](../../apps/permission/handlers/resource_types/dept_bk_usermgr.py) |
-| `RetrieveDepartment`             | `GET`  | 单 `/retrieve_department/`；多 `/api/v3/open/tenant/departments/{department_id}/`          | 单：平台；多：应用 | [代码](../../services/web/vision/handlers/convertor.py)                  |
-| `BatchLookupVirtualUserResource` | `GET`  | 单 `/batch_lookup_virtual_user/`；多 `/api/v3/open/tenant/virtual-users/-/lookup/`         | 多：应用（仅 `bk_app_code`/`bk_app_secret`）；单：SDK 默认 | [代码](../../core/tenant.py)                                             |
+多租户前端使用登录态调用 `bk-user-web`，审计后端无需申请用户列表和用户详情权限：
+
+- 人员搜索：`GET /api/v3/open-web/tenant/users/-/search/`，无关键词返回空列表。
+- 日志操作人无快照时：`GET /api/v3/open-web/tenant/users/-/lookup/`，传 `lookup_fields=bk_username`、`lookups=<操作人 ID>`、`with_organization_paths=true`，展示姓名和组织路径。直属上级仍由审计后端查询。
+
+单租户：保留 ESB 的 GET 接口。SDK 默认身份调用 `/list_users/`、`/retrieve_user/`、`/list_profile_departments/`、`/batch_lookup_virtual_user/`；平台身份调用 `/list_departments/`、`/retrieve_department/`。
+
+[用户快照 Schema](direct-integrations.md) 使用独立配置和 Basic 鉴权。
 | `GetSnapshotSchema`              | `POST` | `/`                                                                                        | Basic（额外头）          | [代码](../../services/web/strategy_v2/resources.py)                      |
 
 ## bk_paas

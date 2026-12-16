@@ -4,14 +4,18 @@ import json
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import connection
 from django.test import TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
+from django.utils.timezone import now
 from requests import Response
+
+from services.web.entry.deploy_checks.external import user_checks
 
 
 @override_settings(
@@ -24,6 +28,18 @@ from requests import Response
     BKAUDIT_CALLBACK_URL_PREFIX="",
 )
 class LocalDeployCheckTests(TestCase):
+    def test_user_checks_only_use_logged_in_active_user_in_this_tenant(self):
+        users = get_user_model().objects
+        users.create(username="sample", tenant_id="tenant_a", last_login=now())
+        users.create(username="foreign", tenant_id="tenant_b", last_login=now())
+        users.create(username="inactive", tenant_id="tenant_a", last_login=now(), is_active=False)
+        probe = Mock()
+        user_checks(probe)
+        self.assertEqual(
+            [(call.args[0], call.args[2]["id"]) for call in probe.call.call_args_list],
+            [("user.departments", "sample"), ("user.leaders", "sample")],
+        )
+
     def test_missing_config_reports_all_sections_without_writes_or_http(self):
         with TemporaryDirectory() as folder, patch("requests.sessions.Session.send") as send:
             report = Path(folder) / "report.jsonl"
@@ -80,7 +96,10 @@ class LocalDeployCheckTests(TestCase):
             results = {row["case"]: row for row in rows if "case" in row}
             admin = results["user_manage_tenant_admin"]
             self.assertEqual(admin["status"], "OK", admin)
-            self.assertEqual(results["department.list"]["http"], 403)
+            for case in ("user.list", "user.detail", "department.list", "department.detail"):
+                self.assertNotIn(case, results)
+            for case in ("user.departments", "user.leaders"):
+                self.assertEqual(results[case]["reason"], "NO_TEST_SAMPLE")
             self.assertEqual(results["bkbase.namespaces"]["reason"], "USER_AUTH_REQUIRED")
             self.assertEqual(results["bkbase.namespaces"]["trace_id"], "fixture_trace")
             self.assertEqual(results["bklog.host"]["status"], "UNEXPECTED_DATA")

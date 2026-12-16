@@ -142,14 +142,6 @@ def inspect_result(check, value):
         return payload.get("check_result") is True, {"allowed": payload.get("check_result") is True}
     if check == "admin":
         return bool(identifier(value)), {}
-    if check == "list":
-        return rows is not None, info
-    if check == "users":
-        return (
-            rows is not None
-            and all(identifier(obj(r).get("username")) and nonblank(obj(r).get("display_name")) for r in rows),
-            info,
-        )
     if check in ("user_departments", "leaders"):
         field = "full_name" if check == "user_departments" else "bk_username"
         return isinstance(value, list) and all(nonblank(obj(r).get(field)) for r in value), info
@@ -168,8 +160,6 @@ def inspect_result(check, value):
             return obj(payload.get("system_info")).get("id") == expected, info
         if key == "paas_app":
             return isinstance(value, list) and any(obj(app).get("code") == expected for app in value), info
-        if key == "department":
-            return str(payload.get("id")) == expected and nonblank(payload.get("full_name")), info
         if key == "es":
             matched = (
                 any(str(obj(obj(row).get("cluster_config")).get("cluster_id")) == str(expected) for row in rows or [])

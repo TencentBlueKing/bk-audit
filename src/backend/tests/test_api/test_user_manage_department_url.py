@@ -26,6 +26,7 @@ from api.user_manage.default import (
     RetrieveUser,
 )
 from apps.meta.resources import RetrieveUserResource
+from apps.user_manage.resources import RetrieveLeader
 from tests.base import TestCase
 
 
@@ -66,36 +67,31 @@ class UserManageDepartmentUrlTest(TestCase):
         return mock.patch("blueapps.utils.request_provider.get_local_request", lambda: _FakeRequest())
 
     @override_settings(BKPAAS_MULTI_TENANT_MODE=True)
-    def test_user_detail_and_leader_use_distinct_v3_endpoints(self):
+    def test_notification_and_user_card_only_call_leaders(self):
         def get(url, **kwargs):
             self.assertEqual(kwargs["params"], {})
-            if url.endswith("/users/u123/leaders/"):
-                return mock.Mock(json=lambda: {"data": [{"bk_username": "u456", "login_name": "boss"}]})
-            self.assertTrue(url.endswith("/users/u123/"))
-            return mock.Mock(json=lambda: {"data": {"bk_username": "u123", "display_name": "Alice"}})
+            self.assertTrue(url.endswith("/users/u123/leaders/"))
+            return mock.Mock(json=lambda: {"data": [{"bk_username": "u456", "login_name": "boss"}]})
 
-        with mock.patch("requests.Session.get", side_effect=get):
-            for extra in ({}, {"lookup_field": "username", "fields": "username,leader"}):
-                user = RetrieveUser().request({"id": "u123", **extra})
-                self.assertEqual(user["username"], "u123")
-                self.assertEqual(user["leader"][0]["username"], "u456")
+        with mock.patch("requests.Session.get", side_effect=get) as request:
+            self.assertEqual(RetrieveLeader().request.cacheless(id="u123"), "u456")
+            user = RetrieveUser().request(id="u123", lookup_field="username", fields="leader")
+            self.assertEqual(user["username"], "u123")
+            self.assertEqual(user["leader"][0]["username"], "u456")
+            self.assertEqual(request.call_count, 2)
 
     @override_settings(BKPAAS_MULTI_TENANT_MODE=True)
     def test_optional_relations_and_empty_leader(self):
         with mock.patch("requests.Session.get") as get:
-            get.side_effect = [
-                mock.Mock(json=lambda: {"data": {"bk_username": "abc"}}),
-                mock.Mock(json=lambda: {"data": []}),
-            ]
+            get.return_value = mock.Mock(json=lambda: {"data": []})
             self.assertEqual(RetrieveUser().request(id="abc", fields="leader")["leader"], [])
-            self.assertEqual(get.call_count, 2)
+            self.assertEqual(get.call_count, 1)
 
     @override_settings(BKPAAS_MULTI_TENANT_MODE=True)
     def test_partial_detail_does_not_hide_leaders_on_next_request(self):
         cache = LocMemCache(self.id(), {})
         self.addCleanup(cache.clear)
-        user = {"bk_username": "user42", "display_name": "Alice"}
-        responses = [user, user, [{"bk_username": "leader42", "display_name": "Bob"}]]
+        responses = [[{"bk_username": "leader42", "display_name": "Bob"}]]
         with mock.patch.object(RetrieveUserResource, "cache", cache), mock.patch(
             "requests.Session.get",
             side_effect=[mock.Mock(json=mock.Mock(return_value={"data": row})) for row in responses],
@@ -106,12 +102,19 @@ class UserManageDepartmentUrlTest(TestCase):
             self.assertEqual(result["leader"][0]["username"], "leader42")
 
     @override_settings(BKPAAS_MULTI_TENANT_MODE=True)
-    def test_list_users_maps_identity_without_fabricating_numeric_id(self):
-        data = {"count": 1, "results": [{"bk_username": "user42", "display_name": "Alice", "login_name": "a"}]}
+    def test_multi_tenant_list_users_does_not_request_directory(self):
+        with mock.patch("requests.Session.get") as get:
+            self.assertEqual(ListUsers().request(page=2, page_size=1), {"count": 0, "results": []})
+            get.assert_not_called()
+
+    @override_settings(BKPAAS_MULTI_TENANT_MODE=False)
+    def test_single_tenant_list_users_keeps_pagination_and_fields(self):
+        params = {"page": 2, "page_size": 1, "fields": "id,username,display_name"}
+        data = {"count": 1, "results": [{"id": 42, "username": "alice", "display_name": "Alice"}]}
         with mock.patch("requests.Session.get", return_value=mock.Mock(json=lambda: {"data": data})) as get:
-            result = ListUsers().request(page=2, page_size=1, fields="id,username,display_name")
-            self.assertEqual(result, {"count": 1, "results": [{"username": "user42", "display_name": "Alice"}]})
-            self.assertEqual(get.call_args.kwargs["params"], {"page": 2, "page_size": 1})
+            self.assertEqual(ListUsers().request(**params), data)
+            self.assertTrue(get.call_args.args[0].endswith("/list_users/"))
+            self.assertEqual(get.call_args.kwargs["params"], params)
 
     @override_settings(BKPAAS_MULTI_TENANT_MODE=False)
     def test_user_detail_keeps_legacy_query_and_response(self):

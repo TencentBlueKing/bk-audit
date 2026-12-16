@@ -18,6 +18,7 @@ export interface TenantUser {
   bk_username: string;
   login_name: string;
   display_name: string;
+  organization_paths?: string[];
 }
 
 export default class User {

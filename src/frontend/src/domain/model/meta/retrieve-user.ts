@@ -15,6 +15,7 @@
   to the current version of the project delivered to anyone in the future.
 */
 export default class RetrieveUser {
+  tenantDisplay?: { name: string; department?: string };
   display_name: string;
   id: number;
   username: string;
@@ -37,7 +38,8 @@ export default class RetrieveUser {
     gender: string;
   };
 
-  constructor(payload = {} as RetrieveUser) {
+  constructor(payload = {} as RetrieveUser, tenantDisplay?: RetrieveUser['tenantDisplay']) {
+    this.tenantDisplay = tenantDisplay;
     this.display_name = payload.display_name;
     this.id = payload.id;
     this.username = payload.username;
@@ -48,6 +50,9 @@ export default class RetrieveUser {
     this.extras = payload.extras || [];
   }
   get departmentText() {
+    if (this.tenantDisplay) {
+      return this.tenantDisplay.department;
+    }
     const  { departments } = this;
     if (departments && departments.length) {
       return departments[0].full_name;
@@ -68,11 +73,17 @@ export default class RetrieveUser {
   get leaders() {
     const { leader } = this;
     if (leader && leader.length) {
+      if (this.tenantDisplay) {
+        return leader[0].display_name || leader[0].username;
+      }
       return `${leader[0].username}(${leader[0].display_name})`;
     }
   }
 
   get name() {
+    if (this.tenantDisplay) {
+      return this.tenantDisplay.name;
+    }
     return `${this.username}(${this.display_name})`;
   }
 }

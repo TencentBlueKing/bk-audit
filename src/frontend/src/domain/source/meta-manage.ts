@@ -212,21 +212,33 @@ class MetaManage extends ModuleBase {
     });
   }
   // 和官方人员选择器一致，使用浏览器登录态，不经过审计的应用态用户列表。
-  async searchTenantUsers(config: Config['tenant_config'], keyword: string): Promise<TenantUser[]> {
+  private async requestTenantUsers(config: Config['tenant_config'], path: string): Promise<TenantUser[]> {
     const { BK_USER_WEB_APIGW_URL: gateway, BK_TENANT_ID: tenant } = config;
     if (!tenant || !/^https:\/\//i.test(gateway)) {
-      throw new Error('缺少人员搜索网关或租户配置');
+      throw new Error('缺少人员查询网关或租户配置');
     }
-    const url = `${gateway.replace(/\/+$/, '')}/api/v3/open-web/tenant/users/-/search/?keyword=${encodeURIComponent(keyword)}`;
+    const url = `${gateway.replace(/\/+$/, '')}/api/v3/open-web/tenant/users/-/${path}`;
     const response = await fetch(url, {
       credentials: 'include',
       headers: { 'X-Bk-Tenant-Id': tenant },
     });
     if (!response.ok) {
-      throw new Error(`人员搜索失败：HTTP ${response.status}`);
+      throw new Error(`人员查询失败：HTTP ${response.status}`);
     }
     const { data } = await response.json();
     return data.filter((user: TenantUser) => user.bk_username);
+  }
+  searchTenantUsers(config: Config['tenant_config'], keyword: string) {
+    return this.requestTenantUsers(config, `search/?keyword=${encodeURIComponent(keyword)}`);
+  }
+  async lookupTenantUser(config: Config['tenant_config'], username: string) {
+    const query = new URLSearchParams({
+      lookup_fields: 'bk_username',
+      lookups: username,
+      with_organization_paths: 'true',
+    });
+    const users = await this.requestTenantUsers(config, `lookup/?${query}`);
+    return users.find(user => user.bk_username === username);
   }
   // 获取通知组变量列表
   getVariableList() {

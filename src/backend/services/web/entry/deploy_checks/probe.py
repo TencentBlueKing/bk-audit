@@ -225,7 +225,7 @@ class Probe:
                 )
                 if observed["reason"]:
                     observed.update(error_fields(envelope))
-                elif case.startswith(("user.", "department.", "cmsi.")):
+                elif case.startswith(("user.", "cmsi.")):
                     # 区分直接返回列表/对象和 SDK 要求的 data 包装，不记录用户数据。
                     observed["response_type"] = type(body).__name__
                     observed["has_data_envelope"] = "data" in envelope

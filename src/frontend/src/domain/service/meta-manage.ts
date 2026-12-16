@@ -297,7 +297,10 @@ export default {
   fetchUserList(params: { fuzzy_lookups?: string; page?: number; page_size?: number } = {}) {
     const config = readStoredAuditConfig().tenant_config;
     const keyword = params.fuzzy_lookups?.trim();
-    if (config?.BKPAAS_MULTI_TENANT_MODE === true && keyword) {
+    if (config?.BKPAAS_MULTI_TENANT_MODE === true) {
+      if (!keyword) {
+        return Promise.resolve({ count: 0, results: [] as UserModel[] });
+      }
       return MetaManageSource.searchTenantUsers(config, keyword)
         .then(users => ({
           count: users.length,
@@ -362,6 +365,17 @@ export default {
     lookup_field?: string,
     fields?:string
   }) {
+    const config = readStoredAuditConfig().tenant_config;
+    if (config?.BKPAAS_MULTI_TENANT_MODE === true) {
+      // 展示信息和上级独立读取，任一缺失不影响另一项。
+      return Promise.all([
+        MetaManageSource.lookupTenantUser(config, params.id).catch(() => undefined),
+        MetaManageSource.getRetrieveUser({ id: params.id, fields: 'leader' }).catch(() => undefined),
+      ]).then(([user, response]) => new RetrieveUserModel(response?.data, {
+        name: user?.display_name || user?.login_name || params.id,
+        department: user?.organization_paths?.[0],
+      }));
+    }
     return MetaManageSource.getRetrieveUser(params)
       .then(({ data }) => new RetrieveUserModel(data));
   },
