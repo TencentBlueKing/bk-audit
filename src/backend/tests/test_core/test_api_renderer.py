@@ -37,7 +37,7 @@ class TestAPIRenderer(SimpleTestCase):
             )
         return json.loads(rendered)
 
-    def test_api_tool_execute_404_uses_generic_message(self):
+    def test_api_tool_execute_404_uses_business_message(self):
         payload = self._render_success(
             {
                 "data": {
@@ -50,12 +50,12 @@ class TestAPIRenderer(SimpleTestCase):
             }
         )
 
-        self.assertEqual(payload["message"], "调用接口错误，请联系场景管理员")
+        self.assertEqual(payload["message"], "No Risk matches the given query.")
         self.assertEqual(payload["data"]["data"]["message"], "")
         self.assertTrue(payload["result"])
         self.assertEqual(payload["code"], 0)
 
-    def test_api_tool_execute_403_uses_forbidden_message(self):
+    def test_api_tool_execute_403_uses_business_message(self):
         payload = self._render_success(
             {
                 "data": {
@@ -68,9 +68,9 @@ class TestAPIRenderer(SimpleTestCase):
             }
         )
 
-        self.assertEqual(payload["message"], "无数据权限，请联系场景管理员")
+        self.assertEqual(payload["message"], "permission denied")
 
-    def test_api_tool_execute_400_uses_bad_request_message(self):
+    def test_api_tool_execute_400_uses_business_message(self):
         payload = self._render_success(
             {
                 "data": {
@@ -83,9 +83,9 @@ class TestAPIRenderer(SimpleTestCase):
             }
         )
 
-        self.assertEqual(payload["message"], "参数异常，联系场景管理员")
+        self.assertEqual(payload["message"], "invalid param")
 
-    def test_api_tool_execute_500_uses_server_error_message(self):
+    def test_api_tool_execute_500_uses_business_message(self):
         payload = self._render_success(
             {
                 "data": {
@@ -98,7 +98,7 @@ class TestAPIRenderer(SimpleTestCase):
             }
         )
 
-        self.assertEqual(payload["message"], "请求异常，联系场景管理员")
+        self.assertEqual(payload["message"], "internal")
 
     def test_request_error_status_500_uses_server_error_message(self):
         payload = self._render_success(
@@ -186,3 +186,43 @@ class TestAPIRenderer(SimpleTestCase):
 
         self.assertEqual(payload["message"], "处理套餐不存在")
         self.assertEqual(payload["errors"], ["处理套餐不存在"])
+
+    def test_poll_empty_or_unsafe_404_falls_back_to_stage_message(self):
+        for result in (None, {"message": " "}, {"detail": "<html>private</html>"}):
+            payload = self._render_success(
+                {
+                    "tool_type": "api",
+                    "data": {"debug_stage": "poll", "http_status": 404, "result": result, "attachments": []},
+                }
+            )
+            self.assertEqual(payload["message"], "轮询接口返回 404，请检查任务 ID 及轮询地址")
+            self.assertTrue(payload["result"])
+            self.assertEqual(payload["code"], 0)
+
+    def test_trial_denial_does_not_raise_iam_permission_request(self):
+        payload = self._render_success(
+            {
+                "tool_type": "api",
+                "data": {
+                    "debug_stage": "submit",
+                    "http_status": 403,
+                    "result": {"error": {"message": "no access token=hidden"}, "message": "old"},
+                },
+            }
+        )
+        self.assertEqual(payload["message"], "no access token=***")
+        self.assertTrue(payload["result"])
+        self.assertEqual(payload["code"], 0)
+        denied = self._render_error({"code": "9900403", "message": "no permission", "data": {"apply": True}})
+        self.assertFalse(denied["result"])
+        self.assertEqual(denied["data"], {"apply": True})
+
+    def test_only_explicit_legacy_failure_envelope_marks_http_success_as_failure(self):
+        for result, expected in [
+            ({"code": 1, "message": "ok"}, None),
+            ({"result": False}, None),
+            ({"result": False, "code": 1, "message": "rejected"}, "rejected"),
+            ({"error": {"message": "example"}}, None),
+        ]:
+            payload = self._render_success({"tool_type": "api", "data": {"status_code": 200, "result": result}})
+            self.assertEqual(payload["message"], expected)

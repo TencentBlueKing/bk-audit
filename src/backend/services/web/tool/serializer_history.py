@@ -22,6 +22,9 @@ class ToolFileMetadataSerializer(serializers.Serializer):
 class ToolAttachmentMetadataSerializer(ToolFileMetadataSerializer):
     attachment_id = serializers.UUIDField()
     previewable = serializers.BooleanField()
+    export_formats = serializers.ListField(
+        child=serializers.ChoiceField(choices=["pdf"]), help_text="可用的导出格式，空列表表示只支持源文件下载。"
+    )
 
 
 class ToolExecutionListRequestSerializer(OptionalScopeQuerySerializer):
@@ -88,13 +91,13 @@ class ToolExecutionListItemSerializer(serializers.Serializer):
     status = serializers.ChoiceField(choices=ToolExecutionStatus.choices)
     submitted_at = serializers.DateTimeField(format="iso-8601")
     duration_ms = serializers.IntegerField(min_value=0)
+    message = serializers.CharField(allow_blank=True)
     input_summary = ToolExecutionInputSummarySerializer(many=True)
 
 
 class ToolExecutionDetailResponseSerializer(ToolExecutionListItemSerializer):
     updated_at = serializers.DateTimeField(format="iso-8601")
     finished_at = serializers.DateTimeField(format="iso-8601", allow_null=True)
-    message = serializers.CharField(allow_blank=True)
     result = serializers.JSONField(allow_null=True)
     attachments = ToolAttachmentMetadataSerializer(many=True)
 
@@ -102,4 +105,7 @@ class ToolExecutionDetailResponseSerializer(ToolExecutionListItemSerializer):
 class ToolExecutionAttachmentRequestSerializer(serializers.Serializer):
     namespace = serializers.CharField(max_length=255)
     attachment_id = serializers.UUIDField()
+    export_format = serializers.ChoiceField(
+        choices=["pdf"], required=False, help_text="指定 pdf 时强制下载，不传则按 disposition 返回源文件。"
+    )
     disposition = serializers.ChoiceField(choices=["inline", "attachment"], default="attachment")

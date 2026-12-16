@@ -11,6 +11,7 @@ from django.db import DatabaseError, transaction
 from django.utils.translation import gettext
 
 from core.exceptions import ValidationError
+from core.utils.tool_errors import upstream_error, upstream_failed
 from services.web.tool import attachments
 from services.web.tool.constants import (
     ApiResultKind,
@@ -215,8 +216,14 @@ def execute_sync(executor, params, *, namespace, tool_uid, username, scope, sour
         with executor.request_stream(request, allow_redirects=True) as response:
             status_code = response.status_code
             payload = parse_http_payload(response, on_file=pending.add, deadline=deadline, legacy_sync_json=True)
-        succeeded = 200 <= status_code < 300 and payload.kind is not None
+        failed = upstream_failed(status_code, payload.result)
+        succeeded = not failed and payload.kind is not None
         message = "" if succeeded else gettext("上游返回异常")
+        if failed:
+            payload.result = public_result(
+                payload.result, request, executor.config.api_config.auth_config.model_dump(), failure=True
+            )
+            message = upstream_error(payload.result, status_code)
         # 完整调试和混合附件会持久化 JSON，历史与即时响应必须使用同一份脱敏结果。
         # 普通同步 JSON 不保存结果，保留既有响应契约。
         publish_result = execution is not None and (source == ToolExecutionSource.DEBUG or bool(pending.pending))
@@ -239,7 +246,7 @@ def execute_sync(executor, params, *, namespace, tool_uid, username, scope, sour
             return {
                 "execution_id": execution.uid,
                 "status_code": status_code,
-                "result": result,
+                "result": result if succeeded else payload.result,
                 "attachments": [attachment_metadata(attachment) for attachment in pending.pending] if succeeded else [],
             }
         return legacy_sync_result(status_code, payload).model_dump()

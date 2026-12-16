@@ -489,3 +489,43 @@ def test_sync_response_and_history_share_the_same_redacted_json(file_tool, mixed
     expected = {"echo": REDACTED, "count": 2}
     assert data["result"] == record.output_data == execution_detail(record)["result"] == expected
     assert len(data["attachments"]) == (2 if mixed else 0)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "stage,status,body,expected",
+    [
+        ("poll", 404, b"", "轮询接口返回 404，请检查任务 ID 及轮询地址"),
+        ("poll", 403, b'{"error":{"message":"denied task-example token=abc"}}', "denied *** token=***"),
+        ("submit", 400, b'{"msg":"invalid filter"}', "invalid filter"),
+        ("full", 403, b'{"detail":"denied fixture-api-key"}', "denied ***"),
+    ],
+)
+def test_trial_failure_envelope(file_tool, stage, status, body, expected):
+    tool, _ = file_tool
+    config = _poll_path_config(tool) if stage == "poll" else deepcopy(tool.config)
+    config["api_config"]["headers"] = [{"key": "X-Api-Key", "value": "fixture-api-key"}]
+    path = f"/api/v1/namespaces/{NAMESPACE}/tool/tool_execute_debug/"
+    params = {"debug_stage": stage, "tool_variables": [{"raw_name": "condition", "value": "example"}]}
+    if stage == "poll":
+        params = {
+            "debug_stage": stage,
+            "poll_params": [{"position": "path", "name": "task_id", "value": "task-example"}],
+        }
+    request = APIRequestFactory().post(path, {"tool_type": "api", "config": config, "params": params}, format="json")
+    force_authenticate(request, user=SimpleNamespace(username=USER, is_authenticated=True))
+    upstream = UpstreamResponse("application/json", body)
+    upstream.status_code = status
+    route = resolve(path)
+    with patch("apps.permission.handlers.service.PermissionService.is_allowed", return_value=True), patch(
+        "services.web.tool.executor.tool.requests.request", return_value=upstream
+    ):
+        response = route.func(request, **route.kwargs)
+        response.render()
+    assert response.status_code == 200
+    envelope = json.loads(response.content)
+    assert envelope["result"] is True and envelope["code"] == 0
+    assert envelope["message"] == expected
+    assert envelope["data"]["data"]["status_code" if stage == "full" else "http_status"] == status
+    for secret in (b"fixture-api-key", b"task-example", b"token=abc"):
+        assert secret not in response.content

@@ -935,6 +935,8 @@ API_TOOL_EXECUTE_DEFAULT_MAX_RETURN_CHAR = int(os.getenv("BKAPP_API_TOOL_EXECUTE
 API_TOOL_HTTP_MAX_JSON_BYTES = int(os.getenv("BKAPP_API_TOOL_HTTP_MAX_JSON_BYTES", 4 * 1024 * 1024))
 # 单附件的读取上限，默认 500 MiB。大文件分片读入临时文件。
 API_TOOL_ATTACHMENT_MAX_FILE_BYTES = int(os.getenv("BKAPP_API_TOOL_ATTACHMENT_MAX_FILE_BYTES", 500 * 1024 * 1024))
+# PDF 排版会在 Web 进程展开整篇正文，转换上限独立于源文件下载上限。
+API_TOOL_PDF_MAX_SOURCE_BYTES = int(os.getenv("BKAPP_API_TOOL_PDF_MAX_SOURCE_BYTES", 1024 * 1024))
 # 单个 Multipart 响应最多包含 20 个附件，另可携带一个 JSON 分片。
 API_TOOL_ATTACHMENT_MAX_FILES = int(os.getenv("BKAPP_API_TOOL_ATTACHMENT_MAX_FILES", 20))
 # 流式响应体总量上限，单位字节。默认容纳所有附件和 JSON，并为 Multipart 头与边界预留 4 MiB。

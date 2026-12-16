@@ -24,6 +24,20 @@
 - `time_range_select` 接收 `[开始毫秒时间戳, 结束毫秒时间戳]`，起止均为整数。`split_config` 指定传给上游的两个参数名，上游请求体中的值仍为毫秒整数。`output_format` 默认且仅支持 `epoch_ms`。已有的 `time_select` 是单时间组件。历史的 `submitted_at`、`updated_at`、`finished_at` 是独立的 ISO 8601 字段。
 - 工具详情对普通使用者提供 `config.output_config.response_mode` 和渲染配置，旧配置默认为 `sync`。管理端按现有管理权限读取请求认证、轮询配置和 `config.output_config.last_debug_execution_id`。
 
+## 失败提示
+
+同步执行和单步试调调用三方失败时，审计仍返回 HTTP 200、`result=true`、`code=0`。优先展示**外层 `message`**，不要自行拼接三方原文或根据三方 403 打开审计权限申请。平台自身的请求校验和权限错误沿用原错误处理。异步任务看提交回包、历史或详情里的任务 `status` 和 `message`。
+
+例如轮询试调收到三方空响应时，界面可以直接展示下列提示。
+
+```json
+{
+  "result": true, "code": 0,
+  "message": "轮询接口返回 404，请检查任务 ID 及轮询地址",
+  "data": {"tool_type": "api", "data": {"debug_stage": "poll", "http_status": 404, "result": null, "attachments": []}}
+}
+```
+
 ## 表单空值与默认值
 
 前端可以直接提交组件原值。可省略整个未填变量。传入变量对象时仍须提供 `raw_name` 和 `value`。所有组件都将 `null`、空串和纯空白字符串视为未填。
@@ -135,7 +149,7 @@ sequenceDiagram
   "data": {"tool_type": "api", "data": {
     "execution_id": "1c283151-a634-4d0b-baa6-7b77c60c1902", "status_code": 200, "result": null,
     "attachments": [
-      {"attachment_id": "90b2a746-a5cf-4cb0-8750-e801abdb0416", "filename": "report.md", "content_type": "text/markdown", "size_bytes": 128, "previewable": true}
+      {"attachment_id": "90b2a746-a5cf-4cb0-8750-e801abdb0416", "filename": "report.md", "content_type": "text/markdown", "size_bytes": 128, "previewable": true, "export_formats": ["pdf"]}
     ]
   }},
   "message": null, "request_id": "sample-files", "trace_id": null
@@ -148,7 +162,7 @@ sequenceDiagram
   "data": {"tool_type": "api", "data": {
     "execution_id": "665c8da1-f9cb-4098-a7b3-37da28dfb9f2", "status_code": 200, "result": {"total": 12},
     "attachments": [
-      {"attachment_id": "490fa6e2-5b8e-44af-af9b-cb02553eed65", "filename": "details.zip", "content_type": "application/zip", "size_bytes": 2048, "previewable": false}
+      {"attachment_id": "490fa6e2-5b8e-44af-af9b-cb02553eed65", "filename": "details.zip", "content_type": "application/zip", "size_bytes": 2048, "previewable": false, "export_formats": []}
     ]
   }},
   "message": null, "request_id": "sample-mixed", "trace_id": null
@@ -201,6 +215,11 @@ sequenceDiagram
 ## 历史与详情
 
 上游通过 `multipart` 返回多个文件时，详情的 `attachments` 每项对应一个文件。按各自的 `attachment_id` 下载，只有 `previewable=true` 时展示预览入口。上游直接返回 ZIP 时按一个附件展示。
+
+附件菜单按每个文件的 `export_formats` 显示。字段缺失或为空数组时只提供源文件下载。
+
+- **导出源文件**直接请求 `GET /execution_attachments/{attachment_id}/`。预览仍传 `disposition=inline`。
+- **导出 PDF** 仅当列表包含 `pdf` 时显示，使用同一地址加 `?export_format=pdf`。该参数始终下载 PDF，按响应头取文件名。Markdown、HTML 正文默认最多 1 MiB，原生 PDF 直接下载。转换失败时按 JSON 错误提示，保留源文件下载入口。
 
 历史列表支持 `sort=submitted_at`（提交时间升序）、`sort=-duration_ms`（耗时降序）和组合排序 `sort=-duration_ms,-submitted_at`。默认按提交时间倒序，在途记录的耗时计算到查询时刻。
 
@@ -256,7 +275,7 @@ sequenceDiagram
       "submitted_at": "2026-12-01T09:00:00+08:00", "updated_at": "2026-12-01T09:00:30+08:00",
       "finished_at": "2026-12-01T09:00:30+08:00", "duration_ms": 30000, "input_summary": [], "message": "", "result": {"total": 12},
       "attachments": [
-        {"attachment_id": "90b2a746-a5cf-4cb0-8750-e801abdb0416", "filename": "report.md", "content_type": "text/markdown", "size_bytes": 128, "previewable": true}
+        {"attachment_id": "90b2a746-a5cf-4cb0-8750-e801abdb0416", "filename": "report.md", "content_type": "text/markdown", "size_bytes": 128, "previewable": true, "export_formats": ["pdf"]}
       ]
     },
     "message": null, "request_id": "sample-detail-succeeded", "trace_id": null
@@ -490,6 +509,8 @@ sequenceDiagram
 上例可将 `data_source.param_bindings` 配为 `{"operator": "employee", "project_id": "project", "time_range": "analysis_period"}`。
 
 `POST /data_sources/query/` 有两种互斥的定位方式。管理表单在新建和编辑时都使用 `data_source_uid`，正式使用时传 `uid`、`raw_name` 和当前范围。两种请求均把依赖值放在 `params`。查询成功时完整返回 BKBase 返回的候选，SQL 可按业务配置 `LIMIT`。
+
+只把当前数据源声明的参数放入 `params`。例如「游戏业务」的 `parameter_schema=[]`，即便表单选了人员，也只传 `{"data_source_uid":"<业务源 UID>","params":{}}`。当「业务账号」声明 `rtx`、`gameid` 两项依赖时，若工具绑定关系为 `{"rtx":"user4","gameid":"cc_id"}`，候选请求传 `"params":{"rtx":"alice","gameid":820}`。工具字段名 `user4` 仅用于读取表单值，不能当作依赖名发送。
 
 例如，依赖 `operator` 绑定到单选人员字段 `rtx` 时，候选查询传 `params.operator = "alice"`。完整调试和正式执行传 `{"raw_name":"rtx","value":"alice"}`，选定的账号另传 `{"raw_name":"openid","value":"account-1"}`。这两个值都用字符串。
 

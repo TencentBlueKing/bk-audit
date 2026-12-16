@@ -2,6 +2,7 @@
 from werkzeug.http import parse_dict_header
 
 from core.sensitive import REDACTED, scrub
+from core.utils.tool_errors import safe_error_text
 from services.web.tool.constants import ApiAuthMethod
 
 _CREDENTIAL_FIELDS = {
@@ -85,15 +86,22 @@ def redact_credential_text(value, credentials):
     return scrub(value, extra_values=credentials)
 
 
-def public_result(payload, request, auth_config, *, path=(), omit_transport=None):
+def public_result(payload, request, auth_config, *, path=(), omit_transport=None, failure=False, identifiers=()):
     """统一保护响应中的请求凭据。试调保留字段形状，正式结果可省略传输字段。"""
     auth_fields, credentials = request_credentials(request, auth_config)
+    credentials.extend(str(item) for item in identifiers if item is not None)
     pending = []
 
     def project(value, path):
         if omit_transport is not None and omit_transport(path, value):
             return _OMIT_RESPONSE_VALUE
         key = path[-1].lower() if path and isinstance(path[-1], str) else None
+        # 错误响应可能回显凭据和任务标识。成功样例仍须保留任务 ID 用于配置轮询。
+        if failure:
+            if key in _CREDENTIAL_FIELDS or key in ("task_id", "upstream_id"):
+                return REDACTED
+            if isinstance(value, str) and (not path or key in ("message", "detail", "msg")):
+                return safe_error_text(value, credentials)
         if _matches_request_field(auth_fields, key, value):
             return REDACTED if omit_transport is None else _OMIT_RESPONSE_VALUE
         if isinstance(value, str):

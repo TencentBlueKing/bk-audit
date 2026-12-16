@@ -90,12 +90,12 @@ class ToolExecutionAutoSchema(BKResourceAutoSchema):
         ),
         "DownloadToolExecutionAttachment": (
             "下载或预览执行附件",
-            "按执行归属和当前权限校验。成功返回文件字节，缺省为下载；错误仍为 JSON。",
+            "按执行归属和当前权限校验。成功返回文件字节，缺省为下载，错误仍为 JSON。export_formats 包含 pdf 时可传 export_format=pdf 下载 PDF。",
         ),
         "ListToolDataSources": ("列出可用共享数据源", "场景管理传 scene_id，平台管理省略。返回有权使用的数据源及依赖声明。"),
         "QueryToolDataSource": (
             "按表单依赖查询候选",
-            "依赖类型由 source 声明，value_type 仅为兼容元数据。按参数自身的 required 校验，选填空值不绑定 SQL。"
+            "params 仅传 parameter_schema 声明的参数名，无依赖传空对象。依赖类型由 source 声明，value_type 仅作兼容。按依赖的 required 校验，选填空值不绑定 SQL。"
             "传当前表单的依赖值，返回 items 候选列表。后续查询依赖与执行均回传 value 的原始 JSON 标量。"
             "新建和编辑使用 data_source_uid，场景管理另传 scene_id。正式使用已保存工具时传 uid、raw_name 和当前 scope_type，具体范围还需 scope_id。"
             f"{_SINGLE_PERSON_GUIDE}",
@@ -105,7 +105,10 @@ class ToolExecutionAutoSchema(BKResourceAutoSchema):
     def get_response_serializers(self):
         route = self._get_matched_route()
         if route and route.pk_field == "attachment_id":
-            return {(200, "application/octet-stream"): OpenApiTypes.BINARY}
+            return {
+                (200, "application/octet-stream"): OpenApiTypes.BINARY,
+                (200, "application/pdf"): OpenApiTypes.BINARY,
+            }
         return super().get_response_serializers()
 
     def get_operation(self, *args, **kwargs):
@@ -116,6 +119,8 @@ class ToolExecutionAutoSchema(BKResourceAutoSchema):
         guide = self._OPERATION_GUIDES.get(route.resource_class.__name__) if route else None
         if guide:
             operation["summary"], operation["description"] = guide
+        if route and route.resource_class.__name__ in ("WebExecuteTool", "ToolExecuteDebug"):
+            operation["description"] += "三方接口失败仍返回 HTTP 200、result=true、code=0，外层 message 提供脱敏提示。异步任务失败见执行记录 message。"
         errors = {
             "400": "请求参数无效",
             "403": "需要登录或当前用户没有访问权限",

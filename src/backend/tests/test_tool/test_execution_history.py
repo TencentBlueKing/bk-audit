@@ -18,6 +18,7 @@ from django.utils import timezone
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from apps.permission.handlers.actions import ActionEnum
+from core.exporter.report import ReportDocumentExporter, ReportExportError
 from services.web.scene.constants import (
     BindingType,
     PanelStatus,
@@ -247,6 +248,7 @@ def test_execution_detail_uses_record_owner_namespace_and_public_fields(history_
     ]
     assert str(result["attachments"][0]["attachment_id"]) == str(attachment.uid)
     assert not {"input_data", "context_data", "output_data", "id"} & result.keys()
+    assert result["attachments"][0]["export_formats"] == ["pdf"]
     assert "storage_key" not in result["attachments"][0]
     assert _get(f"executions/{record.uid}/", namespace="another-namespace").status_code == 404
     assert _get(f"executions/{foreign.uid}/").status_code == 404
@@ -542,3 +544,92 @@ def test_history_sorts_before_pagination_with_running_and_tied_records(history_s
     assert ids(sort="-duration_ms,submitted_at") == [running, first, second]
     assert ids(sort="duration_ms", page_size=1, page=2) == [first]
     assert _get("executions/", {"sort": "input_data"}).status_code == 400
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "media,filename,source",
+    [
+        ("text/markdown; charset=UTF-8", "report.md", b"# Report"),
+        ("text/html", "report.html", b"<h1>Report</h1>"),
+        ("application/pdf", "report.pdf", b"%PDF-1.4 test"),
+    ],
+)
+def test_authorized_attachment_pdf_download(history_scope, attachment_repository, media, filename, source):
+    tool, scene, _, _ = history_scope
+    _, objects, requests = attachment_repository
+    objects["/generic/diagnostic/private/report"] = (source, len(source))
+    attachment = ToolExecutionAttachment.objects.create(
+        execution=_execution(tool, scene),
+        filename=filename,
+        content_type=media,
+        storage_key="report",
+        size_bytes=len(source),
+    )
+    url = f"execution_attachments/{attachment.uid}/"
+    response = _get(url, {"export_format": "pdf", "disposition": "inline"})
+    assert response.status_code == 200
+    assert response["Content-Type"] == "application/pdf"
+    assert response["Content-Disposition"].startswith("attachment;")
+    assert ".pdf" in response["Content-Disposition"]
+    assert response["Cache-Control"] == "private, no-store"
+    body = b"".join(response.streaming_content)
+    assert body.startswith(b"%PDF-")
+    if media == "application/pdf":
+        assert body == source
+    assert requests == [("GET", "/generic/diagnostic/private/report")]
+    with patch("django.http.response.signals.request_finished.send"):
+        response.close()
+
+
+@pytest.mark.django_db
+def test_pdf_checks_owner_format_and_size_before_storage(history_scope, settings):
+    tool, scene, _, _ = history_scope
+    settings.API_TOOL_PDF_MAX_SOURCE_BYTES = 8
+    with patch("services.web.tool.execution_history.open_attachment") as opener:
+        for owner, media, size, code in [
+            ("other", "text/markdown", 4, 404),
+            (OPERATOR, "text/csv", 4, 400),
+            (OPERATOR, "text/html", 9, 400),
+        ]:
+            attachment = ToolExecutionAttachment.objects.create(
+                execution=_execution(tool, scene, created_by=owner),
+                filename="report.md",
+                content_type=media,
+                size_bytes=size,
+                storage_key="key",
+            )
+            if owner == OPERATOR:
+                assert execution_history.attachment_metadata(attachment)["export_formats"] == []
+            response = _get(f"execution_attachments/{attachment.uid}/", {"export_format": "pdf"})
+            assert response.status_code == code
+        opener.assert_not_called()
+
+
+@pytest.mark.django_db
+def test_export_failure_never_returns_html(history_scope):
+    tool, scene, _, _ = history_scope
+    body = BytesIO(b"<b>private</b>")
+    attachment = ToolExecutionAttachment.objects.create(
+        execution=_execution(tool, scene),
+        filename="report.html",
+        content_type="text/html",
+        size_bytes=14,
+        storage_key="report",
+    )
+    with patch("services.web.tool.execution_history.open_attachment", return_value=body), patch.object(
+        ReportDocumentExporter, "_create_pdf", side_effect=ReportExportError("private")
+    ):
+        response = _get(f"execution_attachments/{attachment.uid}/", {"export_format": "pdf"})
+    assert body.closed
+    assert response.status_code >= 500
+    assert "private" not in str(response.data)
+
+
+@pytest.mark.django_db
+def test_failed_execution_lists_the_same_message_as_detail(history_scope):
+    tool, scene, _, _ = history_scope
+    record = _execution(tool, scene, status="failed", execution_mode="async", message="任务未找到")
+    listing = _get("executions/", {"tool_uid": str(tool.uid)})
+    detail = _get(f"executions/{record.uid}/")
+    assert listing.data["results"][0]["message"] == detail.data["message"] == record.message

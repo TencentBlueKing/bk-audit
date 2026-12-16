@@ -196,7 +196,12 @@ def test_candidate_and_attachment_have_distinct_content_contracts(schema):
 
     attachment = paths[f"{TOOL_PATH}/execution_attachments/{{attachment_id}}/"]["get"]
     response = attachment["responses"]["200"]
-    assert response["content"] == {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}
+    assert response["content"] == {
+        mime: {"schema": {"type": "string", "format": "binary"}}
+        for mime in ("application/octet-stream", "application/pdf")
+    }
+    assert any(param["name"] == "export_format" for param in attachment["parameters"])
+    assert "export_formats" in schema["components"]["schemas"]["ToolAttachmentMetadata"]["properties"]
     assert "Content-Disposition" in response["headers"]
     assert {"400", "403", "404", "500", "501"} <= set(attachment["responses"])
     assert "application/json" in attachment["responses"]["500"]["content"]

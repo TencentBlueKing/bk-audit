@@ -2,17 +2,26 @@
 
 from collections import defaultdict
 from datetime import timedelta
+from io import BytesIO
+from pathlib import Path
 
+from django.conf import settings
 from django.db.models import F, Prefetch, Q
 from django.db.models.functions import Coalesce
 from django.http import FileResponse
 from django.utils import timezone
+from django.utils.translation import gettext
 from rest_framework.exceptions import NotFound
 
 from apps.meta.constants import SystemAuditStatusEnum
 from apps.meta.models import System
 from apps.permission.handlers.actions import ActionEnum
-from core.exceptions import ValidationError
+from core.exceptions import ApiResultError, ValidationError
+from core.exporter.report import (
+    ReportContentFormat,
+    ReportDocumentExporter,
+    ReportExportError,
+)
 from services.web.common.constants import BindingResourceType, ScopeType
 from services.web.common.scope_permission import ScopeContext, ScopePermission
 from services.web.scene.constants import BindingType, SceneStatus
@@ -278,6 +287,7 @@ def execution_summary(execution, now, *, tool=None):
         "status": execution.status,
         "submitted_at": execution.created_at,
         "duration_ms": max(duration, 0),
+        "message": execution.message,
         "input_summary": _visible_input_summary(execution, tool),
     }
 
@@ -288,7 +298,6 @@ def execution_detail(execution, *, tool=None):
         **execution_summary(execution, timezone.now(), tool=tool),
         "updated_at": execution.updated_at or execution.created_at,
         "finished_at": execution.finished_at,
-        "message": execution.message,
         "result": execution.output_data if succeeded else None,
         "attachments": [attachment_metadata(attachment) for attachment in execution.attachments.order_by("pk")]
         if succeeded
@@ -300,33 +309,64 @@ def _content_type(attachment):
     return attachment.content_type.split(";", maxsplit=1)[0].strip().lower()
 
 
+_PDF_SOURCES = {"text/markdown": ReportContentFormat.MARKDOWN, "text/html": ReportContentFormat.HTML}
+
+
+def _supports_pdf(attachment):
+    media = _content_type(attachment)
+    return media == "application/pdf" or (
+        media in _PDF_SOURCES and attachment.size_bytes <= settings.API_TOOL_PDF_MAX_SOURCE_BYTES
+    )
+
+
 def attachment_metadata(attachment):
     return {
         "attachment_id": attachment.uid,
         "filename": attachment.filename,
         "content_type": attachment.content_type,
         "size_bytes": attachment.size_bytes,
+        "export_formats": ["pdf"] if _supports_pdf(attachment) else [],
         "previewable": _content_type(attachment) in PREVIEW_CONTENT_TYPES,
     }
 
 
-def attachment_response(attachment, disposition):
-    """读取已授权文件，仅允许指定媒体类型内联预览。"""
-    file = open_attachment(attachment.storage_key, expected_size=attachment.size_bytes)
+def _export_pdf(file, attachment):
+    # 仅在鉴权和大小检查后读取正文。报告中的资源只能走公共导出器的受限策略。
+    with file:
+        try:
+            return ReportDocumentExporter(
+                title=Path(attachment.filename).stem,
+                content=file.read().decode("utf-8-sig"),
+                content_format=_PDF_SOURCES[_content_type(attachment)],
+                allow_remote_images=False,
+            ).export("PDF")
+        except (UnicodeDecodeError, ReportExportError) as error:
+            raise ApiResultError(message=gettext("附件导出 PDF 失败，请下载源文件")) from error
+
+
+def attachment_response(attachment, disposition, export_format=None):
+    """原生 PDF 沿用流式下载，只有 Markdown 和 HTML 需要在当前请求内转换。"""
     content_type = _content_type(attachment)
-    as_attachment = disposition != "inline" or content_type not in PREVIEW_CONTENT_TYPES
+    if export_format and not _supports_pdf(attachment):
+        raise ValidationError(gettext("附件格式不支持导出 PDF 或正文超过转换上限，请下载源文件"))
+    file = open_attachment(attachment.storage_key, expected_size=attachment.size_bytes)
+    filename, media = attachment.filename, attachment.content_type
+    if export_format and content_type != "application/pdf":
+        pdf = _export_pdf(file, attachment)
+        file, filename, media = BytesIO(pdf.content), pdf.filename, pdf.content_type
+    as_attachment = bool(export_format) or disposition != "inline" or content_type not in PREVIEW_CONTENT_TYPES
     try:
         response = FileResponse(
             file,
             as_attachment=as_attachment,
-            filename=attachment.filename,
-            content_type=attachment.content_type,
+            filename=filename,
+            content_type=media,
             headers={
                 "Cache-Control": "private, no-store",
                 "X-Content-Type-Options": "nosniff",
             },
         )
-        if content_type == "text/html":
+        if content_type == "text/html" and not export_format:
             response.headers["Content-Security-Policy"] = "sandbox"
         return response
     except Exception:
