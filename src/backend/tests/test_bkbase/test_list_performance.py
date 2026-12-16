@@ -132,18 +132,20 @@ class ListPerformanceTests(SimpleTestCase):
             self.assertEqual(method, "POST")
             kind = "DatasetListRaw" if platform else "UserDatasetListRaw"
             namespace = path.split("/dataset/", 1)[1].split("/", 1)[0]
+            expected_params = {"page": 1, "page_size": table.RAW_PAGE_SIZE}
             if platform:
                 # 平台视角必须显式请求 query 判断，与正式 dataset_list 的 _queryable_tables 对齐。
-                self.assertEqual(params, {"permissions": ["query"]})
+                expected_params["permissions"] = ["query"]
+            else:
+                self.assertNotIn("permissions", params)
+            self.assertEqual(params, expected_params)
+            if platform:
                 rows = [
                     row
                     for row in deepcopy(self.rows.get(namespace, []))
                     if row["dataset_name"] not in self.denied_for_all_users and row["permissions"].get("query") is True
                 ]
             else:
-                self.assertEqual(params, {})
-                self.assertNotIn("page", params)
-                self.assertNotIn("page_size", params)
                 # 不带 permissions 时上游按当前用户身份返回项目内可查询数据集。
                 rows = [
                     row
@@ -395,7 +397,12 @@ class ListPerformanceTests(SimpleTestCase):
         self.assertEqual(
             Counter(row["kind"] for row in self.calls), {"UserNamespacesList": 1, "UserDatasetListRaw": 122}
         )
-        self.assertTrue(any("project_999" in row["path"] and row["params"] == {} for row in self.calls))
+        self.assertTrue(
+            any(
+                "project_999" in row["path"] and row["params"] == {"page": 1, "page_size": table.RAW_PAGE_SIZE}
+                for row in self.calls
+            )
+        )
 
     def raw_dataset_request(self, cls, *, body=None, data=None, **kwargs):
         """直接调用原始数据集资源，返回响应与实际发出的请求参数。"""
@@ -561,6 +568,43 @@ class ListPerformanceTests(SimpleTestCase):
             GetMineResultTables, "build_auth_args", return_value={"bk_token": "synthetic"}
         ):
             self.assertEqual(permissions.get_mine_result_tables(bk_username="user_a", bk_biz_id=47), expected)
+
+    def test_raw_pages_dispatch_all_pages_in_one_shared_budget(self):
+        pages = {1: 3, 2: 3, 3: 3}
+        requested = []
+
+        def read_page(namespace, page):
+            requested.append((namespace, page))
+            self.assertIsNotNone(sdk.READ_DEADLINE.get())
+            return {"pages_num": pages[page], "list": [{"name": f"47_rt_{page}_{i}"} for i in range(2)]}
+
+        batches = table.list_raw_pages(read_page, ["alpha", "beta"])
+        self.assertEqual(sorted(requested), [(name, page) for name in ("alpha", "beta") for page in (1, 2, 3)])
+        self.assertEqual([len(batch) for batch in batches], [3, 3])
+        self.assertEqual(len({page for _, page in requested}), 3)
+
+    def test_raw_pages_reject_invalid_and_changed_pages_num(self):
+        def read_invalid(namespace, page):
+            return {"pages_num": "3", "list": []}
+
+        with self.assertRaises(BKBaseResourceMappingError):
+            table.list_raw_pages(read_invalid, ["alpha"])
+        self.assertIsNone(sdk.READ_DEADLINE.get())
+
+        def read_changed(namespace, page):
+            return {"pages_num": 3 if page == 1 else 2, "list": [{"name": f"47_rt_{page}"}]}
+
+        with self.assertRaises(BKBaseResourceMappingError):
+            table.list_raw_pages(read_changed, ["alpha"])
+        self.assertIsNone(sdk.READ_DEADLINE.get())
+
+    def test_raw_pages_zero_pages_project_returns_empty_batch(self):
+        def read_page(namespace, page):
+            self.assertEqual(page, 1)
+            return {"pages_num": 0, "list": []}
+
+        self.assertEqual(table.list_raw_pages(read_page, ["empty"]), [[]])
+        self.assertIsNone(sdk.READ_DEADLINE.get())
 
     def test_successful_map_keeps_input_order_and_default_concurrency_limit(self):
         barrier = threading.Barrier(16)
@@ -910,7 +954,7 @@ class ListPerformanceTests(SimpleTestCase):
 
         def concurrent(method, url, **kwargs):
             nonlocal active, peak
-            if url.endswith("/dataset_list_raw/") and kwargs["json"] == {}:
+            if url.endswith("/dataset_list_raw/") and kwargs["json"] == {"page": 1, "page_size": table.RAW_PAGE_SIZE}:
                 with self.lock:
                     active += 1
                     peak = max(peak, active)

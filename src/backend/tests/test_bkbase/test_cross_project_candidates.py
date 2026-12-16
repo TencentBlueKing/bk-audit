@@ -112,7 +112,10 @@ class CrossProjectCandidateTests(SimpleTestCase):
                     self.assertEqual(namespace, "bkbase")
                     data_rows = self.rows["bkbase"]
                 if raw:
-                    self.assertEqual(params, {"permissions": ["query"]})
+                    self.assertEqual(
+                        params,
+                        {"page": 1, "page_size": table.RAW_PAGE_SIZE, "permissions": ["query"]},
+                    )
                     rows = [
                         {
                             "name": row["dataset_name"],

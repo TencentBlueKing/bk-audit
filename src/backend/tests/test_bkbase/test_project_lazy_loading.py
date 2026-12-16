@@ -84,7 +84,7 @@ class ProjectLazyLoadingTests(SimpleTestCase):
         )
         lists = [c for c in self.calls if c["kind"] == "DatasetListRaw"]
         self.assertEqual(len(lists), 1)
-        self.assertEqual(lists[0]["params"], {"permissions": ["query"]})
+        self.assertEqual(lists[0]["params"], {"page": 1, "page_size": table.RAW_PAGE_SIZE, "permissions": ["query"]})
         self.assertTrue(all("/project_999/" in c["path"] for c in lists))
         self.assertFalse(any(c["kind"] in ("DatasetList", "NamespacesList") for c in self.calls))
         self.assertEqual(len({c["deadline"] for c in self.calls}), 1)

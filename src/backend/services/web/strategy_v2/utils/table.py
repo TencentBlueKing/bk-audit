@@ -97,6 +97,47 @@ class TableHandler:
 
 
 _RAW_RT_ID = re.compile(r"[0-9]+_[A-Za-z0-9_]+")
+# Raw 单页大小；上游允许 1~1000，200 在响应体与请求次数之间取平衡。
+RAW_PAGE_SIZE = 200
+
+
+def list_raw_pages(read_page, namespaces):
+    """按项目并发读取 Raw 全部分页：首屏拿页数，同池派生剩余页，缺页即失败。"""
+
+    def read(task):
+        namespace, page = task
+        response = read_page(namespace, page)
+        if not isinstance(response, dict) or type(response.get("pages_num")) is not int or response["pages_num"] < 0:
+            raise BKBaseResourceMappingError(message="Invalid raw Dataset pages_num")
+        return namespace, page, response["pages_num"], response
+
+    def expand(result):
+        namespace, page, pages_num, _ = result
+        if page != 1:
+            return []
+        return [(namespace, next_page) for next_page in range(2, pages_num + 1)]
+
+    results = bkbase_metadata.bounded_read_map(read, [(name, 1) for name in namespaces], expand=expand)
+    pages = {name: {} for name in namespaces}
+    for namespace, page, pages_num, response in results:
+        if page in pages[namespace]:
+            raise BKBaseResourceMappingError(message="Repeated raw Dataset page")
+        pages[namespace][page] = (pages_num, response)
+    batches = []
+    for namespace in namespaces:
+        found = pages[namespace]
+        if 1 not in found:
+            raise BKBaseResourceMappingError(message="Missing raw Dataset first page")
+        expected = found[1][0]
+        if expected == 0:
+            batches.append([])
+            continue
+        if sorted(found) != list(range(1, expected + 1)):
+            raise BKBaseResourceMappingError(message="Missing raw Dataset page")
+        if any(pages_num != expected for pages_num, _ in found.values()):
+            raise BKBaseResourceMappingError(message="Raw Dataset pages_num changed")
+        batches.append([found[page][1] for page in range(1, expected + 1)])
+    return batches
 
 
 def _raw_tables(batch):
@@ -122,28 +163,34 @@ def _raw_tables(batch):
 
 
 def list_v4_raw_tables(context, projects, request):
-    """按项目英文名并发读取 V4 原始数据集，沿用列表读预算，按逻辑 ID 去重。"""
+    """按项目英文名分页读取 V4 原始数据集，沿用列表读预算，按逻辑 ID 去重。"""
 
-    def read(namespace):
-        return api.bk_base_v4.user_dataset_list_raw(tenant=context["tenant"], namespace=namespace, _request=request)
+    def read_page(namespace, page):
+        return api.bk_base_v4.user_dataset_list_raw(
+            tenant=context["tenant"], namespace=namespace, page=page, page_size=RAW_PAGE_SIZE, _request=request
+        )
 
     tables = {}
-    for batch in bkbase_metadata.bounded_read_map(read, projects):
-        for rt_id, alias in _raw_tables(batch).items():
-            tables.setdefault(rt_id, alias)
+    for pages in list_raw_pages(read_page, projects):
+        for batch in pages:
+            for rt_id, alias in _raw_tables(batch).items():
+                tables.setdefault(rt_id, alias)
     return [{"result_table_id": rt_id, "result_table_name": alias} for rt_id, alias in sorted(tables.items())]
 
 
 def list_platform_raw_tables(context, namespace):
-    """按平台身份读取单个项目的可查询数据集，用原始列表接口一次返回替代 dataset_list 全量翻页。"""
+    """按平台身份分页读取单个项目的可查询数据集，沿用列表读预算。"""
     # 带 permissions 才能按 query=True 收敛，与正式 dataset_list 的 _queryable_tables 语义一致。
-    def read(ns):
-        return api.bk_base_v4.dataset_list_raw(tenant=context["tenant"], namespace=ns, permissions=["query"])
+    def read_page(ns, page):
+        return api.bk_base_v4.dataset_list_raw(
+            tenant=context["tenant"], namespace=ns, page=page, page_size=RAW_PAGE_SIZE, permissions=["query"]
+        )
 
     tables = {}
-    for batch in bkbase_metadata.bounded_read_map(read, [namespace]):
-        for rt_id, alias in _raw_tables(batch).items():
-            tables[rt_id] = alias
+    for pages in list_raw_pages(read_page, [namespace]):
+        for batch in pages:
+            for rt_id, alias in _raw_tables(batch).items():
+                tables[rt_id] = alias
     return [
         {
             "result_table_id": rt_id,

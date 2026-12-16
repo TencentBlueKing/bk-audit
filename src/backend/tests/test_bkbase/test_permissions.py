@@ -9,6 +9,7 @@ from django.test import RequestFactory, SimpleTestCase, override_settings
 from services.web.bkbase import permissions
 from services.web.bkbase.common import get_bkbase_context
 from services.web.bkbase.exceptions import BKBaseResourceMappingError
+from services.web.strategy_v2.utils import table
 from services.web.strategy_v2.utils.table import MineBizRtTableHandler
 
 
@@ -125,6 +126,8 @@ class PermissionTests(SimpleTestCase):
                     {
                         "tenant": "tenant_a",
                         "namespace": "project_7",
+                        "page": 1,
+                        "page_size": table.RAW_PAGE_SIZE,
                         "_request": self.context["request"],
                     },
                 )
@@ -132,11 +135,12 @@ class PermissionTests(SimpleTestCase):
     def test_raw_dataset_rows_without_logical_id_do_not_raise_key_error(self):
         batches = [
             {
+                "pages_num": 1,
                 "list": [
                     {"alias": "No logical ID", "permission_result": {"query": True}},
                     {"name": "7_alpha", "alias": "Denied", "permission_result": {"query": False}},
                     {"name": "7_alpha", "alias": "Synthetic", "permission_result": {"query": True}},
-                ]
+                ],
             }
         ]
         with mock.patch(
@@ -210,7 +214,9 @@ class PermissionTests(SimpleTestCase):
             )
 
     def test_bkbase_namespace_is_used_as_raw_path_parameter(self):
-        batches = [{"list": [{"name": "7_alpha", "alias": "Synthetic", "permission_result": {"query": True}}]}]
+        batches = [
+            {"pages_num": 1, "list": [{"name": "7_alpha", "alias": "Synthetic", "permission_result": {"query": True}}]}
+        ]
         with mock.patch(
             "services.web.strategy_v2.utils.table.get_bkbase_context", return_value=self.context
         ), mock.patch(
@@ -230,6 +236,8 @@ class PermissionTests(SimpleTestCase):
                 {
                     "tenant": "tenant_a",
                     "namespace": "project_7",
+                    "page": 1,
+                    "page_size": table.RAW_PAGE_SIZE,
                     "_request": self.context["request"],
                 },
             )
