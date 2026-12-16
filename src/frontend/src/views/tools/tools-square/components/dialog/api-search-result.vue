@@ -22,23 +22,31 @@
       :is="(groupData.length === 1 && !isGrouping) ? 'div' : AuditCollapsePanel"
       v-for="(group, groupIndex) in groupData"
       :key="groupIndex"
-      style="margin-bottom: 16px;"
-      v-bind="{ label: group.name, isActive: true }">
+      class="result-group"
+      v-bind="{
+        label: group.name,
+        isActive: (group.kv_fields?.length || 0) + (group.table_fields?.length || 0) > 0,
+        titleStyle: 'height:32px;line-height:32px;padding:0 16px;',
+      }">
       <div
         class="card-content"
         :class="[groupData.length === 1 && !isGrouping ? 'single-content' : '']">
         <!-- KV 字段展示 -->
-        <template v-if="group.kv_fields && group.kv_fields.length > 0">
-          <render-info-block
-            v-for="(kvFieldsChunk, chunkIndex) in chunkArray(group.kv_fields, 3)"
-            :key="chunkIndex"
-            style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;">
-            <render-info-item
-              v-for="(kvField, kvIndex) in kvFieldsChunk"
-              :key="kvIndex"
-              class="kv-field-item"
-              :description="kvField.description"
-              :label="kvField.display_name || kvField.raw_name">
+        <div
+          v-if="group.kv_fields && group.kv_fields.length > 0"
+          class="result-section">
+          <div class="kv-columns">
+            <div
+              v-for="(kvFieldsChunk, chunkIndex) in columnChunks(group.kv_fields)"
+              :key="chunkIndex"
+              class="kv-column">
+              <render-info-item
+                v-for="(kvField, kvIndex) in kvFieldsChunk"
+                :key="kvIndex"
+                class="kv-field-item"
+                :description="kvField.description"
+                :label="kvField.display_name || kvField.raw_name"
+                :label-width="84">
               <template v-if="getMappedValue(kvField) || hasDrillConfig(kvField)">
                 <!-- 有字段映射或者有证据下探 -->
                 <div style="display: flex; align-items: center; gap: 5px;">
@@ -119,20 +127,26 @@
                 {{ kvField.resolvePathValue }}
               </span>
             </render-info-item>
-          </render-info-block>
-        </template>
+            </div>
+          </div>
+        </div>
 
         <!-- Table 字段展示 -->
         <template v-if="group.table_fields.length > 0">
           <div
-            v-for="(tableField, tableIndex) in group.table_fields"
-            :key="tableIndex">
+            v-if="group.kv_fields && group.kv_fields.length > 0"
+            class="table-field-divider" />
+          <div class="result-section">
             <div
-              v-if="group.kv_fields && group.kv_fields.length > 0 || tableIndex > 0"
-              class="table-field-divider" />
-            <div
-              v-if="tableField.display_name !== 'list' || tableField.raw_name !== 'list'"
-              class="top-search-table-title">
+              v-for="(tableField, tableIndex) in group.table_fields"
+              :key="tableIndex"
+              class="result-table-block">
+              <div
+                v-if="tableIndex > 0"
+                class="table-field-divider is-inner" />
+              <div
+                v-if="tableField.display_name !== 'list' || tableField.raw_name !== 'list'"
+                class="top-search-table-title">
               <span
                 v-bk-tooltips="{
                   disabled: !tableField.description,
@@ -153,6 +167,7 @@
                 :data="tableField.tableData"
                 location="left"
                 :max-height="tableMaxHeight"
+                row-key="__uniqueId"
                 table-layout="fixed"
                 table-content-width="100%">
                 <template #empty>
@@ -185,18 +200,20 @@
               </div>
             </div>
           </div>
+          </div>
         </template>
       </div>
     </component>
   </div>
+  <!-- 异步受理、进行中或仅文件结果由外层状态区和文件卡片展示，不当成查询失败或无数据 -->
+  <template v-else-if="isExecutionEnvelope || hasResultFiles" />
   <!-- 未查询时显示空占位（请求失败走下方异常态，避免误显示暂无数据） -->
   <div v-else-if="!hasExecuteRequestError && (!toolExecuteData || Object.keys(toolExecuteData).length === 0)">
     <bk-exception
-      class="exception-part"
+      class="exception-wrap-item exception-part"
+      description="没有数据"
       scene="part"
-      type="search-empty">
-      {{ t('暂无数据') }}
-    </bk-exception>
+      type="empty" />
   </div>
   <!-- 查询失败：外层 code≠0（含 403）或内层 status_code !== 200；主文案取后端 message -->
   <div v-else>
@@ -246,6 +263,8 @@
   import SceneManageService from '@service/scene-manage';
   import ToolManageService from '@service/tool-manage';
 
+  import { getSceneSystemParams } from '@utils/assist/scene-system-params';
+
   import { PrimaryTable } from '@blueking/tdesign-ui';
 
   import type { OutputFields } from '@model/tool/tool-detail';
@@ -257,20 +276,20 @@
   import AuditCollapsePanel from '@components/audit-collapse-panel/index.vue';
 
   import RenderInfoItem from '@views/risk-manage/detail/components/render-info-item.vue';
-  import RenderInfoBlock from '@views/strategy-manage/list/components/render-info-block.vue';
 
-  import { formatTimeRangeSelectValue } from '@views/tools/tools-square/utils/time-range-value';
+  import { toEpochRange } from '@views/tools/tools-square/utils/time-range-value';
   import {
     getSearchItemDefaultValue,
     isEmptySearchValue,
   } from '@/views/tools/tools-square/utils/search-item-default';
-  import { getSceneSystemParams } from '@/utils/assist/scene-system-params';
+  import { isParamRequired } from '@/views/tools/tools-square/utils/tool-url-params';
   import qwIcon from '@/images/qw.svg';
 
   interface Exposes {
     executeTool: () => void;
     toolExecuteData: any;
     isLoading: Ref<boolean>;
+    setPreviewData: (data: unknown) => void;
     resetGroupData: () => void;
   }
 
@@ -351,15 +370,20 @@
     searchList: SearchItem[];
     getToolNameAndType: (uid: string) => { name: string, type: string };
     riskToolParams?: Record<string, any>;
+    previewData?: unknown;
+    hasResultFiles?: boolean;
   }
 
   interface Emits {
     (e: 'handleFieldDownClick', item: OutputFields, data: Record<any, any>, uid?: string): void;
+    (e: 'executed', payload: { ok: boolean; data: unknown; errorMessage: string }): void;
   }
 
   const props = withDefaults(defineProps<Props>(), {
     remotePagination: false,
     riskToolParams: () => ({}),
+    previewData: undefined,
+    hasResultFiles: false,
   });
   const emit = defineEmits<Emits>();
 
@@ -448,10 +472,22 @@
     (params: ToolExecutePayload) => ToolManageService.fetchToolsExecute(params, { catchError: true }),
     {
       defaultValue: {},
+      onSuccess(data) {
+        emit('executed', { ok: true, data, errorMessage: '' });
+      },
+      onFinally() {
+        if (hasExecuteRequestError.value) {
+          emit('executed', {
+            ok: false,
+            data: null,
+            errorMessage: executeRequestErrorMessage.value || '分析失败',
+          });
+        }
+      },
     },
   );
 
-  // 请求被拒时优先用拦截器带出的 message；成功外壳内失败再取外层 message；否则兜底
+  // 平台 HTTP 错误仍用请求错误文案。三方失败包在 code=0 里，优先外层 message，不用内层原文。
   const executeErrorDescription = computed(() => {
     if (hasExecuteRequestError.value) {
       const requestMessage = executeRequestErrorMessage.value;
@@ -462,6 +498,10 @@
     const outerMessage = toolExecuteData.value?.message;
     if (typeof outerMessage === 'string' && outerMessage.trim()) {
       return outerMessage;
+    }
+    const dataMessage = toolExecuteData.value?.data?.message;
+    if (typeof dataMessage === 'string' && dataMessage.trim()) {
+      return dataMessage;
     }
     return t('工具执行失败，请联系场景管理员处理');
   });
@@ -485,6 +525,13 @@
     }
   });
 
+  // 异步执行回包没有同步查询的 status_code。受理、处理中和仅文件成功都不是「数据查询失败」。
+  const isExecutionEnvelope = computed(() => {
+    const body = toolExecuteData.value?.data;
+    if (!body || typeof body !== 'object' || body.status_code != null) return false;
+    return body.response_mode === 'async' || Boolean(body.execution_id);
+  });
+
   // 格式化工具变量值
   const formatToolVariableValue = (item: SearchItem) => {
     const resolvedValue = isEmptySearchValue(item.value)
@@ -492,6 +539,11 @@
       : item.value;
 
     // 人员选择器转字符串
+    if (item.field_category === 'single_person_select') {
+      const one = Array.isArray(resolvedValue) ? (resolvedValue.find(Boolean) || '') : resolvedValue;
+      const text = String(one || '').split(',')[0].trim();
+      return !isParamRequired(item.required) && text === '' ? null : text;
+    }
     if (item.field_category === 'person_select') {
       let strValue = '';
       if (Array.isArray(resolvedValue) && resolvedValue.length > 0) {
@@ -500,15 +552,18 @@
         strValue = resolvedValue;
       }
       // 非必填且为空，返回 null
-      return !item.required && strValue === '' ? null : strValue;
+      return !isParamRequired(item.required) && strValue === '' ? null : strValue;
+    }
+    // 没选时间时提交空字符串。空数组或 null 会被接口判成 invalid data
+    if (item.field_category === 'time_range_select') {
+      return toEpochRange(resolvedValue) || '';
+    }
+    if (item.field_category === 'time_select' || item.field_category === 'time-picker') {
+      return isEmptySearchValue(resolvedValue) ? '' : resolvedValue;
     }
     // 非必填且值为空，返回 null
-    if (!item.required && isEmptySearchValue(resolvedValue)) {
+    if (!isParamRequired(item.required) && isEmptySearchValue(resolvedValue)) {
       return null;
-    }
-    // 时间范围选择器统一转换为绝对时间（后端不支持 now-7d 等相对时间表达式）
-    if (item.field_category === 'time_range_select') {
-      return formatTimeRangeSelectValue(resolvedValue);
     }
     return resolvedValue;
   };
@@ -573,11 +628,16 @@
 
   // 执行工具（使用 toolDetails.uid 作为真实工具uid来调用后端API）
   // 后端分页：page/page_size 由前端通过 tool_variables 注入，后端按工具配置渲染到下游 API 的 query/path/body
-  const executeTool = (paginationParams?: Array<{ raw_name: string; value: any }>) => {
+  // 点查询/分析记一条历史；翻页只改分页变量，record_history 为 false
+  const executeTool = (
+    paginationParams?: Array<{ raw_name: string; value: any }>,
+    recordHistory = true,
+  ) => {
+    if (props.previewData) return;
     const toolVariables = props.searchList.map(item => ({
       raw_name: item.raw_name,
       value: formatToolVariableValue(item),
-    }));
+    })).filter(item => item.value !== null && item.value !== undefined);
 
     // 合入分页参数：优先使用显式传入的；否则从当前 groupData 自动收集（首次查询用配置默认值）
     const finalPaginationParams = paginationParams && paginationParams.length > 0
@@ -596,12 +656,19 @@
       });
     }
 
+    const scope = getSceneSystemParams();
+    const hasRiskContext = !!(props.riskToolParams && Object.keys(props.riskToolParams).length > 0);
     fetchToolsExecute({
       uid: props.toolDetails?.uid || props.uid,
+      ...(hasRiskContext ? {} : {
+        scope_type: scope.scope_type,
+        scope_id: scope.scope_id,
+        record_history: recordHistory,
+      }),
       params: {
         tool_variables: toolVariables,
       },
-      ...(props.riskToolParams && Object.keys(props.riskToolParams).length > 0 ? props.riskToolParams : {}),
+      ...(hasRiskContext ? props.riskToolParams : {}),
     }).catch(() => {
       // 错误已由 useRequest 写入 error/errorMessage，结果区展示，避免未处理的 Promise 拒绝
     });
@@ -617,6 +684,11 @@
       hasExecuteRequestError.value = false;
       executeRequestErrorMessage.value = '';
     },
+    setPreviewData: (data: unknown) => {
+      hasExecuteRequestError.value = false;
+      executeRequestErrorMessage.value = '';
+      toolExecuteData.value = data;
+    },
   });
 
   // 将数组按指定大小分块
@@ -626,6 +698,11 @@
       chunks.push(array.slice(i, i + chunkSize));
     }
     return chunks;
+  };
+
+  const columnChunks = (fields: any[]) => {
+    const size = Math.max(1, Math.ceil(fields.length / 3));
+    return chunkArray(fields, size);
   };
 
   // KV 字段辅助函数
@@ -664,7 +741,7 @@
       limit: tf.pagination.limit,
     });
     isUserPaginating = true;
-    executeTool();
+    executeTool(undefined, false);
   };
 
   // 根据 json_path 提取数据
@@ -833,9 +910,8 @@
                 : undefined;
               // display 始终是字符串，可以安全渲染
               const display = mapped ? toDisplayString(mapped.name) : rawValStr;
-              if (item.drill_config === null
-                || item.drill_config.length === 0
-                || (item.drill_config.length === 1 && !item.drill_config[0].tool.uid)) {
+              const drills = Array.isArray(item.drill_config) ? item.drill_config : [];
+              if (drills.length === 0 || (drills.length === 1 && !drills[0]?.tool?.uid)) {
                 // 普通单元格
                 return <span
                   v-bk-tooltips={{
@@ -909,7 +985,7 @@
                     v-slots={{
                       content: () => (
                         <div>
-                          {item.drill_config.map(config => (
+                          {drills.map(config => (
                             <div key={config.tool.uid}>
                               {config.drill_name || props.getToolNameAndType(config.tool.uid).name}
                               <bk-button
@@ -942,7 +1018,7 @@
                       e.stopPropagation(); // 阻止事件冒泡
                       handleFieldDownClick(item, row);
                     }}>
-                      {item.drill_config.length}
+                      {drills.length}
                     </span>
                   </bk-popover>
                 </div>
@@ -1231,6 +1307,16 @@
       }
     });
   });
+
+  watch(() => props.previewData, (data) => {
+    if (data) toolExecuteData.value = data;
+  }, { immediate: true });
+
+  watch(() => props.toolDetails?.config?.output_config, () => {
+    const data = toolExecuteData.value;
+    if (!data?.data) return;
+    toolExecuteData.value = { ...data };
+  });
 </script>
 
 <style scoped lang="postcss">
@@ -1282,37 +1368,95 @@
   justify-content: center;
 }
 
+:deep(.collapse-panel) {
+  border: 0 !important;
+  border-radius: var(--bk-theme-radius-6);
+  overflow: hidden;
+}
+
+:deep(.collapse-panel .collapse-panel-title) {
+  height: 32px !important;
+  padding: 0 var(--bk-theme-space-16) !important;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 32px !important;
+  color: var(--bk-theme-color-neutral-2);
+  background: var(--bk-theme-color-neutral-8);
+}
+
+:deep(.collapse-panel-title .audit-icon) {
+  margin-right: 8px;
+  font-size: 12px;
+}
+
 :deep(.card-content) {
-  padding: var(--bk-theme-space-16);
-  background-color: var(--bk-theme-table-header-bg);
-  border: .5px solid var(--bk-theme-border-default);
-  border-bottom-right-radius: var(--bk-theme-tag-radius);
-  border-bottom-left-radius: var(--bk-theme-tag-radius);
+  padding: 0;
+  background-color: var(--bk-theme-color-neutral-10);
+  border: 0;
+  border-radius: 0;
+
+  .result-section {
+    padding: var(--bk-theme-space-24);
+  }
 
   .top-search-table-title {
-    margin: var(--bk-theme-space-12) 0;
+    margin: 0 0 var(--bk-theme-space-8);
     font-size: 12px;
+    font-weight: 400;
+    line-height: 20px;
+    color: var(--bk-theme-color-neutral-3);
   }
 
   .table-field-divider {
     height: 1px;
-    margin: var(--bk-theme-space-12) var(--bk-theme-space-16);
-    background-color: var(--bk-theme-border-weak);
+    margin: 0;
+    background-color: var(--bk-theme-border-default);
+  }
+
+  .table-field-divider.is-inner {
+    margin: var(--bk-theme-space-24) calc(var(--bk-theme-space-24) * -1);
+  }
+
+  .kv-columns {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 24px;
+  }
+
+  .kv-column {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
   }
 
   .kv-field-item {
-    .info-label {
-      width: fit-content !important;
-      max-width: 400px !important;
-      min-width: 120px !important;
-    }
+    padding: 6px 0;
+  }
+
+  .kv-field-item :deep(.info-label) {
+    width: 84px !important;
+    max-width: 84px !important;
+    min-width: 84px !important;
+    font-size: 12px;
+    line-height: 20px;
+    color: var(--bk-theme-color-neutral-3);
+    text-align: right;
+    flex: 0 0 84px !important;
+  }
+
+  .kv-field-item :deep(.info-value) {
+    font-size: 12px;
+    line-height: 20px;
+    color: var(--bk-theme-color-neutral-2);
   }
 
   .pagination-wrapper {
     display: flex;
     align-items: center;
     justify-content: flex-start;
+    height: 42px;
     padding: var(--bk-theme-space-8) var(--bk-theme-space-16);
+    background: var(--bk-theme-surface-default);
 
     :deep(.bk-pagination) {
       display: flex;
@@ -1334,14 +1478,38 @@
   }
 }
 
+.result-group {
+  margin-bottom: var(--bk-theme-space-12);
+}
+
+.result-group:last-child {
+  margin-bottom: 0;
+}
+
 .single-content {
-  padding: 0;
   background-color: var(--bk-theme-surface-default);
 }
 
+.single-content .result-section {
+  padding: 0;
+}
+
 .top-search-table {
-  /* 防止父容器产生额外的滚动条，只保留表格自身的内部滚动 */
   overflow: hidden;
+  background: var(--bk-theme-surface-default);
+  border: var(--bk-theme-table-frame-border);
+  border-radius: var(--bk-theme-table-frame-radius);
+
+  /* 只去掉这张结果表内容区的外框，单元格分隔线保留，不影响其他表格 */
+  :deep(.t-table.t-table--bordered > .t-table__content),
+  :deep(.t-table.t-table--bordered.t-table__header--fixed > .t-table__content) {
+    border: 0;
+    border-radius: 0;
+  }
+
+  :deep(.t-table--bordered tbody > tr:last-child > td) {
+    border-bottom: 1px solid var(--td-component-border);
+  }
 
   /* 固定表头默认 fit-content，列宽不够时表头会停在内容宽度，右侧露出白底 */
   :deep(thead.t-table__header),

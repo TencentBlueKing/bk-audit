@@ -110,7 +110,7 @@
                 v-if="showQueryInput"
                 class="top-search">
                 <div class="top-search-title">
-                  {{ t('查询输入') }}
+                  {{ t(dialogUsage.conditionTitle) }}
                 </div>
                 <bk-form
                   ref="formRef"
@@ -125,7 +125,7 @@
                       :key="index"
                       class="formref-item-item"
                       :property="item?.raw_name"
-                      :required="item?.required">
+                      :required="isParamRequired(item?.required)">
                       <template #label>
                         <span
                           v-bk-tooltips="{
@@ -147,7 +147,7 @@
                    
                     theme="primary"
                     @click.stop="submit" style="margin-right: var(--bk-theme-space-8)">
-                    查询
+                    {{ dialogUsage.actionText }}
                   </bk-button>
                   <bk-button
                    
@@ -158,7 +158,7 @@
               </div>
               <div class="top-search">
                 <div class="top-search-title">
-                  {{ t('查询结果') }}
+                  {{ t(dialogUsage.resultTitle) }}
                 </div>
                 <div class="top-search-result">
                   <bk-loading :loading="isLoading">
@@ -234,6 +234,9 @@
   // import type { OutputFields } from '@model/tool/tool-detail';
   import ToolDetailModel from '@model/tool/tool-detail';
 
+  import { clearDownstream } from '@views/tools/api-tool/selector-link';
+  import { readUsageScene, usageCopy } from '@views/tools/api-tool/ui-extension';
+
   import ToolTips from '@components/show-tooltips-text/index.vue';
 
   import ApiSearchResult from './api-search-result.vue';
@@ -248,8 +251,9 @@
     getSearchItemDefaultValue,
     resolveSearchValueWithDefault,
   } from '@/views/tools/tools-square/utils/search-item-default';
-  import { hasVisibleSearchParams } from '@/views/tools/tools-square/utils/tool-url-params';
+  import { hasVisibleSearchParams, isParamRequired, isSearchFieldValueFilled } from '@/views/tools/tools-square/utils/tool-url-params';
   import ToolFormItem from '@/views/tools/tools-square/components/tool-form-item.vue';
+  import { unpackInputVariables } from '@views/tools/api-tool/ui-extension';
 
   interface TagItem {
     tag_id: string
@@ -438,6 +442,12 @@
     },
   });
 
+  const dialogUsage = computed(() => (
+    toolDetails.value?.tool_type === 'api'
+      ? usageCopy(readUsageScene(toolDetails.value?.config, toolDetails.value?.display_purpose))
+      : usageCopy('')
+  ));
+
   // 点击头部标签(切换工具)
   const handleChangeTool = (TagItem: any) => {
     activeUid.value = TagItem.uid;
@@ -522,6 +532,13 @@
   };
 
   const submit = () => {
+    const missingRequired = searchList.value.some(item => (
+      isParamRequired(item.required) && !isSearchFieldValueFilled(item)
+    ));
+    if (missingRequired) {
+      formRef.value?.validate();
+      return;
+    }
     // 查询输入隐藏时无表单，直接执行查询
     if (!formRef.value) {
       executeQuery();
@@ -566,6 +583,13 @@
         return;
       }
       target.value = val;
+      const cleared = clearDownstream(searchList.value.map(row => ({ ...row })), item.raw_name);
+      searchList.value = cleared;
+      nextTick(() => {
+        formItemRef.value?.forEach((formItem: any, index: number) => {
+          formItem?.setData(cleared[index]?.value);
+        });
+      });
     }
   };
 
@@ -608,9 +632,13 @@
       disabled: props.source === 'risk' && (toolDetails.value?.tool_type === 'data_search' || toolDetails.value?.tool_type === 'api'),
     });
 
+    const inputVariables = unpackInputVariables(
+      currentToolDetail.config.input_variable || [],
+      currentToolDetail.config,
+    );
     // 非下钻
     if (!isDrillDownOpen.value) {
-      searchList.value = currentToolDetail.config.input_variable.map(createSearchItem);
+      searchList.value = inputVariables.map(createSearchItem);
     } else {
       // 下钻填充值
       if (!drillDownItemConfig.value
@@ -625,7 +653,7 @@
       });
 
       // 一次性完成映射
-      searchList.value = currentToolDetail.config.input_variable.map((item: any) => {
+      searchList.value = inputVariables.map((item: any) => {
         const searchItem = createSearchItem(item);
         const configItem = configMap.get(searchItem.raw_name);
         if (!configItem) return searchItem;
@@ -664,23 +692,14 @@
         if (field.is_show === false) {
           return true;
         }
-        if (!field.required) {
+        if (!isParamRequired(field.required)) {
           return true;
         }
-        if (field.field_category === 'time_range_select') {
-          return Array.isArray(field.value) && field.value.length > 0;
-        }
-        if (field.field_category === 'person_select') {
-          if (Array.isArray(field.value)) {
-            return field.value.length > 0;
-          }
-          return field.value !== '';
-        }
-        return field.value !== null && field.value !== '';
+        return isSearchFieldValueFilled(field);
       };
 
       const isValid = props.source
-        ? searchList.value.map(e => (e.required ? validateField(e) : true)).every(e => e)
+        ? searchList.value.map(e => (isParamRequired(e.required) ? validateField(e) : true)).every(e => e)
         : searchList.value.every(validateField);
 
       if (formItemRef.value) {

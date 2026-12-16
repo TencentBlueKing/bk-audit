@@ -2,6 +2,7 @@
  * 工具广场 URL 传参
  * 格式：raw_name=value（扁平 key，与 input_variable.raw_name 同名）
  */
+import { toEpochRange } from '@views/tools/tools-square/utils/time-range-value';
 
 /** 全局路由保留参数，不参与工具 raw_name 匹配 */
 export const GLOBAL_ROUTE_RESERVED_QUERY_KEYS = new Set([
@@ -275,21 +276,36 @@ type SearchListField = {
   is_show?: boolean;
 };
 
-/** 单个查询字段是否已填写 */
+const isConcreteTime = (value: unknown) => {
+  if (typeof value === 'number') return Number.isFinite(value) && value > 0;
+  if (typeof value !== 'string') return false;
+  return /^\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2}:\d{2})?$/.test(value.trim());
+};
+
+/** 单个查询字段是否已填写。时间必须是能提交的值，选择器里看得到但解析不了的不算已填。 */
 export const isSearchFieldValueFilled = (field: SearchListField): boolean => {
   if (field.is_show === false) return true;
-  const { value } = field;
-  if (field.field_category === 'time_range_select') {
-    return Array.isArray(value) && value.length > 0;
+  const { value, field_category: category } = field;
+  if (category === 'time_range_select') {
+    return toEpochRange(value) !== null;
   }
-  if (field.field_category === 'person_select') {
-    if (Array.isArray(value)) return value.length > 0;
-    return value !== '';
+  if (category === 'time-ranger') {
+    return Array.isArray(value)
+      && value.length === 2
+      && value.every(item => item !== '' && item !== null && item !== undefined);
   }
-  if (value === null || value === undefined || value === '') return false;
-  if (Array.isArray(value)) return value.length > 0;
-  return true;
+  if (category === 'time_select' || category === 'time-picker') {
+    return isConcreteTime(value);
+  }
+  if (Array.isArray(value)) {
+    return value.some(item => item !== '' && item !== null && item !== undefined);
+  }
+  if (typeof value === 'string') return value.trim() !== '';
+  return value !== null && value !== undefined;
 };
+
+/** 参数是否必填。接口里 required 常为字符串 'true' / 'false'，'false' 不能当成已必填。 */
+export const isParamRequired = (required: unknown) => required === true || required === 'true';
 
 /** 是否存在可见的查询参数（未设置 is_show 或 is_show !== false） */
 export function hasVisibleSearchParams(searchList: SearchListField[] = []): boolean {
@@ -300,7 +316,7 @@ export function hasVisibleSearchParams(searchList: SearchListField[] = []): bool
 export const areRequiredSearchFieldsFilled = (searchList: SearchListField[] = []): boolean => {
   // 无参数或无可选自填的必填项时，视为已满足（可自动查询）
   if (!searchList.length) return true;
-  const requiredFields = searchList.filter(item => item.required !== false && item.is_show !== false);
+  const requiredFields = searchList.filter(item => isParamRequired(item.required) && item.is_show !== false);
   if (!requiredFields.length) return true;
   return requiredFields.every(isSearchFieldValueFilled);
 };

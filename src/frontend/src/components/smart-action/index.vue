@@ -66,7 +66,7 @@
   const offsetLeft = ref(0);
 
   const placeholderStyles = computed(() => ({
-    height: isFixed.value ? '50px' : 'auto',
+    height: isFixed.value ? '68px' : 'auto',
   }));
   const dymaicClasses = computed(() => (isFixed.value ? 'smart' : ''));
   const dymaicStyles = computed(() => ({
@@ -102,7 +102,7 @@
       top,
       left,
     } = placeholderRef.value.getBoundingClientRect();
-    isFixed.value = height + top + 50 > window.innerHeight;
+    isFixed.value = height + top + 68 > window.innerHeight;
     paddingLeft.value = left;
     setTimeout(() => {
       isPlaceholderShow.value = true;

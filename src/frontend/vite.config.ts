@@ -14,9 +14,11 @@
   We undertake not to change the open source license (MIT license) applicable
   to the current version of the project delivered to anyone in the future.
 */
+import fs from 'fs';
+import crypto from 'node:crypto';
 import Components from 'unplugin-vue-components/vite';
 import { fileURLToPath, URL } from 'url';
-import { defineConfig } from 'vite';
+import { defineConfig, loadEnv, type Plugin } from 'vite';
 import VitePluginHtmlEnv from 'vite-plugin-html-env';
 import monacoEditorPlugin from 'vite-plugin-monaco-editor';
 
@@ -53,9 +55,46 @@ const wrapHtmlEnvPlugin = (options: HtmlEnvPluginOptions) => {
   return plugin;
 };
 
+// 每次构建写入随机版本号。运行时轮询该文件，内容变化即提示刷新。
+const staticVersionPlugin: Plugin = {
+  name: 'audit-static-version',
+  apply: 'build',
+  generateBundle() {
+    this.emitFile({
+      type: 'asset',
+      fileName: 'static_version.txt',
+      source: crypto.randomBytes(16).toString('hex'),
+    });
+  },
+};
+
+const parseAllowedHosts = (raw: string | undefined) => {
+  const source = (raw || '[]').trim().replace(/^\[|\]$/g, '');
+  return source
+    .split(',')
+    .map(host => host.trim().replace(/^['"]|['"]$/g, ''))
+    .filter(Boolean);
+};
+
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => {
   const isDevelopment = mode === 'development';
+  // 主工作区不设置该变量，端口仍是 8082。worktree 的 npm run dev 会注入。
+  const worktreeDevPort = Number(process.env.WORKTREE_DEV_PORT);
+  const devPort = Number.isInteger(worktreeDevPort) && worktreeDevPort > 0 ? worktreeDevPort : 8082;
+  // 证书和允许的域名来自 .env.local，与其他 worktree 相同。
+  const env = loadEnv(mode, fileURLToPath(new URL('.', import.meta.url)), 'AUDIT_');
+  const allowedEnv = loadEnv(mode, fileURLToPath(new URL('.', import.meta.url)), 'ALLOWED_');
+  const httpsCertPath = (env.AUDIT_DEV_HTTPS_CERT || '').trim();
+  const httpsKeyPath = (env.AUDIT_DEV_HTTPS_KEY || '').trim();
+  const useProvidedHttpsCert = httpsCertPath !== ''
+    && httpsKeyPath !== ''
+    && fs.existsSync(httpsCertPath)
+    && fs.existsSync(httpsKeyPath);
+  const projectRoot = fileURLToPath(new URL('.', import.meta.url));
+  // node_modules 软链到主工作区。Vite 会拒绝 @fs 读取软链目标，样式请求变成 403。
+  const sharedModules = fs.realpathSync(fileURLToPath(new URL('./node_modules', import.meta.url)));
+  const allowedHosts = parseAllowedHosts(allowedEnv.ALLOWED_HOSTS);
 
   return {
     // logLevel: 'error',
@@ -68,7 +107,7 @@ export default defineConfig(({ mode }) => {
         },
       }),
       vueJsx(),
-      basicSsl(),
+      !useProvidedHttpsCert && basicSsl(),
       monacoEditorPlugin({}),
       isDevelopment && wrapHtmlEnvPlugin({
         prefix: '{{ ',
@@ -79,6 +118,7 @@ export default defineConfig(({ mode }) => {
         dts: true,
         include: [/src\/components/],
       }),
+      staticVersionPlugin,
     ].filter(_ => _),
     resolve: {
       alias: {
@@ -116,8 +156,33 @@ export default defineConfig(({ mode }) => {
       },
     },
     server: {
-      https: {},
-      port: 8082,
+      fs: {
+        allow: [projectRoot, sharedModules],
+      },
+      host: true,
+      https: useProvidedHttpsCert
+        ? {
+          key: fs.readFileSync(httpsKeyPath),
+          cert: fs.readFileSync(httpsCertPath),
+        }
+        : {},
+      // HTTPS 下页面请求不校验 Host，WebSocket 仍校验。域名不在列表里时握手 400，页面会一直刷新。
+      allowedHosts: allowedHosts.length > 0 ? allowedHosts : true,
+      proxy: env.AUDIT_DEV_PROXY_TARGET
+        ? {
+          '/stag-api': {
+            target: env.AUDIT_DEV_PROXY_TARGET.replace(/\/$/, ''),
+            changeOrigin: true,
+            secure: true,
+            rewrite: (requestPath: string) => requestPath.replace(/^\/stag-api/, '') || '/',
+          },
+        }
+        : undefined,
+      ws: {
+        protocol: 'wss',
+        clientPort: devPort,
+      },
+      port: devPort,
       strictPort: true,
     },
   };
