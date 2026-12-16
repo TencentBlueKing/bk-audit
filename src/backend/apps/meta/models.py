@@ -434,6 +434,16 @@ class ResourceTypeTreeNode(NS_Node):
         return f"<ResourceTypeTreeNode {self.pk}→{self.related_id}>"
 
 
+class ResourceTypeMissingAncestor(Exception):
+    """缺失祖先资源类型：携带系统与缺失父节点，供同步时回滚并跳过该系统。"""
+
+    def __init__(self, system_id: str, resource_type_id: str, ancestor: str):
+        self.system_id = system_id
+        self.resource_type_id = resource_type_id
+        self.ancestor = ancestor
+        super().__init__(f"父节点 {ancestor} 不存在")
+
+
 class ResourceType(OperateRecordModel):
     """
     资源类型: 从 IAM 同步
@@ -572,7 +582,7 @@ class ResourceType(OperateRecordModel):
             )
             desired_parent = getattr(parent_rt, "tree_node", None)
             if not desired_parent:
-                raise ValueError(f"父节点 {parent_ids[0]} 不存在")
+                raise ResourceTypeMissingAncestor(rt.system_id, rt.resource_type_id, parent_ids[0])
 
         # 4. 如父节点不同 → 迁移
         current_parent = node.get_parent()

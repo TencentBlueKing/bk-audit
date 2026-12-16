@@ -436,7 +436,11 @@ def create_api_push_etl(collector_config_id: int):
             logger.info("[CreateApiPushEtlSuccess] Retry => %s; Collector => %s", retry, collector.collector_config_id)
         except Exception as err:  # NOCC:broad-except(需要处理所有错误)
             logger.exception(
-                "[CreateApiPushEtlError] Retry => %s; Error => %s; Detail %s;", retry, str(err), traceback.format_exc()
+                "[CreateApiPushEtlError] Collector => %s; Retry => %s; Error => %s; Detail %s;",
+                collector.collector_config_id,
+                retry,
+                str(err),
+                traceback.format_exc(),
             )
             if isinstance(err, APIRequestError):
                 time.sleep(API_PUSH_ETL_RETRY_WAIT_TIME)
