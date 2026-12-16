@@ -20,6 +20,7 @@ from tests.test_bkbase import test_project_lazy_loading as fixtures
     BKBASE_V4_TENANT="tenant_a",
     BKBASE_V4_NAMESPACE="audit",
     BKBASE_V4_RESULT_TABLE_NAMESPACES={},
+    BKBASE_V4_LIST_READ_WORKERS=1,
     APP_CODE="synthetic_app",
     SECRET_KEY="synthetic_secret",
     PLATFORM_AUTH_ACCESS_USERNAME="synthetic_admin",
@@ -40,6 +41,7 @@ class SceneMissingCandidateTests(SimpleTestCase):
         self.failure = None
         self.error_detail = "resource not exists"
         self.formal_reads = {}
+        self.permission_rt = None
         self.bindings = "normal"
         self.enterContext(
             mock.patch(
@@ -62,14 +64,10 @@ class SceneMissingCandidateTests(SimpleTestCase):
         rt_id = path.rstrip("/").rsplit("/", 1)[-1]
         if "/result_tables/" in path:
             stage = "formal"
+            self.permission_rt = rt_id
             self.formal_reads[rt_id] = self.formal_reads.get(rt_id, 0) + 1
-        elif path.endswith("/dataset_list/"):
-            stage, rt_id = "permission", params.get("dataset_name")
-            if rt_id:
-                rows = [r for r in self.rows["project_999"] if r["dataset_name"] == rt_id]
-                response._content = json.dumps(
-                    {"result": True, "code": "00", "data": {"total": len(rows), "list": rows}}
-                ).encode()
+        elif path.endswith("/dataset_list_raw/"):
+            stage, rt_id = "permission", self.permission_rt
         else:
             stage = "channel" if params.get("storage_type") == "channel" else "detail"
         if self.failure:

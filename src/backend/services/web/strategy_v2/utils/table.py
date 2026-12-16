@@ -97,47 +97,9 @@ class TableHandler:
 
 
 _RAW_RT_ID = re.compile(r"[0-9]+_[A-Za-z0-9_]+")
-# Raw 单页大小取上游上限：页数越少，expand 串行轮数越少；实测大页响应仍快。
-RAW_PAGE_SIZE = 600
-
-
-def list_raw_pages(read_page, namespaces):
-    """按项目并发读取 Raw 全部分页：首屏拿页数，同池派生剩余页，缺页即失败。"""
-
-    def read(task):
-        namespace, page = task
-        response = read_page(namespace, page)
-        if not isinstance(response, dict) or type(response.get("pages_num")) is not int or response["pages_num"] < 0:
-            raise BKBaseResourceMappingError(message="Invalid raw Dataset pages_num")
-        return namespace, page, response["pages_num"], response
-
-    def expand(result):
-        namespace, page, pages_num, _ = result
-        if page != 1:
-            return []
-        return [(namespace, next_page) for next_page in range(2, pages_num + 1)]
-
-    results = bkbase_metadata.bounded_read_map(read, [(name, 1) for name in namespaces], expand=expand)
-    pages = {name: {} for name in namespaces}
-    for namespace, page, pages_num, response in results:
-        if page in pages[namespace]:
-            raise BKBaseResourceMappingError(message="Repeated raw Dataset page")
-        pages[namespace][page] = (pages_num, response)
-    batches = []
-    for namespace in namespaces:
-        found = pages[namespace]
-        if 1 not in found:
-            raise BKBaseResourceMappingError(message="Missing raw Dataset first page")
-        expected = found[1][0]
-        if expected == 0:
-            batches.append([])
-            continue
-        if sorted(found) != list(range(1, expected + 1)):
-            raise BKBaseResourceMappingError(message="Missing raw Dataset page")
-        if any(pages_num != expected for pages_num, _ in found.values()):
-            raise BKBaseResourceMappingError(message="Raw Dataset pages_num changed")
-        batches.append([found[page][1] for page in range(1, expected + 1)])
-    return batches
+# 调度下沉到 bkbase.metadata，权限层与选表层共用。
+RAW_PAGE_SIZE = bkbase_metadata.RAW_PAGE_SIZE
+list_raw_pages = bkbase_metadata.list_raw_pages
 
 
 def _raw_tables(batch):

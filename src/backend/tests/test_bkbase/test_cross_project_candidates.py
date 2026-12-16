@@ -120,6 +120,7 @@ class CrossProjectCandidateTests(SimpleTestCase):
                         {
                             "name": row["dataset_name"],
                             "alias": row["dataset_alias"],
+                            "type": row["storage_type"],
                             "permission_result": {"query": row["permissions"].get("query") is True},
                         }
                         for row in data_rows

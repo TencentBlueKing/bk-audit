@@ -52,21 +52,65 @@ class PermissionTests(SimpleTestCase):
                 "status": {"phase": "Ok"},
             }
         ]
-        rows = [
-            {
-                "dataset_name": "7_table",
-                "dataset_alias": "Synthetic",
-                "storage_type": "doris",
-                "permissions": {"query": True},
-            },
-            {"dataset_name": "8_other", "storage_type": "doris", "permissions": {"query": True}},
-        ]
+        raw = {
+            "pages_num": 1,
+            "list": [
+                {
+                    "name": "7_table",
+                    "alias": "Synthetic",
+                    "type": "doris",
+                    "permission_result": {"query": True},
+                },
+                {
+                    "name": "8_other",
+                    "alias": "Other",
+                    "type": "doris",
+                    "permission_result": {"query": True},
+                },
+            ],
+        }
         with mock.patch.object(
             permissions.api.bk_base_v4, "user_namespaces_list", return_value=namespaces
-        ), mock.patch.object(permissions.metadata, "list_project_datasets", return_value=[rows]) as call:
+        ), mock.patch.object(permissions.api.bk_base_v4, "user_dataset_list_raw", return_value=raw) as call:
             result = permissions.list_user_rts(self.context, bk_biz_id=7)
         self.assertEqual([r["result_table_id"] for r in result], ["7_table"])
-        self.assertIs(call.call_args.kwargs["user_request"], self.context["request"])
+        self.assertEqual(
+            call.call_args.kwargs,
+            {
+                "tenant": "tenant_a",
+                "namespace": "project_a",
+                "page": 1,
+                "page_size": table.RAW_PAGE_SIZE,
+                "permissions": ["query"],
+                "_request": self.context["request"],
+            },
+        )
+
+    def test_full_raw_read_rejects_invalid_logical_id(self):
+        namespaces = [
+            {
+                "kind": "Namespace",
+                "metadata": {"tenant": "tenant_a", "namespace": "bkbase", "name": "project_a"},
+                "spec": {"name": "project_a"},
+                "status": {"phase": "Ok"},
+            }
+        ]
+        raw = {
+            "pages_num": 1,
+            "list": [
+                {
+                    "name": "not-a-logical-id",
+                    "alias": "Invalid",
+                    "type": "doris",
+                    "permission_result": {"query": True},
+                }
+            ],
+        }
+        with mock.patch.object(
+            permissions.api.bk_base_v4, "user_namespaces_list", return_value=namespaces
+        ), mock.patch.object(permissions.api.bk_base_v4, "user_dataset_list_raw", return_value=raw):
+            with self.assertRaises(BKBaseResourceMappingError):
+                permissions.list_user_rts(self.context)
 
     def test_other_owner_denial_is_returned_without_using_request_user(self):
         with mock.patch.object(permissions.api.bk_base_v4, "direct_auth_by_resources", return_value=[]):

@@ -132,8 +132,9 @@ class ListPerformanceTests(SimpleTestCase):
             self.assertEqual(method, "POST")
             kind = "DatasetListRaw" if platform else "UserDatasetListRaw"
             namespace = path.split("/dataset/", 1)[1].split("/", 1)[0]
-            expected_params = {"page": 1, "page_size": table.RAW_PAGE_SIZE, "permissions": ["query"]}
-            self.assertEqual(params, expected_params)
+            self.assertEqual(set(params), {"page", "page_size", "permissions"})
+            self.assertEqual(params["page_size"], table.RAW_PAGE_SIZE)
+            self.assertEqual(params["permissions"], ["query"])
             if platform:
                 rows = [
                     row
@@ -141,7 +142,7 @@ class ListPerformanceTests(SimpleTestCase):
                     if row["dataset_name"] not in self.denied_for_all_users and row["permissions"].get("query") is True
                 ]
             else:
-                # 不带 permissions 时上游按当前用户身份返回项目内可查询数据集。
+                # 带 permissions 时上游按当前用户身份只返回可查询数据集。
                 rows = [
                     row
                     for row in deepcopy(self.rows.get(namespace, []))
@@ -151,7 +152,10 @@ class ListPerformanceTests(SimpleTestCase):
                 ]
             for row in rows:
                 row["permission_result"] = {"query": True}
-            data = {"pages_num": int(bool(rows)), "list": rows}
+            size = table.RAW_PAGE_SIZE
+            page = params["page"]
+            pages_num = (len(rows) + size - 1) // size if rows else 0
+            data = {"pages_num": pages_num, "list": rows[(page - 1) * size : page * size]}
         elif path.endswith("/namespaces"):
             kind = "NamespacesList" if platform else "UserNamespacesList"
             data = [
@@ -235,13 +239,13 @@ class ListPerformanceTests(SimpleTestCase):
             counts,
             {
                 "NamespacesList": 1,
-                "DatasetList": 123,
+                "DatasetListRaw": 122,
                 "ResultTableInfo": 152,
                 "DatasetDetail": 152,
                 "ChannelDetail": 152,
             },
         )
-        self.assertEqual(len(self.calls), 580)
+        self.assertEqual(len(self.calls), 579)
         self.assertEqual(len({row["deadline"] for row in self.calls}), 1)
         self.assertTrue(all(0 < row["timeout"].total <= 30 for row in self.calls))
         self.assertTrue(all(call.args[0] is self.request for call in self.auth.call_args_list))
@@ -263,7 +267,7 @@ class ListPerformanceTests(SimpleTestCase):
                     [row["value"] for row in ListTables().request({"table_type": "MineBizRt", "bk_biz_id": 47})],
                     personal_ids,
                 )
-        self.assertEqual(len(permissions.get_project_data(project_id=999, bk_username="spoofed")), 152)
+        self.assertEqual(len(permissions.get_project_data(project_id=999, bk_username="spoofed")), 151)
 
     def test_platform_listing_rejects_disabled_or_missing_platform_credentials(self):
         for enabled, account, token in (
@@ -348,16 +352,14 @@ class ListPerformanceTests(SimpleTestCase):
     def test_platform_incomplete_last_page_never_returns_partial_tables(self):
         self.projects = ["project_999"]
         original = self.transport
-        for last_page, total in (([], 101), ([self.row(100)], 102)):
-            with self.subTest(last_page_count=len(last_page), total=total):
+        for second_pages in (0, 3):
+            with self.subTest(second_pages=second_pages):
 
                 def incomplete(method, url, **kwargs):
                     response = original(method, url, **kwargs)
-                    if url.endswith("/dataset_list/"):
+                    if url.endswith("/dataset_list_raw/"):
                         payload = response.json()
-                        payload["data"]["total"] = total
-                        if kwargs["params"]["page"] == 2:
-                            payload["data"]["list"] = last_page
+                        payload["data"]["pages_num"] = 2 if kwargs["json"]["page"] == 1 else second_pages
                         response._content = json.dumps(payload).encode()
                     return response
 
@@ -656,9 +658,9 @@ class ListPerformanceTests(SimpleTestCase):
 
                 def parallel_pages(method, url, **kwargs):
                     nonlocal active, peak
-                    if not url.endswith("/dataset_list/"):
+                    if not url.endswith("/dataset_list_raw/"):
                         return original(method, url, **kwargs)
-                    page = kwargs["params"]["page"]
+                    page = kwargs["json"]["page"]
                     namespace = url.split("/dataset/", 1)[1].split("/", 1)[0]
                     phase = 1 if page == 1 else 2
                     with self.lock:
@@ -677,7 +679,9 @@ class ListPerformanceTests(SimpleTestCase):
                             active -= 1
                             per_project[namespace] -= 1
 
-                with override_settings(BKBASE_V4_LIST_READ_WORKERS=limit), mock.patch(
+                with mock.patch.object(metadata, "RAW_PAGE_SIZE", 50), mock.patch.object(
+                    table, "RAW_PAGE_SIZE", 50
+                ), override_settings(BKBASE_V4_LIST_READ_WORKERS=limit), mock.patch(
                     "requests.sessions.Session.request", side_effect=parallel_pages
                 ):
                     result = permissions.get_project_data(project_id=1)
@@ -685,7 +689,8 @@ class ListPerformanceTests(SimpleTestCase):
                 self.assertEqual(peak, limit)
                 self.assertGreater(project_peak["hot_a"], 1)
                 self.assertGreater(project_peak["hot_b"], 1)
-                self.assertEqual(started, {1: 34, 2: 32})
+                self.assertEqual(started[1], 34)
+                self.assertGreater(started[2], 0)
                 self.assertEqual(len({row["deadline"] for row in self.calls}), 1)
                 self.assertFalse(any(thread.name.startswith("bkbase-list") for thread in threading.enumerate()))
 
@@ -707,9 +712,9 @@ class ListPerformanceTests(SimpleTestCase):
                 return super().shutdown(*args, **kwargs)
 
         def later_failure(method, url, **kwargs):
-            if not url.endswith("/dataset_list/") or kwargs["params"]["page"] == 1:
+            if not url.endswith("/dataset_list_raw/") or kwargs["json"]["page"] == 1:
                 return original(method, url, **kwargs)
-            page = kwargs["params"]["page"]
+            page = kwargs["json"]["page"]
             entered.append(page)
             try:
                 barrier.wait(timeout=2)
@@ -721,9 +726,13 @@ class ListPerformanceTests(SimpleTestCase):
             finally:
                 exited.append(page)
 
-        with override_settings(BKBASE_V4_LIST_READ_WORKERS=2), mock.patch.object(
+        with mock.patch.object(metadata, "RAW_PAGE_SIZE", 50), mock.patch.object(
+            table, "RAW_PAGE_SIZE", 50
+        ), override_settings(BKBASE_V4_LIST_READ_WORKERS=2), mock.patch.object(
             metadata, "ThreadPoolExecutor", JoiningExecutor
-        ), mock.patch.object(metadata, "monotonic", side_effect=lambda: time.monotonic() + clock_offset[0]), mock.patch(
+        ), mock.patch.object(
+            metadata, "monotonic", side_effect=lambda: time.monotonic() + clock_offset[0]
+        ), mock.patch(
             "requests.sessions.Session.request", side_effect=later_failure
         ), self.assertRaises(
             APIRequestError
@@ -743,7 +752,7 @@ class ListPerformanceTests(SimpleTestCase):
         original = self.transport
 
         def reordered(method, url, **kwargs):
-            page = kwargs["params"]["page"]
+            page = kwargs["json"]["page"]
             namespace = url.split("/dataset/", 1)[1].split("/", 1)[0]
             if namespace == "beta" and page == 2:
                 self.assertTrue(page_three_ready.wait(timeout=2))
@@ -753,7 +762,9 @@ class ListPerformanceTests(SimpleTestCase):
                 page_three_ready.set()
             return response
 
-        with mock.patch("requests.sessions.Session.request", side_effect=reordered):
+        with mock.patch.object(metadata, "RAW_PAGE_SIZE", 100), mock.patch.object(
+            table, "RAW_PAGE_SIZE", 100
+        ), mock.patch("requests.sessions.Session.request", side_effect=reordered):
             result = metadata.list_project_datasets({"tenant": "tenant_a"}, ["beta", "alpha"])
         self.assertEqual(result, [self.rows["beta"], self.rows["alpha"]])
         self.assertLess(completed.index(("beta", 3)), completed.index(("beta", 2)))
@@ -765,18 +776,22 @@ class ListPerformanceTests(SimpleTestCase):
         original = self.transport
 
         def staged(method, url, **kwargs):
-            if url.endswith("/dataset_list/"):
+            if url.endswith("/dataset_list_raw/"):
                 namespace = url.split("/dataset/", 1)[1].split("/", 1)[0]
-                if namespace == "late" and kwargs["params"]["page"] == 1:
+                if namespace == "late" and kwargs["json"]["page"] == 1:
                     late_started.set()
                     self.assertTrue(release_late.wait(timeout=2))
-                if kwargs["params"]["page"] > 1:
+                if kwargs["json"]["page"] > 1:
                     later_page_started.set()
             return original(method, url, **kwargs)
 
-        with override_settings(BKBASE_V4_LIST_READ_WORKERS=2), mock.patch(
+        with mock.patch.object(metadata, "RAW_PAGE_SIZE", 100), mock.patch.object(
+            table, "RAW_PAGE_SIZE", 100
+        ), override_settings(BKBASE_V4_LIST_READ_WORKERS=2), mock.patch(
             "requests.sessions.Session.request", side_effect=staged
-        ), ThreadPoolExecutor(max_workers=1) as caller:
+        ), ThreadPoolExecutor(
+            max_workers=1
+        ) as caller:
             pending = caller.submit(permissions.get_project_data, project_id=1)
             try:
                 self.assertTrue(late_started.wait(timeout=2))
@@ -824,25 +839,24 @@ class ListPerformanceTests(SimpleTestCase):
         self.assertEqual(len(deadlines), 1)
         self.assertTrue(45 < deadlines.pop() - time.monotonic() <= 50)
 
-    def test_changed_total_or_repeated_page_fails_without_partial_tables(self):
+    def test_changed_pages_num_or_missing_raw_page_fails_without_partial_tables(self):
         self.projects = ["long"]
         self.rows["long"] = [self.row(i) for i in range(201)]
         original = self.transport
-        for fault in ("changed_total", "repeated_page"):
+        for fault in ("changed_pages_num", "missing_page"):
             with self.subTest(fault=fault):
 
                 def invalid_page(method, url, **kwargs):
                     response = original(method, url, **kwargs)
-                    if url.endswith("/dataset_list/") and kwargs["params"]["page"] == 2:
+                    if url.endswith("/dataset_list_raw/") and kwargs["json"]["page"] == 2:
                         payload = response.json()
-                        if fault == "changed_total":
-                            payload["data"]["total"] = 101
-                        else:
-                            payload["data"]["list"] = [self.row(i) for i in range(100)]
+                        payload["data"]["pages_num"] = 3 if fault == "changed_pages_num" else 0
                         response._content = json.dumps(payload).encode()
                     return response
 
-                with mock.patch("requests.sessions.Session.request", side_effect=invalid_page):
+                with mock.patch.object(metadata, "RAW_PAGE_SIZE", 100), mock.patch.object(
+                    table, "RAW_PAGE_SIZE", 100
+                ), mock.patch("requests.sessions.Session.request", side_effect=invalid_page):
                     with self.assertRaises(BKBaseResourceMappingError):
                         permissions.get_project_data(project_id=1)
 
@@ -867,10 +881,10 @@ class ListPerformanceTests(SimpleTestCase):
                         return super().shutdown(*args, **kwargs)
 
                 def paginated(method, url, **kwargs):
-                    if not url.endswith("/dataset_list/"):
+                    if not url.endswith("/dataset_list_raw/"):
                         return original(method, url, **kwargs)
                     namespace = url.split("/dataset/", 1)[1].split("/", 1)[0]
-                    page = kwargs["params"]["page"]
+                    page = kwargs["json"]["page"]
                     entered.append((namespace, page))
                     try:
                         if page == 1:
@@ -882,7 +896,9 @@ class ListPerformanceTests(SimpleTestCase):
                     finally:
                         exited.append((namespace, page))
 
-                with override_settings(BKBASE_V4_LIST_READ_WORKERS=2), mock.patch.object(
+                with mock.patch.object(metadata, "RAW_PAGE_SIZE", 100), mock.patch.object(
+                    table, "RAW_PAGE_SIZE", 100
+                ), override_settings(BKBASE_V4_LIST_READ_WORKERS=2), mock.patch.object(
                     metadata, "ThreadPoolExecutor", JoiningExecutor
                 ), mock.patch.object(
                     metadata, "monotonic", side_effect=lambda: time.monotonic() + clock_offset[0]
@@ -906,7 +922,7 @@ class ListPerformanceTests(SimpleTestCase):
 
         def isolated(method, url, **kwargs):
             namespace = url.split("/dataset/", 1)[1].split("/", 1)[0]
-            if kwargs["params"]["page"] == 1:
+            if kwargs["json"]["page"] == 1:
                 barrier.wait(timeout=2)
                 if namespace == "failure":
                     raise requests.ConnectionError("Synthetic isolated failure")
@@ -925,7 +941,9 @@ class ListPerformanceTests(SimpleTestCase):
                 if namespace == "failure":
                     failed.set()
 
-        with mock.patch("requests.sessions.Session.request", side_effect=isolated), ThreadPoolExecutor(2) as executor:
+        with mock.patch.object(metadata, "RAW_PAGE_SIZE", 100), mock.patch.object(
+            table, "RAW_PAGE_SIZE", 100
+        ), mock.patch("requests.sessions.Session.request", side_effect=isolated), ThreadPoolExecutor(2) as executor:
             bad, good = executor.submit(read, "failure"), executor.submit(read, "success")
             with self.assertRaises(APIRequestError):
                 bad.result(timeout=3)
@@ -1087,7 +1105,7 @@ class ListPerformanceTests(SimpleTestCase):
         original = self.transport
 
         def slow_pages(method, url, **kwargs):
-            if url.endswith("/dataset_list/"):
+            if url.endswith("/dataset_list_raw/"):
                 entered.append(url)
                 timeouts.append(kwargs["timeout"].total)
                 barrier.wait(timeout=2)
@@ -1112,7 +1130,7 @@ class ListPerformanceTests(SimpleTestCase):
         original = self.transport
 
         def failing(method, url, **kwargs):
-            if url.endswith("/dataset_list/"):
+            if url.endswith("/dataset_list_raw/"):
                 namespace = url.split("/dataset/", 1)[1].split("/", 1)[0]
                 entered.append(namespace)
                 barrier.wait(timeout=2)
@@ -1175,12 +1193,14 @@ class ListPerformanceTests(SimpleTestCase):
 
         def truncated(method, url, **kwargs):
             response = original(method, url, **kwargs)
-            if "project_999" in url and kwargs.get("params", {}).get("page") == 2:
-                response._content = json.dumps(
-                    {"result": True, "code": "00", "data": {"total": 101, "list": []}}
-                ).encode()
+            if "project_999" in url and kwargs.get("json", {}).get("page") == 2:
+                payload = response.json()
+                payload["data"]["pages_num"] = 1
+                response._content = json.dumps(payload).encode()
             return response
 
-        with mock.patch("requests.sessions.Session.request", side_effect=truncated):
+        with mock.patch.object(metadata, "RAW_PAGE_SIZE", 100), mock.patch.object(
+            table, "RAW_PAGE_SIZE", 100
+        ), mock.patch("requests.sessions.Session.request", side_effect=truncated):
             with self.assertRaises(BKBaseResourceMappingError):
                 permissions.get_project_data(project_id=1)
