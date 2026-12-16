@@ -607,6 +607,10 @@ class ReportAssetSyncCountTests(TestCase):
         self.assertAlmostEqual(doris["metrics"]["diff_rate"], 0.05, places=4)
         self.assertEqual(hdfs["metrics"]["diff_count"], 10)
         self.assertAlmostEqual(hdfs["metrics"]["diff_rate"], 0.1, places=4)
+        # 差异率记录继续使用 http_pull_count；检查结果指标的新字段不能混进来
+        for record in records:
+            self.assertEqual(record["metrics"]["http_pull_count"], 100)
+            self.assertNotIn("asset_sync_check_pull_count", record["metrics"])
 
     @mock.patch("services.web.databus.tasks.Metric")
     def test_metric_diff_rate_zero_when_pull_count_zero(self, metric_class_mock):
@@ -778,13 +782,14 @@ class ReportAssetSyncCountTests(TestCase):
         self.assertEqual(len(records), 2)
 
         ok = records[("test_system", "rt_running")]
-        self.assertEqual(ok["metrics"], {"asset_sync_check_failed": 0, "http_pull_count": 100})
+        self.assertEqual(ok["metrics"], {"asset_sync_check_failed": 0, "asset_sync_check_pull_count": 100})
+        self.assertNotIn("http_pull_count", ok["metrics"])
         self.assertEqual(ok["dimension"]["error_type"], CHECK_METRIC_NONE)
         self.assertEqual(ok["dimension"]["error_reason"], CHECK_METRIC_NONE)
         self.assertEqual(ok["dimension"]["failed_storage"], CHECK_METRIC_NONE)
 
         failed = records[("test_system", "rt_failed_check")]
-        self.assertEqual(failed["metrics"], {"asset_sync_check_failed": 1, "http_pull_count": 40000})
+        self.assertEqual(failed["metrics"], {"asset_sync_check_failed": 1, "asset_sync_check_pull_count": 40000})
         self.assertEqual(failed["dimension"]["error_type"], "storage")
         self.assertEqual(failed["dimension"]["error_reason"], "timeout")
         self.assertEqual(failed["dimension"]["failed_storage"], "doris")
@@ -800,7 +805,7 @@ class ReportAssetSyncCountTests(TestCase):
         report_asset_sync_count()
 
         record = self._check_records(metric_class_mock)[0]
-        self.assertEqual(record["metrics"], {"asset_sync_check_failed": 1, "http_pull_count": 0})
+        self.assertEqual(record["metrics"], {"asset_sync_check_failed": 1, "asset_sync_check_pull_count": 0})
         self.assertEqual(record["dimension"]["error_type"], "source")
         # 统计表没有原因和存储时填 none，不能让维度缺失
         self.assertEqual(record["dimension"]["error_reason"], CHECK_METRIC_NONE)
