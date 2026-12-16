@@ -1474,7 +1474,7 @@ class TestListAnalyseReportRiskAPIGW(AnalyseReportTestBase):
             risk_count=2,
             status=AnalyseReportStatus.SUCCESS,
             prompt_params={},
-            created_by="other_user",
+            created_by="admin",
         )
         AnalyseReportRisk.objects.create(report=self.report, risk_id=self.risk1.risk_id)
         AnalyseReportRisk.objects.create(report=self.report, risk_id=self.risk2.risk_id)
@@ -1513,9 +1513,10 @@ class TestListAnalyseReportRiskAPIGW(AnalyseReportTestBase):
         self.assertEqual(serializer.validated_data["risk_label"], ["normal", "misreport"])
         self.assertEqual(serializer.validated_data["keyword"], "Test Risk")
 
-    @mock.patch("services.web.risk.resources.analyse_report.get_request_username", return_value="admin")
-    def test_apigw_list_report_risks_skips_owner_check_but_limits_bound_risks(self, _mock_username):
-        """APIGW跳过报告归属校验，但只能返回报告已绑定风险"""
+    @override_settings(ANALYSE_REPORT_APIGW_CHECK_REPORT_OWNER=False)
+    @mock.patch("services.web.risk.resources.analyse_report.get_request_username", return_value="other_user")
+    def test_apigw_list_report_risks_skips_owner_check_when_explicitly_disabled(self, _mock_username):
+        """显式关闭归属校验时保留旧兼容行为，但只能返回报告已绑定风险"""
         unbound_risk = Risk.objects.create(
             risk_id="risk-agent-unbound",
             raw_event_id="raw-agent-unbound",
@@ -1532,10 +1533,17 @@ class TestListAnalyseReportRiskAPIGW(AnalyseReportTestBase):
         self.assertEqual(risk_ids, {self.risk1.risk_id, self.risk2.risk_id})
         self.assertNotIn(unbound_risk.risk_id, risk_ids)
 
-    @override_settings(ANALYSE_REPORT_APIGW_CHECK_REPORT_OWNER=True)
-    @mock.patch("services.web.risk.resources.analyse_report.get_request_username", return_value="admin")
-    def test_apigw_list_report_risks_checks_owner_when_enabled(self, _mock_username):
-        """APIGW开启报告归属校验后，只允许报告创建人访问"""
+    @mock.patch("services.web.risk.resources.analyse_report.get_request_username", return_value="other_user")
+    def test_apigw_list_report_risks_checks_owner_by_default(self, _mock_username):
+        """APIGW默认开启报告归属校验，只允许报告创建人访问"""
+        with self.assertRaises(Http404):
+            self.request_apigw_resource()
+
+    @mock.patch("services.web.risk.resources.analyse_report.get_request_username", return_value=None)
+    def test_apigw_list_report_risks_rejects_null_owner_report_for_empty_username(self, _mock_username):
+        """空用户名不能命中 created_by 为 NULL 的报告"""
+        self.report.created_by = None
+        self.report.save(update_fields=["created_by"])
 
         with self.assertRaises(Http404):
             self.request_apigw_resource()

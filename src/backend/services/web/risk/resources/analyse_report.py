@@ -110,7 +110,10 @@ class AnalyseReportMeta(AuditMixinResource, abc.ABC):
     tags = ["AnalyseReport"]
 
     def get_user_reports(self):
-        return AnalyseReport.objects.filter(created_by=get_request_username())
+        username = get_request_username()
+        if not username:
+            return AnalyseReport.objects.none()
+        return AnalyseReport.objects.filter(created_by=username)
 
     def get_user_report(self, report_id: int) -> AnalyseReport:
         return get_object_or_404(self.get_user_reports(), report_id=report_id)
@@ -490,7 +493,7 @@ class ListAnalyseReportRiskAPIGW(AnalyseReportRiskListBase):
 
     @property
     def check_report_owner(self) -> bool:
-        """部分测试环境暂不支持 APIGW 身份鉴权，上线后可通过环境变量开启报告归属校验。"""
+        """默认开启归属校验，仅显式配置关闭时兼容无用户身份的历史环境。"""
 
         return settings.ANALYSE_REPORT_APIGW_CHECK_REPORT_OWNER
 

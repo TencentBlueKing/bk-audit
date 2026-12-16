@@ -33,14 +33,44 @@ class TestExecuteToolAPIGWResource(TestCase):
             ) as mock_create_executor,
             mock.patch("tool.resources.recent_tool_usage_manager.record_usage") as mock_record_usage,
             mock.patch("tool.resource_execution.assert_caller_context_permission") as mock_caller_check,
+            mock.patch(
+                "tool.resource_execution.get_local_request",
+                return_value=mock.Mock(user=mock.Mock(is_authenticated=True, username="alice")),
+            ),
         ):
             result = self.resource.tool.execute_tool_apigw({"uid": "tool_uid", "params": {}})
         self.assertEqual(result["tool_type"], ToolTypeEnum.BK_VISION.value)
         self.assertEqual(result["data"], {"ok": True})
         mock_create_executor.assert_called_once_with(tool)
-        mock_record_usage.assert_called_once_with("admin", tool.uid, for_square=False)
+        mock_record_usage.assert_called_once_with("alice", tool.uid, for_square=False)
         # APIGW 应用态执行覆写了 perform_request，不走调用方上下文二次校验
         mock_caller_check.assert_not_called()
+
+    def test_execute_tool_apigw_does_not_impersonate_admin_for_unauthenticated_user(self):
+        tool = Tool.objects.create(
+            namespace="ns",
+            name="apigw_anonymous_tool",
+            uid="tool_uid_anonymous",
+            version=1,
+            tool_type=ToolTypeEnum.BK_VISION.value,
+            config={"uid": "vision_uid"},
+            permission_owner="owner",
+            status=PanelStatus.PUBLISHED,
+        )
+        mock_executor = mock.Mock()
+        mock_executor.execute.return_value = mock.Mock(model_dump=mock.Mock(return_value={"ok": True}))
+        with (
+            mock.patch("tool.resource_execution.ToolExecutorFactory.create_from_tool", return_value=mock_executor),
+            mock.patch("tool.resources.recent_tool_usage_manager.record_usage") as mock_record_usage,
+            mock.patch(
+                "tool.resource_execution.get_local_request",
+                return_value=mock.Mock(user=mock.Mock(is_authenticated=False, username="admin")),
+            ),
+        ):
+            result = self.resource.tool.execute_tool_apigw({"uid": tool.uid, "params": {}})
+
+        self.assertEqual(result["data"], {"ok": True})
+        mock_record_usage.assert_called_once_with("", tool.uid, for_square=False)
 
     def test_execute_tool_apigw_allows_unpublished_tool(self):
         """广场展示关闭（unpublished）的工具仍可执行：开关仅控制工具广场展示"""
