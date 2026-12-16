@@ -36,6 +36,7 @@
 - 数据：`@service/xxx` → `@model/xxx`；请求：`useRequest(service.fetchXxx)`
 - 权限按钮：`<auth-button action-id="xxx" />`
 - 提示：`use-message`（`messageSuccess` / `messageWarn` / `messageError`）
+- 二次确认：轻量就近用 `<audit-popconfirm>`；离开 / 删除 / 危险操作用 `openAuditConfirm`（`utils/assist/audit-confirm`）；知会用 InfoBox；多字段信息核对用 Dialog
 - 分页记忆：`use-record-page`；列设置：`use-table-settings`
 - 需要缓存：在 router meta 打 `keepAlive: true`
 
