@@ -1,5 +1,8 @@
 """BKBase版本及资源操作共用枚举。"""
+from django.conf import settings
 from django.db.models import TextChoices
+
+from services.web.analyze.constants import CHECK_FLOW_STATUS_SLEEP_SECONDS
 
 BKBASE_V4_NOTIFY_CHANNELS = {
     "rtx": "rtx",
@@ -107,3 +110,15 @@ BKBASE_V4_ES_ROLLOVER_TIMEZONE = 0
 BKBASE_V4_LEGACY_ES_ROLLOVER_TIMEZONE = 8
 
 BKBASE_V4_MAX_POLLS = 60
+
+
+def flow_max_polls(timeout):
+    """策略单独按轮询间隔向上取整；空值或非法配置不影响其他服务启动。"""
+    try:
+        seconds = int(timeout)
+    except (TypeError, ValueError):
+        seconds = 600
+    return ((seconds if seconds > 0 else 600) + CHECK_FLOW_STATUS_SLEEP_SECONDS - 1) // CHECK_FLOW_STATUS_SLEEP_SECONDS
+
+
+BKBASE_V4_FLOW_MAX_POLLS = flow_max_polls(settings.BKBASE_V4_FLOW_OBSERVE_TIMEOUT_SECONDS)

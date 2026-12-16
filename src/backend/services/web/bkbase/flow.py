@@ -47,8 +47,12 @@ from services.web.bkbase.common import (
 from services.web.bkbase.constants import (
     BKBASE_V4_ES_ROLLOVER_TIMEZONE,
     BKBASE_V4_FLOW_CONFIG,
+)
+from services.web.bkbase.constants import (
+    BKBASE_V4_FLOW_MAX_POLLS as BKBASE_V4_MAX_POLLS,
+)
+from services.web.bkbase.constants import (
     BKBASE_V4_FLOW_NODE_NAME_MAX_LENGTH,
-    BKBASE_V4_MAX_POLLS,
     BKBASE_V4_NOTIFY_CHANNELS,
     BKBaseVersion,
     TaskState,
@@ -1826,7 +1830,7 @@ def strategy_deploy_data(strategy):
     target = TaskState.STOPPED if operation == "stop" else TaskState.RUNNING
     if count >= BKBASE_V4_MAX_POLLS and state not in (target, TaskState.FAILED):
         state = TaskState.FAILED
-        observed["message"] = "Flow operation timed out: " + observed.get("message", "")
+        observed["message"] = flow_operation.flow_observation_message("Flow 观察超时，实际结果未确认", observed.get("message"))
     if state == TaskState.FAILED:
         return {
             "status": "failure",

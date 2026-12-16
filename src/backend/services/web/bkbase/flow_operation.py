@@ -28,10 +28,9 @@ from services.web.bkbase.common import (
     resource_params,
 )
 from services.web.bkbase.constants import (
-    BKBASE_V4_MAX_POLLS,
-    BKBASE_V4_WRITE_CLAIM_TTL_SECONDS,
-    TaskState,
+    BKBASE_V4_FLOW_MAX_POLLS as BKBASE_V4_MAX_POLLS,
 )
+from services.web.bkbase.constants import BKBASE_V4_WRITE_CLAIM_TTL_SECONDS, TaskState
 from services.web.bkbase.exceptions import (
     BKBaseFlowOperationPending,
     BKBaseOperationSuperseded,
@@ -44,6 +43,16 @@ from services.web.strategy_v2.models import Strategy
 def binding(strategy):
     """取得当前实例的V4绑定，不修改原对象。"""
     return (strategy.backend_data or {}).get("bkbase_v4", {})
+
+
+def flow_observation_message(summary, detail=None):
+    """保留实际反馈，避免重复拼接相同的失败原因。"""
+    detail = detail.strip() if isinstance(detail, str) else ""
+    if not detail or detail in summary:
+        return summary
+    if summary in detail:
+        return detail
+    return f"{summary}：{detail}"
 
 
 def new_claim_lease(*, ttl: int = BKBASE_V4_WRITE_CLAIM_TTL_SECONDS) -> dict:
@@ -179,7 +188,7 @@ def _save(current, strategy, saved, *, status=None, message=None, rows=(), edit_
         pure = saved.get("pure_operation") or {}
         baseline = pure.get("failure_baseline") or {}
         previous_message = baseline.get("message")
-        if previous_message and not pure.get("goal_observed"):
+        if previous_message and previous_message not in message and not pure.get("goal_observed"):
             label = "恢复前失败" if baseline.get("phase") == "Failed" else "此前状态"
             message += f"；{label}：{previous_message}"
         elif pure.get("goal_observed") and saved.get("pending_spec"):
@@ -1080,8 +1089,7 @@ def observe_restart(strategy):
             return {"retry": True}  # 回执在本次读取期间才提交，不能沿用更早的观察。
         if observed_phase == "Failed":
             message = "重启：本次停止生效失败" if target == "stop" else "重启：本次启动生效失败"
-            if remote["status"].get("message"):
-                message += f"：{remote['status']['message']}"
+            message = flow_observation_message(message, remote["status"].get("message"))
             _end_restart(current, strategy, saved, message)
             return {"retry": False}
         if observed_phase == "Ok" and target == "start":
@@ -1147,14 +1155,14 @@ def observe(strategy):
                 pure["write_fence"] = False
             message = "已观测到本次启停配置应用"
         elif saved["poll_count"] >= BKBASE_V4_MAX_POLLS:
-            message = "观察预算已用尽，目标仍未证实；发送仍在途，继续保持互斥"
+            message = "Flow 状态确认超时，发送结果仍未确认，请勿重复操作"
             # 尚未发送的登记可以安全取消，旧发送者随后会在claim检查中退出。
             if not pure.get("attempted"):
                 pure.update(observing=False, write_fence=False)
                 message = "登记后未发送，已取消旧意图；可重新发起"
             elif pure.get("accepted") is True and not pure.get("writer"):
                 pure.update(observing=False, write_fence=False)
-                message = "观察预算已用尽，实际结果未确认；可由用户重试"
+                message = "Flow 观察超时，实际结果未确认，请核对运行状态后再重试"
         elif not config_matches:
             message = "本地配置已变化，旧启停不回写新业务状态；保留未决写保护"
         elif error:
@@ -1163,15 +1171,14 @@ def observe(strategy):
         if recovering_failed and not error and observed.get("task_state") == TaskState.FAILED:
             # Failed字段变化不证明是本次恢复的完成；仍按原预算只读等待。
             if observed.get("message"):
-                message += f"；当前失败反馈：{observed['message']}"
+                message = f"BKBase 仍返回失败：{observed['message']}；{message}"
         actual_failure = (
             not error and target_matches and observed.get("task_state") == TaskState.FAILED and not recovering_failed
         )
         if actual_failure:
             pure["observed_failure"] = True
             message = "本次Flow启停配置应用失败"
-            if observed.get("message"):
-                message += f"：{observed['message']}"
+            message = flow_observation_message(message, observed.get("message"))
         pure["message"] = message
         status = success if goal else (failed if not pure.get("observing") else pending)
         if actual_failure and pure.get("accepted") is True:
