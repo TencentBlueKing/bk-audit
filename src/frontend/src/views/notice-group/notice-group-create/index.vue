@@ -58,39 +58,66 @@
             class="is-required"
             :label="t('通知方式')"
             property="notice_config">
-            <div class="form-item-common">
-              <table class="notice-table-content">
-                <tr class="notice-table-title">
-                  <!-- <td style="width: 115px;font-weight: bold;">
-                    告警级别
-                  </td> -->
-                  <td
-                    v-for="item in msgType"
-                    :key="item.id">
-                    <div>
-                      <img
-                        alt=""
-                        height="16"
-                        :src="getAssetsFile(`${item.id}.svg`)"
-                        style="margin-right: 5px;vertical-align: sub;"
-                        width="16">
-                      <span>{{ t(item.name) }}</span>
-                    </div>
-                  </td>
-                </tr>
-                <tr
-                  class="notice-table-value">
-                  <td
-                    v-for="msg in msgType"
-                    :key="msg.id">
-                    <bk-switcher
-                      v-model="formData.notice_config[msg.id]"
-                      size="small"
-                      theme="primary" />
-                  </td>
-                </tr>
-              </table>
-              <template v-if="hasUnavailableWeixin">
+            <div class="channel-table">
+              <div
+                v-for="item in msgType"
+                :key="item.id"
+                class="channel-col">
+                <div class="channel-head">
+                  <img
+                    alt=""
+                    height="16"
+                    :src="getAssetsFile(`${item.id}.svg`)"
+                    width="16">
+                  <span>{{ channelTitle(item) }}</span>
+                </div>
+                <div class="channel-body">
+                  <bk-checkbox v-model="formData.notice_config[item.id]" />
+                </div>
+              </div>
+              <div class="channel-col channel-col-group">
+                <div class="channel-head">
+                  <img
+                    alt=""
+                    height="16"
+                    :src="getAssetsFile('wecom_robot.svg')"
+                    width="16">
+                  <span>{{ t('企微群') }}</span>
+                </div>
+                <div class="channel-body wecom-actions">
+                  <bk-popover
+                    v-if="boundCount"
+                    :content="boundTip"
+                    placement="top">
+                    <bk-button
+                      text
+                      theme="primary"
+                      @click="openBind">
+                      <audit-icon type="link" />
+                      {{ t('已绑定 {count} 个群', { count: boundCount }) }}
+                    </bk-button>
+                  </bk-popover>
+                  <bk-button
+                    v-else
+                    text
+                    theme="primary"
+                    @click="openBind">
+                    <audit-icon type="link" />
+                    {{ t('绑定已有群') }}
+                  </bk-button>
+                  <span class="wecom-divider" />
+                  <bk-popover
+                    :content="t('功能开发中')"
+                    placement="top">
+                    <span class="developing-action">
+                      <audit-icon type="link" />
+                      {{ t('一键拉群') }}
+                    </span>
+                  </bk-popover>
+                </div>
+              </div>
+            </div>
+            <template v-if="hasUnavailableWeixin">
                 <bk-alert
                   class="mt8"
                   theme="warning"
@@ -103,7 +130,6 @@
                   {{ t('移除微信') }}
                 </bk-button>
               </template>
-            </div>
           </bk-form-item>
           <bk-form-item
             :label="t('说明')"
@@ -216,6 +242,7 @@
 <script setup lang="ts">
   import {
     computed,
+    nextTick,
     ref,
     watch,
   } from 'vue';
@@ -515,6 +542,19 @@
   const hasUnavailableWeixin = computed(() => hasLoadedMsgType.value && !isMsgTypeLoading.value
     && !!formData.value.notice_config.weixin
     && !msgType.value.some((item: { id: string }) => item.id === 'weixin'));
+  watch(msgType, () => {
+    if (!showCreate.value || isEditMode.value || awaitingDetail.value) {
+      return;
+    }
+    if (Object.keys(formData.value.notice_config).length) {
+      return;
+    }
+    hydrating.value = true;
+    applyDefaultChannels();
+    nextTick(() => {
+      hydrating.value = false;
+    });
+  });
 
   const handleRemoveWeixin = () => {
     formData.value.notice_config.weixin = false;

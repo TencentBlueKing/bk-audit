@@ -20,13 +20,68 @@ export interface VariableItem {
   label: string;
   sample: string;
   insertText: string;
+  /** 有值时，聚合选项按 supported_field_types 过滤 */
+  fieldType?: string;
+  /**
+   * 值展示开关。未设置时继承分组。
+   * 关闭时不展示 sample，也不出现空值占位。
+   */
+  showSample?: boolean;
+  /** 聚合开关。未设置时继承分组。关闭时不展示聚合下拉。 */
+  showAggregate?: boolean;
 }
 
 export interface VariableGroup {
   key: 'risk' | 'event' | 'ai';
   label: string;
   items: VariableItem[];
+  /** 分组默认值。行上的 showSample 优先。 */
+  showSample?: boolean;
+  /** 分组默认值。行上的 showAggregate 优先。 */
+  showAggregate?: boolean;
 }
+
+export const EMPTY_VARIABLE_SAMPLE = '-';
+
+export interface AggregationFunctionOption {
+  id: string;
+  name: string;
+  supported_field_types?: string[];
+}
+
+/** 行上显式布尔优先，否则用分组，都没有则关闭。 */
+export const variableFlagOn = (itemFlag?: boolean, groupFlag?: boolean) => (
+  itemFlag ?? groupFlag ?? false
+);
+
+export const aggregationOptionsForField = (
+  functions: AggregationFunctionOption[],
+  fieldType?: string,
+) => functions.filter((item) => {
+  const supported = item.supported_field_types;
+  if (!supported?.length) return true;
+  return !!fieldType && supported.includes(fieldType);
+});
+
+export const defaultAggregationId = (options: AggregationFunctionOption[]) => {
+  if (!options.length) return 'latest';
+  return options.find(item => item.id === 'latest')?.id || options[0].id;
+};
+
+export const displaySample = (sample: string | null | undefined) => {
+  if (sample === undefined || sample === null || String(sample).trim() === '') {
+    return EMPTY_VARIABLE_SAMPLE;
+  }
+  return String(sample);
+};
+
+/** 把 `{{ expr }}` 包成 `{{ aggregate(expr) }}`。无法识别时保持原文本。 */
+export const insertTextWithAggregate = (insertText: string, aggregateId: string) => {
+  if (!aggregateId) return insertText;
+  const matched = insertText.match(/^\{\{\s*([\s\S]+?)\s*\}\}$/);
+  if (!matched) return insertText;
+  return `{{ ${aggregateId}(${matched[1]}) }}`;
+};
 
 export const DEFAULT_RISK_FIELDS: Array<{ token: string; label: string }> = [
   { token: 'risk_id', label: '风险ID' },
@@ -55,7 +110,13 @@ const sampleOf = (sample: Record<string, string>, token: string) => {
 
 export const buildVariableGroups = (options: {
   riskFields?: Array<{ field_name?: string; display_name?: string }>;
-  eventFields?: Array<{ field_name?: string; display_name?: string; prefix?: string; example?: string }>;
+  eventFields?: Array<{
+    field_name?: string;
+    display_name?: string;
+    prefix?: string;
+    example?: string;
+    field_type?: string;
+  }>;
   aiVariables?: Array<{ name?: string; prompt_template?: string }>;
   strategyType?: string;
   sample?: Record<string, string>;
@@ -88,6 +149,7 @@ export const buildVariableGroups = (options: {
         label: item.display_name || String(item.field_name),
         sample: item.example || sampleOf(sample, String(item.field_name)),
         insertText,
+        fieldType: item.field_type,
       };
     });
   groups.push({ key: 'event', label: '事件字段', items: eventItems });

@@ -86,7 +86,9 @@
       </table>
     </div>
 
-    <div class="section">
+    <div
+      v-if="showManagementProxy"
+      class="section">
       <div class="section-head">
         <div class="section-title">
           <span>{{ t('管理层通知代收') }}</span>
@@ -248,6 +250,8 @@
   const props = defineProps<Props>();
   const emit = defineEmits<Emits>();
   const { t } = useI18n();
+  // 管理层通知代收暂不展示，逻辑保留。
+  const showManagementProxy = false;
   const { messageError } = useMessage();
   const ruleVisible = ref(false);
   const formRef = ref<{

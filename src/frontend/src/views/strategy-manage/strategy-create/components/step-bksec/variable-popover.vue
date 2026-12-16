@@ -17,7 +17,9 @@
 <template>
   <div
     class="bksec-var-panel"
+    :class="{ 'is-single-line': singleLine }"
     data-testid="bksec-variable-picker"
+    :style="panelStyle"
     @mousedown="keepFieldFocus">
     <div class="bksec-var-search">
       <audit-icon
@@ -51,36 +53,95 @@
         data-testid="bksec-variable-empty">
         {{ t('暂无匹配的变量') }}
       </div>
-      <button
+      <div
         v-for="item in activeItems"
         :key="`${activeKey}-${item.token}`"
         class="bksec-var-row"
-        type="button"
-        @click="emit('insert', item.insertText)">
+        @click="handleRowClick($event, item)">
         <span class="bksec-var-name">
           <span class="bksec-var-label">{{ item.label }}</span>
           <span class="bksec-var-token">{{ item.insertText }}</span>
         </span>
+        <div
+          v-if="showAggregateColumn"
+          class="bksec-var-aggregate"
+          @click="guardAggregateEvent($event, item)"
+          @mousedown="guardAggregateEvent($event, item)">
+          <bk-select
+            v-if="aggregateOn(item)"
+            class="bksec-var-aggregate-select"
+            :clearable="false"
+            data-testid="bksec-variable-aggregate"
+            :filterable="false"
+            :loading="aggregationLoading"
+            :model-value="selectedAggregate(item)"
+            :popover-options="aggregatePopoverOptions"
+            size="small"
+            @change="setAggregate(item, $event)">
+            <bk-option
+              v-for="option in aggregationOptions(item)"
+              :id="option.id"
+              :key="option.id"
+              :name="`${option.name}(${option.id})`" />
+          </bk-select>
+        </div>
+        <span
+          v-if="showSampleColumn"
+          class="bksec-var-sample"
+          :data-testid="sampleOn(item) ? 'bksec-variable-sample' : undefined">
+          <show-tooltips-text
+            v-if="sampleOn(item)"
+            :data="displaySample(item.sample)"
+            :line="1"
+            placement="top" />
+        </span>
         <span class="bksec-var-insert">{{ t('引用') }}</span>
-      </button>
+      </div>
     </div>
   </div>
 </template>
 <script setup lang="ts">
-  import { computed, ref, watch } from 'vue';
+  import { computed, ref, watch, type CSSProperties } from 'vue';
   import { useI18n } from 'vue-i18n';
 
-  import type { VariableGroup } from './variable-groups';
+  import StrategyManageService from '@service/strategy-manage';
+
+  import useRequest from '@hooks/use-request';
+
+  import ShowTooltipsText from '@/components/show-tooltips-text/index.vue';
+
+  import {
+    type AggregationFunctionOption,
+    type VariableGroup,
+    type VariableItem,
+    aggregationOptionsForField,
+    defaultAggregationId,
+    displaySample,
+    insertTextWithAggregate,
+    variableFlagOn,
+  } from './variable-groups';
 
   interface Props {
     groups: VariableGroup[];
+    /** 面板宽度。传入后按该宽度展示，字段名与表达式同一行 */
+    width?: number | string;
+    /** 字段名与表达式不换行，超出面板时横向滚动 */
+    singleLine?: boolean;
   }
   interface Emits {
     (e: 'insert', value: string): void;
   }
 
-  const props = defineProps<Props>();
+  const props = withDefaults(defineProps<Props>(), {
+    width: undefined,
+    singleLine: false,
+  });
   const emit = defineEmits<Emits>();
+  const panelStyle = computed<CSSProperties>(() => {
+    if (props.width === undefined || props.width === '') return {};
+    const width = typeof props.width === 'number' ? `${props.width}px` : props.width;
+    return { width };
+  });
   const { t } = useI18n();
 
   // 点变量、切换分组时不把焦点从字段输入框抢走，避免先失焦再插入。
@@ -91,6 +152,17 @@
   };
   const keyword = ref('');
   const activeKey = ref<VariableGroup['key']>('risk');
+  const aggregateSelections = ref<Record<string, string>>({});
+  const aggregatePopoverOptions = { boundary: 'parent' };
+
+  const {
+    data: aggregationLists,
+    loading: aggregationLoading,
+    run: fetchAggregationFunctions,
+  } = useRequest<AggregationFunctionOption[]>(
+    StrategyManageService.fetchAggregationFunctions,
+    { defaultValue: [] },
+  );
 
   const matchItem = (item: VariableGroup['items'][number], rule: RegExp) => (
     rule.test(item.label) || rule.test(item.token) || rule.test(item.insertText)
@@ -114,6 +186,58 @@
   ));
   const activeItems = computed(() => activeGroup.value?.items || []);
 
+  const sampleOn = (item: VariableItem) => variableFlagOn(item.showSample, activeGroup.value?.showSample);
+  const aggregateOn = (item: VariableItem) => variableFlagOn(
+    item.showAggregate,
+    activeGroup.value?.showAggregate,
+  );
+  const showSampleColumn = computed(() => activeItems.value.some(item => sampleOn(item)));
+  const showAggregateColumn = computed(() => activeItems.value.some(item => aggregateOn(item)));
+  const aggregateRequested = computed(() => props.groups.some(group => (
+    group.showAggregate || group.items.some(item => item.showAggregate)
+  )));
+
+  const aggregationList = computed(() => (
+    Array.isArray(aggregationLists.value) ? aggregationLists.value : []
+  ));
+  const aggregationOptions = (item: VariableItem) => aggregationOptionsForField(
+    aggregationList.value,
+    item.fieldType,
+  );
+  const selectionKey = (item: VariableItem) => `${activeKey.value}:${item.token}`;
+  const selectedAggregate = (item: VariableItem) => {
+    const options = aggregationOptions(item);
+    const saved = aggregateSelections.value[selectionKey(item)];
+    if (saved && options.some(option => option.id === saved)) return saved;
+    return defaultAggregationId(options);
+  };
+  const setAggregate = (item: VariableItem, value: unknown) => {
+    const id = typeof value === 'string' || typeof value === 'number' ? String(value) : '';
+    if (!id) return;
+    aggregateSelections.value = {
+      ...aggregateSelections.value,
+      [selectionKey(item)]: id,
+    };
+  };
+  const resolveInsert = (item: VariableItem) => {
+    if (!aggregateOn(item)) return item.insertText;
+    return insertTextWithAggregate(item.insertText, selectedAggregate(item));
+  };
+  const guardAggregateEvent = (event: MouseEvent, item: VariableItem) => {
+    if (!aggregateOn(item)) return;
+    event.stopPropagation();
+  };
+  const handleRowClick = (event: MouseEvent, item: VariableItem) => {
+    if (event.target instanceof Element && event.target.closest('.bksec-var-aggregate')) return;
+    emit('insert', resolveInsert(item));
+  };
+
+  watch(aggregateRequested, (enabled) => {
+    if (enabled && !aggregationList.value.length) {
+      fetchAggregationFunctions();
+    }
+  }, { immediate: true });
+
   watch(() => props.groups, (groups) => {
     if (!groups.some(group => group.key === activeKey.value)) {
       activeKey.value = groups[0]?.key || 'risk';
@@ -124,10 +248,59 @@
 .bksec-var-panel {
   display: flex;
   flex-direction: column;
-  width: 350px;
+  width: 100%;
   max-height: 360px;
   overflow: hidden;
   background: var(--bk-theme-surface-default);
+}
+
+.bksec-var-panel.is-single-line .bksec-var-list {
+  display: grid;
+  grid-template-columns: max-content max-content minmax(0, 1fr);
+  column-gap: var(--bk-theme-space-16);
+  align-items: center;
+  width: 100%;
+  overflow: auto;
+}
+
+.bksec-var-panel.is-single-line .bksec-var-empty {
+  grid-column: 1 / -1;
+}
+
+.bksec-var-panel.is-single-line .bksec-var-row {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+  width: auto;
+  padding: 0;
+  gap: 0;
+}
+
+.bksec-var-panel.is-single-line .bksec-var-row:hover {
+  background: var(--bk-theme-surface-page);
+}
+
+.bksec-var-panel.is-single-line .bksec-var-name {
+  display: contents;
+}
+
+.bksec-var-panel.is-single-line .bksec-var-label,
+.bksec-var-panel.is-single-line .bksec-var-token,
+.bksec-var-panel.is-single-line .bksec-var-insert {
+  padding-top: var(--bk-theme-space-6);
+  padding-bottom: var(--bk-theme-space-6);
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+
+.bksec-var-panel.is-single-line .bksec-var-label {
+  padding-left: var(--bk-theme-space-12);
+}
+
+.bksec-var-panel.is-single-line .bksec-var-insert {
+  justify-self: end;
+  padding-right: var(--bk-theme-space-12);
 }
 
 .bksec-var-list {
@@ -228,12 +401,12 @@
 .bksec-var-row {
   display: flex;
   width: 100%;padding: var(--bk-theme-space-6) var(--bk-theme-space-12);
+  text-align: left;
   cursor: pointer;
   background: var(--bk-theme-surface-default);
   border: 0;
   align-items: center;
   gap: var(--bk-theme-space-8);
-  text-align: left;
 }
 
 .bksec-var-row:hover {
@@ -262,6 +435,27 @@
 
 .bksec-var-token {
   color: var(--bk-theme-text-weak);
+}
+
+.bksec-var-aggregate {
+  flex: none;
+  width: 146px;
+}
+
+.bksec-var-aggregate-select {
+  width: 100%;
+}
+
+.bksec-var-sample {
+  display: flex;
+  flex: none;
+  width: 122px;
+  min-width: 0;
+  color: var(--bk-theme-text-default);
+}
+
+.bksec-var-sample :deep(.show-tooltips-text) {
+  width: 100%;
 }
 
 .bksec-var-insert {
