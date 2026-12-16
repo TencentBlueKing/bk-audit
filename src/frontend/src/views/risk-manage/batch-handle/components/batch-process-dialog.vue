@@ -196,7 +196,6 @@
             data-testid="batch-whitelist-form"
             embedded
             :initial-scope="initialScope"
-            locked-type="false_positive"
             :scene-id="availability.sceneId"
             show-apply-hint />
         </template>

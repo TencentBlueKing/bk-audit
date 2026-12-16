@@ -44,7 +44,7 @@
       @update:model-value="handleNumberInputDataChange" />
 
     <audit-user-selector-tenant
-      v-else-if="dataConfig.field_category === 'person_select'"
+      v-else-if="dataConfig.field_category === 'person_select' || dataConfig.field_category === 'single_person_select'"
       v-model="user"
       v-bk-tooltips="{
         disabled: !dataConfig.disabled,
@@ -53,6 +53,7 @@
       }"
       allow-create
       :disabled="dataConfig.disabled"
+      :multiple="dataConfig.field_category !== 'single_person_select'"
       @change="handleUserChange" />
 
     <date-picker
@@ -105,6 +106,17 @@
         :value="selectItem.key" />
     </bk-select>
 
+    <game-linked-select
+      v-else-if="dataConfig.field_category === 'game_business' || dataConfig.field_category === 'game_account' || dataConfig.field_category === 'dynamic_select'"
+      :binding="dataConfig.selector_binding"
+      :field-category="dataConfig.field_category"
+      locate="tool"
+      :model-value="gameValue"
+      :peers="peers"
+      :self-key="dataConfig.raw_name"
+      :tool-uid="toolUid"
+      @update:model-value="handleGameChange" />
+
     <bk-tag-input
       v-else
       v-model="selectorValue"
@@ -127,10 +139,14 @@
   import { useI18n } from 'vue-i18n';
 
   import MetaManageService from '@service/meta-manage';
-
   import useRequest from '@hooks/use-request';
 
   import { DateRange } from '@blueking/date-picker';
+
+  import { toEpochRange } from '@views/tools/tools-square/utils/time-range-value';
+
+  import GameLinkedSelect from '@views/tools/api-tool/components/game-linked-select.vue';
+  import type { SelectorBinding } from '@views/tools/api-tool/ui-extension';
 
   interface SearchItem {
     // value: string;
@@ -145,6 +161,11 @@
       name: string
     }>;
     disabled?: boolean;
+    selector_binding?: SelectorBinding;
+    data_source?: { uid?: string; param_bindings?: Record<string, string> };
+    tool_uid?: string;
+    is_show?: boolean | string;
+    value?: any;
   }
   interface FieldCategoryItem {
     id: string;
@@ -154,6 +175,8 @@
     dataConfig: SearchItem,
     originModel?: boolean,
     targetValue?: any,
+    peers?: SearchItem[],
+    toolUid?: string,
   }
   interface Emits {
     (e: 'change', value: any): void
@@ -166,17 +189,20 @@
 
   const props = withDefaults(defineProps<Props>(), {
     targetValue: undefined,
+    peers: () => [],
+    toolUid: '',
   });
   const emits = defineEmits<Emits>();
   const { t } = useI18n();
 
   const inputData = ref<string>('');
   const numberInputData = ref<number>(NaN);
-  const pickerRangeValue = ref<Array<string>>();
+  const pickerRangeValue = ref<Array<string>>([]);
   const pickerValue = ref<string>('');
-  const user = ref<Array<string>>([]);
+  const user = ref<Array<string> | string>([]);
   const enumValue = ref<Array<string>>([]);
   const selectorValue = ref<Array<string>>([]);
+  const gameValue = ref<string | number | null>(null);
   const FieldCategory = ref<FieldCategoryItem[]>([]);
 
   // 获取字段类型
@@ -195,12 +221,24 @@
     inputData.value = val;
     emits('change', val || '');
   };
-  const handleNumberInputDataChange = (value: number) => {
-    numberInputData.value = value;
-    emits('change', value || null);
+  const handleNumberInputDataChange = (value: number | string) => {
+    if (value === '' || value === null || value === undefined || Number.isNaN(Number(value))) {
+      numberInputData.value = Number.NaN;
+      emits('change', null);
+      return;
+    }
+    const number = Number(value);
+    numberInputData.value = number;
+    emits('change', number);
   };
   const handleUserChange = (value: Array<string> | string) => {
     const val =  handleShowText(value);
+    if (props.dataConfig.field_category === 'single_person_select') {
+      const one = val === '' ? '' : val.split(',')[0].trim();
+      user.value = one;
+      emits('change', one);
+      return;
+    }
     const formattedValue = val === '' ? [] :  val.split(',');
     user.value = formattedValue;
     emits('change', formattedValue || []);
@@ -220,11 +258,16 @@
   };
   const handleTimeChange = (value: string) => {
     pickerValue.value = value;
-    emits('change', value || null);
+    emits('change', value || '');
   };
   const handleEnumChange = (value: Array<string>) => {
     enumValue.value = value;
     emits('change', value || []);
+  };
+  const handleGameChange = (value: unknown) => {
+    const next = typeof value === 'string' || typeof value === 'number' ? value : null;
+    gameValue.value = next;
+    emits('change', next ?? '');
   };
   const handleSelectorChange = (value: Array<string>) => {
     selectorValue.value = value;
@@ -259,7 +302,10 @@
     const timestamp = Number(val);
     if (!isNaN(timestamp) && timestamp > 0) {
       handleTimeChange(formatTimestamp(timestamp));
+      return;
     }
+    // 配置里的值无法显示时清空，避免空框仍带着无效值被当成已填
+    handleTimeChange('');
   };
   // 判断值是否为数组（包括字符串形式的数组）
   const handleShowText = (value: any) => {
@@ -309,6 +355,7 @@
 
       // 人员选择
       person_select: () => handleUserChange(val),
+      single_person_select: () => handleUserChange(val),
 
       // 时间范围选择（统一处理）
       time_range_select: () => handleRangeChange(val),
@@ -320,6 +367,8 @@
 
       // 多选
       multiselect: () => handleEnumChange(val),
+      game_business: () => handleGameChange(val),
+      game_account: () => handleGameChange(val),
     };
 
     // 执行对应的处理器，未匹配则使用默认的 selector 处理
@@ -351,16 +400,25 @@
       pickerValue.value = '';
       user.value = [];
       enumValue.value = [];
+      gameValue.value = null;
     },
     setData(val: any) {
       setData(val);
     },
     getData() {
-      // 工具使用使用now语法， 每次查询获取最新值
-      if (props.dataConfig.field_category === 'time_range_select') {
-        const date = new DateRange(pickerRangeValue.value, 'YYYY-MM-DD HH:mm:ss', window.timezone);
-        emits('change', [date.startDisplayText, date.endDisplayText]);
+      // 工具使用每次查询取最新值。没有选择时保持空，不把组件内部默认区间写进提交值
+      const category = props.dataConfig.field_category;
+      if (category !== 'time_range_select' && category !== 'time-ranger') return;
+      const value = pickerRangeValue.value;
+      if (!Array.isArray(value) || value.length !== 2 || value.some(item => item === '' || item == null)) {
+        emits('change', '');
+        return;
       }
+      if (category === 'time-ranger') {
+        emits('change', value);
+        return;
+      }
+      emits('change', toEpochRange(value) || '');
     },
   });
 </script>

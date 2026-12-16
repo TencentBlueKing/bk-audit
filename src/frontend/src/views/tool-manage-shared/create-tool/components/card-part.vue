@@ -68,6 +68,12 @@
 
   const isCollapse = ref(false);
 
+  const expand = () => {
+    isCollapse.value = false;
+  };
+
+  defineExpose({ expand });
+
   const handleChangeCollapse = () => {
     if (props.isOpen) {
       isCollapse.value = !isCollapse.value;

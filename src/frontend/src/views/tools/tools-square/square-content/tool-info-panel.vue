@@ -172,6 +172,8 @@
 
   import type { OutputFields } from '@model/tool/tool-detail';
   import ToolDetailModel from '@model/tool/tool-detail';
+
+  import { unpackInputVariables } from '@views/tools/api-tool/ui-extension';
   import ToolInfo from '@model/tool/tool-info';
 
   import AuditUserProfile from '../components/audit-profile/audit-user-profile.vue';
@@ -919,6 +921,7 @@
     // 检查是否有下钻参数
     const drillParams = getDrillDownParams(uid);
     const inputRawNames = getToolInputRawNames(data);
+    const inputVariables = unpackInputVariables(data.config?.input_variable || [], data.config);
 
     if (data.tool_type !== 'bk_vision') {
       const createSearchItem = (item: any) => ({
@@ -935,7 +938,7 @@
           configMap.set(configItem.source_field, configItem);
         });
 
-        searchListMap.value[uid] = (data.config?.input_variable || []).map((item: any) => {
+        searchListMap.value[uid] = inputVariables.map((item: any) => {
           const searchItem = createSearchItem(item);
           const configItem = configMap.get(searchItem.raw_name);
           if (!configItem) return searchItem;
@@ -965,7 +968,7 @@
       } else if (!searchListMap.value[uid]) {
         // 非下钻：从工具配置构建完整 searchList，并尝试恢复缓存的用户输入值
         const cachedValues = searchValuesMap.value[getSearchValuesCacheKey(uid)];
-        searchListMap.value[uid] = (data.config?.input_variable || []).map((item: any) => {
+        searchListMap.value[uid] = inputVariables.map((item: any) => {
           const searchItem = createSearchItem(item);
           // 如果有缓存的用户输入值，优先使用缓存值
           if (cachedValues && cachedValues[searchItem.raw_name] !== undefined) {
@@ -1023,7 +1026,7 @@
           configMap.set(configItem.source_field, configItem);
         });
 
-        searchListMap.value[uid] = (data.config?.input_variable || []).map((item: any) => {
+        searchListMap.value[uid] = inputVariables.map((item: any) => {
           const searchItem = createBkVisionSearchItem(item);
           const configItem = configMap.get(searchItem.raw_name);
           if (!configItem) return searchItem;
@@ -1050,7 +1053,7 @@
         clearDrillDownParams(uid);
       } else {
         const cachedValues = searchValuesMap.value[getSearchValuesCacheKey(uid)];
-        searchListMap.value[uid] = (data.config?.input_variable || []).map((item: any) => {
+        searchListMap.value[uid] = inputVariables.map((item: any) => {
           const searchItem = createBkVisionSearchItem(item);
           if (cachedValues && cachedValues[searchItem.raw_name] !== undefined) {
             searchItem.value = cachedValues[searchItem.raw_name];

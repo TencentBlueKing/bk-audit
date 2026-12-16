@@ -20,79 +20,98 @@
     quick-close
     :title="t('接口调试')"
     transfer
-    :width="600"
+    :width="640"
     @close="handleClose">
-    <div class="info">
-      <div class="title">
-        {{ t('请求信息') }}
-      </div>
-      <div class="info-concent">
-        <!-- <div class="left"> -->
-        <div class="info-concent-item">
-          <div class="info-concent-item-left">
-            URL:
-          </div>
-          <div class="info-concent-item-value">
-            {{ apiConfig.url }}
-          </div>
+    <div class="debug-body">
+      <div class="request-panel">
+        <div class="request-row">
+          <span>URL：</span>
+          <span>{{ designMode ? 'https://mock.invalid/employee-behavior' : (apiConfig.url || 'https://mock.invalid/employee-behavior') }}</span>
         </div>
-        <div class="info-concent-item">
-          <div class="info-concent-item-left">
-            {{ t('请求方法') }}:
-          </div>
-          <div class="info-concent-item-value">
-            {{ apiConfig.method }}
-          </div>
+        <div class="request-row">
+          <span>请求方法：</span>
+          <span>{{ designMode ? 'POST' : (apiConfig.method || 'POST') }}</span>
         </div>
-        <div class="info-concent-item">
-          <div class="info-concent-item-left">
-            {{ t('认证方式') }}:
-          </div>
-          <div class="info-concent-item-value">
-            {{ getMethodText(apiConfig.auth_config.method) }}
-          </div>
+        <div class="request-row">
+          <span>认证方式：</span>
+          <span>{{ designMode ? '服务端配置' : authLabel }}</span>
         </div>
-        <div class="info-concent-item">
-          <div class="info-concent-item-left">
-            {{ t('请求头') }}:
-          </div>
-          <div class="info-concent-item-value">
-            <div v-if="apiConfig.headers.length === 0">
-              --
-            </div>
-            <div v-else>
-              <div
-                v-for="(item, index) in apiConfig.headers"
-                :key="index">
-                <div class="item-headers-item">
-                  {{ item.key || "--" }} = {{ item.value || "--" }}
-                </div>
-              </div>
-            </div>
-          </div>
+        <div class="request-row">
+          <span>请求头：</span>
+          <span>服务端配置</span>
+        </div>
+        <div
+          v-for="item in pollExtras || []"
+          :key="item.name"
+          class="request-row">
+          <span>{{ item.name }}：</span>
+          <span>{{ item.value || '--' }}（轮询请求）</span>
         </div>
       </div>
-    </div>
-    <div
-
-      class="params">
-      <div
-        v-if="isParams"
-        class="title">
-        {{ t('接口参数') }}
-      </div>
+      <template v-if="designMode">
+        <div class="design-field">
+          <div class="design-label">
+            时间范围<span>*</span>
+          </div>
+          <div class="design-control">
+            <span>近 12 个月</span>
+          </div>
+        </div>
+        <div class="design-field">
+          <div class="design-label">
+            企微ID(name)<span>*</span>
+          </div>
+          <div class="design-control">
+            <span class="design-tag">
+              frodomei
+              <audit-icon type="close" />
+            </span>
+            <audit-icon type="angle-fill-down" />
+          </div>
+        </div>
+        <div class="design-field">
+          <div class="design-label">
+            游戏业务(game_name)<span>*</span>
+          </div>
+          <div class="design-control">
+            <span>{{ designBusiness }}</span>
+            <audit-icon type="angle-fill-down" />
+          </div>
+        </div>
+        <div class="design-field">
+          <div class="design-label">
+            游戏账号(openid)<span>*</span>
+          </div>
+          <div
+            class="design-control"
+            :class="{ 'is-placeholder': !designAccount }"
+            @click="designAccount = designAccount ? '' : 'wx_frodomei_work（账号ID待确认）'">
+            <span>{{ designAccount || '请选择游戏账号' }}</span>
+            <audit-icon type="angle-fill-down" />
+          </div>
+        </div>
+        <button
+          class="debug-submit"
+          :class="{ 'is-disabled': !designAccount }"
+          :disabled="!designAccount"
+          type="button"
+          @click="handleDebug">
+          调试
+        </button>
+      </template>
       <bk-form
-        v-if="isParams"
+        v-if="!designMode && isParams"
         ref="formRef"
         class="example"
         form-type="vertical"
         :model="formModel"
         :rules="rules">
-        <span
+        <template
           v-for="(item, index) in list"
           :key="index">
           <bk-form-item
             v-if="handleIsShow(item.is_show)"
+            :class="{ 'is-error': debugErrors[item.raw_name] }"
             :property="item.raw_name"
             :required="item.required === 'true'">
             <template
@@ -117,9 +136,13 @@
                 clearable
                 type="number" />
               <audit-user-selector-tenant
-                v-else-if="item.field_category === 'person_select'"
+                v-else-if="item.field_category === 'person_select'
+                  || item.field_category === 'single_person_select'"
                 v-model="formModel[item.raw_name]"
-                allow-create />
+                allow-create
+                :multiple="item.field_category !== 'single_person_select'"
+                placeholder="请选择人员"
+                @change="() => syncLinkedValue(item.raw_name)" />
               <div
                 v-else-if="item.field_category === 'time_range_select' || item.field_category === 'time-ranger'"
                 @mouseenter.stop="handleMouseEnterTimeRange(item.raw_name)"
@@ -142,56 +165,167 @@
                 clearable
                 style="width: 100%"
                 type="datetime" />
+              <game-linked-select
+                v-else-if="item.field_category === 'game_business' || item.field_category === 'game_account'"
+                v-model="formModel[item.raw_name]"
+                :binding="item.selector_binding"
+                :field-category="item.field_category"
+                locate="draft"
+                :peers="debugPeers"
+                :self-key="item.raw_name"
+                @update:model-value="() => syncLinkedValue(item.raw_name)" />
               <bk-input
                 v-else
                 v-model="formModel[item.raw_name]"
                 clearable />
             </span>
+            <div
+              v-if="debugErrors[item.raw_name]"
+              class="debug-field-error">
+              {{ debugErrors[item.raw_name] }}
+            </div>
           </bk-form-item>
-        </span>
+        </template>
       </bk-form>
+      <div
+        v-if="hiddenDefaultError"
+        class="debug-field-error is-static">
+        {{ hiddenDefaultError }}
+      </div>
       <bk-button
+        v-if="!designMode"
+        class="debug-submit"
+        :loading="processing"
         theme="primary"
         @click="handleDebug">
         {{ t('调试') }}
       </bk-button>
     </div>
-    <div class="info">
-      <div class="title">
-        {{ t('响应结果') }}
+    <div class="response-panel">
+      <div
+        class="response-head"
+        @click="responseOpen = !responseOpen">
+        <span class="response-head-title">
+          <audit-icon
+            :class="{ 'is-collapsed': !responseOpen }"
+            type="angle-fill-down" />
+          {{ t('响应结果') }}
+        </span>
+        <button
+          v-if="canCopy"
+          class="response-copy is-ready"
+          type="button"
+          @click.stop="copyResult">
+          <audit-icon type="copy" />
+          复制
+        </button>
       </div>
       <div
-        v-if="!isErr && (isNoSuccess || isNOJson)"
-        class="err">
-        <audit-icon
-          class="alert"
-          type="alert" />
-        <span>{{ t( isNOJson ? '工具目前仅支持解析Json格式的数据' : '工具调试接口失败') }}</span>
-      </div>
-      <scroll-faker
-        v-if="isDebug"
-        style="height: 53vh">
+        v-show="responseOpen"
+        class="response-body">
         <div
-          class="result">
-          <pre
-            v-if="result"
-            class="json-result">
-          <json-viewer
-          copyable
-          expand-depth="99"
-          theme="jv-light"
-          :value="JSON.parse(result)" /></pre>
+          v-if="responsePhase === 'empty'"
+          class="response-state">
+          <img
+            alt=""
+            class="response-empty-image"
+            src="/images/not-data.png">
+          <div class="response-empty-title">
+            暂无响应结果
+          </div>
+          <div class="response-empty-desc">
+            请输入请求参数后点击「调试」按钮出调试结果
+          </div>
         </div>
-      </scroll-faker>
-      <bk-exception
-        v-if="isErr && (!isNoSuccess && !isNOJson)"
-        :description="t('数据查询失败')"
-        type="500" />
+        <div
+          v-else-if="responsePhase === 'processing'"
+          class="response-state">
+          <audit-icon
+            class="response-spinner"
+            type="loading" />
+          <div class="response-process-title">
+            调试中
+          </div>
+          <div
+            v-if="runningExecutionId"
+            class="response-process-desc">
+            系统会定时查询任务状态，完成后在这里显示结果
+          </div>
+        </div>
+        <div
+          v-else-if="responsePhase === 'failed'"
+          class="response-fail">
+          <div class="response-state">
+            <div class="response-fail-mark">
+              <span>×</span>
+            </div>
+            <div class="response-fail-title">
+              调试失败
+            </div>
+            <div class="response-fail-desc">
+              {{ failReason }}
+            </div>
+          </div>
+          <div
+            v-if="failureBody"
+            class="json-view">
+            <!-- eslint-disable-next-line vue/html-indent -->
+            <pre class="json-code"><span
+              v-for="(seg, index) in failureSegments"
+              :key="index"
+              :class="seg.kind">{{ seg.text }}</span></pre>
+          </div>
+        </div>
+        <div
+          v-else-if="responsePhase === 'json'"
+          class="json-view">
+          <!-- eslint-disable-next-line vue/html-indent -->
+          <pre class="json-code"><span
+            v-for="(seg, index) in jsonSegments"
+            :key="index"
+            :class="seg.kind">{{ seg.text }}</span></pre>
+        </div>
+        <div
+          v-else-if="responsePhase === 'files'"
+          class="response-files">
+          <div
+            v-for="file in resultFiles"
+            :key="file.id"
+            class="response-file"
+            :class="{ 'is-download': !file.previewable }"
+            @click="file.previewable && openReport(file)">
+            <div class="response-file-main">
+              <div class="response-file-name">
+                {{ file.name }}
+              </div>
+              <div class="response-file-desc">
+                {{ file.description }}
+              </div>
+            </div>
+            <audit-icon
+              v-if="file.previewable"
+              class="response-file-arrow"
+              type="angle-line-up" />
+            <button
+              v-else
+              class="response-file-download"
+              type="button"
+              @click.stop>
+              <audit-icon type="download" />
+              下载
+            </button>
+          </div>
+        </div>
+      </div>
     </div>
+    <report-preview-drawer
+      :file="previewFile"
+      :is-show="reportShow"
+      @update:is-show="reportShow = $event" />
   </bk-sideslider>
 </template>
 <script setup lang="ts">
-  import { ref } from 'vue';
+  import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
   import { useI18n } from 'vue-i18n';
 
   import ToolManageService from '@service/tool-manage';
@@ -202,6 +336,16 @@
 
   import useMessage from '@/hooks/use-message';
   import useRequest from '@/hooks/use-request';
+
+  import { getConcreteSceneId } from '@utils/assist/scene-system-params';
+
+  import { useToolManageContext } from '@views/tool-manage-shared/context';
+
+  import GameLinkedSelect from '@views/tools/api-tool/components/game-linked-select.vue';
+  import ReportPreviewDrawer from '@views/tools/api-tool/components/report-preview-drawer.vue';
+  import { attachmentsToFiles, isRunningStatus } from '@views/tools/api-tool/execution-map';
+  import { clearDownstream } from '@views/tools/api-tool/selector-link';
+  import { type ResultFile } from '@views/tools/api-tool/ui-extension';
 
   interface FormItem {
     display_name: string;
@@ -214,6 +358,7 @@
     raw_name: string;
     is_show: boolean | string;
     position: string;
+    selector_binding?: { mode?: 'all' | 'by_person'; source_raw_name?: string };
   }
   interface Props {
     apiConfig: Record<string, any>,
@@ -222,26 +367,54 @@
       id: string,
       name: string
     }>,
-    isSuccess: boolean
+    isSuccess: boolean,
+    responseMode?: 'sync' | 'async',
+    toolUid?: string,
+    getDraftConfig?: () => Record<string, any>,
+    pollExtras?: Array<{ name: string; value: string }>,
   }
   interface Exposes {
     init: (data: FormItem[]) => void;
+    open: (data: FormItem[], resumeId?: string) => void;
+    runningExecutionId: () => string;
+    isProcessing: () => boolean;
+    requestSample: (data: FormItem[], payload?: { stage?: 'submit' | 'poll'; taskId?: string; values?: Record<string, unknown> }) => Promise<unknown> | undefined;
+    clearPreview: () => void;
   }
 
   interface Emits {
-    (e: 'deBugDone', id: string, is: boolean): void
+    (e: 'deBugDone', id: string, is: boolean, executionId?: string, resultKind?: 'json' | 'files' | 'mixed', conditions?: Array<{ label: string; value: string; hidden: boolean }>): void;
+    (e: 'sample', payload: unknown): void;
   }
 
   const props = defineProps<Props>();
+  const toolManageScope = useToolManageContext().scope;
   const emits = defineEmits<Emits>();
   const isErr = ref(false);
   const isNoSuccess = ref(false);
+  const failureMessage = ref('');
   const isDebug = ref(false);
   const isNOJson = ref(false);
   const { t } = useI18n();
-  const { messageSuccess } = useMessage();
+  const { messageSuccess, messageError } = useMessage();
+  const responseOpen = ref(false);
+  const responsePhases = ['empty', 'processing', 'failed', 'json', 'files'] as const;
+  const responsePhase = ref<(typeof responsePhases)[number]>('empty');
+  let debugSeq = 0;
+  const resultFiles = ref<ResultFile[]>([]);
+  const debugStage = ref<'submit' | 'poll' | 'full'>('full');
+  const pollTaskId = ref('');
+  let pollTimer = 0;
+  const processing = ref(false);
+  const runningExecutionId = ref('');
+  const sampleOnly = ref(false);
+  const reportShow = ref(false);
+  const previewFile = ref<ResultFile | null>(null);
   const formRef = ref();
   const isShow = ref(false);
+  const designMode = ref(new URLSearchParams(window.location.search).get('debug_preview') === '1');
+  const designAccount = ref('');
+  const designBusiness = computed(() => (designAccount.value ? '146（146b）' : '146（146a）'));
   const formModel = ref<Record<string, any>>({});
   const rules = ref({});
 
@@ -250,7 +423,6 @@
   const result = ref();
   const MouseEnterTimeRange = ref<string| null>(null);
 
-  const getMethodText = (method: string) => props.authList?.find(item => item.id === method)?.name;
   const handleMouseEnterTimeRange = (e: string) => {
     MouseEnterTimeRange.value = e;
   };
@@ -277,11 +449,33 @@
 
     if (field.field_category === 'time_range_select' || field.field_category === 'time-ranger') {
       const date = new DateRange(value, 'YYYY-MM-DD HH:mm:ss', window.timezone);
+      const start = date.startDate?.valueOf();
+      const end = date.endDate?.valueOf();
+      if (typeof start === 'number' && typeof end === 'number') {
+        return [Math.trunc(start), Math.trunc(end)];
+      }
       return [date.startDisplayText, date.endDisplayText];
     }
 
     if (field.field_category === 'time_select' || field.field_category === 'time-picker') {
       return formatDate(value);
+    }
+    if (field.field_category === 'number_input') {
+      if (value === '' || value === null || value === undefined) return value;
+      const numeric = typeof value === 'number' ? value : Number(value);
+      return Number.isFinite(numeric) ? numeric : value;
+    }
+    if (field.field_category === 'single_person_select') {
+      const one = Array.isArray(value) ? value[0] : value;
+      if (!one) return '';
+      if (typeof one === 'string') return one;
+      return one.id
+        || one.bk_username
+        || one.username
+        || one.login_name
+        || one.name
+        || one.display_name
+        || '';
     }
     if (field.field_category === 'person_select') {
       let arr: any[] = [];
@@ -309,86 +503,344 @@
   };
 
   // 构建调试请求参数
-  const buildDebugParams = () => list.value.map(field => ({
-    raw_name: field.raw_name,
-    value: processFieldValue(field),
-  }));
+  const buildDebugParams = () => list.value.flatMap((field) => {
+    const value = processFieldValue(field);
+    if (!isParamRequired(field.required) && isBlankValue(value)) return [];
+    return [{ raw_name: field.raw_name, value }];
+  });
+
+  const sentConditions = () => list.value.map((field) => {
+    const hidden = !handleIsShow(field.is_show);
+    const raw = processFieldValue(field);
+    const value = raw == null || raw === ''
+      ? ''
+      : Array.isArray(raw) ? raw.join(',') : String(raw);
+    return {
+      label: field.display_name || field.var_name || field.raw_name,
+      value: hidden ? '' : value,
+      hidden,
+    };
+  });
 
   // 处理调试响应结果
+  const showFiles = (files: ResultFile[]) => {
+    resultFiles.value = files;
+    responsePhase.value = files.length ? 'files' : 'json';
+    isDebug.value = true;
+  };
+
+  const toPrettyJson = (payload: unknown) => {
+    if (typeof payload === 'string') {
+      try {
+        return JSON.stringify(JSON.parse(payload), null, 2);
+      } catch {
+        return payload;
+      }
+    }
+    try {
+      return JSON.stringify(payload ?? {}, null, 2);
+    } catch {
+      return String(payload);
+    }
+  };
+
+  const finishSuccess = (payload: unknown, executionId = '') => {
+    runningExecutionId.value = '';
+    messageSuccess('调试成功');
+    isErr.value = false;
+    isNoSuccess.value = false;
+    isNOJson.value = false;
+    failureMessage.value = '';
+    processing.value = false;
+    result.value = toPrettyJson(payload ?? {});
+    responsePhase.value = resultFiles.value.length ? 'files' : 'json';
+    const hasJson = payload !== undefined && payload !== null && payload !== ''
+      && !(typeof payload === 'object' && !Array.isArray(payload) && Object.keys(payload as object).length === 0)
+      && !(Array.isArray(payload) && payload.length === 0);
+    const resultKind = resultFiles.value.length ? (hasJson ? 'mixed' : 'files') : 'json';
+    emits('deBugDone', result.value, true, executionId, resultKind, sentConditions());
+  };
+
+  const finishFailure = (reason: string) => {
+    runningExecutionId.value = '';
+    processing.value = false;
+    isErr.value = true;
+    isNoSuccess.value = false;
+    failureMessage.value = '';
+    responsePhase.value = 'failed';
+    result.value = reason;
+    emits('deBugDone', '', false, '', 'json', sentConditions());
+  };
+
+  const pollExecution = async (executionId: string) => {
+    const seq = debugSeq;
+    window.clearTimeout(pollTimer);
+    try {
+      const detail = await ToolManageService.fetchExecutionDetail(executionId);
+      if (seq !== debugSeq) return;
+      resultFiles.value = attachmentsToFiles(detail?.attachments || []);
+      if (isRunningStatus(detail?.status)) {
+        responsePhase.value = 'processing';
+        processing.value = true;
+        pollTimer = window.setTimeout(() => {
+          if (seq !== debugSeq) return;
+          pollExecution(executionId);
+        }, 5000);
+        return;
+      }
+      if (detail?.status === 'succeeded') {
+        finishSuccess(detail.result, executionId);
+        return;
+      }
+      finishFailure(detail?.message || '调试失败');
+    } catch (error: any) {
+      if (seq !== debugSeq) return;
+      finishFailure(error?.message || '调试记录读取失败');
+    }
+  };
+
   const handleDebugResponse = (res: any) => {
+    const body = res?.data || {};
+    if (sampleOnly.value || debugStage.value === 'submit' || debugStage.value === 'poll') {
+      sampleOnly.value = false;
+      const sample = body.result ?? body;
+      const files = attachmentsToFiles(body.attachments || []);
+      if (body.http_status && body.http_status >= 400) {
+        emits('sample', null);
+        const upstreamText = [res?.message, body?.message]
+          .find(item => typeof item === 'string' && item.trim()) || '';
+        // 三方状态含 403 只展示外层 message，不按审计权限申请处理。
+        messageError(upstreamText || '发送请求失败');
+        return;
+      }
+      if (files.length) showFiles(files);
+      emits('sample', sample);
+      result.value = toPrettyJson(sample ?? {});
+      responsePhase.value = files.length ? 'files' : 'json';
+      return;
+    }
+    if (body.execution_id && (body.response_mode === 'async' || isRunningStatus(body.status))) {
+      runningExecutionId.value = body.execution_id;
+      responsePhase.value = 'processing';
+      processing.value = true;
+      pollExecution(body.execution_id);
+      return;
+    }
     if (res && res.data) {
       switch (res.data.err_type) {
       case 'non_json_response':
         isErr.value = false;
         isNoSuccess.value = false;
         isNOJson.value = true;
-        result.value = JSON.stringify(res.data);
-        emits('deBugDone', '', false);
+        failureMessage.value = '';
+        processing.value = false;
+        result.value = toPrettyJson(res.data);
+        responsePhase.value = 'failed';
+        emits('deBugDone', '', false, '', 'json', sentConditions());
         break;
       case 'request_error':
-        isErr.value = true;
-        isNoSuccess.value = false;
-        isNOJson.value = false;
-        emits('deBugDone', '', false);
+        finishFailure('请求失败');
         break;
       case 'none':
         if (res.data.status_code !== 200) {
           isErr.value = false;
           isNoSuccess.value = true;
           isNOJson.value = false;
-          result.value = JSON.stringify(res.data.result);
-          emits('deBugDone', '', false);
+          processing.value = false;
+          const upstreamText = [res?.message, res.data?.message]
+            .find(item => typeof item === 'string' && item.trim()) || '';
+          failureMessage.value = upstreamText || '工具调试接口失败';
+          result.value = toPrettyJson(res.data);
+          responsePhase.value = 'failed';
+          emits('deBugDone', '', false, '', 'json', sentConditions());
         } else {
-          messageSuccess('调试成功');
-          isErr.value = false;
-          isNoSuccess.value = false;
-          isNOJson.value = false;
-          result.value = JSON.stringify(res.data.result);
-          emits('deBugDone', JSON.stringify(res.data.result), true);
+          resultFiles.value = attachmentsToFiles(res.data.attachments || []);
+          finishSuccess(res.data.result, res.data.execution_id || '');
         }
         break;
+      default:
+        if (body.status === 'failed' || body.status === 'submit_unknown' || body.status === 'timed_out') {
+          finishFailure(body.message || '调试失败');
+        } else if (body.result) {
+          finishSuccess(body.result, body.execution_id || '');
+        } else {
+          finishFailure('调试失败');
+        }
       }
     } else {
-      isErr.value = true;
-      isNoSuccess.value = false;
-      emits('deBugDone', '', false);
+      finishFailure('调试失败');
     }
   };
 
   // 执行调试请求
-  const executeDebugRequest = () => {
-    isDebug.value = true;
-    result.value = null;
+  const formattedResult = computed(() => {
+    if (!result.value) return '';
+    if (typeof result.value === 'string') return result.value;
+    return JSON.stringify(result.value, null, 2);
+  });
+  const failureBody = computed(() => (
+    formattedResult.value && formattedResult.value !== failReason.value ? formattedResult.value : ''
+  ));
+  const failureSegments = computed(() => tokenizeJson(failureBody.value));
+  const hasCopyableJson = (text: string) => {
+    const trimmed = text.trim();
+    return !!trimmed && trimmed !== '{}' && trimmed !== '[]' && trimmed !== 'null';
+  };
+  const canCopy = computed(() => {
+    if (responsePhase.value === 'json' || responsePhase.value === 'files') {
+      return hasCopyableJson(formattedResult.value);
+    }
+    if (responsePhase.value === 'failed') return hasCopyableJson(failureBody.value);
+    return false;
+  });
+  const authLabel = computed(() => props.authList
+    ?.find(item => item.id === props.apiConfig?.auth_config?.method)?.name || '服务端配置');
+  const jsonSegments = computed(() => tokenizeJson(formattedResult.value));
+  const failReason = computed(() => {
+    if (isNOJson.value) return '工具目前仅支持解析Json格式的数据';
+    if (isNoSuccess.value) return failureMessage.value || '工具调试接口失败';
+    return typeof result.value === 'string' && result.value ? result.value : '调试失败';
+  });
+  const copyResult = async () => {
+    if (!canCopy.value) return;
+    try {
+      await navigator.clipboard.writeText(formattedResult.value);
+      messageSuccess('已复制');
+    } catch {
+      messageError('复制失败');
+    }
+  };
+  const debugPeers = computed(() => list.value.map(item => ({
+    ...item,
+    value: formModel.value[item.raw_name] ?? item.default_value,
+  })));
+  const debugErrors = ref<Record<string, string>>({});
+  const hiddenDefaultError = ref('');
+  const isParamRequired = (required: unknown) => required === true || required === 'true';
+  const isBlankValue = (value: unknown) => {
+    if (Array.isArray(value)) {
+      return value.length === 0 || value.every(item => item === '' || item === null || item === undefined);
+    }
+    if (typeof value === 'string') return value.trim() === '';
+    if (typeof value === 'number') return false;
+    return value === null || value === undefined;
+  };
+  watch(formModel, () => {
+    if (!Object.keys(debugErrors.value).length) return;
+    const next = { ...debugErrors.value };
+    Object.keys(next).forEach((key) => {
+      if (!isBlankValue(formModel.value[key])) delete next[key];
+    });
+    debugErrors.value = next;
+  }, { deep: true });
 
+  const openReport = (file: ResultFile) => {
+    previewFile.value = file;
+    reportShow.value = true;
+  };
+
+  const clearPreview = () => {
+    debugSeq += 1;
+    window.clearTimeout(pollTimer);
+    runningExecutionId.value = '';
+    result.value = '';
+    failureMessage.value = '';
+    resultFiles.value = [];
+    isDebug.value = false;
+    processing.value = false;
+    previewFile.value = null;
+    responsePhase.value = 'empty';
+  };
+
+  const executeDebugRequest = () => {
+    const seq = ++debugSeq;
+    window.clearTimeout(pollTimer);
+    runningExecutionId.value = '';
+    const isFullDebug = !sampleOnly.value && debugStage.value === 'full';
+    isDebug.value = isFullDebug;
+    processing.value = isFullDebug;
+    responsePhase.value = isFullDebug ? 'processing' : 'empty';
+    result.value = null;
+    failureMessage.value = '';
+    resultFiles.value = [];
+
+    const draft = props.getDraftConfig?.() || {};
     const config = {
-      api_config: props.apiConfig,
-      input_variable: props.isParams ? list.value : [],
-      output_config: {
-        enable_grouping: true,
+      api_config: draft.api_config || props.apiConfig,
+      input_variable: draft.input_variable || (props.isParams ? list.value : []),
+      output_config: draft.output_config || {
+        enable_grouping: false,
         groups: [],
+        response_mode: props.responseMode || 'sync',
       },
     };
-
+    if (sampleOnly.value && Array.isArray(config.input_variable)) {
+      config.input_variable = config.input_variable.map((item: any) => (
+        Object.prototype.hasOwnProperty.call(formModel.value, item.raw_name)
+          ? { ...item, default_value: formModel.value[item.raw_name] }
+          : item
+      ));
+    }
+    const sceneId = toolManageScope === 'scene' ? getConcreteSceneId() : undefined;
     const params = buildDebugParams();
+    const pollParams = debugStage.value === 'poll'
+      ? (config.output_config?.polling?.poll_request?.parameters || [])
+        .filter((item: any) => item?.name)
+        .map((item: any) => ({
+          position: item.position,
+          name: item.name,
+          value: item.source === 'task_id' ? pollTaskId.value : String(item.value ?? item.path ?? ''),
+        }))
+      : undefined;
 
-    fetchToolsDebug({
+    return fetchToolsDebug({
       tool_type: 'api',
+      ...(props.toolUid ? { uid: props.toolUid } : {}),
+      ...(sceneId ? { scene_id: sceneId } : {}),
       config,
-      params: props.isParams ? {
-        tool_variables: params,
-      } : {},
-    }).then(handleDebugResponse);
+      params: {
+        debug_stage: debugStage.value,
+        ...(props.isParams && debugStage.value !== 'poll' ? { tool_variables: params } : {}),
+        ...(pollParams ? { poll_params: pollParams } : {}),
+      },
+    }).then((res) => {
+      if (seq !== debugSeq) return;
+      handleDebugResponse(res);
+    })
+      .catch((error: any) => {
+        if (seq !== debugSeq) return;
+        if (sampleOnly.value || debugStage.value === 'submit' || debugStage.value === 'poll') {
+          emits('sample', null);
+        }
+        finishFailure(error?.message || '调试失败');
+      })
+      .finally(() => {
+        if (seq !== debugSeq) return;
+        if (!runningExecutionId.value) processing.value = false;
+      });
   };
 
   // 调试
   const handleDebug = () => {
-    result.value = null;
-    if (list.value.length === 0) {
-      executeDebugRequest();
-      return;
-    }
-
-    formRef.value.validate().then(executeDebugRequest);
+    const errors: Record<string, string> = {};
+    const hiddenMissing: string[] = [];
+    list.value.forEach((item) => {
+      if (!isParamRequired(item.required)) return;
+      const value = formModel.value[item.raw_name];
+      if (!isBlankValue(value)) return;
+      if (handleIsShow(item.is_show)) {
+        errors[item.raw_name] = '不能为空';
+        return;
+      }
+      hiddenMissing.push(item.display_name || item.var_name || item.raw_name);
+    });
+    debugErrors.value = errors;
+    hiddenDefaultError.value = hiddenMissing.length ? `${hiddenMissing.join('、')}的默认值不能为空` : '';
+    if (Object.keys(errors).length || hiddenMissing.length) return;
+    responseOpen.value = true;
+    debugStage.value = 'full';
+    sampleOnly.value = false;
+    executeDebugRequest();
   };
 
   const initWithData = (data: FormItem[]) => {
@@ -414,15 +866,571 @@
     isDebug.value = false;
     isNOJson.value = false;
   };
+  const requestSample = (data: FormItem[], payload?: { stage?: 'submit' | 'poll'; taskId?: string; values?: Record<string, unknown> }) => {
+    sampleOnly.value = true;
+    debugStage.value = payload?.stage || 'submit';
+    pollTaskId.value = payload?.taskId || '';
+    if (debugStage.value === 'poll' && !pollTaskId.value) return Promise.resolve();
+    list.value = JSON.parse(JSON.stringify(data));
+    const typed = payload?.values || {};
+    const dialogValue = (item: FormItem) => {
+      const keys = [item.var_name, item.raw_name, `${item.var_name || ''}${item.position || ''}`];
+      const matched = keys.find(key => key && Object.prototype.hasOwnProperty.call(typed, key));
+      return matched ? typed[matched] : undefined;
+    };
+    formModel.value = list.value.reduce((model: Record<string, any>, item) => {
+      const fromDialog = dialogValue(item);
+      const preset = item.field_category === 'time_range_select' || item.field_category === 'time-ranger'
+        ? (item as FormItem & { time_range?: unknown }).time_range
+        : item.default_value;
+      const next = fromDialog !== undefined ? fromDialog : preset;
+      model[item.raw_name] = next;
+      if (fromDialog !== undefined) item.default_value = next;
+      return model;
+    }, {});
+    if (debugStage.value !== 'poll' && list.value.some(item => (
+      isParamRequired(item.required) && isBlankValue(formModel.value[item.raw_name])
+    ))) {
+      return Promise.resolve();
+    }
+    return executeDebugRequest();
+  };
+
+  onUnmounted(() => window.clearTimeout(pollTimer));
+
+  const syncLinkedValue = (rawName: string) => {
+    list.value = clearDownstream(list.value.map(item => ({
+      ...item,
+      value: formModel.value[item.raw_name],
+    })), rawName).map((item) => {
+      formModel.value[item.raw_name] = item.value ?? item.default_value;
+      const next = { ...item } as FormItem & { value?: unknown };
+      delete next.value;
+      return next;
+    });
+  };
+
+  const resetFreshDebug = () => {
+    window.clearTimeout(pollTimer);
+    runningExecutionId.value = '';
+    processing.value = false;
+    responseOpen.value = false;
+    responsePhase.value = 'empty';
+    result.value = '';
+    resultFiles.value = [];
+    isErr.value = false;
+    isNoSuccess.value = false;
+    isDebug.value = false;
+    isNOJson.value = false;
+    failureMessage.value = '';
+    debugErrors.value = {};
+    hiddenDefaultError.value = '';
+  };
+
+  const open = (data: FormItem[], resumeId = '') => {
+    initWithData(data);
+    if (!resumeId) return;
+    responseOpen.value = true;
+    if (processing.value && runningExecutionId.value === resumeId) return;
+    window.clearTimeout(pollTimer);
+    runningExecutionId.value = resumeId;
+    responseOpen.value = true;
+    responsePhase.value = 'processing';
+    processing.value = true;
+    isErr.value = false;
+    failureMessage.value = '';
+    pollExecution(resumeId);
+  };
+
   defineExpose<Exposes>({
     init(data: FormItem[]) {
+      resetFreshDebug();
       initWithData(data);
     },
+    open,
+    runningExecutionId: () => runningExecutionId.value,
+    isProcessing: () => processing.value,
+    requestSample,
+    clearPreview,
+  });
+
+  const tokenizeJson = (source: string) => {
+    const segments: Array<{ text: string; kind: string }> = [];
+    const pattern = /"(?:\\.|[^"\\])*"(?:\s*:)?/g;
+    let cursor = 0;
+    source.replace(pattern, (match, offset) => {
+      if (offset > cursor) segments.push({ text: source.slice(cursor, offset), kind: 'json-plain' });
+      const isKey = match.trimEnd().endsWith(':');
+      const colon = isKey ? match.match(/\s*:$/)?.[0] || ':' : '';
+      const body = isKey ? match.slice(0, match.length - colon.length) : match;
+      segments.push({ text: body, kind: isKey ? 'json-key' : 'json-string' });
+      if (colon) segments.push({ text: colon, kind: 'json-plain' });
+      cursor = offset + match.length;
+      return match;
+    });
+    if (cursor < source.length) segments.push({ text: source.slice(cursor), kind: 'json-plain' });
+    return segments;
+  };
+
+  onMounted(() => {
+    if (designMode.value) isShow.value = true;
   });
 
 </script>
 
 <style lang="postcss" scoped>
+.debug-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 24px;
+  padding: 24px 40px;
+  overflow: auto;
+}
+
+.debug-body :deep(.bk-form-item) {
+  margin-bottom: 0;
+}
+
+.debug-body .example {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  padding-top: 0;
+}
+
+.debug-body :deep(.bk-form-label) {
+  height: auto;
+  padding: 0;
+  margin-bottom: 6px;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--bk-theme-color-neutral-3);
+}
+
+.debug-body :deep(.bk-form-content) {
+  position: relative;
+  margin: 0;
+  line-height: 20px;
+}
+
+.debug-field-error {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--bk-theme-status-danger-text);
+}
+
+.debug-field-error.is-static {
+  position: static;
+}
+
+.debug-body :deep(.bk-form-item.is-error .bk-input),
+.debug-body :deep(.bk-form-item.is-error .bk-select-trigger),
+.debug-body :deep(.bk-form-item.is-error .tags-container),
+.debug-body :deep(.bk-form-item.is-error .bk-date-picker-editor) {
+  border-color: var(--bk-theme-status-danger-text);
+}
+
+.request-panel {
+  display: flex;
+  flex-direction: column;
+  padding: 12px 0;
+  background: var(--bk-theme-color-neutral-9);
+  border-radius: var(--bk-theme-radius-8);
+}
+
+.request-row {
+  display: flex;
+  gap: 8px;
+  padding: 6px 0;
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.request-row span:first-child {
+  flex: none;
+  width: 84px;
+  color: var(--bk-theme-color-neutral-3);
+  text-align: right;
+}
+
+.request-row span:last-child {
+  flex: 1;
+  min-width: 0;
+  color: var(--bk-theme-text-strong);
+  word-break: break-all;
+}
+
+button.debug-submit {
+  width: 88px;
+  height: 32px;
+  padding: 0 16px;
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--bk-theme-color-neutral-11);
+  cursor: pointer;
+  background: var(--bk-theme-color-brand-2);
+  border: 0;
+  border-radius: var(--bk-theme-radius-6);
+}
+
+.bk-button.debug-submit,
+.debug-body :deep(.bk-button.debug-submit.is-loading) {
+  flex: none;
+  align-self: flex-start;
+  width: 88px !important;
+  min-width: 88px !important;
+  height: 32px !important;
+  padding: 0 16px;
+}
+
+.debug-submit.is-disabled,
+.debug-submit:disabled {
+  color: var(--bk-theme-color-neutral-11);
+  cursor: not-allowed;
+  background: var(--bk-theme-color-neutral-6);
+}
+
+.design-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.design-label {
+  display: flex;
+  gap: 2px;
+  align-items: center;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--bk-theme-color-neutral-3);
+}
+
+.design-label span {
+  color: var(--bk-theme-color-danger-1);
+}
+
+.design-control {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 32px;
+  padding: 0 8px;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--bk-theme-color-neutral-3);
+  background: var(--bk-theme-color-neutral-11);
+  border: 1px solid var(--bk-theme-color-neutral-6);
+  border-radius: var(--bk-theme-radius-6);
+}
+
+.design-control.is-placeholder {
+  color: var(--bk-theme-color-neutral-5);
+  cursor: pointer;
+}
+
+.design-control :deep(.audit-icon) {
+  font-size: 12px;
+  color: var(--bk-theme-color-neutral-4);
+}
+
+.design-tag {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  background: var(--bk-theme-color-neutral-8);
+  border-radius: var(--bk-theme-radius-4);
+}
+
+.design-tag :deep(.audit-icon) {
+  font-size: 12px;
+}
+
+.response-panel {
+  padding: 12px 24px 24px;
+  background: var(--bk-theme-color-neutral-11);
+  box-shadow: 0 -4px 6px rgb(0 0 0 / 8%);
+}
+
+.response-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 24px;
+  cursor: pointer;
+}
+
+.response-head-title {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 22px;
+  color: var(--bk-theme-color-neutral-3);
+}
+
+.response-head-title :deep(.audit-icon) {
+  font-size: 14px;
+}
+
+.response-head-title :deep(.is-collapsed) {
+  transform: rotate(-90deg);
+}
+
+.response-copy-wrap {
+  display: inline-flex;
+}
+
+.response-copy-wrap.is-disabled {
+  cursor: not-allowed;
+}
+
+.response-copy-wrap.is-disabled .response-copy {
+  pointer-events: none;
+}
+
+.response-copy {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  padding: 0;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--bk-theme-color-neutral-5);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+}
+
+.response-copy :deep(.audit-icon) {
+  font-size: 16px;
+}
+
+.response-copy :deep(svg) {
+  width: 16px;
+  height: 16px;
+}
+
+.response-copy.is-ready {
+  color: var(--bk-theme-color-brand-2);
+}
+
+.response-body {
+  padding-top: 12px;
+}
+
+.response-state {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: center;
+  text-align: center;
+}
+
+.response-empty-image {
+  display: block;
+  width: 220px;
+  height: 100px;
+}
+
+.response-empty-title {
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--bk-theme-text-strong);
+}
+
+.response-empty-desc,
+.response-process-desc,
+.response-fail-desc {
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--bk-theme-color-neutral-3);
+}
+
+.response-fail-desc {
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.response-process-title,
+.response-fail-title {
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 24px;
+}
+
+.response-process-title {
+  color: var(--bk-theme-color-neutral-3);
+}
+
+.response-fail-title {
+  color: var(--bk-theme-text-strong);
+}
+
+.response-spinner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  overflow: hidden;
+  font-size: 48px;
+  line-height: 1;
+  color: var(--bk-theme-color-brand-2);
+  animation: debug-spin 1s linear infinite;
+}
+
+.response-spinner :deep(svg) {
+  width: 48px;
+  height: 48px;
+}
+
+.response-fail-mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  color: var(--bk-theme-color-neutral-11);
+  background: var(--bk-theme-color-danger-1);
+  border-radius: 50%;
+}
+
+.response-fail-mark span {
+  display: block;
+  font-size: 28px;
+  line-height: 1;
+}
+
+.response-files {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.response-file {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  padding: 12px 16px;
+  cursor: pointer;
+  background: linear-gradient(90deg, var(--bk-theme-color-brand-6), var(--bk-theme-color-brand-7));
+  border: 1px solid var(--bk-theme-color-brand-4);
+  border-radius: var(--bk-theme-radius-8);
+}
+
+.response-file.is-download {
+  cursor: default;
+  background: linear-gradient(90deg, var(--bk-theme-color-neutral-9), var(--bk-theme-color-neutral-11));
+  border-color: var(--bk-theme-color-neutral-7);
+}
+
+.response-file-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.response-file-name {
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 22px;
+  color: var(--bk-theme-color-neutral-2);
+}
+
+.response-file-desc {
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--bk-theme-text-weak);
+}
+
+.response-file-arrow {
+  flex: none;
+  font-size: 16px;
+  color: var(--bk-theme-color-neutral-3);
+  transform: rotate(90deg);
+}
+
+.response-file-download {
+  display: inline-flex;
+  flex: none;
+  gap: 6px;
+  align-items: center;
+  height: 32px;
+  padding: 0 16px;
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--bk-theme-color-neutral-3);
+  cursor: pointer;
+  background: var(--bk-theme-color-neutral-11);
+  border: 1px solid var(--bk-theme-color-neutral-6);
+  border-radius: var(--bk-theme-radius-6);
+}
+
+.json-view {
+  max-height: 428px;
+  padding: 12px 16px;
+  overflow: auto;
+  background: var(--bk-theme-color-neutral-10);
+  border-radius: var(--bk-theme-radius-8);
+  scrollbar-color: var(--bk-theme-color-neutral-6) transparent;
+  scrollbar-width: thin;
+}
+
+.json-view::-webkit-scrollbar {
+  width: 6px;
+}
+
+.json-view::-webkit-scrollbar-thumb {
+  background: var(--bk-theme-color-neutral-6);
+  border-radius: 999px;
+}
+
+.response-fail {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.json-view pre {
+  margin: 0;
+  font-family: "JetBrains Mono", Consolas, monospace;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--bk-theme-color-neutral-3);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.json-view :deep(.json-key) {
+  color: #92278f;
+}
+
+.json-view :deep(.json-string) {
+  color: #1b8045;
+}
+
+@keyframes debug-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.response-title {
+  display: flex;
+  gap: var(--bk-theme-space-8);
+  align-items: center;
+  cursor: pointer;
+}
+
 .info {
   padding: var(--bk-theme-space-16);
 
@@ -468,7 +1476,7 @@
 }
 
 .example {
-  padding-top: var(--bk-theme-space-16);
+  padding-top: 0;
 }
 
 .params {
@@ -647,4 +1655,18 @@
   .open {
     background-color: transparent;  /* 透明背景 */
   }}
+
+.bk-sideslider-content:has(.debug-body) {
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - 52px);
+  padding: 0;
+}
+
+.bk-modal-wrapper:has(.debug-body) .bk-sideslider-title {
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 24px;
+  color: var(--bk-theme-color-neutral-2);
+}
 </style>

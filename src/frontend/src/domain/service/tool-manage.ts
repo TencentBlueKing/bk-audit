@@ -19,11 +19,13 @@ import type { IRequestPayload } from '@utils/request';
 import ToolInfo from '../model/tool/tool-info';
 import type {
   CreatePlatformToolPayload,
+  DataSourceQueryPayload,
   EditModelParseSqlParams,
   ParseSqlParams,
   SceneToolWritePayload,
   ToolDebugPayload,
   ToolExecutePayload,
+  ToolExecutionQuery,
   UpdatePlatformToolPayload,
   UpdateSceneToolPayload,
 } from '../model/tool/tool-manage-types';
@@ -137,8 +139,10 @@ export default  {
      * @param { Object } params
      */
   fetchToolsDebug(params: ToolDebugPayload) {
-    return ToolManageSources.getToolsDebug(params).then(({ data }) =>  ({
+    // 单步试调的三方失败文案在外层 message，内层 http_status 只表示上游状态。
+    return ToolManageSources.getToolsDebug(params).then(({ data, message }) => ({
       ...data,
+      message: (typeof message === 'string' && message.trim()) ? message : '',
     }));
   },
   /**
@@ -230,5 +234,23 @@ export default  {
     }) {
     return ToolManageSources.getInputVariableCandidates(params).then(({ data }) => data || []);
   },
-
+  fetchExecutions(params: ToolExecutionQuery) {
+    return ToolManageSources.getExecutions(params).then(({ data }) => data);
+  },
+  fetchExecutionDetail(executionId: string) {
+    return ToolManageSources.getExecutionDetail(executionId).then(({ data }) => data);
+  },
+  executionAttachmentUrl(
+    attachmentId: string,
+    disposition: 'inline' | 'attachment' = 'attachment',
+    exportFormat?: string,
+  ) {
+    return ToolManageSources.executionAttachmentUrl(attachmentId, disposition, exportFormat);
+  },
+  fetchDataSources(params: { scene_id?: number } = {}) {
+    return ToolManageSources.getDataSources(params).then(({ data }) => data || []);
+  },
+  queryDataSource(params: DataSourceQueryPayload) {
+    return ToolManageSources.queryDataSource(params).then(({ data }) => data);
+  },
 };

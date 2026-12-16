@@ -15,22 +15,20 @@
   to the current version of the project delivered to anyone in the future.
 -->
 <template>
-  <card-part-vue :title="t('查询结果设置')">
+  <card-part-vue :title="t(`${resultWord}结果设置`)">
     <template #content>
       <div class="group-box">
-        <span>{{ t('是否分组') }}</span>
+        <span
+          v-bk-tooltips="{ content: t(`开启后，${resultWord}结果将按字段分组展示`) }"
+          class="underline-dashed">
+          {{ t('是否分组') }}
+        </span>
         <bk-switcher
           v-model="outputConfigEnableGrouping.enable_grouping"
           :before-change="handleEnableGrouping"
           class="group"
           theme="primary" />
-        <span v-if="!outputConfigEnableGrouping.enable_grouping">
-          <audit-icon
-            class="info-fill"
-            type="info-fill" />
-          <span class="info-fill-tex">{{ t('开启后，查询结果将按字段分组展示') }}</span>
-        </span>
-        <span v-else>
+        <span v-if="outputConfigEnableGrouping.enable_grouping">
           <span
             class="group-button"
             @click="handleAddGroup">
@@ -63,7 +61,7 @@
   </card-part-vue>
 </template>
 <script setup lang="ts">
-  import { nextTick, ref } from 'vue';
+  import { computed, nextTick, provide, ref } from 'vue';
   import { useI18n } from 'vue-i18n';
 
   import resultDataModel from '@model/tool/api';
@@ -79,6 +77,7 @@
   interface Props {
     isEditMode: boolean,
     resultData: Array<resultDataModel> | string,
+    usageScene?: string,
   }
   interface Exposes {
     handleGetResultConfig: () => void;
@@ -86,7 +85,9 @@
     deleteNotExistedFields: () => void;
   }
 
-  defineProps<Props>();
+  const props = defineProps<Props>();
+  const resultWord = computed(() => (props.usageScene === 'data_analysis' ? '分析' : '查询'));
+  provide('apiResultWord', resultWord);
   const contentRef = ref();
   const { t } = useI18n();
   const groupContentRef = ref();
@@ -299,44 +300,46 @@
 <style lang="postcss" scoped>
 .group-box {
   display: flex;
+  gap: var(--bk-theme-space-16);
+  align-items: center;
   font-size: 12px;
+  line-height: var(--bk-theme-line-height-sm);
   color: var(--bk-theme-text-default);
 }
 
-.group {
-  margin-left: var(--bk-theme-space-12);
+.group-box > span:last-child {
+  display: inline-flex;
+  gap: var(--bk-theme-space-16);
+  align-items: center;
 }
 
-.info-fill {
-  margin-left: var(--bk-theme-space-12);
-  font-size: 14px;
-  color: var(--bk-theme-text-weak);
-}
-
-.info-fill-tex {
-  margin-left: var(--bk-theme-space-12);
-  font-size: 12px;
-  color: var(--bk-theme-text-weak);
+.underline-dashed {
+  text-decoration: underline;
+  text-decoration-style: dashed;
+  text-decoration-color: var(--bk-theme-border-strong);
+  text-underline-offset: 4px;
 }
 
 .group-button {
-  margin-left: var(--bk-theme-space-12);
+  display: inline-flex;
+  gap: var(--bk-theme-space-4);
+  align-items: center;
   font-size: 12px;
+  line-height: var(--bk-theme-line-height-sm);
   color: var(--bk-theme-color-brand-2);
   cursor: pointer;
 }
 
 .plus-circle {
-  margin-left: var(--bk-theme-space-12);
-  font-size: 14px;
+  font-size: 16px;
+  line-height: 16px;
   color: var(--bk-theme-color-brand-2);
   cursor: pointer;
-
 }
 
 .plus-circle-tex {
-  margin-left: var(--bk-theme-space-4);
   font-size: 12px;
+  line-height: var(--bk-theme-line-height-sm);
   color: var(--bk-theme-color-brand-2);
   cursor: pointer;
 }
@@ -344,9 +347,7 @@
 .line {
   display: inline-block;
   width: 1px;
-  height: 16px;
-  margin-left: var(--bk-theme-space-12);
-  vertical-align: middle;
-  background: var(--bk-theme-border-default);
+  height: 12px;
+  background: var(--bk-theme-border-strong);
 }
 </style>

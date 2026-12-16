@@ -50,6 +50,7 @@ import SmartAction from '@components/smart-action/index.vue';
 import SelectVerify from '@components/select-verify/index.vue';
 import SearchBox from '@components/search-box/index.vue';
 
+import { useCheckVersion } from '@utils/assist/check-version';
 import { warmAgents } from '@utils/assist/ping-agent';
 import { installTagOverflowTips } from '@utils/assist/tag-overflow-tips';
 import WaterMark from '@utils/assist/water-mark';
@@ -167,7 +168,9 @@ RootManageService.config()
     }
 
     BKApp.mount('#app');
-
+    if (import.meta.env.PROD) {
+      useCheckVersion();
+    }
     if (rum) {
       try {
         await router.isReady();

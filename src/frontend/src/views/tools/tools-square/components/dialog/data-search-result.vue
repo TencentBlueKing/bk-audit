@@ -69,6 +69,7 @@
     getSearchItemDefaultValue,
     isEmptySearchValue,
   } from '@/views/tools/tools-square/utils/search-item-default';
+  import { isParamRequired } from '@/views/tools/tools-square/utils/tool-url-params';
 
   interface SearchItem {
     value: any;
@@ -163,15 +164,18 @@
         strValue = resolvedValue;
       }
       // 非必填且为空，返回 null
-      return !item.required && strValue === '' ? null : strValue;
+      return !isParamRequired(item.required) && strValue === '' ? null : strValue;
+    }
+    if (item.field_category === 'time_range_select') {
+      const formatted = formatTimeRangeSelectValue(resolvedValue);
+      return Array.isArray(formatted) && formatted.length === 2 ? formatted : '';
+    }
+    if (item.field_category === 'time_select' || item.field_category === 'time-picker') {
+      return isEmptySearchValue(resolvedValue) ? '' : resolvedValue;
     }
     // 非必填且值为空，返回 null
-    if (!item.required && isEmptySearchValue(resolvedValue)) {
+    if (!isParamRequired(item.required) && isEmptySearchValue(resolvedValue)) {
       return null;
-    }
-    // 时间范围选择器统一转换为绝对时间（后端不支持 now-7d 等相对时间表达式）
-    if (item.field_category === 'time_range_select') {
-      return formatTimeRangeSelectValue(resolvedValue);
     }
     return resolvedValue;
   };
@@ -184,7 +188,7 @@
         tool_variables: props.searchList.map(item => ({
           raw_name: item.raw_name,
           value: formatToolVariableValue(item),
-        })),
+        })).filter(item => item.value !== null && item.value !== undefined),
         page: pagination.value.current,
         page_size: pagination.value.limit,
       },

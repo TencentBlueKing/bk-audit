@@ -64,6 +64,7 @@
             :rules="rules">
             <!-- 基础信息 -->
             <base-info
+              ref="baseInfoRef"
               v-model:form-data="formData"
               :all-tag-data="allTagData"
               :detail-loading="showDetailSkeleton"
@@ -116,9 +117,9 @@
               :is-edit-mode="isEditMode"
               :is-first-edit="isFirstEdit"
               :is-update="isUpdate"
-              :name="formData.name"
               :report-lists-panels="reportListsPanels"
-              :uid="formData.uid"
+              :uid="formData.uid || ''"
+              v-bind="formData.tool_type === 'api' ? { validatePage: validatePageForm } : {}"
               @change-is-update-submit="changeIsUpdateSubmit"
               @change-submit="changeSubmit"
               @get-is-done-de-bug="getIsDoneDeBug" />
@@ -230,7 +231,7 @@
 
 <script setup lang='tsx'>
   import _ from 'lodash';
-  import { computed, nextTick, onMounted, provide, ref, toRef, watch } from 'vue';
+  import { computed, nextTick, onMounted, ref, watch } from 'vue';
   import { useI18n } from 'vue-i18n';
   import { useRoute, useRouter } from 'vue-router';
 
@@ -249,6 +250,8 @@
     createPlatformToolManageContext,
     provideToolManageContext,
   } from '@views/tool-manage-shared/context';
+  import { purposeToScene, sceneToPurpose } from '@views/tools/api-tool/ui-extension';
+
   import Api from '@views/tool-manage-shared/create-tool/components/api/index.vue';
   import BaseInfo from '@views/tool-manage-shared/create-tool/components/base-info.vue';
   import BkVision from '@views/tool-manage-shared/create-tool/components/bkvision/index.vue';
@@ -317,8 +320,10 @@
   const isSkippingStepValidation = ref(false);
 
   const formRef = ref();
+  const validatePageForm = () => formRef.value?.validate?.() ?? Promise.resolve();
   const visibleRangeFormRef = ref();
   const comRef = ref();
+  const baseInfoRef = ref<{ focusUsageScene: () => void }>();
   const toolTypeSectionRef = ref();
   // eslint-disable-next-line func-call-spacing
   const sceneParamConfigRef = ref<{ validate: () => boolean } | null>(null);
@@ -341,6 +346,7 @@
     description: '',
     status: 'published',
     tool_type: 'data_search',
+    usage_scene: '',
     is_bkvision: false,
     data_search_config_type: 'sql',
     updated_at: '',
@@ -376,6 +382,11 @@
       output_config: {
         enable_grouping: false,
         groups: [],
+        last_debug_execution_id: '' as string | undefined,
+        result_schema: undefined as {
+          tree_data?: string | any[] | Record<string, any>;
+          kind?: 'json' | 'files' | 'mixed';
+        } | undefined,
       },
       sql: '',
       uid: '',
@@ -390,9 +401,6 @@
   // 场景/系统列表（用于参数配置区域显示名称）
   const allSceneList = ref<Array<{ id: number; name: string }>>([]);
   const allSystemList = ref<Array<{ id: string; name: string }>>([]);
-
-  // 提供响应式的工具名称给子组件
-  provide('newToolDataName', toRef(() => formData.value.name));
 
   const getSmartActionOffsetTarget = () => document.querySelector('.create-tools-page');
 
@@ -478,6 +486,7 @@
     defaultValue: new ToolDetailModel(),
     onSuccess: async (data) => {
       formData.value = data as any;
+      formData.value.usage_scene = purposeToScene(data.display_purpose);
       const visibilityFields = applyVisibilityToFormData((data as any).visibility);
       if (visibilityFields) {
         Object.assign(formData.value, visibilityFields);
@@ -521,6 +530,11 @@
       }
     }
     try {
+      if (formData.value.tool_type === 'api' && !formData.value.usage_scene) {
+        messageWarn('请选择数据查询或数据分析');
+        baseInfoRef.value?.focusUsageScene();
+        return false;
+      }
       const tastQueue = [formRef.value.validate()];
       if (comRef.value && formData.value.tool_type !== 'api') {
         tastQueue.push(comRef.value.getValue());
@@ -530,13 +544,16 @@
         // 步骤条异步切换时 comRef 可能已卸载，回退到父级调试态
         if (comRef.value?.getDebugResult) {
           const debugResult = comRef.value.getDebugResult();
-          if (!debugResult.isDoneDeBug) {
-            messageWarn(t('请先进行接口调试'));
-            return false;
-          }
-          if (debugResult.isDoneDeBug && !debugResult.isSuccess) {
-            messageWarn(t('接口调试失败'));
-            return false;
+          const skipDebug = debugResult.skipDebug;
+          if (!skipDebug) {
+            if (!debugResult.isDoneDeBug) {
+              messageWarn(t('请先进行接口调试'));
+              return false;
+            }
+            if (!debugResult.isSuccess) {
+              messageWarn(t('接口调试失败'));
+              return false;
+            }
           }
         } else if (isApiDoneDeBug.value) {
           messageWarn(t('请先进行接口调试'));
@@ -564,6 +581,9 @@
       if (!isUpdate.value) {
         formData.value.updated_time = bkVisionUpdateTime.value || null;
       }
+    } else if (formData.value.tool_type === 'api') {
+      formData.value.config = comRef.value.getFields();
+      formData.value.display_purpose = sceneToPurpose(formData.value.usage_scene);
     } else {
       formData.value.config = comRef.value.getFields();
     }
@@ -584,8 +604,14 @@
 
   const syncApiDebugSubmitState = () => {
     if (formData.value.tool_type === 'api') {
-      const hasDebugSchema = !!formData.value.config?.output_config?.result_schema?.tree_data;
-      isApiDoneDeBug.value = !hasDebugSchema;
+      const output = formData.value.config?.output_config;
+      const kind = output?.result_schema?.kind;
+      const hasDebug = !!output?.last_debug_execution_id
+        || kind === 'json'
+        || kind === 'files'
+        || kind === 'mixed'
+        || !!output?.result_schema?.tree_data;
+      isApiDoneDeBug.value = !hasDebug;
     }
   };
 
@@ -744,20 +770,20 @@
           }
         }
         window.changeConfirm = false;
-        router.push({
+        router.replace({
           name: backRouteName,
           query: {
             scene_id: route.query?.scene_id,
             scope_id: route.query?.scope_id,
             scope_type: route.query?.scope_type,
           },
+        }).catch(() => {
+          isCreating.value = false;
         });
       })
       .catch(() => {
         isSuccessful.value = false;
         isFailed.value = true;
-      })
-      .finally(() => {
         isCreating.value = false;
       });
   };
@@ -820,6 +846,9 @@
     }
     if (val === 'api') {
       isShowComponent.value = true;
+      if (!isEditMode && !formData.value.usage_scene) {
+        formData.value.usage_scene = 'data_query';
+      }
     }
   }, {
     deep: true,
@@ -851,8 +880,7 @@
     }
 
     if (val === 1 && oldVal === 2 && formData.value.tool_type !== 'bk_vision') {
-      const needsRedebug = pendingRestoreNeedsRedebug.value
-        || (formData.value.tool_type === 'api' && isApiDoneDeBug.value);
+      const needsRedebug = pendingRestoreNeedsRedebug.value;
       pendingRestoreNeedsRedebug.value = false;
       restoreToolComponentConfig({
         needsRedebug: needsRedebug && formData.value.tool_type === 'api',
@@ -1032,6 +1060,8 @@
 
   .step2-content {
     :deep(.card-part-content) {
+      margin-right: var(--bk-theme-space-16);
+      margin-left: var(--bk-theme-space-16);
       background-color: var(--bk-theme-table-header-bg);
     }
   }

@@ -75,6 +75,7 @@ export default function <T> (
     paramsMemo = params || {};
     requestSeq += 1;
     const currentSeq = requestSeq;
+    const tokenBefore = getCancelTokenSource();
     const requestHandler = options.holdLoading ? execRequest(service(params), () => {
       if (currentSeq === requestSeq) {
         loading.value = true;
@@ -112,7 +113,10 @@ export default function <T> (
         }
         options.onFinally?.();
       }) as Promise<T>;
-    cancelTokenSource = getCancelTokenSource();
+    const tokenAfter = getCancelTokenSource();
+    if (tokenAfter && tokenAfter !== tokenBefore) {
+      cancelTokenSource = tokenAfter;
+    }
     return handler;
   };
 

@@ -40,28 +40,19 @@
           ref="treeRef"
           :check-strictly="false"
           children="children"
+          class="result-field-tree"
           :data="treeData"
           expand-all
           label="name"
-          style="color: #63656e;">
-          <template #operations="node">
-            <span v-if="node.children.length === 0 ">
-              <bk-checkbox
-                v-model="node.isChecked"
-                style="padding-right: 5px;"
-                @change="(val: any) => handleCheckboxChange(val, node)" />
-            </span>
-          </template>
-          <template #nodeType="node">
-            <span v-if="node.children.length === 0 ">
-              <bk-checkbox
-                v-model="node.isChecked"
-                style="padding-right: 5px;"
-                @change="(val: any) => handleCheckboxChange(val, node)" />
-            </span>
-          </template>
+          :show-node-type-icon="false">
           <template #default="{ data }">
-            <span>{{ `${data.name}(${data.json_path})` }}</span>
+            <span class="field-tree-node">
+              <bk-checkbox
+                v-if="!data.children || data.children.length === 0"
+                v-model="data.isChecked"
+                @change="(val: any) => handleCheckboxChange(val, data)" />
+              <span class="field-tree-label">{{ `${data.name}(${data.json_path})` }}</span>
+            </span>
           </template>
         </bk-tree>
       </bk-select>
@@ -479,11 +470,19 @@
 <style lang="postcss" scoped>
 
 .content-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--bk-theme-space-6);
   margin-top: var(--bk-theme-space-16);
 
   .content-lable {
     font-size: 12px;
+    line-height: var(--bk-theme-line-height-sm);
     color: var(--bk-theme-text-default);
+  }
+
+  & + & {
+    gap: var(--bk-theme-space-8);
   }
 }
 
@@ -500,5 +499,37 @@
   .bk-node-row.is-selected {
     background-color: var(--bk-theme-surface-default) !important;
   }
+}
+
+.result-field-tree .bk-node-text {
+  display: flex;
+  align-items: center;
+  line-height: var(--bk-theme-line-height-sm);
+}
+
+.result-field-tree .field-tree-node {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--bk-theme-space-8);
+  min-height: 20px;
+  line-height: var(--bk-theme-line-height-sm);
+}
+
+.result-field-tree .field-tree-label {
+  line-height: var(--bk-theme-line-height-sm);
+}
+
+.result-field-tree .bk-checkbox {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 16px;
+  line-height: 16px;
+}
+
+.result-field-tree .bk-checkbox-input {
+  display: inline-block;
+  margin: 0;
+  vertical-align: middle;
 }
 </style>

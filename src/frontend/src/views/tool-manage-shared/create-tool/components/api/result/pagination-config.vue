@@ -45,11 +45,11 @@
           class="pagination-table">
           <div class="pagination-table-content">
             <div class="table-header-row">
-              <div class="table-cell is-required col-list-field">
-                {{ t('数据列表字段') }}
+              <div class="table-cell col-list-field">
+                <span class="header-hint">{{ t('数据列表字段') }}</span>
               </div>
-              <div class="table-cell is-required col-total-field">
-                {{ t('数据总条数字段') }}
+              <div class="table-cell col-total-field">
+                <span class="header-hint">{{ t('数据总条数字段') }}</span>
               </div>
               <div class="table-cell is-required col-page-param">
                 {{ t('页码参数名') }}
@@ -86,7 +86,7 @@
                     @after-hidden="() => { row.showListFieldPopover = false; closeAllPopovers(); }">
                     <div
                       class="field-selector pagination-field-trigger"
-                      :class="[{ 'is-error': row.listFieldError }]"
+                      :class="[{ 'is-error': row.listFieldError, 'is-open': row.showListFieldPopover }]"
                       @click="openPopover(paginationRows.indexOf(row), 'list_field', $event)">
                       <bk-tag
                         v-if="row.list_field"
@@ -143,7 +143,7 @@
                     @after-hidden="() => { row.showTotalFieldPopover = false; closeAllPopovers(); }">
                     <div
                       class="field-selector pagination-field-trigger"
-                      :class="[{ 'is-error': row.totalFieldError }]"
+                      :class="[{ 'is-error': row.totalFieldError, 'is-open': row.showTotalFieldPopover }]"
                       @click="openPopover(paginationRows.indexOf(row), 'total_field', $event)">
                       <bk-tag
                         v-if="row.total_field"
@@ -904,7 +904,7 @@
     width: 100%;
     overflow-x: auto;
     border: 1px solid var(--bk-theme-border-default);
-    border-radius: var(--bk-theme-tag-radius);
+    border-radius: var(--bk-theme-radius-8);
 
     .table-cell {
       box-sizing: border-box;
@@ -948,7 +948,7 @@
       display: flex;
       height: 42px;
       font-size: 12px;
-      line-height: 42px;
+      line-height: var(--bk-theme-line-height-sm);
       color: var(--bk-theme-text-strong);
       background: var(--bk-theme-surface-muted);
       border-bottom: 1px solid var(--bk-theme-border-default);
@@ -957,7 +957,7 @@
         display: flex;
         align-items: center;
         justify-content: flex-start;
-        padding: 0 var(--bk-theme-space-12);
+        padding: 0 var(--bk-theme-space-16);
         text-align: left;
         border-left: 1px solid var(--bk-theme-border-default);
 
@@ -971,7 +971,7 @@
         }
 
         &.is-required::after {
-          margin-left: var(--bk-theme-space-4);
+          margin-left: 2px;
           color: var(--bk-theme-color-danger-2);
           content: '*';
         }
@@ -1004,9 +1004,10 @@
 
         &.operation {
           display: flex;
+          gap: var(--bk-theme-space-16);
           justify-content: flex-start;
           align-items: center;
-          padding-left: var(--bk-theme-space-16);
+          padding: 0 var(--bk-theme-space-16);
         }
 
         /* 仅撑满触发器宽度，避免对 .bk-popover 设 display:block 破坏下拉定位 */
@@ -1018,19 +1019,37 @@
         }
       }
 
-      /* 单元格内部输入框/下拉框：去掉边框，与单元格融为一体 */
       :deep(.bk-input),
-      :deep(.bk-select-trigger),
-      :deep(.bk-select .bk-input) {
+      :deep(.bk-select-trigger) {
+        box-sizing: border-box;
         width: 100%;
         height: 42px !important;
         background: transparent;
-        border: none;
+        border: 1px solid transparent;
+        border-radius: 0;
+        outline: none !important;
+        box-shadow: none !important;
+      }
+
+      :deep(.bk-input:hover:not(.is-focused)),
+      :deep(.bk-select:hover:not(.is-focus) .bk-select-trigger) {
+        border: 1px solid var(--bk-theme-border-hover) !important;
+        outline: none !important;
+        box-shadow: none !important;
+      }
+
+      :deep(.bk-select .bk-input),
+      :deep(.bk-select .bk-input:hover),
+      :deep(.bk-select .bk-input.is-focused) {
+        border: 0 !important;
+        border-radius: 0 !important;
+        outline: none !important;
+        box-shadow: none !important;
       }
 
       /* 输入框文字与表头 12px padding 对齐 */
       :deep(.bk-input .bk-input--text) {
-        padding-left: var(--bk-theme-space-12);
+        padding-left: var(--bk-theme-space-16);
         background: transparent;
       }
 
@@ -1039,19 +1058,28 @@
         padding-left: 0;
       }
 
-      :deep(.bk-input.is-focused:not(.is-readonly)) {
-        border: 1px solid var(--bk-theme-color-brand-2);
-        outline: 0;
-       
-      }
-
+      :deep(.bk-input.is-focused:not(.is-readonly)),
       :deep(.bk-select.is-focus .bk-select-trigger) {
-        border: 1px solid var(--bk-theme-color-brand-2);
+        border: 1px solid var(--bk-theme-color-brand-2) !important;
+        outline: none !important;
+        box-shadow: none !important;
       }
 
       :deep(.bk-input--text) {
         background: transparent;
       }
+    }
+
+    > .table-body-row:last-child > .table-cell:first-child :deep(.bk-input),
+    > .table-body-row:last-child > .table-cell:first-child :deep(.bk-select-trigger),
+    > .table-body-row:last-child > .table-cell:first-child :deep(.pagination-field-trigger) {
+      border-bottom-left-radius: var(--bk-theme-radius-8) !important;
+    }
+
+    > .table-body-row:last-child > .table-cell:last-child :deep(.bk-input),
+    > .table-body-row:last-child > .table-cell:last-child :deep(.bk-select-trigger),
+    > .table-body-row:last-child > .table-cell:last-child :deep(.pagination-field-trigger) {
+      border-bottom-right-radius: var(--bk-theme-radius-8) !important;
     }
   }
 }
@@ -1089,13 +1117,24 @@
   width: 100%;
   height: 100%;
   min-height: 42px;
-  padding: 0 var(--bk-theme-space-12);
+  padding: 0 var(--bk-theme-space-16);
   overflow: hidden;
   font-size: 12px;
   cursor: pointer;
   background: transparent;
-  border: none;
+  border: 1px solid transparent;
+  border-radius: 0;
+  outline: none;
+  box-shadow: none;
   align-items: center;
+
+  &:hover:not(.is-open) {
+    border-color: var(--bk-theme-border-hover);
+  }
+
+  &.is-open {
+    border-color: var(--bk-theme-color-brand-2);
+  }
 
   &.is-error {
     border: 1px solid var(--bk-theme-color-danger-2);
@@ -1160,15 +1199,18 @@
   border: 1px solid var(--bk-theme-color-danger-2) !important;
 }
 
+.header-hint {
+  text-decoration: underline;
+  text-decoration-style: dashed;
+  text-decoration-color: var(--bk-theme-border-strong);
+  text-underline-offset: 4px;
+}
+
 .op-icon {
-  margin-left: var(--bk-theme-space-16);
-  font-size: 14px;
+  font-size: 16px;
+  line-height: 16px;
   color: var(--bk-theme-border-strong);
   cursor: pointer;
-
-  &:first-child {
-    margin-left: 0;
-  }
 
   &:hover {
     color: var(--bk-theme-text-weak);

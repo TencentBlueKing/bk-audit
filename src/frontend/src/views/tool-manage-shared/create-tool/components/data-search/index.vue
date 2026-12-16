@@ -36,8 +36,8 @@
 
   interface Props {
     dataSearchConfigType: string,
-    name: string,
-    uid: string
+    name?: string,
+    uid?: string
   }
 
   interface Config {
@@ -95,7 +95,10 @@
     getFields: () => Config;
   }
 
-  defineProps<Props>();
+  withDefaults(defineProps<Props>(), {
+    name: '',
+    uid: '',
+  });
   const { t } = useI18n();
 
   const comRef = ref();

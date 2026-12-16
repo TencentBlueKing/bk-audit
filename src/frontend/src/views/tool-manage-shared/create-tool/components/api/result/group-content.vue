@@ -282,10 +282,10 @@
     .draggable-heard {
       display: flex;
       height: 32px;
-      padding: 0 var(--bk-theme-space-12);
+      padding: 0 var(--bk-theme-space-16) 0 var(--bk-theme-space-8);
       vertical-align: middle;
-      background: var(--bk-theme-surface-muted);
-      border-radius: var(--bk-theme-tag-radius);
+      background: var(--bk-theme-surface-soft);
+      border-radius: var(--bk-theme-control-radius);
       align-items: center;
 
       .move {
@@ -293,13 +293,21 @@
         cursor: move;
       }
 
+      > span {
+        display: inline-flex;
+        gap: var(--bk-theme-space-8);
+        align-items: center;
+        margin-left: var(--bk-theme-space-8);
+      }
+
       .angle-fill-down {
         display: inline-block;
+        font-size: 12px;
+        line-height: 12px;
         color: var(--bk-theme-text-weak);
       }
 
       .heard-title {
-        margin-left: var(--bk-theme-space-4);
         font-size: 12px;
         font-weight: 700;
         line-height: 20px;
@@ -308,7 +316,6 @@
       }
 
       .edit-fill {
-        margin-left: var(--bk-theme-space-4);
         font-size: 16px;
         color: var(--bk-theme-border-strong);
         cursor: pointer;
@@ -320,7 +327,7 @@
 
       .delete {
         position: absolute;
-        right: 5px;
+        right: var(--bk-theme-space-16);
         font-size: 16px;
         color: var(--bk-theme-color-danger-2);
         cursor: pointer;

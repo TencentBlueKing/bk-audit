@@ -1,0 +1,33 @@
+.bk-notify.check-version-wrapper {
+  z-index: 99999999 !important;
+  width: 480px;
+}
+
+.bk-notify.check-version-wrapper .bk-notify-content > .bk-notify-icon {
+  display: none;
+}
+
+.bk-notify.check-version-wrapper .bk-notify-content-header,
+.bk-notify.check-version-wrapper .bk-notify-content-text {
+  padding-left: 0;
+}
+
+.bk-notify.check-version-wrapper .bk-notify-content-header {
+  color: var(--bk-theme-text-strong);
+  font-size: 16px;
+}
+
+.check-version-txt {
+  margin-top: 12px;
+  line-height: 22px;
+  color: var(--bk-theme-text-default);
+}
+
+.check-version-btn {
+  margin-top: 26px;
+  margin-bottom: 6px;
+}
+
+.check-version-btn .bk-button:first-child {
+  margin-right: var(--bk-theme-space-8);
+}

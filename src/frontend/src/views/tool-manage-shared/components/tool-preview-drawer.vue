@@ -115,6 +115,7 @@
   import useRequest from '@hooks/use-request';
 
   import { getSceneSystemParams } from '@/utils/assist/scene-system-params';
+  import { isParamRequired, isSearchFieldValueFilled } from '@/views/tools/tools-square/utils/tool-url-params';
   import ToolContent from '@/views/tools/tools-square/components/tool-content.vue';
 
   interface TagItem {
@@ -312,19 +313,10 @@
 
   // 判断字段是否有有效值
   const validateField = (field: any) => {
-    if (!field.required) {
+    if (!isParamRequired(field.required)) {
       return true;
     }
-    if (field.field_category === 'time_range_select') {
-      return Array.isArray(field.value) && field.value.length > 0;
-    }
-    if (field.field_category === 'person_select') {
-      if (Array.isArray(field.value)) {
-        return field.value.length > 0;
-      }
-      return field.value !== '';
-    }
-    return field.value !== null && field.value !== '';
+    return isSearchFieldValueFilled(field);
   };
 
   const createDialogContent = (currentToolDetail: ToolDetailModel, drawerIndex: number) => {

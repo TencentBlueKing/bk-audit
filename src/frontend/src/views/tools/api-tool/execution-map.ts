@@ -1,0 +1,163 @@
+import { formatDurationClock } from '@model/application/execution-protocol';
+
+import ToolManageService from '@service/tool-manage';
+
+import type { HistoryRecord } from './components/history-drawer.vue';
+import type { ResultFile } from './ui-extension';
+
+const parseAt = (value?: string | null) => {
+  if (!value) return Number.NaN;
+  const parsed = Date.parse(value);
+  return Number.isNaN(parsed) ? Number.NaN : parsed;
+};
+
+const readDurationMs = (value: unknown) => {
+  if (value == null || value === '') return null;
+  const ms = Number(value);
+  return Number.isFinite(ms) ? ms : null;
+};
+
+/** 进行中：现在减提交时间；已结束：结束时间减提交时间，没有结束时间再用 duration_ms。 */
+export const resolveToolElapsed = (input: {
+  status: HistoryRecord['status'];
+  submittedAt?: string | null;
+  finishedAt?: string | null;
+  durationMs?: number | null;
+  now?: number;
+}) => {
+  const start = parseAt(input.submittedAt);
+  if (input.status === 'running') {
+    if (Number.isNaN(start)) return '--';
+    const seconds = Math.max(0, Math.floor(((input.now ?? Date.now()) - start) / 1000));
+    return formatDurationClock(seconds);
+  }
+  const end = parseAt(input.finishedAt);
+  if (!Number.isNaN(start) && !Number.isNaN(end) && end >= start) {
+    return formatDurationClock(Math.floor((end - start) / 1000));
+  }
+  if (input.durationMs == null) return '--';
+  return formatDurationClock(Math.max(0, Math.round(input.durationMs / 1000)));
+};
+
+const filenameFromHeader = (header: string | null, fallback: string) => {
+  if (!header) return fallback;
+  const encoded = header.match(/filename\*=UTF-8''([^;]+)/i);
+  if (encoded?.[1]) {
+    try {
+      return decodeURIComponent(encoded[1]);
+    } catch {
+      return encoded[1];
+    }
+  }
+  const plain = header.match(/filename="?([^";]+)"?/i);
+  return plain?.[1] || fallback;
+};
+
+/** 源文件走原下载地址。export_format=pdf 失败时响应是 JSON，把 message 抛出。 */
+export const saveAttachment = async (url: string, fallbackName: string) => {
+  const response = await fetch(url, { credentials: 'include' });
+  const type = response.headers.get('content-type') || '';
+  if (type.includes('json')) {
+    const body = await response.json().catch(() => null);
+    throw new Error((body && typeof body.message === 'string' && body.message) || '下载失败');
+  }
+  if (!response.ok) throw new Error('下载失败');
+  const blob = await response.blob();
+  const name = filenameFromHeader(response.headers.get('content-disposition'), fallbackName);
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = objectUrl;
+  link.download = name;
+  link.click();
+  URL.revokeObjectURL(objectUrl);
+};
+
+export const pdfAttachmentUrl = (url?: string) => {
+  if (!url) return '';
+  const next = new URL(url, window.location.origin);
+  next.searchParams.set('export_format', 'pdf');
+  return next.toString();
+};
+
+const formatTime = (value?: string | null) => {
+  if (!value) return '--';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+};
+
+export const mapStatus = (status?: string): HistoryRecord['status'] => {
+  if (status === 'succeeded') return 'success';
+  if (status === 'timed_out') return 'timeout';
+  if (status === 'submitting' || status === 'processing') return 'running';
+  return 'failed';
+};
+
+export const isRunningStatus = (status?: string) => status === 'submitting' || status === 'processing';
+
+export const attachmentsToFiles = (attachments: any[] = []): ResultFile[] => attachments.map((item, index) => {
+  const name = String(item?.filename || `文件${index + 1}`);
+  const contentType = String(item?.content_type || '').toLowerCase();
+  const lowerName = name.toLowerCase();
+  let kind: ResultFile['kind'] = 'other';
+  if (contentType.startsWith('image/') || /\.(png|jpe?g|gif|webp)$/i.test(lowerName)) kind = 'image';
+  else if (contentType.includes('html') || lowerName.endsWith('.html')) kind = 'html';
+  else if (contentType.includes('markdown') || lowerName.endsWith('.md')) kind = 'markdown';
+  else if (contentType.includes('zip') || lowerName.endsWith('.zip')) kind = 'zip';
+  const id = item?.attachment_id ? String(item.attachment_id) : '';
+  const isCsv = contentType.includes('csv') || lowerName.endsWith('.csv');
+  const previewable = item?.previewable === true && kind !== 'zip' && !isCsv && !!id;
+  const exportFormats = Array.isArray(item?.export_formats)
+    ? item.export_formats.map((format: unknown) => String(format))
+    : [];
+  return {
+    id: id || `${name}-${index}`,
+    name,
+    description: previewable ? '' : '不可预览，仅支持下载',
+    previewable,
+    kind,
+    url: id ? ToolManageService.executionAttachmentUrl(id, previewable ? 'inline' : 'attachment') : undefined,
+    downloadUrl: id ? ToolManageService.executionAttachmentUrl(id, 'attachment') : undefined,
+    exportFormats,
+  };
+});
+
+export const mapExecution = (row: any): HistoryRecord => {
+  const summary = Array.isArray(row?.input_summary) ? row.input_summary : [];
+  const refill: Record<string, unknown> = {};
+  summary.forEach((item: any) => {
+    if (item?.refillable && item?.hidden !== true && item?.raw_name) {
+      refill[item.raw_name] = item.value;
+    }
+  });
+  const status = mapStatus(row?.status);
+  const submittedAt = row?.submitted_at ? String(row.submitted_at) : '';
+  const finishedAtRaw = row?.finished_at ? String(row.finished_at) : '';
+  const durationMs = readDurationMs(row?.duration_ms);
+  return {
+    id: String(row?.execution_id || ''),
+    time: formatTime(submittedAt),
+    submittedAt,
+    conditions: summary.map((item: any) => ({
+      label: item?.display_name || item?.raw_name || '',
+      value: item?.hidden ? '' : String(item?.value ?? ''),
+      hidden: item?.hidden === true,
+    })),
+    durationMs,
+    durationText: resolveToolElapsed({
+      status,
+      submittedAt,
+      finishedAt: finishedAtRaw,
+      durationMs,
+    }),
+    status,
+    upstreamStatus: row?.status || '',
+    reason: row?.message || '',
+    refill,
+    taskId: row?.execution_id,
+    responseMode: row?.execution_mode,
+    updatedAt: formatTime(row?.updated_at),
+    finishedAt: formatTime(finishedAtRaw),
+    finishedAtRaw,
+    files: status === 'success' ? attachmentsToFiles(row?.attachments) : [],
+  };
+};

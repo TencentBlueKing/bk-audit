@@ -25,3 +25,23 @@ export const formatTimeRangeSelectValue = (value: unknown): unknown => {
   }
   return value;
 };
+
+/** API 工具和时间范围依赖提交两个毫秒整数。相对表达式按当前时区展开。 */
+export const toEpochRange = (value: unknown): [number, number] | null => {
+  if (!Array.isArray(value) || value.length !== 2) return null;
+  if (value.some(item => item === null || item === undefined || item === '')) return null;
+  if (value.every(item => typeof item === 'number' && Number.isFinite(item))) {
+    return [Math.trunc(value[0]), Math.trunc(value[1])];
+  }
+  try {
+    const date = new DateRange(value as [string, string], 'YYYY-MM-DD HH:mm:ss', window.timezone);
+    const start = date.startDate?.valueOf();
+    const end = date.endDate?.valueOf();
+    if (typeof start === 'number' && typeof end === 'number' && Number.isFinite(start) && Number.isFinite(end)) {
+      return [Math.trunc(start), Math.trunc(end)];
+    }
+  } catch {
+    return null;
+  }
+  return null;
+};

@@ -19,11 +19,14 @@ import type ToolDetailModel from '@model/tool/tool-detail';
 import type ToolInfoModel from '@model/tool/tool-info';
 import type {
   CreatePlatformToolPayload,
+  DataSourceInfo,
+  DataSourceQueryPayload,
   EditModelParseSqlParams,
   ParseSqlParams,
   SceneToolWritePayload,
   ToolDebugPayload,
   ToolExecutePayload,
+  ToolExecutionQuery,
   UpdatePlatformToolPayload,
   UpdateSceneToolPayload,
 } from '@model/tool/tool-manage-types';
@@ -154,7 +157,7 @@ class ToolManage extends ModuleBase {
       },
     });
   }
-  // 工具执行
+  // 工具执行。uid 仍留在请求体里，避免影响存量 SQL / 图表执行。
   getToolsExecute(params: ToolExecutePayload, payload = {} as IRequestPayload) {
     return Request.post(`${this.path}/tool/${params.uid}/execute/`, { params, payload });
   }
@@ -246,6 +249,37 @@ class ToolManage extends ModuleBase {
     return Request.post<Array<{ id: number | string; name: string }>>(
       `${this.path}/tool/input_variable_candidates/`,
       { params },
+    );
+  }
+  // 当前登录人的执行记录
+  getExecutions(params: ToolExecutionQuery) {
+    return Request.get(`${this.path}/tool/executions/?${processedParams(params).toString()}`);
+  }
+  // 一次执行的详情
+  getExecutionDetail(executionId: string) {
+    return Request.get(`${this.path}/tool/executions/${executionId}/`);
+  }
+  executionAttachmentUrl(
+    attachmentId: string,
+    disposition: 'inline' | 'attachment' = 'attachment',
+    exportFormat?: string,
+  ) {
+    const prefix = (window.PROJECT_CONFIG.AJAX_URL_PREFIX || '').replace(/\/$/, '');
+    const query = new URLSearchParams({ disposition });
+    if (exportFormat) query.set('export_format', exportFormat);
+    return `${prefix}/${this.path.replace(/^\//, '')}/tool/execution_attachments/${attachmentId}/?${query.toString()}`;
+  }
+  // 管理端已授权数据源
+  getDataSources(params: { scene_id?: number } = {}) {
+    const query = processedParams(params).toString();
+    const suffix = query ? `?${query}` : '';
+    return Request.get<Array<DataSourceInfo>>(`${this.path}/tool/data_sources/${suffix}`);
+  }
+  // 按依赖查询动态候选
+  queryDataSource(params: DataSourceQueryPayload) {
+    return Request.post<{ items: Array<{ value: string | number | boolean; label: string }> }>(
+      `${this.path}/tool/data_sources/query/`,
+      { params, payload: { catchError: true } },
     );
   }
 }

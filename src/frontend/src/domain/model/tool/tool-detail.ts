@@ -48,6 +48,7 @@ export default class ToolDetail {
   radioGroupValue?: string;
   users?: string[];
   tool_type: string;
+  display_purpose?: 'query' | 'analysis' | '';
   description: string;
   namespace: string;
   tags: Array<string>;
@@ -136,6 +137,12 @@ export default class ToolDetail {
         position: string;
         result_schema?: any;
       }>;
+      result_schema?: {
+        tree_data?: unknown;
+        kind?: 'json' | 'files' | 'mixed';
+      };
+      response_mode?: 'sync' | 'async';
+      last_debug_execution_id?: string;
     };
     sql: string;
     uid: string;
@@ -148,6 +155,7 @@ export default class ToolDetail {
     this.uid = payload.uid;
     this.version = payload.version;
     this.tool_type = payload.tool_type;
+    this.display_purpose = payload.display_purpose;
     this.description = payload.description;
     this.namespace = payload.namespace;
     this.config = payload.config;

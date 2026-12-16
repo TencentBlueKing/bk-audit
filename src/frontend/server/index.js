@@ -22,6 +22,13 @@ const artTemplate = require('express-art-template');
 const path = require('path');
 
 const app = new Express();
+
+// 版本文件不能被 history fallback 改写成首页，否则轮询读到的是 HTML。
+app.get('/static_version.txt', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.type('text/plain');
+  res.sendFile(path.join(__dirname, '../dist/static_version.txt'));
+});
 const PORT = process.env.PORT || 5000;
 const http = axios.create({
   withCredentials: true,

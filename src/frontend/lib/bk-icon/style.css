@@ -491,3 +491,9 @@ url("fonts/iconcool.eot?#iefix") format("embedded-opentype");
 .audit-icon-sqlxiao:before {
 	content: "\e1ca";
 }
+.audit-icon-ziduan:before {
+	content: "\e1cb";
+}
+.audit-icon-tishi-2:before {
+	content: "\e1cc";
+}

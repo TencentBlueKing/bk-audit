@@ -378,7 +378,7 @@
 
   interface Props {
     outputFields: Array<Record<string, any>>;
-    newToolName: string;
+    newToolName?: string;
     allToolsData: Array<ToolDetailModel>;
     tagData: Array<{
       tag_id: string

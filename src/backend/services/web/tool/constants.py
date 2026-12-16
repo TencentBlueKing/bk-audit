@@ -79,6 +79,7 @@ class FieldCategory(TextChoices):
     TIME_RANGE_SELECT = "time_range_select", gettext_lazy("时间范围选择器")
     TIME_SELECT = "time_select", gettext_lazy("时间选择器")
     PERSON_SELECT = "person_select", gettext_lazy("人员选择器")
+    SINGLE_PERSON_SELECT = "single_person_select", gettext_lazy("单选人员选择器")
     MULTISELECT = "multiselect", gettext_lazy("下拉列表")
 
 
@@ -513,6 +514,7 @@ class ApiStandardInputVariable(ApiInputVariableBase):
         FieldCategory.NUMBER_INPUT,
         FieldCategory.TIME_SELECT,
         FieldCategory.PERSON_SELECT,
+        FieldCategory.SINGLE_PERSON_SELECT,
     ] = PydanticField(title=gettext_lazy("前端类型"))
 
 
