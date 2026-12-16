@@ -76,6 +76,10 @@ class TestExecuteToolUsageSource(TestCase):
         mock_executor.execute.return_value = mock.Mock(model_dump=mock.Mock(return_value={"panel_id": "p1"}))
         with (
             mock.patch("services.web.tool.resources.get_request_username", return_value="alice"),
+            mock.patch(
+                "services.web.tool.resources.get_local_request",
+                return_value=mock.Mock(user=mock.Mock(is_authenticated=True, username="alice")),
+            ),
             mock.patch("services.web.tool.resources.assert_caller_context_permission"),
             mock.patch("services.web.tool.resources.ToolExecutorFactory.create_from_tool", return_value=mock_executor),
             mock.patch("services.web.tool.resources.recent_tool_usage_manager.record_usage") as m_record,
@@ -110,5 +114,5 @@ class TestExecuteToolUsageSource(TestCase):
         m_record = self._execute(ExecuteToolAPIGW)
 
         args, kwargs = m_record.call_args
-        self.assertEqual(args, ("admin", self.tool.uid))
+        self.assertEqual(args, ("alice", self.tool.uid))
         self.assertEqual(kwargs, {"for_square": False})
