@@ -133,16 +133,20 @@ class TestSyncIamSystems(TestCase):
         from apps.meta.models import ResourceTypeMissingAncestor
 
         exc = ResourceTypeMissingAncestor(system_id="sys_a", resource_type_id="scene", ancestor="space")
-        with mock.patch("apps.meta.tasks.IAMV3SystemSyncer"), mock.patch(
+        with mock.patch("apps.meta.tasks.IAMV3SystemSyncer") as v3_syncer, mock.patch(
             "apps.meta.tasks.IAMV4SystemSyncer"
         ) as v4_syncer, mock.patch("apps.meta.tasks.logger") as logger_mock:
+            # 任务用类的 __name__ 记日志；MagicMock 默认没有该属性，访问时会再抛 AttributeError。
+            v3_syncer.__name__ = "IAMV3SystemSyncer"
+            v4_syncer.__name__ = "IAMV4SystemSyncer"
             v4_syncer.return_value.sync_resources_actions.side_effect = exc
             sync_iam_systems()
         logger_mock.error.assert_called_once()
+        self.assertIn("IAMV4SystemSyncer", logger_mock.error.call_args.args[0])
         logger_mock.warning.assert_not_called()
 
     def test_sync_tree_missing_ancestor_raises_specific_error(self):
-        """缺失祖先时 _sync_tree 抛专用异常，供同步任务按条处理。"""
+        """缺失祖先时保存资源类型抛专用异常，由同步器回滚并跳过该系统。"""
         from apps.meta.models import ResourceTypeMissingAncestor
 
         system = System.objects.create(
