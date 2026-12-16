@@ -141,6 +141,8 @@ sequenceDiagram
 }
 ```
 
+同步执行或完整调试返回 `err_type=request_error` 时，按失败处理并展示外层 `message`。例如三方返回 HTTP 200 但附件转存失败，`status_code` 仍为 200，完整调试保留 `execution_id`，附件列表为空。
+
 同步文件结果返回 `execution_id` 和 `attachments`。纯文件的 `result` 示例为 `null`，混合结果同时提供结构化 `result`。分页设置 `record_history: false` 时不新增用户可见历史。若该页返回文件，仍为该次文件生成独立的父执行记录，通过该页响应返回的 ID 访问。
 
 ```json
@@ -317,6 +319,8 @@ sequenceDiagram
 ```
 
 ## 管理端调试
+
+保存异步配置和完整调试时，`poll_interval_seconds` 必须小于 `timeout_minutes × 60`。截止时刻不再发起轮询。
 
 三种调试共用 `POST /tool_execute_debug/`。请求体提供 `tool_type`、`config` 和 `params`。管理页按下表传参。场景 ID 示例为 17，编辑已有工具时调试须传该工具的 `uid`。平台管理需平台管理权限，场景管理需所属场景管理权限。
 

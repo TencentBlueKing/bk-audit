@@ -228,6 +228,7 @@ class ToolExecutionAccess:
             "scope_id",
             "execution_mode",
             "status",
+            "message",
             "created_at",
             "finished_at",
             "input_data",

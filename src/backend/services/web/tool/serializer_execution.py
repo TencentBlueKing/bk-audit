@@ -10,6 +10,7 @@ from services.web.tool.constants import (
     INVALID_POLL_PATH_MESSAGE,
     ApiDebugStage,
     ApiToolConfig,
+    ApiToolErrorType,
     ApiToolRequestConfig,
     ApiToolTrialConfig,
     ApiVariablePosition,
@@ -108,6 +109,8 @@ class ExecuteToolRespSerializer(serializers.Serializer):
 class ToolSyncExecutionResultSerializer(serializers.Serializer):
     execution_id = serializers.UUIDField()
     status_code = serializers.IntegerField(min_value=100, max_value=599)
+    err_type = serializers.ChoiceField(choices=[ApiToolErrorType.REQUEST_ERROR], required=False)
+    message = serializers.CharField(required=False, help_text=gettext_lazy("同步请求、响应解析或附件转存失败时的提示"))
     result = serializers.JSONField(required=False, allow_null=True)
     attachments = ToolAttachmentMetadataSerializer(many=True)
 

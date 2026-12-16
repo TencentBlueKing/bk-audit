@@ -271,6 +271,16 @@ def test_tool_display_purpose_does_not_change_iam_resource_attributes():
     assert "display_purpose" not in schema.properties
 
 
+@pytest.mark.parametrize("interval", [60, 120])
+def test_first_poll_must_precede_timeout(async_config, interval):
+    polling = async_config["output_config"]["polling"]
+    polling.update(timeout_minutes=1, poll_interval_seconds=interval)
+    with pytest.raises(ValidationError, match="轮询间隔必须小于任务超时时间"):
+        ApiToolConfig.model_validate(async_config)
+    polling["poll_interval_seconds"] = 59
+    assert ApiToolConfig.model_validate(async_config).output_config.polling.poll_interval_seconds == 59
+
+
 def test_async_configuration_accepts_polling_and_defaults_to_ten_seconds(async_config):
     config = ApiToolConfig.model_validate(async_config).model_dump(mode="json")
     assert config["output_config"]["polling"]["poll_interval_seconds"] == 10

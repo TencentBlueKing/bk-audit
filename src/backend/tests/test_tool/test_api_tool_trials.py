@@ -11,6 +11,7 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from core.exceptions import ValidationError
+from core.utils.renderers import APIRenderer
 from services.web.scene.models import Scene
 from services.web.tool import resources
 from services.web.tool.models import Tool, ToolExecution
@@ -34,6 +35,24 @@ def _debug(config, stage, *, context=None, **params):
             **(context or {}),
         }
     )
+
+
+@pytest.mark.django_db
+def test_full_debug_reports_storage_failure_after_upstream_success(file_tool):
+    tool, _ = file_tool
+    upstream = UpstreamResponse("text/markdown", b"# Report", disposition='attachment; filename="report.md"')
+    with (
+        patch("services.web.tool.executor.tool.requests.request", return_value=upstream),
+        patch("services.web.tool.attachments.write_attachment", side_effect=OSError("private storage details")),
+        patch("services.web.tool.attachments.delete_attachment"),
+    ):
+        result = _debug(deepcopy(tool.config), "full")
+    data = result["data"]
+    record = ToolExecution.objects.get(uid=data["execution_id"])
+    assert record.status == "failed"
+    assert data["status_code"] == 200 and data["err_type"] == "request_error"
+    assert data["attachments"] == [] and data["result"] is None
+    assert APIRenderer._extract_tool_execute_message(result) == data["message"] == record.message == "文件转存失败"
 
 
 @pytest.mark.django_db

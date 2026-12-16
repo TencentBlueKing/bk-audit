@@ -1225,7 +1225,7 @@ class ApiToolExecutorTestCase(DjangoTestCase):
 
     @patch('requests.request')
     def test_execute_request_exception(self, mock_requests_request):
-        mock_requests_request.side_effect = requests.RequestException("boom")
+        mock_requests_request.side_effect = requests.RequestException("connection failed: /?key=sample-secret")
 
         params_data = {
             "tool_variables": [
@@ -1243,7 +1243,7 @@ class ApiToolExecutorTestCase(DjangoTestCase):
         self.assertEqual(result.status_code, 500)
         self.assertIsNone(result.result)
         self.assertEqual(result.err_type, ApiToolErrorType.REQUEST_ERROR)
-        self.assertEqual(result.message, "boom")
+        self.assertEqual(result.message, "调用上游接口失败")
 
     def test_render_request_params_missing_required(self):
         params_data = {
@@ -2247,7 +2247,7 @@ class TestApiToolExecutor(TestCase):
 
         self.assertEqual(result.status_code, 500)
         self.assertEqual(result.err_type, ApiToolErrorType.REQUEST_ERROR)
-        self.assertIn("Connection timeout", result.message)
+        self.assertEqual(result.message, "调用上游接口失败")
 
     @mock.patch('services.web.tool.executor.tool.requests.request')
     def test_execute_ieop_auth_url_parsing(self, mock_request):
