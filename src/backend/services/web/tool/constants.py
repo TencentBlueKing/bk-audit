@@ -18,7 +18,7 @@ to the current version of the project delivered to anyone in the future.
 import abc
 from string import Formatter
 from typing import Annotated, Any, Dict, List, Literal, Optional, Union
-from urllib.parse import quote, urlsplit
+from urllib.parse import parse_qsl, quote, urlsplit
 from uuid import UUID
 
 from django.utils.translation import gettext, gettext_lazy
@@ -595,6 +595,12 @@ def normalize_single_person(value: Any) -> str:
     return value.strip()
 
 
+def normalize_person_list(value: str | list) -> list:
+    """统一人员数组和存量逗号串的空白处理，保留空项和原类型供数据源严格校验。"""
+    people = value.split(",") if isinstance(value, str) else value
+    return [item.strip() if isinstance(item, str) else item for item in people]
+
+
 class ApiStandardInputVariable(ApiInputVariableBase):
     """
     标准输入变量
@@ -855,6 +861,13 @@ def api_request_origin(url: str) -> tuple:
     return parsed.scheme, parsed.hostname, port
 
 
+def validate_url_query_names(query: str, names: set[str]) -> None:
+    # Requests 会追加同名参数，各上游取首值或末值的规则不同，不能依赖参数顺序。
+    for name, _ in parse_qsl(query, keep_blank_values=True):
+        if name in names:
+            raise ValueError(gettext("URL 中的 Query 参数 %s 与配置重复") % name)
+
+
 class ApiPollRequest(BaseModel):
     method: ApiRequestMethod
     url: str
@@ -877,6 +890,9 @@ class ApiPollRequest(BaseModel):
         positions = [(param.position, param.name) for param in self.parameters]
         if len(positions) != len(set(positions)):
             raise ValueError(gettext("轮询请求同一位置的参数名不能重复"))
+        validate_url_query_names(
+            url.query, {name for position, name in positions if position == ApiVariablePosition.QUERY}
+        )
         if fields != {param.name for param in self.parameters if param.position == ApiVariablePosition.PATH}:
             raise ValueError(gettext("轮询路径占位符与路径参数不一致"))
         if self.method == ApiRequestMethod.GET and any(
@@ -1018,6 +1034,10 @@ class ApiToolRequestConfig(BaseModel):
             if isinstance(field, ApiDynamicSelectInputVariable)
         }
         if dynamic:
+            validate_url_query_names(
+                urlsplit(self.api_config.url).query,
+                {name for position, name in dynamic if position == ApiVariablePosition.QUERY},
+            )
             for position, name, raw_name in self._request_targets():
                 owner = dynamic.get((position, name))
                 if owner is not None and owner != raw_name:

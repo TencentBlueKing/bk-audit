@@ -383,7 +383,7 @@ sequenceDiagram
 
 ### 试调轮询
 
-`params.poll_params` 是对象数组。每项必填 `position`、`name` 和非 `null` 的 `value`。`position` 可取 `path`、`query` 或 `body`。保存配置时的固定路径值与试调路径值均须是非空字符串或整数，且不能为 `.` 或 `..`。Query 和 Body 值仍按各自位置接收 JSON 值。按 `poll_request.parameters` 的位置和名称组合各填一项。不同位置的同名参数可填不同值。缺项、多项、重复组合或非法值均返回 400。没有轮询参数时传空数组。可先省略任务 ID 提取、状态和结果映射。
+`params.poll_params` 是对象数组。每项必填 `position`、`name` 和非 `null` 的 `value`。`position` 可取 `path`、`query` 或 `body`。保存配置时的固定路径值与试调路径值均须是非空字符串或整数，且不能为 `.` 或 `..`。Query 和 Body 值仍按各自位置接收 JSON 值。按 `poll_request.parameters` 的位置和名称组合各填一项。不同位置的同名参数可填不同值。轮询 Query 参数、提交时的动态选值 Query 参数都不能与各自 URL 中已有的查询参数重名，即使 URL 中的值为空。缺项、多项、重复组合或非法值均返回 400。没有轮询参数时传空数组。可先省略任务 ID 提取、状态和结果映射。
 
 ```json
 {
@@ -479,7 +479,7 @@ sequenceDiagram
 平台侧先登记启用的数据源，通过场景绑定授予使用范围。`GET /data_sources/?scene_id=17` 供管理表单读取已授权且启用的数据源及依赖，仅返回 `uid`、`name` 和 `parameter_schema`。依赖的 `value_type` 是可选兼容元数据，声明时原样返回，省略时不补齐。它不决定校验或 SQL 绑定类型。
 
 - 内置依赖按 `source.field_category` 解析。`number_input` 传数字，`time_select` 传毫秒整数。`time_range_select` 用参数声明中的 `split_config` 拆分 SQL 绑定名，工具输入字段里的同名配置独立指定上游参数名。
-- `single_person_select` 传单个 RTX。`person_select` 的 `source.multiple=true` 表示列表，SQL 接收人员列表，上游 API 接收逗号串。存量单人声明继续支持单人值。多选下拉仅兼容存量配置。
+- `single_person_select` 传单个 RTX。`person_select` 的 `source.multiple=true` 表示列表，每个 RTX 去除首尾空白后，SQL 接收人员列表，上游 API 接收逗号串。存量单人声明继续支持单人值。多选下拉仅兼容存量配置。
 - 平台依赖只声明 `source.kind=platform` 和 `uid`，按父候选实际类型绑定，工具引用和平台依赖均不配置多选。当前平台数据源组件为单选。
 - 候选查询按每个依赖自己的 `required` 判断是否必填。选填空值不生成 SQL 绑定，模板应按变量是否存在决定是否拼接对应条件。
 
