@@ -73,6 +73,39 @@ def digest(output):
     return next(line.split("=", 1)[1] for line in output.splitlines() if line.startswith("plan_digest="))
 
 
+@pytest.mark.parametrize(
+    "multi_tenant,run_mode,stage",
+    [(False, "PRODUCT", "prod"), (False, "STAGING", "stage"), (True, "STAGING", "prod")],
+)
+def test_model_preview_uses_runtime_gateway_while_serving_v3(invoke, monkeypatch, multi_tenant, run_mode, stage):
+    run, session = invoke
+    session.request.side_effect = existing()
+    monkeypatch.setattr("api.utils.APIGW_URL_FORMAT", "https://gateway.example.test/api/{api_name}/{stage}")
+    with override_settings(
+        IAM_PERMISSION_BACKEND="v3",
+        BK_IAM_V4_API_URL="",
+        BKIAM_APIGW_NAME="custom-iam",
+        BKPAAS_MULTI_TENANT_MODE=multi_tenant,
+        RUN_MODE=run_mode,
+    ):
+        output = run()
+
+    gateway = f"https://gateway.example.test/api/custom-iam/{stage}"
+    assert f"dry-run gateway={gateway}" in output
+    assert session.request.call_args_list[0].args[1] == gateway + BASE + "bk-audit/"
+    assert methods(session) == ["GET"] * 4
+
+
+def test_model_preview_rejects_invalid_default_before_request(invoke, monkeypatch):
+    run, session = invoke
+    monkeypatch.setattr("api.utils.APIGW_URL_FORMAT", "http://gateway.example.test/{api_name}/{stage}")
+    with override_settings(BK_IAM_V4_API_URL="", IAM_PERMISSION_BACKEND="v3"), pytest.raises(
+        CommandError, match="HTTPS"
+    ):
+        run()
+    session.request.assert_not_called()
+
+
 def test_omitted_lists_keep_existing_access(invoke):
     run, session = invoke
     current = {**SYSTEM, "clients": ["audit", "automation"], "managers": ["iam_owner"]}

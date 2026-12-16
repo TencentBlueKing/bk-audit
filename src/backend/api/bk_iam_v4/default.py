@@ -32,7 +32,6 @@ from api.bk_iam_v4.serializers import (
     AddAuthorizationRequestSerializer,
     BatchCreateRoleRequestSerializer,
     DeleteRoleRequestSerializer,
-    DirectAuthByActionsRequestSerializer,
     DirectAuthByResourcesRequestSerializer,
     DirectAuthRequestSerializer,
     GeneratePermApplyUrlRequestSerializer,
@@ -157,7 +156,12 @@ class RetrieveCallbackSystemResource(RetrieveSystemResource):
             return super().parse_response(response)
         except APIRequestError as error:
             # 回调对外只返回 503，内部保留网关错误信息，不输出包含凭据的响应体。
-            logger.error("IAM V4 callback credential lookup failed: %s", error.message)
+            logger.error(
+                "IAM V4 callback credential lookup failed: status=%s code=%s request_id=%s",
+                error.status_code,
+                error.data.get("code"),
+                error.data.get("request_id"),
+            )
             raise
 
     def build_header(self, validated_request_data):
@@ -183,14 +187,6 @@ class DirectAuthResource(IAMV4BaseResource):
     method = "POST"
     url_keys = ["system_id"]
     RequestSerializer = DirectAuthRequestSerializer
-
-
-class DirectAuthByActionsResource(IAMV4BaseResource):
-    name = gettext_lazy("IAM V4 批量操作直接鉴权")
-    action = "/api/v1/open/rbac/authorization/systems/{system_id}/auth-by-actions/"
-    method = "POST"
-    url_keys = ["system_id"]
-    RequestSerializer = DirectAuthByActionsRequestSerializer
 
 
 class DirectAuthByResourcesResource(IAMV4BaseResource):

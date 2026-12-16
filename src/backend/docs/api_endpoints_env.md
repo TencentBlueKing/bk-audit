@@ -73,7 +73,7 @@
 - IAM V4：`BK_IAM_V4_API_URL` 优先使用 `BKAPP_BK_IAM_V4_API_URL`；未填则按 `BKAPP_BKIAM_APIGW_NAME` 构造 APIGW 地址。
     - 多租户用 `prod`；单租户生产用 `prod`，非生产用 `stage`。
     - 启用 IAM V4 时，在加载配置时校验最终地址：必须是带 stage 路径的 HTTPS URL，不允许包含账号密码、查询参数或片段。不合法直接报错。
-    - V4 回调取 token 也使用该地址；模型同步命令必须显式设置 `BKAPP_BK_IAM_V4_API_URL`，不会使用默认地址。
+    - V4 回调取 token 和模型同步命令共用上述网关解析规则。模型同步在 V3 模式下也会校验最终地址。
 
 **示例：仅覆盖 APIGW 名称**
 

@@ -24,7 +24,6 @@ from api.utils import get_agent_base_url, get_endpoint, normalize_iam_v4_gateway
 from core.tenant import use_multi_tenant_mode
 
 APIGW_ENABLED = settings.USE_APIGW
-_TENANT_ENABLED = use_multi_tenant_mode()
 
 # 权限中心
 BK_IAM_API_URL = get_endpoint(settings.BK_IAM_APIGW_NAME, stag="stage")
@@ -84,11 +83,15 @@ BK_VISION_API_URL = settings.BK_VISION_API_URL
 if not BK_VISION_API_URL:
     BK_VISION_API_URL = get_endpoint(settings.BK_VISION_API_NAME, APIProvider.APIGW, stag="stag-new")
 
-# BK IAM V4
-# 显式配置优先；未配置时，多租户走 prod，单租户沿用原有环境规则。
-BK_IAM_V4_API_URL = settings.BK_IAM_V4_API_URL or get_endpoint(
-    settings.BKIAM_APIGW_NAME, APIProvider.APIGW, stag="stage", stage="prod" if _TENANT_ENABLED else None
-)
+
+def get_iam_v4_gateway_url() -> str:
+    """业务请求和模型同步共用网关选择规则，模型同步在 V3 模式下也可执行。"""
+    return settings.BK_IAM_V4_API_URL or get_endpoint(
+        settings.BKIAM_APIGW_NAME, APIProvider.APIGW, stag="stage", stage="prod" if use_multi_tenant_mode() else None
+    )
+
+
+BK_IAM_V4_API_URL = get_iam_v4_gateway_url()
 if settings.IAM_PERMISSION_BACKEND == "v4":
     # 启用 V4 时只校验一次最终网关，调用方直接使用；不在错误里带出配置值。
     try:
