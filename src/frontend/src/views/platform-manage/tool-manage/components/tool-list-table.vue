@@ -848,16 +848,24 @@
             </bk-button>
             {isReferenced ? (
               <span
+                class="delete-disabled-wrap"
                 v-bk-tooltips={{
                   content: t('该工具正在被{strategies}使用，无法删除', { strategies: referencedStrategyNames }),
                   placement: 'bottom',
                   extCls: 'tool-strategy-ref-tips',
                 }}>
-                <span class="delete-disabled">{t('删除')}</span>
+                <bk-button
+                  text
+                  theme="primary"
+                  disabled
+                  class="action-btn-disabled">
+                  {t('删除')}
+                </bk-button>
               </span>
             ) : (
               <bk-button
                 text
+                theme="primary"
                 onClick={() => emit('delete', row)}>
                 {t('删除')}
               </bk-button>
@@ -1035,9 +1043,20 @@
     }
   }
 
-  .delete-disabled {
-    color: var(--bk-theme-border-strong);
+  :deep(.delete-disabled-wrap) {
     cursor: not-allowed;
+  }
+
+  :deep(.action-cell .action-btn-disabled.bk-button.bk-button-primary.is-text),
+  :deep(.action-cell .action-btn-disabled.bk-button.bk-button-primary.is-text.is-disabled) {
+    color: var(--bk-theme-border-strong) !important;
+    pointer-events: none;
+    cursor: not-allowed;
+  }
+
+  :deep(.action-cell .action-btn-disabled.bk-button.bk-button-primary.is-text:hover),
+  :deep(.action-cell .action-btn-disabled.bk-button.bk-button-primary.is-text.is-disabled:hover) {
+    color: var(--bk-theme-border-strong) !important;
   }
 </style>
 
