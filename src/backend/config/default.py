@@ -226,7 +226,7 @@ BKSEC_PLUGIN_CONFIG_API_URL = os.getenv("BKAPP_BKSEC_PLUGIN_CONFIG_API_URL")
 BKSEC_MOCK_ENABLED = strtobool(os.getenv("BKAPP_BKSEC_MOCK_ENABLED", "False"))
 BK_ITSM_APIGW_NAME = os.getenv("BKAPP_BK_ITSM_APIGW_NAME", "bk-itsm")
 BKIAM_APIGW_NAME = os.getenv("BKAPP_BKIAM_APIGW_NAME", "bkiam")
-# IAM V4 运行时网关覆盖，模型同步命令要求显式配置。
+# IAM V4 业务接口和模型同步命令共用的可选网关覆盖地址。
 BK_IAM_V4_API_URL = os.getenv("BKAPP_BK_IAM_V4_API_URL", "")
 # 不同环境的 IAM V4 系统详情路由可能不同；默认保留已有的 rabc 路径。
 BK_IAM_V4_SYSTEM_DETAIL_ACTION = os.getenv(

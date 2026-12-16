@@ -183,6 +183,10 @@ class IAMV4Permission:
         """Check direct authorization; all provided resources must be allowed."""
         action = self._get_action(action)
         resources = self._matched_resources_for_action(action, resources)
+        if not self._is_v4_no_resource_action(action) and (not resources or any(r.id in (None, "") for r in resources)):
+            if raise_exception:
+                raise PermissionException(action_name=gettext(action.name), permission={}, apply_url="")
+            return False
         resources_to_check = resources or [None]
         for resource in resources_to_check:
             try:
@@ -211,69 +215,41 @@ class IAMV4Permission:
     def batch_is_allowed(
         self, actions: List[ActionMeta], resources: List[List[Resource]]
     ) -> Dict[str, Dict[str, bool]]:
-        """Emulate V3 matrix-style batch auth with V4's two batch endpoints."""
+        """按操作批量鉴权，缺少实例的资源操作保留默认拒绝结果。"""
         actions = [self._get_action(action) for action in actions]
         result: Dict[str, Dict[str, bool]] = {}
-        action_ids = [action.id for action in actions]
-
         resource_items = []
         for resource_group in resources:
             resource = resource_group[0] if resource_group else None
-            resource_id = str(resource.id) if resource else ""
-            result[resource_id] = {action_id: False for action_id in action_ids}
-            if resource is not None:
-                resource_items.append((resource_id, resource))
+            resource_id = str(resource.id) if resource and resource.id is not None else ""
+            result[resource_id] = {action.id: False for action in actions}
+            if resource is not None and resource_id:
+                resource_items.append(resource)
 
-        no_resource_actions = [action for action in actions if self._is_v4_no_resource_action(action)]
-        actions = [action for action in actions if not self._is_v4_no_resource_action(action)]
-        for action in no_resource_actions:
-            allowed = self.is_allowed(action, resources=[])
-            for resource_result in result.values():
-                resource_result[action.id] = allowed
-        if not actions:
-            return result
+        for action in actions:
+            if self._is_v4_no_resource_action(action):
+                allowed = self.is_allowed(action, resources=[])
+                for resource_result in result.values():
+                    resource_result[action.id] = allowed
+                continue
 
-        chunk_size = settings.IAM_V4_BATCH_AUTH_CHUNK_SIZE
-        if resource_items and len(resource_items) == len(resources):
-            for action in actions:
-                for resource_chunk in self._chunks(resource_items, chunk_size):
-                    try:
-                        response = api.bk_iam_v4.direct_auth_by_resources(
-                            system_id=settings.BK_IAM_SYSTEM_ID,
-                            subject=self.subject,
-                            action_id=action.id,
-                            resources=[self._resource_to_v4_auth(resource) for _, resource in resource_chunk],
-                        )
-                    except Exception as error:  # pylint: disable=broad-except
-                        logger.exception(
-                            "[IAMV4] direct_auth_by_resources failed, action=%s, error=%s", action.id, error
-                        )
-                        continue
-                    for item in response or []:
-                        resource_id = str(item.get("resource_id", ""))
-                        if resource_id in result:
-                            result[resource_id][action.id] = bool(item.get("allowed"))
-            return result
-
-        for resource_group in resources:
-            resource = resource_group[0] if resource_group else None
-            resource_id = str(resource.id) if resource else ""
-            for action_chunk in self._chunks(actions, chunk_size):
+            matched = self._matched_resources_for_action(action, resource_items)
+            for chunk in self._chunks(matched, settings.IAM_V4_BATCH_AUTH_CHUNK_SIZE):
                 try:
-                    payload = {
-                        "system_id": settings.BK_IAM_SYSTEM_ID,
-                        "subject": self.subject,
-                        "action_ids": [action.id for action in action_chunk],
-                    }
-                    resource_payload = self._resource_to_v4_auth(resource)
-                    if resource_payload is not None:
-                        payload["resource"] = resource_payload
-                    response = api.bk_iam_v4.direct_auth_by_actions.request(payload)
+                    response = api.bk_iam_v4.direct_auth_by_resources(
+                        system_id=settings.BK_IAM_SYSTEM_ID,
+                        subject=self.subject,
+                        action_id=action.id,
+                        resources=[self._resource_to_v4_auth(resource) for resource in chunk],
+                    )
                 except Exception as error:  # pylint: disable=broad-except
-                    logger.exception("[IAMV4] direct_auth_by_actions failed, resource=%s, error=%s", resource_id, error)
+                    logger.exception("[IAMV4] direct_auth_by_resources failed, action=%s, error=%s", action.id, error)
                     continue
+                requested_ids = {str(resource.id) for resource in chunk}
                 for item in response or []:
-                    result[resource_id][item["action_id"]] = bool(item.get("allowed"))
+                    resource_id = str(item.get("resource_id", ""))
+                    if resource_id in requested_ids:
+                        result[resource_id][action.id] = bool(item.get("allowed"))
         return result
 
     def get_authorized_resource_ids(self, action: Union[ActionMeta, str], resource_type: str) -> List[str]:

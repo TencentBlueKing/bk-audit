@@ -12,7 +12,6 @@ from api.bk_iam_v4.default import (
     AddAuthorizationResource,
     BatchCreateRoleResource,
     DeleteRoleResource,
-    DirectAuthByActionsResource,
     DirectAuthByResourcesResource,
     DirectAuthResource,
     GeneratePermApplyUrlResource,
@@ -75,27 +74,6 @@ class TestIAMV4AuthResources(SimpleTestCase):
 
         self.assertEqual(ctx.exception.data["code"], "INVALID_REQUEST")
         self.assertEqual(ctx.exception.data["message"], "action not found")
-
-    @mock.patch("api.bk_iam_v4.default.IAMV4BaseResource.build_header", return_value={})
-    def test_direct_auth_by_actions_uses_action_ids_body(self, _mock_build_header):
-        resource = DirectAuthByActionsResource()
-        resource.session.request = mock.Mock(
-            return_value=_mock_response([{"action_id": "view_scene", "allowed": True}])
-        )
-
-        resource.request(
-            {
-                "system_id": "bk-audit",
-                "subject": {"type": "user", "id": "admin"},
-                "action_ids": ["view_scene", "manage_scene"],
-                "resource": {"type": "scene", "id": "scene-1"},
-            }
-        )
-
-        kwargs = resource.session.request.call_args.kwargs
-        self.assertTrue(kwargs["url"].endswith("/api/v1/open/rbac/authorization/systems/bk-audit/auth-by-actions/"))
-        self.assertNotIn("system_id", kwargs["json"])
-        self.assertEqual(kwargs["json"]["action_ids"], ["view_scene", "manage_scene"])
 
     @mock.patch("api.bk_iam_v4.default.IAMV4BaseResource.build_header", return_value={})
     def test_direct_auth_by_resources_uses_resources_body(self, _mock_build_header):

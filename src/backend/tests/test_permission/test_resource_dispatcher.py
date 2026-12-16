@@ -12,6 +12,7 @@ from requests.exceptions import ConnectionError
 
 from apps.permission.dispatcher import BkAuditResourceApiDispatcher
 from apps.permission.handlers.service import PermissionService
+from services.web.scene.provider import SceneResourceProvider
 
 from .test_iam_v4_model_client import reply
 
@@ -197,7 +198,42 @@ class TestBkAuditResourceApiDispatcher(SimpleTestCase):
 
         self.assertEqual(response.status_code, 503)
         self.assertNotContains(response, "application not authorized", status_code=503)
-        self.assertIn("application not authorized", "\n".join(logs.output))
+        logged = "\n".join(logs.output)
+        self.assertIn("code=FORBIDDEN", logged)
+        self.assertIn("status=403", logged)
+        self.assertNotIn("application not authorized", logged)
+
+    @override_settings(IAM_PERMISSION_BACKEND="v4")
+    def test_callback_logs_only_routing_metadata(self):
+        dispatcher = self.make_dispatcher()
+        provider = SceneResourceProvider()
+        dispatcher.register("scene", provider)
+        request = self.callback_request(IAM_AUTH)
+        request.META.update(HTTP_COOKIE="session=private-cookie", HTTP_X_REQUEST_ID="trace-123")
+        rows = [{"id": "1", "display_name": "private-scene"}]
+        with (
+            mock.patch.object(provider, "filter_list_instance_results", return_value=(rows, 1)),
+            mock.patch.object(provider, "get_local_request", return_value=request),
+            self.assertLogs("app", level="INFO") as logs,
+        ):
+            response = dispatcher._dispatch(request)
+        self.assertContains(response, "private-scene")
+        logged = "\n".join(logs.output)
+        self.assertIn("trace-123", logged)
+        self.assertIn("method=list_instance", logged)
+        for value in (IAM_AUTH, IAM_TOKEN, "private-cookie", "private-scene"):
+            self.assertNotIn(value, logged)
+
+    @override_settings(IAM_PERMISSION_BACKEND="v4")
+    def test_invalid_callback_body_is_not_logged(self):
+        dispatcher = self.make_dispatcher()
+        request = RequestFactory().post(
+            "/api/v1/iam/resources/", data="private-body", content_type="application/json", HTTP_AUTHORIZATION=IAM_AUTH
+        )
+        with self.assertLogs("app", level="ERROR") as logs:
+            response = dispatcher._dispatch(request)
+        self.assertEqual(response.status_code, 400)
+        self.assertNotIn("private-body", "\n".join(logs.output))
 
     @override_settings(IAM_PERMISSION_BACKEND="v4")
     def test_v4_wrong_token_is_rejected_without_logging_credentials(self):

@@ -7,6 +7,7 @@ from tempfile import NamedTemporaryFile
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
+from api.domains import get_iam_v4_gateway_url
 from apps.permission.handlers.backends import get_iam_v4_callback_url
 from apps.permission.iam_v4_model.client import ModelAPIError, ModelClient
 from apps.permission.iam_v4_model.model import load_model
@@ -75,7 +76,7 @@ class Command(BaseCommand):
                 )
             if not callback_url:
                 raise ValueError("configure BKAPP_BK_IAM_RESOURCE_API_HOST or BKAPP_IAM_V4_CALLBACK_URL")
-            client = ModelClient(settings.BK_IAM_V4_API_URL, settings.APP_CODE, settings.SECRET_KEY, tenant_id)
+            client = ModelClient(get_iam_v4_gateway_url(), settings.APP_CODE, settings.SECRET_KEY, tenant_id)
             current = client.fetch(system_id)
             current_system = current.system if current is not None else {}
             # 未显式指定客户端时保留线上名单；模型渲染时会补入当前应用。
