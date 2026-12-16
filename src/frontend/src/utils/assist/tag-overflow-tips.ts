@@ -133,6 +133,9 @@ const handleMouseOver = (event: MouseEvent) => {
     return;
   }
   if (shouldSkip(tagEl)) {
+    if (tagEl.closest('.audit-tag-no-ellipsis') && activeIns) {
+      destroyActive();
+    }
     return;
   }
   showTips(tagEl);

@@ -4,8 +4,8 @@ export const isEmptySearchValue = (value: unknown): boolean => {
   if (value === undefined || value === null || value === '') {
     return true;
   }
-  if (Array.isArray(value) && value.length === 0) {
-    return true;
+  if (Array.isArray(value)) {
+    return value.length === 0 || value.every(item => item === '' || item === null || item === undefined);
   }
   return false;
 };
@@ -21,6 +21,9 @@ export const getSearchItemDefaultValue = (item: {
   const { default_value: defaultValue, field_category: fieldCategory } = item;
   if (defaultValue !== undefined && defaultValue !== null) {
     return defaultValue;
+  }
+  if (fieldCategory === 'single_person_select') {
+    return '';
   }
   if (fieldCategory === 'person_select' || fieldCategory === 'time_range_select') {
     return [];

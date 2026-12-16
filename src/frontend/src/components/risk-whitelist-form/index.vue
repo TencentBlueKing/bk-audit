@@ -362,6 +362,7 @@
 
   import type RiskWhitelist from '@model/risk-whitelist/whitelist';
   import type {
+    CompareOperator,
     LogicConnector,
     MatchCondition,
     MatchGroup,
@@ -1026,11 +1027,6 @@
     validityMode.value = value;
     markDirty();
     clearValidityError();
-  };
-
-  const startRenew = () => {
-    renewEditing.value = true;
-    markDirty();
   };
 
   const startRenew = () => {

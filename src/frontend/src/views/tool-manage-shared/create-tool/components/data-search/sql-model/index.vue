@@ -594,8 +594,8 @@
   import ToolFormItem from '@/views/tools/tools-square/components/tool-form-item.vue';
 
   interface Props {
-    name: string
-    uid: string
+    name?: string
+    uid?: string
   }
 
   interface FormData {
@@ -656,7 +656,10 @@
     getFields: () => FormData['config'];
   }
 
-  const props = defineProps<Props>();
+  const props = withDefaults(defineProps<Props>(), {
+    name: '',
+    uid: '',
+  });
 
   let editor: monaco.editor.IStandaloneCodeEditor;
   const viewRootRef = ref();

@@ -395,6 +395,7 @@
 
   import ToolInfo from '@model/tool/tool-info';
 
+
   import useUrlSearch from '@hooks/use-url-search';
 
   import pentagramIcon from '@images/pentagram.svg';
@@ -984,7 +985,7 @@
       ...props.scopeParams,
     }).then((data) => {
       if (requestSeq !== listRequestSeq) return;
-      dataList.value = data;
+      dataList.value = data || [];
     })
       .finally(() => {
         if (requestSeq !== listRequestSeq) return;
@@ -1035,7 +1036,7 @@
           ...props.scopeParams,
         }).then((data) => {
           if (requestSeq !== listRequestSeq) return;
-          dataList.value = data;
+          dataList.value = data || [];
         })
           .finally(async () => {
             if (requestSeq !== listRequestSeq) return;

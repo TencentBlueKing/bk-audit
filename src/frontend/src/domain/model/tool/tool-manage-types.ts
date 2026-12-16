@@ -48,6 +48,9 @@ export interface ToolOutputConfig {
   enable_pagination?: boolean;
   pagination_config?: unknown[];
   result_schema?: unknown;
+  response_mode?: 'sync' | 'async';
+  polling?: Record<string, unknown>;
+  last_debug_execution_id?: string;
 }
 
 export interface DefaultValueOverrides {
@@ -94,6 +97,7 @@ export interface SceneToolWritePayload {
   config: ToolConfigPayload;
   scene_id?: number | string;
   updated_time?: string | null;
+  display_purpose?: 'query' | 'analysis';
 }
 
 /** 场景级工具更新请求体 */
@@ -113,6 +117,7 @@ export interface CreatePlatformToolPayload {
   version?: number;
   config: ToolConfigPayload;
   visibility?: VisibilityPayload;
+  display_purpose?: 'query' | 'analysis';
 }
 
 /** 平台级工具创建/更新请求体（提交组装结果） */
@@ -130,6 +135,7 @@ export interface UpdatePlatformToolPayload {
   status?: 'published' | 'unpublished';
   config?: ToolConfigPayload;
   visibility?: VisibilityPayload;
+  display_purpose?: 'query' | 'analysis';
 }
 
 export interface ParseSqlParams {
@@ -166,21 +172,75 @@ export interface ToolRiskContextParams {
 
 export interface ToolExecutePayload extends ToolRiskContextParams {
   uid: string;
+  scope_type?: string;
+  scope_id?: string;
+  record_history?: boolean;
   params: ToolExecuteParams;
 }
 
 export interface ToolDebugConfig {
   api_config?: Record<string, unknown>;
   input_variable?: ToolInputVariable[];
-  output_config?: Pick<ToolOutputConfig, 'enable_grouping' | 'groups'>;
+  output_config?: ToolOutputConfig;
 }
 
 export interface ToolDebugParams {
   tool_variables?: ToolExecuteVariable[];
+  debug_stage?: 'submit' | 'poll' | 'full';
+  poll_params?: Array<{ position: string; name: string; value: string }>;
 }
 
 export interface ToolDebugPayload {
   tool_type: string;
+  uid?: string;
+  /** 场景管理调试传所属场景；平台管理不传 */
+  scene_id?: number;
   config: ToolDebugConfig;
   params: ToolDebugParams;
+}
+
+export interface ToolExecutionQuery {
+  source?: 'square' | 'debug';
+  tool_uid?: string;
+  scope_type?: string;
+  scope_id?: string;
+  execution_mode?: 'sync' | 'async';
+  page?: number;
+  page_size?: number;
+  /** 表头排序，`-` 前缀表示降序，字段为 submitted_at / duration_ms */
+  sort?: string[];
+}
+
+export interface DataSourceParameter {
+  name: string;
+  value_type: string;
+  required?: boolean;
+  source?: {
+    kind?: string;
+    field_category?: string;
+    uid?: string;
+    multiple?: boolean;
+  };
+  split_config?: {
+    start_field?: string;
+    end_field?: string;
+  };
+}
+
+export interface DataSourceInfo {
+  uid: string;
+  name: string;
+  parameter_schema: DataSourceParameter[];
+}
+
+export interface DataSourceQueryPayload {
+  uid?: string;
+  raw_name?: string;
+  data_source_uid?: string;
+  /** 正式候选沿用范围 */
+  scope_type?: string;
+  scope_id?: string;
+  /** 管理草稿在场景下传所属场景 */
+  scene_id?: number;
+  params?: Record<string, unknown>;
 }

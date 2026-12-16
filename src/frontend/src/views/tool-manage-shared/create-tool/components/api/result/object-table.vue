@@ -16,15 +16,13 @@
 -->
 <template>
   <div class="object-table bk-theme-form--inline">
-    <div
-      class="object-table-head"
-      style="background-color: #f5f7fa">
+    <div class="object-table-head">
       <audit-icon
         class="move"
         type="move" />
       <span class="head-text">{{ `${data.name}(${data.json_path})` }}</span>
       <bk-tag
-        style="margin-left: 10px;background-color: #e1ecff;"
+        class="type-tag"
         theme="info">
         {{ t('键值对') }}
       </bk-tag>
@@ -37,22 +35,20 @@
       <div class="field-header-row">
         <div
           class="field-value"
-          style="flex: 0 0 200px;background-color: #f0f1f5">
+          style="flex: 0 0 200px;">
           {{ t('显示名') }}
         </div>
         <div
           class="field-value"
-          style="flex: 0 0 250px;background-color: #f0f1f5">
+          style="flex: 0 0 250px;">
           {{ t('字段值映射') }}
         </div>
         <div
           class="field-value"
-          style="flex: 0 0 300px;background-color: #f0f1f5">
+          style="flex: 0 0 300px;">
           {{ t('字段值下钻') }}
         </div>
-        <div
-          class="field-value"
-          style="background-color: #f0f1f5">
+        <div class="field-value">
           {{ t('字段说明') }}
         </div>
       </div>
@@ -212,7 +208,6 @@
       ref="fieldReferenceRef"
       v-model:showFieldReference="showFieldReference"
       :all-tools-data="allToolsData"
-      :new-tool-name="newToolDataName"
       :output-fields="fieldsData"
       :tag-data="toolTagData"
       @open-tool="handleOpenTool"
@@ -233,7 +228,7 @@
 </template>
 <script setup lang='tsx'>
   import type { Column } from 'bkui-vue/lib/table/props';
-  import { computed, type ComputedRef, inject, ref, watch } from 'vue';
+  import { computed, ref, watch } from 'vue';
   import { useI18n } from 'vue-i18n';
 
   import resultDataModel from '@model/tool/api';
@@ -314,8 +309,6 @@
     render: ({ data }: {data: any}) => <div>{getToolNameAndType(data.tool.uid).name}</div>,
   }] as Column[];
 
-
-  const newToolDataName = inject<ComputedRef<string>>('newToolDataName', computed(() => ''));
 
   // 转换树形数据，保持树状结构（kv模式不能引用表格中的字段, 即node.list中的不添加）
   const transformTreeData = (nodes: any[]): FieldItem[] => {
@@ -464,15 +457,17 @@
 <style lang="postcss" scoped>
 .object-table {
   position: relative;
-  margin-top: var(--bk-theme-space-12);
+  margin-top: var(--bk-theme-space-8);
   border: 1px solid var(--bk-theme-border-default);
-  border-radius: var(--bk-theme-tag-radius);
+  border-radius: 2px 2px var(--bk-theme-radius-8) var(--bk-theme-radius-8);
 
   .object-table-head {
     display: flex;
-    height: 31px;
-    background: var(--bk-theme-surface-muted);
+    height: 32px;
+    padding: 0 var(--bk-theme-space-16) 0 var(--bk-theme-space-8);
+    background: var(--bk-theme-surface-subtle);
     border-bottom: 1px solid var(--bk-theme-border-default);
+    border-radius: 2px 2px 0 0;
     align-items: center;
 
     .move {
@@ -482,16 +477,21 @@
     }
 
     .head-text {
-      margin-left: var(--bk-theme-space-4);
+      margin-left: var(--bk-theme-space-8);
       font-size: 12px;
       font-weight: 700;
+      line-height: var(--bk-theme-line-height-sm);
       letter-spacing: 0;
-      color: var(--bk-theme-text-default);
+      color: var(--bk-theme-text-strong);
+    }
+
+    .type-tag {
+      margin-left: var(--bk-theme-space-8);
     }
 
     .close {
       position: absolute;
-      right: 5px;
+      right: var(--bk-theme-space-16);
       color: var(--bk-theme-text-weak);
       cursor: pointer;
     }
@@ -503,7 +503,11 @@
   min-width: 640px;
   overflow: hidden;
   border-top: 1px solid var(--bk-theme-border-default);
-  border-radius: var(--bk-theme-tag-radius);
+  border-radius: 0 0 var(--bk-theme-radius-8) var(--bk-theme-radius-8);
+
+  &:has(> .field-header-row) {
+    border-radius: 0;
+  }
   user-select: none;
   flex-direction: column;
   flex: 1;
@@ -589,23 +593,53 @@
   .bk-form-item {
     width: 100%;
 
+    .bk-input .bk-input--text,
+    .bk-select-trigger {
+      padding-left: var(--bk-theme-space-16);
+    }
+
     .bk-input,
     .bk-date-picker-editor,
     .bk-select-trigger,
     .bk-select-tag,
     .date-picker {
+      box-sizing: border-box;
       height: 42px !important;
-      border: none;
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 0;
+      outline: none !important;
+      box-shadow: none !important;
+    }
+
+    .bk-input:hover:not(.is-focused),
+    .bk-select:hover:not(.is-focus) .bk-select-trigger,
+    .bk-date-picker-editor:hover {
+      border: 1px solid var(--bk-theme-border-hover) !important;
+      outline: none !important;
+      box-shadow: none !important;
     }
 
     .icon-wrapper {
       top: 6px;
     }
 
-    .bk-input.is-focused:not(.is-readonly) {
-      border: 1px solid var(--bk-theme-color-brand-2);
-      outline: 0;
-     
+    .bk-input.is-focused:not(.is-readonly),
+    .bk-select.is-focus .bk-select-trigger {
+      border: 1px solid var(--bk-theme-color-brand-2) !important;
+      outline: none !important;
+      box-shadow: none !important;
+    }
+
+    .bk-select .bk-input,
+    .bk-select .bk-input:hover,
+    .bk-select .bk-input.is-focused,
+    .bk-select-tag {
+      background: transparent !important;
+      border: 0 !important;
+      border-radius: 0 !important;
+      outline: none !important;
+      box-shadow: none !important;
     }
 
     .bk-form-error-tips {
@@ -618,12 +652,13 @@
   display: flex;
   height: 42px;
   font-size: 12px;
-  line-height: 40px;
+  line-height: var(--bk-theme-line-height-sm);
   color: var(--bk-theme-text-strong);
   background: var(--bk-theme-surface-muted);
+  align-items: center;
 
   .field-value {
-    padding-left: var(--bk-theme-space-8);
+    padding-left: var(--bk-theme-space-16);
   }
 
   .field-value.is-required {
@@ -647,6 +682,16 @@
   line-height: 42px;
   color: var(--bk-theme-text-default);
   border-right: 1px solid var(--bk-theme-border-default);
+
+  > .field-value:first-child :deep(.bk-input),
+  > .field-value:first-child :deep(.bk-select-trigger) {
+    border-bottom-left-radius: var(--bk-theme-radius-8) !important;
+  }
+
+  > .field-value:last-child :deep(.bk-input),
+  > .field-value:last-child :deep(.bk-select-trigger) {
+    border-bottom-right-radius: var(--bk-theme-radius-8) !important;
+  }
 }
 
 .field-icon {

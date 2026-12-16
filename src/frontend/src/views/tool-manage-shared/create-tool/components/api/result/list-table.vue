@@ -22,7 +22,7 @@
         type="move" />
       <span class="head-text">{{ `${data.name}(${data.json_path})` }}</span>
       <bk-tag
-        style="margin-left: 10px;background-color: #fdeed8;"
+        class="type-tag"
         theme="warning">
         {{ t('表格') }}
       </bk-tag>
@@ -82,7 +82,7 @@
               <div
                 class="field-value">
                 <span
-                  v-bk-tooltips="{ content: t('在查询结果页，鼠标移入label，即可显示字段说明') }"
+                  v-bk-tooltips="{ content: t(`在${resultWord}结果页，鼠标移入label，即可显示字段说明`) }"
                   class="underline-dashed">{{ t('字段说明') }}</span>
               </div>
               <div
@@ -329,7 +329,6 @@
       ref="fieldReferenceRef"
       v-model:showFieldReference="showFieldReference"
       :all-tools-data="allToolsData"
-      :new-tool-name="newToolDataName"
       :output-fields="fieldsData"
       :tag-data="toolTagData"
       @open-tool="handleOpenTool"
@@ -388,6 +387,7 @@
   const props = defineProps<Props>();
   const emits = defineEmits<Emits>();
   const { t } = useI18n();
+  const resultWord = inject<ComputedRef<string>>('apiResultWord', computed(() => '查询'));
   const toolManageCtx = useToolManageContext();
   const fieldReferenceRef = ref();
   const listInfo = ref({
@@ -411,8 +411,6 @@
   const enumMappingsId = ref('');
   // 点击字段下钻记录id
   const fieldDictId = ref('');
-
-  const newToolDataName = inject<ComputedRef<string>>('newToolDataName', computed(() => ''));
 
   // 转换树形数据
   const transformTreeData = (nodes: any[]): FieldItem[] => {
@@ -698,15 +696,17 @@
 <style lang="postcss" scoped>
 .list-table {
   position: relative;
-  margin-top: var(--bk-theme-space-6);
+  margin-top: var(--bk-theme-space-8);
   border: 1px solid var(--bk-theme-border-default);
-  border-radius: var(--bk-theme-tag-radius);
+  border-radius: 2px 2px var(--bk-theme-radius-8) var(--bk-theme-radius-8);
 
   .list-table-head {
     display: flex;
-    height: 31px;
-    background: var(--bk-theme-surface-muted);
+    height: 32px;
+    padding: 0 var(--bk-theme-space-16) 0 var(--bk-theme-space-8);
+    background: var(--bk-theme-surface-subtle);
     border-bottom: 1px solid var(--bk-theme-border-default);
+    border-radius: 2px 2px 0 0;
     align-items: center;
 
     .move {
@@ -716,16 +716,21 @@
     }
 
     .head-text {
-      margin-left: var(--bk-theme-space-4);
+      margin-left: var(--bk-theme-space-8);
       font-size: 12px;
       font-weight: 700;
+      line-height: var(--bk-theme-line-height-sm);
       letter-spacing: 0;
-      color: var(--bk-theme-text-default);
+      color: var(--bk-theme-text-strong);
+    }
+
+    .type-tag {
+      margin-left: var(--bk-theme-space-8);
     }
 
     .close {
       position: absolute;
-      right: 5px;
+      right: var(--bk-theme-space-16);
       color: var(--bk-theme-text-weak);
       cursor: pointer;
     }
@@ -768,7 +773,11 @@
   overflow: hidden;
 
   /* border: 1px solid var(--bk-theme-border-default); */
-  border-radius: var(--bk-theme-tag-radius);
+  border-radius: 0 0 var(--bk-theme-radius-8) var(--bk-theme-radius-8);
+
+  &:has(> .field-header-row) {
+    border-radius: 0;
+  }
   user-select: none;
   flex-direction: column;
   flex: 1;
@@ -846,23 +855,53 @@
   .bk-form-item {
     width: 100%;
 
+    .bk-input .bk-input--text,
+    .bk-select-trigger {
+      padding-left: var(--bk-theme-space-16);
+    }
+
     .bk-input,
     .bk-date-picker-editor,
     .bk-select-trigger,
     .bk-select-tag,
     .date-picker {
+      box-sizing: border-box;
       height: 42px !important;
-      border: none;
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 0;
+      outline: none !important;
+      box-shadow: none !important;
+    }
+
+    .bk-input:hover:not(.is-focused),
+    .bk-select:hover:not(.is-focus) .bk-select-trigger,
+    .bk-date-picker-editor:hover {
+      border: 1px solid var(--bk-theme-border-hover) !important;
+      outline: none !important;
+      box-shadow: none !important;
     }
 
     .icon-wrapper {
       top: 6px;
     }
 
-    .bk-input.is-focused:not(.is-readonly) {
-      border: 1px solid var(--bk-theme-color-brand-2);
-      outline: 0;
-     
+    .bk-input.is-focused:not(.is-readonly),
+    .bk-select.is-focus .bk-select-trigger {
+      border: 1px solid var(--bk-theme-color-brand-2) !important;
+      outline: none !important;
+      box-shadow: none !important;
+    }
+
+    .bk-select .bk-input,
+    .bk-select .bk-input:hover,
+    .bk-select .bk-input.is-focused,
+    .bk-select-tag {
+      background: transparent !important;
+      border: 0 !important;
+      border-radius: 0 !important;
+      outline: none !important;
+      box-shadow: none !important;
     }
 
     .bk-form-error-tips {
@@ -875,12 +914,13 @@
   display: flex;
   height: 42px;
   font-size: 12px;
-  line-height: 40px;
+  line-height: var(--bk-theme-line-height-sm);
   color: var(--bk-theme-text-strong);
   background: var(--bk-theme-surface-muted);
+  align-items: center;
 
   .field-value {
-    padding-left: var(--bk-theme-space-8);
+    padding-left: var(--bk-theme-space-16);
   }
 
   .field-value.is-required {
@@ -916,25 +956,24 @@
 :deep(.field-row:hover .field-value) {background: var(--bk-theme-fill-selected) !important;
 }
 
-/* 行 hover 时，输入类组件也跟随高亮 */
+/* 行 hover 时，输入类组件也跟随高亮，边框仍走控件自己的悬停和聚焦 */
 :deep(.field-row:hover .bk-form-item .bk-input),
 :deep(.field-row:hover .bk-form-item .bk-date-picker-editor),
 :deep(.field-row:hover .bk-form-item .bk-select-trigger),
 :deep(.field-row:hover .bk-form-item .bk-select-tag),
 :deep(.field-row:hover .bk-form-item .date-picker) {
-  color: var(--bk-theme-text-strong) !important;background: var(--bk-theme-fill-selected) !important;
-  border-color: transparent !important;
+  color: var(--bk-theme-text-strong) !important;
+  background: var(--bk-theme-fill-selected) !important;
   transition: none !important;
 }
 
-/* bk-input 内部真正的 input 也一起变色 */
 :deep(.field-row:hover .bk-form-item .bk-input .bk-input--text),
 :deep(.field-row:hover .bk-form-item .bk-input input),
 :deep(.field-row:hover .bk-form-item .bk-input .bk-input--text input),
 :deep(.field-row:hover .bk-form-item .bk-input-wrapper),
 :deep(.field-row:hover .bk-form-item .bk-input-wrapper .bk-input--text) {
-  color: var(--bk-theme-text-strong) !important;background: var(--bk-theme-fill-selected) !important;
-  border-color: transparent !important;
+  color: var(--bk-theme-text-strong) !important;
+  background: var(--bk-theme-fill-selected) !important;
   transition: none !important;
 }
 
