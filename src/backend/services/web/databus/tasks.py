@@ -928,7 +928,7 @@ def report_asset_sync_count():
                 "target": f"{stat.system_id}_{stat.resource_type_id}",
                 "metrics": {
                     "asset_sync_check_failed": 0 if stat.result else 1,
-                    "http_pull_count": stat.http_pull_count,
+                    "asset_sync_check_pull_count": stat.http_pull_count,
                 },
                 "dimension": {
                     "system_id": stat.system_id,

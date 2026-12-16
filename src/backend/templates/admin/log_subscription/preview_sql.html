@@ -63,6 +63,7 @@
             padding: 10px 15px;
             margin: 10px 0;
             border-radius: 4px;
+            white-space: pre-wrap;
         }
         .log-subscription-preview .message.success {
             background: #d4edda;
@@ -92,10 +93,12 @@
             border: 1px solid #ddd;
             padding: 8px;
             text-align: left;
+            white-space: pre-wrap;
         }
         .log-subscription-preview .results-table th {
             background: #f5f5f5;
             font-weight: bold;
+            text-transform: none;
         }
         .log-subscription-preview .results-summary {
             margin: 10px 0;
@@ -224,11 +227,15 @@
             const filtersWidget = document.getElementById('log-subscription-filters-widget');
             
             function showMessage(message, type) {
-                messagesDiv.innerHTML = `<div class="message ${type}">${message}</div>`;
+                // 结果和提示内容来自外部数据，用 textContent 按文本展示，避免当作 HTML 解析
+                const div = document.createElement('div');
+                div.className = `message ${type}`;
+                div.textContent = message;
+                messagesDiv.replaceChildren(div);
             }
             
             function hideMessage() {
-                messagesDiv.innerHTML = '';
+                messagesDiv.replaceChildren();
             }
             
             function getFormData(mode) {
@@ -439,34 +446,54 @@
                 const tableWrapper = resultsSection.querySelector('.results-table-wrapper');
                 
                 if (!data.results || data.results.length === 0) {
-                    tableWrapper.innerHTML = '<p>{% trans "无数据" %}</p>';
+                    const empty = document.createElement('p');
+                    empty.textContent = '{% trans "无数据" %}';
+                    tableWrapper.replaceChildren(empty);
                     return;
                 }
                 
                 const results = data.results;
                 const keys = Object.keys(results[0]);
                 
-                let tableHtml = '<table class="results-table"><thead><tr>';
+                const table = document.createElement('table');
+                table.className = 'results-table';
+
+                const headRow = document.createElement('tr');
                 keys.forEach(key => {
-                    tableHtml += `<th>${key}</th>`;
+                    const th = document.createElement('th');
+                    th.textContent = key;
+                    headRow.appendChild(th);
                 });
-                tableHtml += '</tr></thead><tbody>';
-                
+                const thead = document.createElement('thead');
+                thead.appendChild(headRow);
+
+                const tbody = document.createElement('tbody');
                 results.forEach(row => {
-                    tableHtml += '<tr>';
+                    const tr = document.createElement('tr');
                     keys.forEach(key => {
+                        const td = document.createElement('td');
                         const value = row[key];
-                        const displayValue = value === null ? '<em>null</em>' : String(value);
-                        tableHtml += `<td>${displayValue}</td>`;
+                        if (value === null) {
+                            const em = document.createElement('em');
+                            em.textContent = 'null';
+                            td.appendChild(em);
+                        } else {
+                            td.textContent = String(value);
+                        }
+                        tr.appendChild(td);
                     });
-                    tableHtml += '</tr>';
+                    tbody.appendChild(tr);
                 });
-                
-                tableHtml += '</tbody></table>';
-                tableWrapper.innerHTML = tableHtml;
+
+                table.append(thead, tbody);
+                tableWrapper.replaceChildren(table);
             }
             
+            // 连续查询的响应可能乱序，只允许最近一次提交更新页面
+            let latestRequestId = 0;
+
             async function submitForm(mode) {
+                const requestId = ++latestRequestId;
                 hideMessage();
                 sqlSection.classList.add('hidden');
                 resultsSection.classList.add('hidden');
@@ -503,6 +530,9 @@
                     });
                     
                     const result = await response.json();
+                    if (requestId !== latestRequestId) {
+                        return;
+                    }
                     
                     if (!response.ok) {
                         throw new Error(result.message || result.error || '{% trans "请求失败" %}');
@@ -519,6 +549,7 @@
                         showMessage('{% trans "查询成功" %}', 'success');
                     }
                 } catch (error) {
+                    if (requestId !== latestRequestId) return;
                     showMessage(`{% trans "错误" %}: ${error.message}`, 'error');
                 }
             }
