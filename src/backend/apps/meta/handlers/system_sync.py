@@ -24,17 +24,23 @@ from bk_resource import api
 from bk_resource.settings import bk_resource_settings
 from blueapps.utils.logger import logger_celery as logger
 from django.conf import settings
+from django.core.cache import cache
 from django.db import transaction
 
 from apps.meta.constants import (
-    IAM_ACTION_BATCH_SIZE,
     IAM_MANAGER_ROLE,
-    IAM_RESOURCE_BATCH_SIZE,
     IAM_SYSTEM_BATCH_SIZE,
     SYSTEM_SYNC_BATCH_SIZE,
     SystemSourceTypeEnum,
 )
-from apps.meta.models import Action, Namespace, ResourceType, System, SystemRole
+from apps.meta.models import (
+    Action,
+    Namespace,
+    ResourceType,
+    ResourceTypeMissingAncestor,
+    System,
+    SystemRole,
+)
 from core.utils.data import group_by
 
 
@@ -88,6 +94,73 @@ def sync_iam_objects(
         )
     to_delete = list(db_objects.filter(**{f"{db_id_field}__in": to_delete}).only("pk"))
     return to_insert, to_update, to_delete
+
+
+IAM_MISSING_ANCESTOR_LOG_TTL = 24 * 60 * 60
+
+
+def _order_resources_parents_first(items: List[ResourceType]) -> List[ResourceType]:
+    """同一批先保存父节点，避免子节点把尚未入库的父节点当成缺失。"""
+
+    by_key = {(item.system_id, item.resource_type_id): item for item in items}
+    ordered: List[ResourceType] = []
+    visiting = set()
+    visited = set()
+
+    def visit(item: ResourceType) -> None:
+        key = (item.system_id, item.resource_type_id)
+        if key in visited or key in visiting:
+            return
+        visiting.add(key)
+        parent_ids = item.ancestor or []
+        if parent_ids:
+            parent = by_key.get((item.system_id, parent_ids[0]))
+            if parent is not None:
+                visit(parent)
+        visiting.remove(key)
+        visited.add(key)
+        ordered.append(item)
+
+    for item in items:
+        visit(item)
+    return ordered
+
+
+def _log_missing_ancestor(exc: ResourceTypeMissingAncestor) -> None:
+    """按 system+ancestor 去重后记录 WARNING。缓存失败时仍记录，不中断同步。"""
+
+    key = f"iam:missing_ancestor:{exc.system_id}:{exc.ancestor}"
+    try:
+        if not cache.add(key, 1, timeout=IAM_MISSING_ANCESTOR_LOG_TTL):
+            return
+    except Exception:  # NOCC:broad-except(缓存失败时仍要留下告警，且不能回滚其他系统)
+        logger.exception("[SyncIAMTreeMissingAncestor] cache dedup failed")
+    logger.warning(
+        "[SyncIAMTreeMissingAncestor] system_id=%s resource_type_id=%s ancestor=%s",
+        exc.system_id,
+        exc.resource_type_id,
+        exc.ancestor,
+    )
+
+
+def _apply_system_resource_action_changes(actions: tuple, resources: tuple) -> None:
+    """写入一个系统的操作与资源。缺失祖先时抛出，由调用方回滚该系统。"""
+
+    act_insert, act_update, act_delete = actions
+    for item in act_insert:
+        item.save(force_insert=True)
+    for item in act_update:
+        item.save(force_update=True)
+    for item in act_delete:
+        item.delete()
+
+    res_insert, res_update, res_delete = resources
+    for item in _order_resources_parents_first(res_insert):
+        item.save(force_insert=True)
+    for item in _order_resources_parents_first(res_update):
+        item.save(force_update=True)
+    for item in res_delete:
+        item.delete()
 
 
 class IamSystemSyncer(abc.ABC):
@@ -278,29 +351,34 @@ class IamSystemSyncer(abc.ABC):
         systems = self.get_db_systems()
         system_infos = self.get_resources_actions(list(systems.keys()))
 
-        # 构造 IAM 所有资源与操作信息
+        # 构造 IAM 所有资源与操作信息，按系统分开，便于缺父节点时只回滚该系统
         resources = defaultdict(list)
         actions = defaultdict(list)
         resource_fields = self.resource_type_fields
         action_fields = self.action_fields
         system_map: Dict[str, dict] = {}
+        system_changes: Dict[str, dict] = {}
         for instance_id, system_info in system_infos.items():
             system_id = System.build_system_id(source_type=self.source_type, instance_id=instance_id)
             system_map[system_id] = system_info
             # 资源
-            to_insert, to_update, to_delete = sync_iam_objects(
+            res_insert, res_update, res_delete = sync_iam_objects(
                 system_id, system_info.get("resource_types", []), ResourceType, "resource_type_id", resource_fields
             )
-            resources["to_insert"].extend(to_insert)
-            resources["to_update"].extend(to_update)
-            resources["to_delete"].extend(to_delete)
+            resources["to_insert"].extend(res_insert)
+            resources["to_update"].extend(res_update)
+            resources["to_delete"].extend(res_delete)
             # 操作
-            to_insert, to_update, to_delete = sync_iam_objects(
+            act_insert, act_update, act_delete = sync_iam_objects(
                 system_id, system_info.get("actions", []), Action, "action_id", action_fields
             )
-            actions["to_insert"].extend(to_insert)
-            actions["to_update"].extend(to_update)
-            actions["to_delete"].extend(to_delete)
+            actions["to_insert"].extend(act_insert)
+            actions["to_update"].extend(act_update)
+            actions["to_delete"].extend(act_delete)
+            system_changes[system_id] = {
+                "actions": (act_insert, act_update, act_delete),
+                "resources": (res_insert, res_update, res_delete),
+            }
         logger.info(
             f"[{self.cls_name}] to_insert => %d, to_update => %d, to_delete => %d",
             len(resources["to_insert"]),
@@ -314,19 +392,14 @@ class IamSystemSyncer(abc.ABC):
             len(actions["to_delete"]),
         )
 
-        # 同步 DB
-        sync_db_params = [
-            (actions, Action, action_fields, IAM_ACTION_BATCH_SIZE),
-            (resources, ResourceType, resource_fields, IAM_RESOURCE_BATCH_SIZE),
-        ]
-        for param in sync_db_params:
-            instance_map, db_model, fields, batch_size = param
-            for item in instance_map["to_insert"]:
-                item.save(force_insert=True)
-            for item in instance_map["to_update"]:
-                item.save(force_update=True)
-            for item in instance_map["to_delete"]:
-                item.delete()
+        # 每个系统单独保存点：缺父节点只回滚该系统的操作和资源
+        for system_id, changes in system_changes.items():
+            try:
+                with transaction.atomic():
+                    _apply_system_resource_action_changes(changes["actions"], changes["resources"])
+            except ResourceTypeMissingAncestor as exc:
+                system_map.pop(system_id, None)
+                _log_missing_ancestor(exc)
 
         logger.info(f"[{self.cls_name}] finished")
 

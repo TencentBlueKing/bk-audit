@@ -128,6 +128,37 @@ class TestSyncIamSystems(TestCase):
         system.refresh_from_db()
         self.assertEqual(system.managers, ["modify_manager"])
 
+    def test_sync_iam_systems_missing_ancestor_does_not_raise(self):
+        """缺失祖先若仍冒出同步器，按普通同步错误记录，不再单独吞掉。"""
+        from apps.meta.models import ResourceTypeMissingAncestor
+
+        exc = ResourceTypeMissingAncestor(system_id="sys_a", resource_type_id="scene", ancestor="space")
+        with mock.patch("apps.meta.tasks.IAMV3SystemSyncer"), mock.patch(
+            "apps.meta.tasks.IAMV4SystemSyncer"
+        ) as v4_syncer, mock.patch("apps.meta.tasks.logger") as logger_mock:
+            v4_syncer.return_value.sync_resources_actions.side_effect = exc
+            sync_iam_systems()
+        logger_mock.error.assert_called_once()
+        logger_mock.warning.assert_not_called()
+
+    def test_sync_tree_missing_ancestor_raises_specific_error(self):
+        """缺失祖先时 _sync_tree 抛专用异常，供同步任务按条处理。"""
+        from apps.meta.models import ResourceTypeMissingAncestor
+
+        system = System.objects.create(
+            namespace=self.namespace,
+            source_type=SystemSourceTypeEnum.IAM_V4.value,
+            instance_id="missing_ancestor_system",
+            name="Missing Ancestor System",
+        )
+        with self.assertRaises(ResourceTypeMissingAncestor):
+            ResourceType.objects.create(
+                system_id=system.system_id,
+                resource_type_id="child_resource",
+                name="Child Resource",
+                ancestor=["space"],
+            )
+
     def test_sync_systems_deletes_related_resources_and_actions(self):
         """同步删除下线系统时同步清理其资源、操作和关联关系"""
         stale_system = System.objects.create(
