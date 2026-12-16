@@ -15,19 +15,24 @@
   to the current version of the project delivered to anyone in the future.
 -->
 <template>
+  <div class="tool-content-root">
   <div
     id="scroll-dialog-content"
     :style="contentStyle">
     <template
       v-if="toolDetails?.tool_type === 'data_search' || toolDetails?.tool_type === 'api'">
       <div class="tool-query-card">
-        <div
-          v-if="showQueryInput"
-          class="top-search">
+        <div class="top-search">
           <div class="top-search-title">
-            {{ t('查询输入') }}
+            {{ t(usage.conditionTitle) }}
+          </div>
+          <div
+            v-if="!showQueryInput"
+            class="query-condition-empty">
+            该工具没有查询条件
           </div>
           <bk-form
+            v-else
             ref="formRef"
             class="example"
             form-type="vertical"
@@ -40,7 +45,7 @@
                 :key="index"
                 class="formref-item-item"
                 :property="item?.raw_name"
-                :required="item?.required">
+                :required="isParamRequired(item?.required) && item?.is_show !== false">
                 <template #label>
                   <span
                     v-bk-tooltips="{
@@ -53,30 +58,151 @@
                 <tool-form-item
                   ref="formItemRef"
                   :data-config="item"
+                  :peers="localSearchList"
+                  :tool-uid="uid"
                   @change="(val:any) => handleFormItemChange(val, item)" />
               </bk-form-item>
             </div>
           </bk-form>
-          <div v-if="source === ''">
+          <div
+            v-if="source === ''"
+            :class="{ 'is-locked': analysisLocked }">
             <bk-button
-             
+              :disabled="analysisLocked"
               theme="primary"
               @click.stop="submit" style="margin-right: var(--bk-theme-space-8)">
-              查询
+              {{ usage.actionText }}
             </bk-button>
             <bk-button
-             
+              :disabled="analysisLocked"
               @click.stop="handleReset" style="margin-right: var(--bk-theme-space-8)">
               重置
             </bk-button>
           </div>
         </div>
-        <div class="top-search">
-          <div class="top-search-title">
-            {{ t('查询结果') }}
+        <div class="top-search result-card">
+          <div class="top-search-title result-title">
+            <span>{{ t(usage.resultTitle) }}</span>
+            <bk-button
+              v-if="toolDetails?.tool_type === 'api'"
+              class="history-entry"
+              text
+              theme="primary"
+              @click="onHistoryClick">
+              <svg
+                aria-hidden="true"
+                class="history-entry-icon"
+                fill="none"
+                height="12"
+                viewBox="0 0 14 12"
+                width="14">
+                <path
+                  clip-rule="evenodd"
+                  :d="historyIconPath"
+                  fill="currentColor"
+                  fill-rule="evenodd" />
+              </svg>
+              历史记录
+            </bk-button>
           </div>
-          <div class="top-search-result">
-            <bk-loading :loading="isLoading">
+          <bk-alert
+            v-if="isApiTool && analysisPhase === 'success'"
+            class="analysis-done-alert"
+            theme="success">
+            <template #icon>
+              <audit-icon
+                class="analysis-done-icon"
+                type="tishi-2" />
+            </template>
+            <template #title>
+              <span>已完成{{ usage.actionText }}，耗时 {{ elapsedText }}</span>
+              <bk-button
+                class="phase-link"
+                text
+                theme="primary"
+                @click="openCurrentDetail">
+                查看任务详情
+              </bk-button>
+            </template>
+          </bk-alert>
+          <div
+            v-else-if="isApiTool"
+            class="result-phase">
+            <template v-if="analysisPhase === 'idle' && !entryQuerying">
+              <img
+                alt=""
+                class="phase-empty-image"
+                src="/images/not-data.png">
+              <div class="phase-title">暂无{{ usage.resultTitle }}</div>
+              <div class="phase-desc">填写{{ usage.conditionTitle }}并点击「{{ usage.actionText }}」后在此查看结果</div>
+            </template>
+            <template v-else-if="analysisPhase === 'processing' || entryQuerying">
+              <audit-icon
+                class="phase-spinner"
+                type="loading" />
+              <div class="phase-title">{{ usage.actionText }}中...</div>
+              <div class="phase-desc">任务完成后自动显示结果</div>
+              <div class="phase-meta">
+                <span class="phase-time">已用时 <b>{{ elapsedText }}</b></span>
+                <bk-button
+                  class="phase-link"
+                  text
+                  theme="primary"
+                  @click="openCurrentDetail">
+                  查看任务详情
+                </bk-button>
+              </div>
+            </template>
+            <template v-else>
+              <div class="phase-fail-mark">
+                <audit-icon type="delete-fill" />
+              </div>
+              <div class="phase-title">{{ failureTitle }}</div>
+              <div class="phase-desc is-fail">
+                <span>{{ analysisReason }}</span>
+                <span
+                  v-if="sceneManagers.length"
+                  class="scene-admin-list">
+                  <img
+                    alt=""
+                    class="admin-qw-icon"
+                    :src="qwIcon">
+                  <span class="admin-name">
+                    <span
+                      v-for="(user, userIndex) in visibleSceneManagers"
+                      :key="user"
+                      class="admin-name-item"
+                      @click="handleOpenUserWx(user)">
+                      {{ user }}<template v-if="userIndex !== visibleSceneManagers.length - 1">、</template>
+                    </span>
+                  </span>
+                  <span
+                    v-if="sceneManagers.length > 3"
+                    v-bk-tooltips="{
+                      content: sceneManagers.slice(3).join('、'),
+                      placement: 'top',
+                    }"
+                    class="admin-more">
+                    +{{ sceneManagers.length - 3 }}
+                  </span>
+                </span>
+              </div>
+              <div class="phase-meta">
+                <span class="phase-time">耗时 <b>{{ elapsedText }}</b></span>
+                <bk-button
+                  class="phase-link"
+                  text
+                  theme="primary"
+                  @click="openCurrentDetail">
+                  查看任务详情
+                </bk-button>
+              </div>
+            </template>
+          </div>
+          <div
+            v-show="showResultArea"
+            class="top-search-result">
+            <bk-loading :loading="isLoading && !resultLocked">
               <!-- sql工具 -->
               <data-search-result
                 v-if="toolDetails?.tool_type === 'data_search'"
@@ -92,16 +218,23 @@
 
               <!-- api工具 -->
               <api-search-result
-                v-show="toolDetails?.tool_type === 'api'"
+                v-show="showApiResult"
                 ref="apiSearchResultRef"
                 :get-tool-name-and-type="getToolNameAndType"
+                :has-result-files="resultFiles.length > 0"
                 :max-height="maxHeight"
                 :risk-tool-params="riskToolParams"
                 :search-list="localSearchList"
                 :tool-details="toolDetails"
                 :uid="uid"
+                @executed="onToolExecuted"
                 @handle-field-down-click="handleFieldDownClick" />
             </bk-loading>
+            <file-result-list
+              v-if="toolDetails?.tool_type === 'api'"
+              :files="resultFiles"
+              :title="resultFiles.length ? '结果文件' : ''"
+              @preview="openReport" />
           </div>
         </div>
       </div>
@@ -120,21 +253,64 @@
       :uid="uid"
       @executed="emit('query')" />
   </div>
+  <history-drawer
+    audience="plaza"
+    :error="historyError"
+    :is-show="historyShow"
+    :loading="historyLoading"
+    :fetch-page="fetchHistoryPage"
+    :records="historyRecords"
+    :scene="usageScene || 'data_query'"
+    @detail="openHistoryDetail"
+    @refill="refillHistory"
+    @retry="loadHistory"
+    @update:is-show="historyShow = $event" />
+  <task-detail-drawer
+    audience="plaza"
+    :is-show="detailShow"
+    :record="activeRecord"
+    :scene="usageScene || 'data_query'"
+    @preview="openReport"
+    @update:is-show="detailShow = $event" />
+  <report-preview-drawer
+    :file="previewFile"
+    :is-show="reportShow"
+    @update:is-show="reportShow = $event" />
+  </div>
 </template>
 
 <script setup lang="ts">
   import _ from 'lodash';
-  import { computed, nextTick, ref } from 'vue';
+  import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
   import { useI18n } from 'vue-i18n';
 
   import ToolDetailModel from '@model/tool/tool-detail';
+
+  import SceneManageService from '@service/scene-manage';
+  import ToolManageService from '@service/tool-manage';
+
+  import useRequest from '@hooks/use-request';
+
+  import FileResultList from '@views/tools/api-tool/components/file-result-list.vue';
+  import HistoryDrawer from '@views/tools/api-tool/components/history-drawer.vue';
+  import type { HistoryRecord } from '@views/tools/api-tool/components/history-drawer.vue';
+  import ReportPreviewDrawer from '@views/tools/api-tool/components/report-preview-drawer.vue';
+  import TaskDetailDrawer from '@views/tools/api-tool/components/task-detail-drawer.vue';
+
+  import qwIcon from '@/images/qw.svg';
+
+  import { getSceneSystemParams } from '@utils/assist/scene-system-params';
+
+  import { attachmentsToFiles, isRunningStatus, mapExecution, mapStatus, resolveToolElapsed } from '@views/tools/api-tool/execution-map';
+  import { clearDownstream } from '@views/tools/api-tool/selector-link';
+  import { extractResultFiles, readUsageScene, type ResultFile, usageCopy } from '@views/tools/api-tool/ui-extension';
 
   import ApiSearchResult from './dialog/api-search-result.vue';
   import BkVisionResult from './dialog/bk-vision-result.vue';
   import DataSearchResult from './dialog/data-search-result.vue';
 
   import ToolFormItem from '@/views/tools/tools-square/components/tool-form-item.vue';
-  import { hasVisibleSearchParams } from '@/views/tools/tools-square/utils/tool-url-params';
+  import { hasVisibleSearchParams, isParamRequired, isSearchFieldValueFilled, shouldAutoExecuteToolOnLoad } from '@/views/tools/tools-square/utils/tool-url-params';
 
   interface SearchItem {
     value: any;
@@ -201,6 +377,315 @@
   const emit = defineEmits<Emits>();
   const { t } = useI18n();
 
+  const usageScene = computed(() => (
+    props.toolDetails?.tool_type === 'api'
+      ? readUsageScene(props.toolDetails?.config, props.toolDetails?.display_purpose)
+      : ''
+  ));
+  const usage = computed(() => (
+    props.toolDetails?.tool_type === 'api'
+      ? usageCopy(usageScene.value)
+      : usageCopy('')
+  ));
+  const isApiTool = computed(() => props.toolDetails?.tool_type === 'api');
+  const isAsyncTool = computed(() => props.toolDetails?.config?.output_config?.response_mode === 'async');
+  const historyIconPath = 'M7.83455 0C11.2342 0 14 2.6916 14 6C14 9.3084 11.2342 12'
+    + ' 7.83455 12V11.04C10.6901 11.04 13.0135 8.7792 13.0135 6C13.0135 3.2208'
+    + ' 10.6901 0.96 7.83455 0.96C5.06232 0.96 2.79813 3.09264 2.66816 5.76H4.43912'
+    + 'L2.21956 8.25408L0 5.76H1.67527C1.80549 2.56248 4.51755 0 7.83455 0Z'
+    + 'M8.04635 3.27273V6.13636H11.3539V7.09091H7.02863V3.27273H8.04635Z';
+
+  const showApiResult = computed(() => isApiTool.value && analysisPhase.value === 'success');
+  const analysisPhase = ref<'idle' | 'processing' | 'success' | 'failed' | 'timeout'>('idle');
+  // 进入详情且会自动查询时，先展示分析中，避免空闲文案闪一下再出结果
+  const entryQuerying = ref(false);
+  watch(analysisPhase, (phase) => {
+    if (phase !== 'idle') entryQuerying.value = false;
+    if (phase === 'failed' || phase === 'timeout') loadSceneManagers();
+    else sceneManagers.value = [];
+  });
+  const sceneManagers = ref<string[]>([]);
+  const visibleSceneManagers = computed(() => sceneManagers.value.slice(0, 3));
+  const { run: fetchSceneList } = useRequest(SceneManageService.fetchSceneAll, {
+    defaultValue: [],
+    manual: true,
+  });
+  const loadSceneManagers = () => {
+    const params = getSceneSystemParams();
+    const toolSceneId = props.toolDetails?.config?.property?.scene_id;
+    const sceneId = params.scope_type === 'scene' && params.scope_id
+      ? String(params.scope_id)
+      : (toolSceneId != null && toolSceneId !== '' ? String(toolSceneId) : '');
+    if (!sceneId) {
+      sceneManagers.value = [];
+      return;
+    }
+    fetchSceneList({ status: 'enabled' }).then((list) => {
+      const scene = (list || []).find(item => String(item.scene_id) === sceneId);
+      sceneManagers.value = (scene?.managers || []).filter(Boolean);
+    });
+  };
+  const handleOpenUserWx = (username: string) => {
+    const link = document.createElement('a');
+    link.href = `wxwork://message/?username=${username}`;
+    link.click();
+  };
+  const analysisLocked = computed(() => isApiTool.value && analysisPhase.value === 'processing');
+  const resultLocked = computed(() => isApiTool.value && analysisPhase.value === 'processing');
+  const showResultArea = computed(() => !resultLocked.value
+    && (!isApiTool.value || analysisPhase.value === 'success'));
+  const failureTitle = computed(() => `${usage.value.actionText}失败`);
+  const analysisReason = ref('');
+  // 受理回包里的业务失败。轮询把任务记成完成后，没有可展示结果时仍用这条原因走失败态
+  const resultError = ref('');
+  const analysisEmpty = ref(false);
+  const submittedAtRaw = ref('');
+  const finishedAtRaw = ref('');
+  const durationMsRaw = ref<number | null>(null);
+  const nowTick = ref(Date.now());
+  const resultFiles = ref<ResultFile[]>([]);
+  const historyShow = ref(false);
+  const historyLoading = ref(false);
+  const historyError = ref('');
+  const historyRecords = ref<HistoryRecord[]>([]);
+  const detailShow = ref(false);
+  const activeRecord = ref<HistoryRecord | null>(null);
+  const reportShow = ref(false);
+  const previewFile = ref<ResultFile | null>(null);
+  let elapsedTimer = 0;
+  let pollTimer = 0;
+  let bootHistory: Promise<void> | null = null;
+  const activeExecutionId = ref('');
+
+  const elapsedStatus = computed((): HistoryRecord['status'] => {
+    if (analysisPhase.value === 'processing') return 'running';
+    if (analysisPhase.value === 'timeout') return 'timeout';
+    if (analysisPhase.value === 'failed') return 'failed';
+    return 'success';
+  });
+  const elapsedText = computed(() => resolveToolElapsed({
+    status: elapsedStatus.value,
+    submittedAt: submittedAtRaw.value,
+    finishedAt: finishedAtRaw.value,
+    durationMs: durationMsRaw.value,
+    now: nowTick.value,
+  }));
+
+  const startTick = () => {
+    window.clearInterval(elapsedTimer);
+    nowTick.value = Date.now();
+    elapsedTimer = window.setInterval(() => {
+      nowTick.value = Date.now();
+    }, 1000);
+  };
+
+  const stopTick = () => {
+    window.clearInterval(elapsedTimer);
+  };
+
+  const applyExecution = (detail: any) => {
+    const record = mapExecution(detail);
+    activeRecord.value = record;
+    activeExecutionId.value = record.id;
+    resultFiles.value = mapStatus(detail?.status) === 'success'
+      ? attachmentsToFiles(detail?.attachments || [])
+      : [];
+    const status = mapStatus(detail?.status);
+    submittedAtRaw.value = detail?.submitted_at ? String(detail.submitted_at) : '';
+    finishedAtRaw.value = detail?.finished_at ? String(detail.finished_at) : '';
+    durationMsRaw.value = record.durationMs ?? null;
+    if (status === 'running') startTick();
+    else stopTick();
+    if (!isApiTool.value) return;
+    if (status === 'running') {
+      analysisPhase.value = 'processing';
+      analysisReason.value = '';
+      return;
+    }
+    if (status === 'success') {
+      const structured = detail?.result;
+      const innerCode = structured?.status_code ?? detail?.status_code;
+      const innerMessage = [detail?.message, structured?.message]
+        .find(item => typeof item === 'string' && item.trim());
+      if (innerCode != null && Number(innerCode) !== 200) {
+        analysisPhase.value = 'failed';
+        analysisReason.value = innerMessage || resultError.value || `${usage.value.actionText}失败`;
+        resultError.value = '';
+        return;
+      }
+      if (!structured && resultError.value) {
+        analysisPhase.value = 'failed';
+        analysisReason.value = resultError.value;
+        resultError.value = '';
+        return;
+      }
+      resultError.value = '';
+      analysisPhase.value = 'success';
+      analysisEmpty.value = resultFiles.value.length === 0 && (
+        structured === null || structured === undefined
+        || (typeof structured === 'object' && !Array.isArray(structured) && Object.keys(structured).length === 0)
+      );
+      if (structured) {
+        apiSearchResultRef.value?.setPreviewData?.({
+          data: { status_code: 200, result: structured },
+        });
+      }
+      return;
+    }
+    analysisPhase.value = status === 'timeout' ? 'timeout' : 'failed';
+    analysisReason.value = detail?.message
+      || (detail?.status === 'submit_unknown'
+        ? '提交结果未知，请到历史记录确认'
+        : (status === 'timeout'
+          ? '任务超时，请稍后重新分析'
+          : '工具执行失败，请联系场景管理员处理'));
+  };
+
+  let executionSeq = 0;
+  const refreshExecution = async (executionId: string) => {
+    const seq = executionSeq + 1;
+    executionSeq = seq;
+    try {
+      const detail = await ToolManageService.fetchExecutionDetail(executionId);
+      if (seq !== executionSeq) return;
+      applyExecution(detail);
+      if (isRunningStatus(detail?.status)) schedulePoll(executionId);
+    } catch (error: any) {
+      if (seq !== executionSeq) return;
+      stopTick();
+      analysisPhase.value = 'failed';
+      analysisReason.value = error?.message || '任务状态读取失败';
+    }
+  };
+
+  const schedulePoll = (executionId: string) => {
+    window.clearTimeout(pollTimer);
+    pollTimer = window.setTimeout(() => {
+      refreshExecution(executionId);
+    }, 5000);
+  };
+
+  const historySortField: Record<string, string> = {
+    time: 'submitted_at',
+    durationText: 'duration_ms',
+  };
+  const toHistorySort = (sort?: string | string[]) => {
+    const raw = Array.isArray(sort) ? sort[0] : sort;
+    if (!raw) return undefined;
+    const desc = String(raw).startsWith('-');
+    const field = historySortField[String(raw).replace(/^-/, '')];
+    if (!field) return undefined;
+    return [`${desc ? '-' : ''}${field}`];
+  };
+  const fetchHistoryPage = async (page: number, pageSize: number, sort?: string | string[]) => {
+    const scope = executionScope();
+    const load = () => ToolManageService.fetchExecutions({
+      source: 'square',
+      tool_uid: props.uid,
+      scope_type: scope.scope_type,
+      scope_id: scope.scope_id,
+      page,
+      page_size: pageSize,
+      sort: toHistorySort(sort),
+    });
+    const publish = (data: { results?: Array<Record<string, any>>; page?: number; num_pages?: number; total?: number }) => {
+      const rows = Array.isArray(data?.results) ? data.results : [];
+      return {
+        results: rows.map(mapExecution),
+        page: Number(data?.page) || page,
+        num_pages: Number(data?.num_pages) || 1,
+        total: Number(data?.total) || 0,
+      };
+    };
+    try {
+      return publish(await load());
+    } catch (error: any) {
+      if (error?.code !== 'CANCEL') throw error;
+      return publish(await load());
+    }
+  };
+
+  const executionScope = () => {
+    const scope = getSceneSystemParams();
+    const scoped = scope.scope_type === 'scene' || scope.scope_type === 'system';
+    return {
+      scope_type: scoped ? scope.scope_type : scope.scope_type,
+      scope_id: scoped ? scope.scope_id : '',
+    };
+  };
+
+  let historyRequestSeq = 0;
+
+  const loadHistory = async (silent = false, restoreResult = false) => {
+    if (props.toolDetails?.tool_type !== 'api' || !props.uid) {
+      historyRecords.value = [];
+      return;
+    }
+    const seq = historyRequestSeq + 1;
+    historyRequestSeq = seq;
+    if (!silent) {
+      historyLoading.value = true;
+      historyError.value = '';
+    }
+    const query = () => {
+      const scope = executionScope();
+      return ToolManageService.fetchExecutions({
+        source: 'square',
+        tool_uid: props.uid,
+        scope_type: scope.scope_type,
+        scope_id: scope.scope_id,
+        page: 1,
+        page_size: 10,
+      });
+    };
+    const applyRows = (data: { results?: Array<Record<string, any>> }) => {
+      const rows = Array.isArray(data?.results) ? data.results : [];
+      historyRecords.value = rows.map(mapExecution);
+      if (silent || !restoreResult) return null;
+      return rows[0]?.execution_id ? rows[0] : null;
+    };
+    try {
+      let data;
+      try {
+        data = await query();
+      } catch (error: any) {
+        // 历史抽屉里的列表初始化会取消当前全局请求，被取消的那次不展示成失败
+        if (error?.code !== 'CANCEL' || seq !== historyRequestSeq) throw error;
+        await nextTick();
+        if (seq !== historyRequestSeq) return;
+        data = await query();
+      }
+      if (seq !== historyRequestSeq) return;
+      const latest = applyRows(data);
+      if (latest?.execution_id) {
+        const restoredStatus = mapStatus(latest.status);
+        // 同步工具打开就会再查一次。上一条已结束的记录先画出来，查询中会变成完成再变回查询中。
+        if (entryQuerying.value && restoredStatus !== 'running') {
+          const snapshot = latest;
+          setTimeout(() => {
+            if (analysisPhase.value === 'idle' && entryQuerying.value) applyExecution(snapshot);
+          }, 0);
+          return;
+        }
+        applyExecution(latest);
+        await refreshExecution(latest.execution_id);
+      }
+    } catch (error: any) {
+      if (seq !== historyRequestSeq || error?.code === 'CANCEL' || silent) return;
+      historyError.value = error?.message || '历史记录读取失败';
+      historyRecords.value = [];
+    } finally {
+      if (seq === historyRequestSeq) historyLoading.value = false;
+    }
+  };
+
+  const beginLocalElapsed = () => {
+    submittedAtRaw.value = '';
+    finishedAtRaw.value = '';
+    durationMsRaw.value = null;
+    startTick();
+  };
+
   const formRef = ref();
   const formItemRef = ref();
   const dataSearchResultRef = ref();
@@ -237,14 +722,16 @@
 
 
   const handleFormItemChange = (val: any, item: SearchItem) => {
+    if (analysisLocked.value) return;
     const target = localSearchList.value.find(i => i.raw_name === item.raw_name);
     if (target) {
       if (_.isEqual(target.value, val)) {
         return;
       }
       target.value = val;
-      // 显式通知父组件同步到 sessionStorage，确保离开页面后能恢复用户输入
-      emit('update:searchList', [...localSearchList.value]);
+      const cleared = clearDownstream(localSearchList.value.map(row => ({ ...row })), item.raw_name);
+      emit('update:searchList', cleared);
+      nextTick(() => setFormItemData(cleared));
     }
   };
 
@@ -256,23 +743,169 @@
     if (props.toolDetails?.tool_type === 'data_search' && dataSearchResultRef.value) {
       dataSearchResultRef.value.executeTool();
     } else if (props.toolDetails?.tool_type === 'api' && apiSearchResultRef.value) {
+      analysisPhase.value = 'processing';
+      analysisReason.value = '';
+      analysisEmpty.value = false;
+      resultFiles.value = [];
+      beginLocalElapsed();
       apiSearchResultRef.value.executeTool();
     }
     emit('query');
   };
 
   const submit = () => {
-    // 查询输入隐藏时无表单，直接执行查询
-    if (!formRef.value) {
-      executeQuery();
+    const run = () => {
+      const missingRequired = localSearchList.value.some(item => (
+        isParamRequired(item.required) && !isSearchFieldValueFilled(item)
+      ));
+      if (missingRequired) {
+        formRef.value?.validate();
+        entryQuerying.value = false;
+        return;
+      }
+      // 查询输入隐藏时无表单，直接执行查询
+      if (!formRef.value) {
+        executeQuery();
+        return;
+      }
+      formRef.value.validate().then(() => {
+        executeQuery();
+      }).catch(() => {
+        entryQuerying.value = false;
+      });
+    };
+    // 刷新后先用接口里已有的执行计时。进行中的任务不再另起一次，避免耗时从 0 重计。
+    if (bootHistory) {
+      const pending = bootHistory;
+      pending.then(() => {
+        if (bootHistory && bootHistory !== pending) return;
+        if (analysisLocked.value) return;
+        // 异步任务刷新后恢复原执行，提交未知也不自动重发
+        if (isAsyncTool.value && activeExecutionId.value) return;
+        run();
+      });
       return;
     }
-    formRef.value.validate().then(() => {
-      executeQuery();
+    run();
+  };
+
+  const buildRecord = (status: HistoryRecord['status'], reason = ''): HistoryRecord => {
+    const finished = new Date();
+    return {
+      id: `${finished.getTime()}`,
+      time: finished.toLocaleString(),
+      conditions: localSearchList.value.map(item => ({
+        label: item.display_name || item.raw_name,
+        value: Array.isArray(item.value) ? item.value.join(',') : String(item.value ?? ''),
+        hidden: item.is_show === false,
+      })),
+      durationText: elapsedText.value,
+      status,
+      reason,
+      refill: Object.fromEntries(localSearchList.value
+        .filter(item => item.is_show !== false)
+        .map(item => [item.raw_name, item.value])),
+      finishedAt: finished.toLocaleString(),
+      updatedAt: finished.toLocaleString(),
+      files: resultFiles.value,
+    };
+  };
+
+  const onToolExecuted = (payload: { ok: boolean; data: unknown; errorMessage: string }) => {
+    const outer = payload.data as any;
+    const body = outer?.data || outer || {};
+    const asyncTask = Boolean(body.execution_id && (isAsyncTool.value || body.response_mode === 'async' || body.status));
+    const failureText = (asyncTask
+      ? [body?.message, outer?.message, payload.errorMessage]
+      : [outer?.message, body?.message, payload.errorMessage])
+      .find(item => typeof item === 'string' && item.trim()) || '';
+    const failedCode = body?.status_code != null && Number(body.status_code) !== 200;
+    resultFiles.value = attachmentsToFiles(body.attachments || []).length
+      ? attachmentsToFiles(body.attachments || [])
+      : extractResultFiles(payload.data);
+    if (body.execution_id && (isAsyncTool.value || body.status)) {
+      activeExecutionId.value = body.execution_id;
+      resultError.value = failedCode ? (failureText || `${usage.value.actionText}失败`) : '';
+      if (body.submitted_at || body.duration_ms != null || body.status) applyExecution(body);
+      refreshExecution(body.execution_id);
+      return;
+    }
+    if (!isApiTool.value) return;
+    const timeout = /超时|timeout/i.test(payload.errorMessage || '');
+    if (body.submitted_at) submittedAtRaw.value = String(body.submitted_at);
+    if (body.finished_at) finishedAtRaw.value = String(body.finished_at);
+    if (body.duration_ms != null && body.duration_ms !== '' && Number.isFinite(Number(body.duration_ms))) {
+      durationMsRaw.value = Number(body.duration_ms);
+    }
+    stopTick();
+    if (payload.ok && !failedCode) {
+      resultError.value = '';
+      analysisPhase.value = 'success';
+      analysisEmpty.value = resultFiles.value.length === 0 && !body.result;
+      if (body.execution_id) activeExecutionId.value = body.execution_id;
+    } else {
+      analysisPhase.value = timeout ? 'timeout' : 'failed';
+      analysisReason.value = failureText || (timeout
+        ? '任务超时，请稍后重新分析'
+        : '工具执行失败，请联系场景管理员处理');
+    }
+  };
+
+  const onHistoryClick = () => {
+    historyShow.value = true;
+  };
+
+  const openReport = (file: ResultFile) => {
+    previewFile.value = file;
+    reportShow.value = true;
+  };
+
+  const openCurrentDetail = async () => {
+    if (activeExecutionId.value) {
+      try {
+        const detail = await ToolManageService.fetchExecutionDetail(activeExecutionId.value);
+        applyExecution(detail);
+      } catch (error: any) {
+        analysisReason.value = error?.message || '任务详情读取失败';
+      }
+    }
+    if (!activeRecord.value) {
+      const detailStatus = analysisPhase.value === 'processing'
+        ? 'running'
+        : analysisPhase.value === 'failed' || analysisPhase.value === 'timeout'
+          ? analysisPhase.value
+          : 'success';
+      activeRecord.value = buildRecord(detailStatus, analysisReason.value);
+    }
+    detailShow.value = true;
+  };
+
+  const openHistoryDetail = async (record: HistoryRecord) => {
+    activeRecord.value = record;
+    detailShow.value = true;
+    if (!record.id) return;
+    try {
+      const detail = await ToolManageService.fetchExecutionDetail(record.id);
+      activeRecord.value = mapExecution(detail);
+    } catch (error: any) {
+      historyError.value = error?.message || '任务详情读取失败';
+    }
+  };
+
+  const refillHistory = (record: HistoryRecord) => {
+    if (record.status === 'running') return;
+    historyShow.value = false;
+    const next = localSearchList.value.map((item) => {
+      if (item.is_show === false || !(item.raw_name in record.refill)) return item;
+      return { ...item, value: record.refill[item.raw_name] };
     });
+    emit('update:searchList', next);
+    setFormItemData(next);
+    nextTick(() => nextTick(() => submit()));
   };
 
   const handleReset = () => {
+    if (analysisLocked.value) return;
     // 检查 searchList 中的所有 value 是否为空
     const allValuesEmpty = localSearchList.value.every(item => item.value === null
       || (Array.isArray(item.value) && item.value.length === 0));
@@ -292,7 +925,7 @@
       });
     }
 
-    formRef.value.clearValidate();
+    formRef.value?.clearValidate();
   };
 
   const handleFieldDownClick = (
@@ -311,7 +944,7 @@
           item?.setData(list[index].value);
         });
         nextTick(() => {
-          formRef.value.clearValidate();
+          formRef.value?.clearValidate();
         });
       }
     });
@@ -336,6 +969,35 @@
   };
 
 
+  const willAutoExecuteOnEnter = () => isApiTool.value && shouldAutoExecuteToolOnLoad(
+    props.toolDetails?.tool_type,
+    {
+      searchList: props.searchList,
+      hasDrillParams: props.isDrillDownOpen || props.drillDownItemConfig.length > 0,
+    },
+  );
+
+  watch(() => props.uid, () => {
+    analysisPhase.value = 'idle';
+    entryQuerying.value = willAutoExecuteOnEnter();
+    activeExecutionId.value = '';
+    resultFiles.value = [];
+    submittedAtRaw.value = '';
+    finishedAtRaw.value = '';
+    durationMsRaw.value = null;
+    stopTick();
+    if (entryQuerying.value) beginLocalElapsed();
+    const loading = loadHistory(false, true).finally(() => {
+      if (bootHistory === loading) bootHistory = null;
+    });
+    bootHistory = loading;
+  }, { immediate: true });
+
+  onBeforeUnmount(() => {
+    window.clearInterval(elapsedTimer);
+    window.clearTimeout(pollTimer);
+  });
+
   defineExpose<Exposes>({
     submit,
     handleReset,
@@ -350,6 +1012,221 @@
 </script>
 
 <style scoped lang="postcss">
+.result-title {
+  display: flex;
+  gap: 19px;
+  align-items: center;
+}
+
+.history-entry {
+  height: 20px;
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.history-entry-icon {
+  width: 14px;
+  height: 12px;
+  margin-right: 4px;
+}
+
+.tool-content-root {
+  height: 100%;
+}
+
+.analysis-done-alert {
+  width: 100%;
+  margin-top: var(--bk-theme-space-16);
+}
+
+.analysis-done-alert :deep(.bk-alert-title) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
+.analysis-done-icon {
+  margin-top: 2px;
+  font-size: 16px;
+  line-height: 1;
+  color: var(--bk-theme-color-success-2);
+}
+
+.phase-fail-mark :deep(.bk-icon) {
+  font-size: 48px;
+  color: var(--bk-theme-color-danger-2);
+}
+
+.result-phase {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: center;
+  padding: 48px 24px 24px;
+  text-align: center;
+}
+
+.phase-empty-image {
+  display: block;
+  width: 220px;
+  height: 100px;
+  margin-bottom: 8px;
+}
+
+.phase-title {
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 24px;
+  color: var(--bk-theme-color-neutral-3);
+}
+
+.phase-title.is-strong {
+  color: var(--bk-theme-color-neutral-2);
+}
+
+.phase-desc {
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--bk-theme-color-neutral-3);
+}
+
+.phase-desc.is-fail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px var(--bk-theme-space-8);
+  align-items: center;
+  justify-content: center;
+  margin-top: 4px;
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.scene-admin-list {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--bk-theme-space-6);
+  align-items: center;
+  justify-content: center;
+}
+
+.admin-qw-icon {
+  display: inline-block;
+  width: 18px;
+  height: 18px;
+  vertical-align: text-bottom;
+}
+
+.admin-name {
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--bk-theme-color-brand-2);
+}
+
+.admin-name-item {
+  cursor: pointer;
+}
+
+.admin-more {
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--bk-theme-text-weak);
+  text-decoration: underline;
+  text-decoration-style: dashed;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.phase-meta {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  margin-top: 12px;
+}
+
+.phase-time {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--bk-theme-color-neutral-3);
+}
+
+.phase-time b {
+  font-size: 16px;
+  line-height: 24px;
+  color: var(--bk-theme-color-neutral-3);
+}
+
+.phase-link {
+  height: 20px;
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.phase-link :deep(.bk-button-text) {
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.phase-spinner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  margin-bottom: 4px;
+  font-size: 48px;
+  line-height: 1;
+  color: var(--bk-theme-color-brand-2);
+  animation: phase-spin 1s linear infinite;
+}
+
+.phase-fail-mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  margin-bottom: 4px;
+  font-size: 48px;
+  line-height: 1;
+  color: var(--bk-theme-color-danger-2);
+}
+
+@keyframes phase-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.mock-done {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 6px 8px;
+  margin-top: 12px;
+  margin-bottom: 16px;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--bk-theme-color-neutral-3);
+  background: var(--bk-theme-color-success-6);
+  border-radius: var(--bk-theme-control-radius);
+}
+
+.mock-done-main {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.is-locked {
+  pointer-events: none;
+}
+
 .tool-query-card {
   display: flex;
   flex-direction: column;
@@ -365,6 +1242,10 @@
   padding: var(--bk-theme-space-16);
   background: var(--bk-theme-surface-default);
 
+  &.result-card {
+    padding: 24px;
+  }
+
   .top-search-title {
     font-size: 14px;
     font-weight: 700;
@@ -373,10 +1254,16 @@
     color: var(--bk-theme-text-strong);
   }
 
+  .query-condition-empty {
+    margin: var(--bk-theme-space-12) 0;
+    font-size: 12px;
+    line-height: 20px;
+    color: var(--bk-theme-text-weak);
+  }
+
   .top-search-result {
     position: relative;
-    padding-right: var(--bk-theme-space-16);
-    margin-top: var(--bk-theme-space-12);
+    margin-top: 16px;
 
     /* 不再固定 height，避免与表格 max-height 产生嵌套滚动条 */
     overflow: visible;
@@ -413,12 +1300,7 @@
   }
 }
 
-/* api-search-result 样式覆盖 - 仅在工具广场生效 */
-:deep(.card-content) {
-  border: .5px solid var(--bk-theme-border-default);
-  border-bottom-right-radius: var(--bk-theme-tag-radius);
-  border-bottom-left-radius: var(--bk-theme-tag-radius);
-}
+/* 结果区跟卡片内表格同一套：表格不要圆角，风险列表这层容器不要外框 */
 
 :deep(.bk-table.bordered-outer) {
   border-top: none;

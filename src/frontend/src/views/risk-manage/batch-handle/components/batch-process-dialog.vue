@@ -197,7 +197,6 @@
             embedded
             locked-type="false_positive"
             :initial-scope="initialScope"
-            locked-type="false_positive"
             :scene-id="availability.sceneId"
             show-apply-hint />
         </template>

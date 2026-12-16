@@ -52,6 +52,9 @@ export interface FormData {
   /** 是否在工具广场展示：published 展示，unpublished 不展示 */
   status?: 'published' | 'unpublished';
   tool_type: string;
+  /** API 工具使用场景。空用途按后台展示为数据查询。 */
+  usage_scene?: '' | 'data_query' | 'data_analysis';
+  display_purpose?: 'query' | 'analysis';
   updated_at: string;
   updated_by: string;
   is_bkvision: boolean;
@@ -155,7 +158,9 @@ export interface FormData {
       }>;
       result_schema?: {
         tree_data?: string | any[] | Record<string, any>;
+        kind?: 'json' | 'files' | 'mixed';
       };
+      last_debug_execution_id?: string;
     };
   };
 }

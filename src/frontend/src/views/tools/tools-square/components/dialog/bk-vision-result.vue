@@ -34,6 +34,8 @@
   import useEventBus from '@/hooks/use-event-bus';
   import useRequest from '@/hooks/use-request';
   import { loadBkVisionSdk } from '@/utils/bkvision';
+  import { isEmptySearchValue } from '@/views/tools/tools-square/utils/search-item-default';
+  import { isParamRequired } from '@/views/tools/tools-square/utils/tool-url-params';
 
   interface DrillDownItem {
     raw_name: string;
@@ -101,17 +103,12 @@
   const { messageError } = useMessage();
   const emitBus = useEventBus().emit;
 
-  const buildToolVariables = () => props.searchList.map((item) => {
-    if (item.field_category !== 'person_select') {
-      return {
-        raw_name: item.raw_name,
-        value: item.value,
-      };
-    }
-    return {
-      raw_name: item.raw_name,
-      value: item.value.length === 0 ? '' : item.value.join(','),
-    };
+  const buildToolVariables = () => props.searchList.flatMap((item) => {
+    const value = item.field_category === 'person_select'
+      ? (Array.isArray(item.value) && item.value.length ? item.value.join(',') : '')
+      : item.value;
+    if (!isParamRequired(item.required) && isEmptySearchValue(value)) return [];
+    return [{ raw_name: item.raw_name, value }];
   });
 
   const buildExecuteKey = () => JSON.stringify({
@@ -144,29 +141,11 @@
         loadedExecuteKey = pendingExecuteKey;
         initBK(panelId.value);
       }
-      initializing = true;
-      panelId.value = data.data.panel_id;
-      initBK(panelId.value).then(() => {
-        loadedExecuteKey = currentExecuteKey;
-      })
-        .finally(() => {
-          initializing = false;
-          isExecuting.value = false;
-          emit('executed');
-        });
+      emit('executed');
     },
     onFinally: () => {
-      if (!initializing) isExecuting.value = false;
+      isExecuting.value = false;
     },
-  });
-
-  const buildExecuteKey = () => JSON.stringify({
-    uid: props.toolDetails?.uid || props.uid,
-    variables: props.searchList.map(item => ({
-      raw_name: item.raw_name,
-      value: item.value,
-    })),
-    drill: props.isDrillDownOpen ? props.drillDownItemConfig : [],
   });
 
   // 执行工具（使用 toolDetails.uid 作为真实工具uid来调用后端API）
