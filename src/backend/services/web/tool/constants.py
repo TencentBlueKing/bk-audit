@@ -917,6 +917,13 @@ class ApiPollingConfig(ApiTrialPollingConfig):
     poll_response: ApiPollResponse
     timeout_minutes: int = PydanticField(ge=1, le=10080)
 
+    @model_validator(mode="after")
+    def validate_poll_window(self):
+        # 到达截止时间时扫描器直接收敛任务，首次轮询必须早于该时间。
+        if self.poll_interval_seconds >= self.timeout_minutes * 60:
+            raise ValueError(gettext("轮询间隔必须小于任务超时时间"))
+        return self
+
     @field_validator("poll_request")
     @classmethod
     def validate_task_id_mapping(cls, request):

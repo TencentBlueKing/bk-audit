@@ -91,6 +91,9 @@ class APIRenderer(JSONRenderer):
         result = inner.get("result")
         if isinstance(status, int) and upstream_failed(status, result):
             return upstream_error(result, status, inner.get("debug_stage"))
+        # 上游 HTTP 200 后仍可能解析或转存失败。只读取执行器生成的提示，不读取业务 JSON 的同名字段。
+        if inner.get("err_type") == "request_error":
+            return inner.get("message") or upstream_error(None)
         return None
 
     def format_error_message(self, error):  # pylint: disable=no-self-use

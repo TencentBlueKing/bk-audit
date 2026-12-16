@@ -572,7 +572,8 @@ class ApiToolExecutor(BaseToolExecutor[ApiToolConfig, APIToolExecuteParams, ApiT
                 status_code=500,
                 result=None,
                 err_type=ApiToolErrorType.REQUEST_ERROR,
-                message=str(e),
+                # 传输异常可能包含完整 URL 和查询参数，不能作为业务提示回显。
+                message=gettext("调用上游接口失败"),
             )
         except ApiToolExecuteError:
             raise

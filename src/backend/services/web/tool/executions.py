@@ -263,14 +263,15 @@ def execute_sync(executor, params, *, namespace, tool_uid, username, scope, sour
         message = str(error) if isinstance(error, ApiHttpPayloadError) else gettext("调用上游接口失败")
         if execution is not None:
             finish_execution(execution, ToolExecutionStatus.FAILED, message=message)
-            if source == ToolExecutionSource.DEBUG:
-                return {"execution_id": execution.uid, "status_code": status_code, "result": None, "attachments": []}
-        return ApiToolExecuteResult(
+        failure = ApiToolExecuteResult(
             status_code=status_code,
             result=None,
             err_type=ApiToolErrorType.REQUEST_ERROR,
             message=message,
         ).model_dump()
+        if source == ToolExecutionSource.DEBUG and execution is not None:
+            failure.update(execution_id=execution.uid, attachments=[])
+        return failure
     finally:
         if not published:
             pending.discard()

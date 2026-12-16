@@ -100,6 +100,24 @@ class TestAPIRenderer(SimpleTestCase):
 
         self.assertEqual(payload["message"], "internal")
 
+    def test_attachment_error_after_http_200_shows_platform_message(self):
+        payload = self._render_success(
+            {
+                "tool_type": "api",
+                "data": {
+                    "status_code": 200,
+                    "err_type": "request_error",
+                    "message": "文件转存失败",
+                    "result": None,
+                    "attachments": [],
+                },
+            }
+        )
+        self.assertEqual(payload["message"], "文件转存失败")
+        self.assertEqual(payload["data"]["data"]["status_code"], 200)
+        self.assertTrue(payload["result"])
+        self.assertEqual(payload["code"], 0)
+
     def test_request_error_status_500_uses_server_error_message(self):
         payload = self._render_success(
             {

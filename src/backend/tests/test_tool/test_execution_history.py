@@ -627,6 +627,19 @@ def test_export_failure_never_returns_html(history_scope):
 
 
 @pytest.mark.django_db
+def test_history_summaries_do_not_load_deferred_fields_per_row(history_scope, django_assert_num_queries):
+    tool, scene, _, _ = history_scope
+    for _ in range(3):
+        _execution(tool, scene, status="failed", message="任务未找到")
+    access = execution_history.ToolExecutionAccess(NAMESPACE, OPERATOR)
+    records = list(access.list_queryset({"tool_uid": str(tool.uid)}))
+    assert len(records) == 3
+    with django_assert_num_queries(0):
+        for record in records:
+            assert execution_history.execution_summary(record, timezone.now(), tool=tool)["message"] == "任务未找到"
+
+
+@pytest.mark.django_db
 def test_failed_execution_lists_the_same_message_as_detail(history_scope):
     tool, scene, _, _ = history_scope
     record = _execution(tool, scene, status="failed", execution_mode="async", message="任务未找到")
