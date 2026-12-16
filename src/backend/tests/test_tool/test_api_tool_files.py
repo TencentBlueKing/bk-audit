@@ -16,6 +16,7 @@ from services.web.scene.constants import (
 from services.web.scene.models import ResourceBinding, ResourceBindingScene, Scene
 from services.web.tool import attachments as attachment_storage
 from services.web.tool import execution_history, resources
+from services.web.tool.execution_state import converge_expired_executions
 from services.web.tool.models import Tool, ToolExecution, ToolExecutionAttachment
 
 BOUNDARY = b"report-boundary"
@@ -127,6 +128,36 @@ def test_orphan_report_limits_scope_and_protects_published_and_deleted_active_ex
         report = list(attachment_storage.reconcile_attachment_orphans(older_than=datetime(2026, 1, 1, tzinfo=UTC)))
 
     assert [(item.storage_key, item.size_bytes) for item in report] == [(f"fixture-root/{joined}/{free}", 4)]
+    storage.client.delete_file.assert_not_called()
+
+
+@pytest.mark.django_db
+def test_deleted_sync_parent_releases_orphan_only_after_recovery():
+    cutoff = datetime(2026, 1, 1, tzinfo=UTC)
+    parent = ToolExecution.objects.create(
+        namespace=NAMESPACE,
+        status="processing",
+        execution_mode="sync",
+        source="square",
+        is_deleted=True,
+        deadline_at=cutoff,
+    )
+    name = str(uuid4())
+    directory = f"api_tool_attachments/{parent.uid}"
+    storage = Mock()
+    storage._full_path.side_effect = lambda key: f"fixture-root/{key}"
+    storage.listdir.side_effect = {"api_tool_attachments": ([str(parent.uid)], []), directory: ([], [name])}.__getitem__
+    storage.client.get_file_metadata.return_value = {
+        "Last-Modified": "Wed, 01 Jan 2025 00:00:00 GMT",
+        "Content-Length": "4",
+    }
+    with patch.object(attachment_storage, "private_attachment_storage", return_value=storage):
+        assert not list(attachment_storage.reconcile_attachment_orphans(older_than=cutoff))
+        converge_expired_executions(cutoff)
+        [orphan] = attachment_storage.reconcile_attachment_orphans(older_than=cutoff)
+    parent.refresh_from_db()
+    assert parent.is_deleted and parent.status == "timed_out"
+    assert orphan.storage_key == f"fixture-root/{directory}/{name}"
     storage.client.delete_file.assert_not_called()
 
 

@@ -22,6 +22,7 @@ from services.web.tool.constants import (
     ApiToolRequestConfig,
     FieldCategory,
     api_input_is_empty,
+    normalize_person_list,
     normalize_single_person,
 )
 from services.web.tool.exceptions import (
@@ -316,24 +317,22 @@ class ToolDataSources:
             return value
         if category == FieldCategory.SINGLE_PERSON_SELECT:
             return normalize_single_person(value)
-        is_person = category == FieldCategory.PERSON_SELECT
-        if _is_multiple(parameter):
-            if is_person and isinstance(value, str):
-                # 存量 API 工具执行会把人员列表提交为逗号分隔字符串。
-                value = value.split(",")
-            if not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value):
-                raise ValueError
-            if is_person:
-                if any("," in item for item in value):
+        if category == FieldCategory.PERSON_SELECT:
+            if _is_multiple(parameter):
+                if not isinstance(value, (str, list)):
                     raise ValueError
-                return [item.strip() for item in value]
-            return value
-        if is_person:
+                people = normalize_person_list(value)
+                if any(not isinstance(item, str) or not item or "," in item for item in people):
+                    raise ValueError
+                return people
+            # 存量单人依赖允许人员选择器传入单元素列表。
             if isinstance(value, list) and len(value) == 1:
                 value = value[0]
-            if not isinstance(value, str) or "," in value:
+            return normalize_single_person(value)
+        if _is_multiple(parameter):
+            if not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value):
                 raise ValueError
-            value = value.strip()
+            return value
         if not isinstance(value, str) or not value.strip():
             raise ValueError
         return value

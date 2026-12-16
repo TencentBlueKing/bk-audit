@@ -12,6 +12,7 @@ from django.http import QueryDict
 from django.urls import resolve
 from pydantic import ValidationError
 from requests.adapters import HTTPAdapter
+from rest_framework.exceptions import ValidationError as SerializerValidationError
 from rest_framework.request import Request
 from rest_framework.test import APIRequestFactory, force_authenticate
 from urllib3.response import HTTPResponse
@@ -279,6 +280,52 @@ def test_first_poll_must_precede_timeout(async_config, interval):
         ApiToolConfig.model_validate(async_config)
     polling["poll_interval_seconds"] = 59
     assert ApiToolConfig.model_validate(async_config).output_config.polling.poll_interval_seconds == 59
+
+
+@pytest.mark.parametrize("value", [True, False, "", ".", "..", 1.5, [], {}])
+def test_save_rejects_invalid_literal_poll_path_before_submission(async_config, value):
+    poll = async_config["output_config"]["polling"]["poll_request"]
+    poll["url"] += "/{region}"
+    poll["parameters"].append({"name": "region", "position": "path", "source": "literal", "value": value})
+    with pytest.raises(SerializerValidationError, match="路径参数值") as error:
+        serializers.validate_api_tool_config(async_config)
+    assert "output_config.polling.poll_request.parameters.1" in error.value.detail["config"]
+
+
+@pytest.mark.parametrize("position,value", [("path", 0), ("path", "cn"), ("query", False), ("body", False)])
+def test_save_preserves_valid_literal_poll_values(async_config, position, value):
+    poll = async_config["output_config"]["polling"]["poll_request"]
+    poll["method"] = "POST"
+    if position == "path":
+        poll["url"] += "/{region}"
+    poll["parameters"].append({"name": "region", "position": position, "source": "literal", "value": value})
+    saved = serializers.validate_api_tool_config(async_config)
+    actual = saved["output_config"]["polling"]["poll_request"]["parameters"][1]["value"]
+    assert type(actual) is type(value) and actual == value
+
+
+@pytest.mark.parametrize("query", ["task_id=old", "task_id=", "task_id", "lang=zh&task%5Fid=old"])
+def test_poll_query_collision_rejected_on_save_and_trial(async_config, query):
+    poll = async_config["output_config"]["polling"]["poll_request"]
+    poll["url"] = f"https://sample.example/v1/tasks?{query}"
+    poll["parameters"][0]["position"] = "query"
+    with pytest.raises(SerializerValidationError, match="task_id"):
+        serializers.validate_api_tool_config(async_config)
+
+    params = {"debug_stage": "poll", "poll_params": [{"position": "query", "name": "task_id", "value": "new"}]}
+    serializer = serializers.ToolExecuteDebugSerializer(
+        data={"tool_type": "api", "config": async_config, "params": params}
+    )
+    assert not serializer.is_valid()
+    assert "task_id" in str(serializer.errors["config"]["output_config.polling.poll_request"])
+
+
+def test_poll_url_preserves_unrelated_query_and_same_name_in_other_positions(async_config):
+    poll = async_config["output_config"]["polling"]["poll_request"]
+    poll["url"] += "?task_id=static&lang=zh"
+    poll["parameters"].append({"name": "region", "position": "query", "source": "literal", "value": "cn"})
+    saved = serializers.validate_api_tool_config(async_config)
+    assert saved["output_config"]["polling"]["poll_request"]["url"] == poll["url"]
 
 
 def test_async_configuration_accepts_polling_and_defaults_to_ten_seconds(async_config):

@@ -165,6 +165,11 @@ def finish_execution(
     return True
 
 
+def sync_recovery_window():
+    # 请求结束后还可能在转存附件、提交终态。额外宽限只用于失联恢复，不延长 HTTP 超时。
+    return timedelta(seconds=settings.API_TOOL_EXECUTE_DEFAULT_TIMEOUT, minutes=10)
+
+
 def converge_abandoned_submissions(now):
     """收敛未取得回执的提交，不触发重发。"""
     submitting = ToolExecution.objects.filter(
@@ -173,22 +178,43 @@ def converge_abandoned_submissions(now):
         status=ToolExecutionStatus.SUBMITTING,
         next_poll_at__lte=now,
     )
-    _converge_in_batches(submitting, ToolExecutionStatus.SUBMIT_UNKNOWN, now)
+    _converge_in_batches(submitting, ToolExecutionStatus.SUBMIT_UNKNOWN, now, mode=ToolExecutionMode.ASYNC)
 
 
-def converge_expired_polls(now):
+def converge_expired_executions(now):
     # 截止时刻由数据库收敛，积压中的过期任务无需继续占用队列。
     expired = Q(deadline_at__lte=now) | Q(deadline_at__isnull=True, next_poll_at__lte=now)
-    _converge_in_batches(processing_polls().filter(expired), ToolExecutionStatus.TIMED_OUT, now)
+    _converge_in_batches(
+        processing_polls().filter(expired),
+        ToolExecutionStatus.TIMED_OUT,
+        now,
+        mode=ToolExecutionMode.ASYNC,
+        message=gettext("等待上游任务超时"),
+    )
+
+    # 软删只隐藏历史，仍需结束失联的同步执行，避免孤儿附件一直被视为在途。
+    # 仅旧记录缺少截止时间，按创建时间补算同一个宽限窗口。
+    abandoned = ToolExecution._base_manager.filter(
+        Q(deadline_at__lte=now) | Q(deadline_at__isnull=True, created_at__lte=now - sync_recovery_window()),
+        task_type=ToolExecutionTaskType.API_TOOL,
+        execution_mode=ToolExecutionMode.SYNC,
+        status=ToolExecutionStatus.PROCESSING,
+    )
+    _converge_in_batches(
+        abandoned,
+        ToolExecutionStatus.TIMED_OUT,
+        now,
+        mode=ToolExecutionMode.SYNC,
+        message=gettext("本地执行超时，上游结果未知"),
+    )
 
 
-def _converge_in_batches(active, status, now):
+def _converge_in_batches(active, status, now, *, mode, message=""):
     candidates = active.select_for_update().order_by("next_poll_at", "pk").values_list("pk", "source", "created_at")
     database = candidates.db
     active = active.using(database)
     candidates = candidates.using(database)
     batch_size = max(1, settings.API_TOOL_POLL_SCAN_BATCH)
-    message = gettext("等待上游任务超时") if status == ToolExecutionStatus.TIMED_OUT else ""
     values = _terminal_fields(status, now=now, message=message)
     while True:
         with transaction.atomic(using=database):
@@ -205,7 +231,7 @@ def _converge_in_batches(active, status, now):
             snapshots = (
                 ExecutionTerminalSnapshot(
                     source=source,
-                    execution_mode=ToolExecutionMode.ASYNC,
+                    execution_mode=mode,
                     status=status,
                     count=count,
                     total_duration_ms=durations[source],

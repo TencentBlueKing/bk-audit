@@ -414,6 +414,86 @@ def test_attachment_cleanup_respects_commit_when_interrupted(tool_fixture, commi
         assert not stored
         delete.assert_called_once()
 
+    if tool_fixture == "file_tool":
+        assert execution.next_poll_at is None
+        assert execution.deadline_at > execution.created_at
+        monitor.metric.side_effect = None
+        with (
+            patch("services.web.tool.tasks.timezone.now", return_value=execution.deadline_at),
+            patch.object(poll_api_tool_execution, "apply_async") as dispatch,
+            patch("services.web.tool.executor.tool.requests.request") as retry,
+        ):
+            scan_api_tool_executions.run()
+        dispatch.assert_not_called()
+        retry.assert_not_called()
+        execution.refresh_from_db()
+        if committed:
+            assert execution.status == ToolExecutionStatus.SUCCEEDED
+            assert execution.attachments.get().storage_key in stored
+        else:
+            assert execution.status == ToolExecutionStatus.TIMED_OUT
+        assert len(_terminal_records(monitor)) == 1
+
+
+@pytest.mark.django_db(transaction=True, available_apps=["services.web.scene", "services.web.tool"])
+def test_hidden_sync_upload_loses_to_timeout_and_discards_unpublished_file(file_tool, monitor, settings):
+    tool, scene = file_tool
+
+    def scan_during_upload(*args, **kwargs):
+        record = ToolExecution.objects.get(tool_uid=tool.uid)
+        assert not record.context_data["history_visible"]
+        assert record.deadline_at > record.created_at + timedelta(seconds=settings.API_TOOL_EXECUTE_DEFAULT_TIMEOUT)
+        with patch("services.web.tool.tasks.timezone.now", return_value=record.deadline_at) as clock:
+            clock.return_value -= timedelta(seconds=1)
+            scan_api_tool_executions.run()
+            record.refresh_from_db()
+            assert record.status == "processing"
+            clock.return_value = record.deadline_at
+            scan_api_tool_executions.run()
+            scan_api_tool_executions.run()
+
+    with (
+        patch.object(cache, "add", return_value=True),
+        patch.object(poll_api_tool_execution, "apply_async") as dispatch,
+        patch(
+            "services.web.tool.executor.tool.requests.request",
+            return_value=UpstreamResponse("application/pdf", b"file"),
+        ) as upstream,
+        patch("services.web.tool.attachments.write_attachment", side_effect=scan_during_upload) as write,
+        patch("services.web.tool.attachments.delete_attachment") as delete,
+    ):
+        _run(tool, scene, False)
+    upstream.assert_called_once()
+    dispatch.assert_not_called()
+    delete.assert_called_once()
+    assert delete.call_args.args[0] == write.call_args.args[0]
+    record = ToolExecution.objects.get(tool_uid=tool.uid)
+    assert record.status == "timed_out" and record.finished_at == record.deadline_at
+    assert record.message == "本地执行超时，上游结果未知"
+    assert not record.attachments.exists()
+    [terminal] = _terminal_records(monitor)
+    _assert_terminal(terminal, source="square", mode="sync", status="timed_out")
+
+
+def test_scan_recovers_only_old_sync_debug_without_deadline(monitor, django_capture_on_commit_callbacks):
+    now = timezone.now()
+    old, recent = [
+        _execution(ToolExecutionStatus.PROCESSING, source=ToolExecutionSource.DEBUG, mode=ToolExecutionMode.SYNC)
+        for _ in range(2)
+    ]
+    ToolExecution.objects.filter(pk=old.pk).update(created_at=now - timedelta(days=1))
+    with (
+        patch("services.web.tool.tasks.timezone.now", return_value=now),
+        django_capture_on_commit_callbacks(execute=True),
+    ):
+        scan_api_tool_executions.run()
+        assert not _terminal_records(monitor)
+    old.refresh_from_db()
+    recent.refresh_from_db()
+    assert old.status == "timed_out" and recent.status == "processing"
+    [terminal] = _terminal_records(monitor)
+    _assert_terminal(terminal, source="debug", mode="sync", status="timed_out", duration_ms=86400000)
+
 
 def test_missing_poll_result_emits_only_bounded_protocol_failure_fields(
     async_tool, monitor, django_capture_on_commit_callbacks

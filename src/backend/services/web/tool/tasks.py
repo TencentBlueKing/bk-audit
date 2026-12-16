@@ -39,7 +39,7 @@ from services.web.tool.constants import ToolTypeEnum
 from services.web.tool.execution_state import (
     claim_poll_dispatch,
     converge_abandoned_submissions,
-    converge_expired_polls,
+    converge_expired_executions,
     processing_polls,
     restore_poll_dispatch,
 )
@@ -210,7 +210,7 @@ def _try_start_poll_scan():
 
 @periodic_task(run_every=timedelta(seconds=settings.API_TOOL_POLL_SCAN_INTERVAL), ignore_result=True)
 def scan_api_tool_executions():
-    """领取到期的异步查询并在租约失联时重新派发。"""
+    """收敛失联和超时的执行记录，仅派发到期的异步查询。"""
     if not _try_start_poll_scan():
         return
     started = time.monotonic()
@@ -220,7 +220,7 @@ def scan_api_tool_executions():
     try:
         now = timezone.now()
         converge_abandoned_submissions(now)
-        converge_expired_polls(now)
+        converge_expired_executions(now)
         candidates = list(
             processing_polls()
             .filter(next_poll_at__lte=now, deadline_at__gt=now)

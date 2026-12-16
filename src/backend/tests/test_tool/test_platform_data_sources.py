@@ -699,7 +699,7 @@ def test_dynamic_tool_management_without_scene_view_permission(candidate_permiss
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("selected", [["alice", "bob"], "alice,bob"])
+@pytest.mark.parametrize("selected", [["alice", "bob"], "alice,bob", [" alice ", "bob "], " alice , bob "])
 def test_multi_person_dependency_renders_the_same_sql_for_list_and_legacy_execution(candidate_permissions, selected):
     scene = Scene.objects.create(name="Multi-person dependency scope")
     source, _ = _source(
@@ -733,6 +733,24 @@ def test_multi_person_dependency_renders_the_same_sql_for_list_and_legacy_execut
     assert [call.args[0] for call in query.call_args_list] == [
         "SELECT 'a' AS value, 'A' AS label WHERE 'alice' IN ('alice', 'bob')"
     ] * 2
+
+    request = ApiToolExecutor(tool.config).prepare_request({"tool_variables": variables})
+    assert request["json"] == {"people": "alice,bob", "business": "a"}
+
+
+@pytest.mark.parametrize("value", [["alice", "  "], ["alice,bob"], [None], [123], "alice,,bob"])
+def test_multi_person_dependency_does_not_drop_or_coerce_invalid_entries(value):
+    parameter = {"source": {"kind": "builtin", "field_category": "person_select", "multiple": True}}
+    with pytest.raises(ValueError):
+        ToolDataSources._bound_value(parameter, value)
+
+
+def test_legacy_single_person_dependency_matches_api_request():
+    parameter = {"source": {"kind": "builtin", "field_category": "person_select", "multiple": False}}
+    value = [" alice "]
+    executor = ApiToolExecutor(_config(_field("people", "person_select")))
+    request = executor.prepare_request({"tool_variables": [{"raw_name": "people", "value": value}]})
+    assert request["json"]["people"] == ToolDataSources._bound_value(parameter, value) == "alice"
 
 
 @pytest.mark.django_db
@@ -955,6 +973,18 @@ def test_source_binding_admin_checks_scene_inline_and_denies_system_association(
         .get_queryset(RequestFactory().get("/"))
         .exists()
     )
+
+
+def test_submit_url_reserves_query_name_only_for_dynamic_query_targets():
+    field = _dynamic_field("biz", SimpleNamespace(uid="c28fa9de-af1f-4a27-8d1e-aa0ef7e82f91"))
+    config = _config(field)
+    config["api_config"]["url"] += "?biz=default"
+    ApiToolConfig.model_validate(config)
+    field["position"] = "query"
+    with pytest.raises(ValueError, match="biz"):
+        ApiToolConfig.model_validate(config)
+    config["input_variable"] = [_field("biz", "input", position="query")]
+    ApiToolConfig.model_validate(config)
 
 
 @pytest.mark.parametrize("target", ["before", "after", "dynamic", "time", "page", "page_size", "auth"])

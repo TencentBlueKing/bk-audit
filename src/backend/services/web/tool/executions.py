@@ -8,6 +8,7 @@ from billiard.exceptions import SoftTimeLimitExceeded
 from blueapps.utils.logger import logger
 from django.conf import settings
 from django.db import DatabaseError, transaction
+from django.utils import timezone
 from django.utils.translation import gettext
 
 from core.exceptions import ValidationError
@@ -30,7 +31,7 @@ from services.web.tool.execution_history import (  # noqa: F401
     execution_detail,
     execution_summary,
 )
-from services.web.tool.execution_state import finish_execution
+from services.web.tool.execution_state import finish_execution, sync_recovery_window
 from services.web.tool.executor.http_response import (
     ApiHttpPayloadError,
     legacy_sync_result,
@@ -196,6 +197,7 @@ def execute_sync(executor, params, *, namespace, tool_uid, username, scope, sour
                 scope=scope,
                 source=source,
                 mode=ToolExecutionMode.SYNC,
+                deadline_at=timezone.now() + sync_recovery_window(),
                 config=executor.config,
                 params=params,
                 status=ToolExecutionStatus.PROCESSING,
