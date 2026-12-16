@@ -97,8 +97,8 @@ class TableHandler:
 
 
 _RAW_RT_ID = re.compile(r"[0-9]+_[A-Za-z0-9_]+")
-# Raw 单页大小；上游允许 1~1000，200 在响应体与请求次数之间取平衡。
-RAW_PAGE_SIZE = 200
+# Raw 单页大小取上游上限：页数越少，expand 串行轮数越少；实测大页响应仍快。
+RAW_PAGE_SIZE = 600
 
 
 def list_raw_pages(read_page, namespaces):
@@ -165,9 +165,15 @@ def _raw_tables(batch):
 def list_v4_raw_tables(context, projects, request):
     """按项目英文名分页读取 V4 原始数据集，沿用列表读预算，按逻辑 ID 去重。"""
 
+    # 个人接口同样带 permissions，和平台路径语义一致：只保留 query=True 的行。
     def read_page(namespace, page):
         return api.bk_base_v4.user_dataset_list_raw(
-            tenant=context["tenant"], namespace=namespace, page=page, page_size=RAW_PAGE_SIZE, _request=request
+            tenant=context["tenant"],
+            namespace=namespace,
+            page=page,
+            page_size=RAW_PAGE_SIZE,
+            permissions=["query"],
+            _request=request,
         )
 
     tables = {}

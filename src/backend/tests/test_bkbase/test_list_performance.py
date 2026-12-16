@@ -132,12 +132,7 @@ class ListPerformanceTests(SimpleTestCase):
             self.assertEqual(method, "POST")
             kind = "DatasetListRaw" if platform else "UserDatasetListRaw"
             namespace = path.split("/dataset/", 1)[1].split("/", 1)[0]
-            expected_params = {"page": 1, "page_size": table.RAW_PAGE_SIZE}
-            if platform:
-                # 平台视角必须显式请求 query 判断，与正式 dataset_list 的 _queryable_tables 对齐。
-                expected_params["permissions"] = ["query"]
-            else:
-                self.assertNotIn("permissions", params)
+            expected_params = {"page": 1, "page_size": table.RAW_PAGE_SIZE, "permissions": ["query"]}
             self.assertEqual(params, expected_params)
             if platform:
                 rows = [
@@ -399,7 +394,8 @@ class ListPerformanceTests(SimpleTestCase):
         )
         self.assertTrue(
             any(
-                "project_999" in row["path"] and row["params"] == {"page": 1, "page_size": table.RAW_PAGE_SIZE}
+                "project_999" in row["path"]
+                and row["params"] == {"page": 1, "page_size": table.RAW_PAGE_SIZE, "permissions": ["query"]}
                 for row in self.calls
             )
         )
@@ -954,7 +950,11 @@ class ListPerformanceTests(SimpleTestCase):
 
         def concurrent(method, url, **kwargs):
             nonlocal active, peak
-            if url.endswith("/dataset_list_raw/") and kwargs["json"] == {"page": 1, "page_size": table.RAW_PAGE_SIZE}:
+            if url.endswith("/dataset_list_raw/") and kwargs["json"] == {
+                "page": 1,
+                "page_size": table.RAW_PAGE_SIZE,
+                "permissions": ["query"],
+            }:
                 with self.lock:
                     active += 1
                     peak = max(peak, active)

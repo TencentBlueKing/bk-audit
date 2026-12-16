@@ -128,6 +128,7 @@ class PermissionTests(SimpleTestCase):
                         "namespace": "project_7",
                         "page": 1,
                         "page_size": table.RAW_PAGE_SIZE,
+                        "permissions": ["query"],
                         "_request": self.context["request"],
                     },
                 )
@@ -238,6 +239,7 @@ class PermissionTests(SimpleTestCase):
                     "namespace": "project_7",
                     "page": 1,
                     "page_size": table.RAW_PAGE_SIZE,
+                    "permissions": ["query"],
                     "_request": self.context["request"],
                 },
             )
