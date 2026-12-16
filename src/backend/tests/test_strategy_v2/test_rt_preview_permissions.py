@@ -18,7 +18,6 @@ to the current version of the project delivered to anyone in the future.
 
 from types import SimpleNamespace
 from unittest.mock import patch
-from uuid import uuid4
 
 from bk_resource.exceptions import APIRequestError
 from django.test import override_settings
@@ -135,7 +134,7 @@ class TestRTPreviewPermissions(TestCase):
     def _link(self, namespace=None, uid=None, version=1, table_id=None, table_type="BizRt"):
         link = LinkTable.objects.create(
             namespace=namespace or self.namespace,
-            uid=uid or uuid4(),
+            **({"uid": uid} if uid is not None else {}),
             version=version,
             name="rt-preview",
             config={
@@ -224,6 +223,12 @@ class TestRTPreviewPermissions(TestCase):
         self._allow(preview_context="link_table", link_table_uid=uid, scene_id=None, table_id=self.personal_rt)
         self._deny(preview_context="link_table", link_table_uid=uid, scene_id=self.other_scene.scene_id)
         self._deny(preview_context="link_table", link_table_uid=uid, scene_id=None, table_id=self.other_rt)
+
+    def test_link_preview_preserves_stored_hyphenated_uid(self):
+        uid = self._link(uid="12345678-1234-4234-9234-123456789abc")
+        self._bind(uid, ResourceVisibilityType.LINK_TABLE, self.scene)
+        self._grant(ActionEnum.EDIT_LINK_TABLE, "link_table", uid)
+        self._allow(preview_context="link_table", link_table_uid=uid, scene_id=None)
 
     def test_strategy_link_preview_requires_exact_version_and_table_membership(self):
         uid = self._link()
@@ -360,6 +365,7 @@ class TestRTPreviewPermissions(TestCase):
         self._deny(400, binding_type=None)
         self._deny(400, scene_id=None)
         self._deny(400, table_id="invalid table")
+        self._deny(400, link_table_uid="invalid", link_table_version=1)
         self._deny(400, limit=0)
         self._deny(400, limit=101)
         self._deny(400, headers={"HTTP_X_ASYNC_TASK": "true"})

@@ -2232,7 +2232,10 @@ class GetRTLastDataRequestSerializer(serializers.Serializer):
     binding_type = serializers.ChoiceField(choices=[BindingType.SCENE_BINDING, BindingType.PLATFORM_BINDING])
     scene_id = serializers.IntegerField(required=False, min_value=1)
     strategy_id = serializers.IntegerField(required=False, min_value=1)
-    link_table_uid = serializers.UUIDField(required=False)
+    # 联表和权限绑定按原始字符串存储 UID，仅校验格式，避免 UUID 转字符串时补入连字符。
+    link_table_uid = serializers.CharField(
+        required=False, max_length=64, validators=[serializers.UUIDField().run_validation]
+    )
     link_table_version = serializers.IntegerField(required=False, min_value=1)
     table_type = serializers.ChoiceField(choices=LinkTableTableType.choices)
     system_ids = serializers.CharField(required=False, max_length=8192)
