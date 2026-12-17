@@ -574,6 +574,8 @@ DEFAULT_CACHE_LOCK_TIMEOUT = int(os.getenv("BKAPP_DEFAULT_CACHE_LOCK_TIMEOUT", 6
 # Event 异步上报 Celery Task 的硬时限（秒），只限制 BKM 事件 API 投递任务，
 # 不是产生 Event 的 AI 助手或其他业务任务执行超时。
 MONITOR_EVENT_TASK_TIMEOUT = int(os.getenv("BKAPP_MONITOR_EVENT_TASK_TIMEOUT", 60))
+# Event 异步上报消息过期时间（秒），防止消费异常时过期事件长期堆积默认队列。
+MONITOR_EVENT_TASK_EXPIRES = int(os.getenv("BKAPP_MONITOR_EVENT_TASK_EXPIRES", 600))
 
 # Throttler
 throttler_config = ThrottlerConfig(
@@ -824,6 +826,8 @@ ALERT_ACCESS_TOKEN = get_secret("BKAPP_ALERT_ACCESS_TOKEN", "")
 # Metric 异步上报 Celery Task 的硬时限（秒），只限制 BKM 指标 API 投递任务，
 # 不是 Message、Attachment 或其他业务任务的执行超时。
 MONITOR_METRIC_TASK_TIMEOUT = int(os.getenv("BKAPP_MONITOR_METRIC_TASK_TIMEOUT", 60))
+# Metric 异步上报消息过期时间（秒），防止消费抖动时过期点位无限堆积默认队列。
+MONITOR_METRIC_TASK_EXPIRES = int(os.getenv("BKAPP_MONITOR_METRIC_TASK_EXPIRES", 300))
 
 # 共享 BKM 自定义 Metric 数据源 ID。配置名保留历史“日志导出状态”命名，
 # 当前同时供 AI 助手等模块的自定义 Metric 复用；为 0 或 token 为空时 Metric 不投递。
