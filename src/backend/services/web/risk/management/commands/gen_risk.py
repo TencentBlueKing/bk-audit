@@ -27,12 +27,14 @@ from kafka import KafkaConsumer
 from core.kafka import KafkaRecordConsumer
 from services.web.analyze.constants import AUDIT_EVENT_QUEUE_TOPIC_PATTERN
 from services.web.risk.handlers.risk import RiskHandler
+from services.web.risk.observability import RiskEventProcessCounter
 
 
 class AuditEventKafkaRecordConsumer(KafkaRecordConsumer):
     def __init__(self, consumer: KafkaConsumer, timeout_ms: int, max_records: int, sleep_time: float, sleep_wait=True):
         super().__init__(consumer, timeout_ms, max_records, sleep_time, sleep_wait)
         self.eligible_strategy_ids = RiskHandler.fetch_eligible_strategy_ids()
+        self._process_counter = None
 
     def process_records(self, records: list):
         if records:
@@ -47,7 +49,14 @@ class AuditEventKafkaRecordConsumer(KafkaRecordConsumer):
                 records[-1].offset,
             )
         self.eligible_strategy_ids = RiskHandler.fetch_eligible_strategy_ids()  # 更新 eligible_strategy_ids
-        super().process_records(records)
+        # 一个 Kafka poll 批次共用一个计数器，批次结束时聚合上报一次，避免逐条投递监控任务
+        counter = RiskEventProcessCounter()
+        self._process_counter = counter
+        try:
+            super().process_records(records)
+        finally:
+            self._process_counter = None
+            counter.flush()
 
     def process_record(self, record):
         key_present = record.key is not None
@@ -73,7 +82,7 @@ class AuditEventKafkaRecordConsumer(KafkaRecordConsumer):
         )
         if isinstance(value, dict) and value.get('manual_event_id'):
             return
-        RiskHandler().generate_risk(value, self.eligible_strategy_ids)
+        RiskHandler().generate_risk(value, self.eligible_strategy_ids, counter=self._process_counter)
 
 
 class Command(BaseCommand):
