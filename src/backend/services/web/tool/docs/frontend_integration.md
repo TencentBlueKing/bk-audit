@@ -334,6 +334,22 @@ sequenceDiagram
 
 历史列表按需追加 `tool_uid`。查询执行详情或附件时只传相应 ID，后端按记录归属鉴权。
 
+排查失败时，查看执行详情的 `upstream_response.submit`（同步调用或异步提交）和 `upstream_response.poll`（最近一次轮询）。例如上游拒绝提交时，详情中可以看到更多字段错误。
+
+```json
+{
+  "upstream_response": {
+    "submit": {
+      "http_status": 400,
+      "response": {"error": {"message": "参数错误", "details": [{"field": "start_time"}]}},
+      "response_truncated": false
+    }
+  }
+}
+```
+
+旧记录返回 `{}`，未发生的阶段不返回。未收到 HTTP 响应时 `http_status` 为空。JSON 正文会保护认证凭据，超出排查预算时仅返回状态码、原始字节数 `response_bytes` 和 `response_truncated: true`。文件不在此重复返回。界面继续按 `status`、`message`、`result`、`attachments` 展示，无需解析三方字段。
+
 `params.debug_stage` 可取 `submit`、`poll`、`full`，默认 `full`。管理界面应显式传阶段。单步各发一次上游请求，返回 `data.data.debug_stage`、上游 `http_status`、`result` 和 `attachments`。单步附件仅有文件元信息。同步完整调试及混合附件的 JSON 中，回显的请求凭据会替换为 `***`，历史详情与即时结果一致。完整调试记录在 `source=debug` 的个人历史，供回读和采纳。
 
 配置校验失败时先看错误消息里的字段路径。例如 `input_variable.0.time_range_select.split_config.start_field` 表示第一个时间范围字段缺少有效的开始参数名，应检查组件配置。实际时间值由 `params.tool_variables` 提交，修改时间值不能修复参数名错误。

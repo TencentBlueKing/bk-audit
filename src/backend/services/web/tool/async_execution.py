@@ -33,6 +33,7 @@ from services.web.tool.constants import (
     encode_api_path_parameter,
     is_valid_poll_path_value,
 )
+from services.web.tool.execution_context import record_exchange
 from services.web.tool.execution_state import (
     accept_submission,
     dispatched_poll,
@@ -194,7 +195,7 @@ def execute_api_tool(executor, params, *, namespace, tool_uid, username, scope, 
     if protocol is None:
         protocol = ExecutionProtocol.resolve(ToolTypeEnum.API, executor.config.model_dump(mode="json"), extended=True)
     if protocol == ExecutionProtocol.ASYNC:
-        # 异步轮询依赖持久化执行记录，只有同步执行支持关闭历史。
+        # 异步轮询依赖持久化执行记录，同步翻页可以省略历史记录。
         return submit_async(executor, params, **options)
     return execute_sync(executor, params, record_history=record_history, **options)
 
@@ -226,6 +227,7 @@ def submit_async(executor, params, *, namespace, tool_uid, username, scope, sour
         next_poll_at=min(deadline_at, now + timedelta(seconds=timeout + settings.API_TOOL_POLL_SCAN_INTERVAL)),
         deadline_at=deadline_at,
     )
+    auth_config = executor.config.api_config.auth_config.model_dump()
     stage = "request"
     http_status = None
     try:
@@ -234,6 +236,18 @@ def submit_async(executor, params, *, namespace, tool_uid, username, scope, sour
             http_status = response.status_code
             stage = "response"
             payload = parse_http_payload(response, deadline=body_deadline)
+        task_id_path = executor.config.output_config.polling.task_id_path
+        task_id = _path_value(payload.result, task_id_path)
+        record_exchange(
+            execution,
+            "submit",
+            request,
+            auth_config,
+            http_status,
+            payload,
+            task_id=task_id,
+            task_id_path=task_id_path,
+        )
         if upstream_failed(http_status, payload.result):
             finish_execution(
                 execution,
@@ -241,7 +255,7 @@ def submit_async(executor, params, *, namespace, tool_uid, username, scope, sour
                 message=_upstream_error(
                     payload.result,
                     request,
-                    executor.config.api_config.auth_config.model_dump(),
+                    auth_config,
                     status=http_status,
                     stage="submit",
                 ),
@@ -252,6 +266,7 @@ def submit_async(executor, params, *, namespace, tool_uid, username, scope, sour
         snapshot = _poll_snapshot(executor.config, payload.result, request, username)
         encrypted = cipher.encrypt(json.dumps(snapshot, ensure_ascii=False, allow_nan=False))
     except Exception as error:
+        record_exchange(execution, "submit", request, auth_config, http_status, error=error)
         # 部署环境可能只索引日志正文，在正文保留可检索的阶段和异常类。
         logger.warning(
             "API tool submit receipt unavailable: execution_uid=%s stage=%s error_type=%s upstream_http_status=%s",
@@ -396,6 +411,25 @@ def poll_execution(execution_id):
     if remaining <= 0:
         _finish_poll_timeout(execution)
         return
+    http_status = None
+    auth_config = snapshot["api_config"]["auth_config"]
+
+    # 在本轮收到响应前发生异常时，不沿用上一次轮询的正文。
+    execution.context_data.pop("poll", None)
+
+    def save_poll(payload=None, error=None):
+        record_exchange(
+            execution,
+            "poll",
+            request,
+            auth_config,
+            http_status,
+            payload,
+            error=error,
+            task_id=snapshot["upstream_id"],
+            task_id_path=snapshot["task_id_path"],
+        )
+
     try:
         # HTTP 读体预算不能超过本地任务剩余寿命，读完后仍需复核截止时间再发布。
         timeout = min(remaining, settings.API_TOOL_POLL_HTTP_TIMEOUT)
@@ -403,10 +437,10 @@ def poll_execution(execution_id):
         with ApiToolExecutor.request_stream(request, timeout=timeout) as response:
             http_status = response.status_code
             payload = parse_http_payload(response, on_file=pending.add, deadline=body_deadline)
+        save_poll(payload)
         if timezone.now() >= execution.deadline_at:
             _finish_poll_timeout(execution)
             return
-        auth_config = snapshot["api_config"]["auth_config"]
         if not 200 <= http_status < 300:
             if _retryable_http(http_status, payload.result, rules):
                 _retry_poll(execution, snapshot, "retryable_upstream_error")
@@ -445,12 +479,13 @@ def poll_execution(execution_id):
             raise ApiHttpPayloadError(gettext("上游 JSON 响应缺少配置的状态字段"))
         else:
             _retry_poll(execution, snapshot, "processing")
-    except SoftTimeLimitExceeded:
-        _retry_poll(execution, snapshot, "task_soft_timeout")
-    except requests.RequestException:
-        _retry_poll(execution, snapshot, "transport_interrupted")
-    except ApiHttpPayloadError as error:
-        if error.retryable:
+    except (SoftTimeLimitExceeded, requests.RequestException, ApiHttpPayloadError) as error:
+        save_poll(error=error)
+        if isinstance(error, SoftTimeLimitExceeded):
+            _retry_poll(execution, snapshot, "task_soft_timeout")
+        elif isinstance(error, requests.RequestException):
+            _retry_poll(execution, snapshot, "transport_interrupted")
+        elif error.retryable:
             _retry_poll(execution, snapshot, "result_interrupted")
         else:
             _finish_poll_failure(execution, str(error), outcome="protocol_error")

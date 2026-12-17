@@ -86,21 +86,36 @@ def redact_credential_text(value, credentials):
     return scrub(value, extra_values=credentials)
 
 
-def public_result(payload, request, auth_config, *, path=(), omit_transport=None, failure=False, identifiers=()):
+def public_result(
+    payload,
+    request,
+    auth_config,
+    *,
+    path=(),
+    omit_transport=None,
+    failure=False,
+    identifiers=(),
+    diagnostic=False,
+    task_id_path=None,
+):
     """统一保护响应中的请求凭据。试调保留字段形状，正式结果可省略传输字段。"""
     auth_fields, credentials = request_credentials(request, auth_config)
     credentials.extend(str(item) for item in identifiers if item is not None)
     pending = []
+    id_path = tuple(task_id_path.split(".")) if task_id_path else None
 
     def project(value, path):
         if omit_transport is not None and omit_transport(path, value):
             return _OMIT_RESPONSE_VALUE
         key = path[-1].lower() if path and isinstance(path[-1], str) else None
         # 错误响应可能回显凭据和任务标识。成功样例仍须保留任务 ID 用于配置轮询。
-        if failure:
+        if failure or diagnostic:
             if key in _CREDENTIAL_FIELDS or key in ("task_id", "upstream_id"):
                 return REDACTED
-            if isinstance(value, str) and (not path or key in ("message", "detail", "msg")):
+            # 数字 ID 可能与数量等业务值相同，只按配置路径隐藏。
+            if id_path and len(path) == len(id_path) and tuple(map(str, path)) == id_path:
+                return REDACTED
+            if failure and isinstance(value, str) and (not path or key in ("message", "detail", "msg")):
                 return safe_error_text(value, credentials)
         if _matches_request_field(auth_fields, key, value):
             return REDACTED if omit_transport is None else _OMIT_RESPONSE_VALUE

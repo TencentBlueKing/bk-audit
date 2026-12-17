@@ -21,6 +21,11 @@ from services.web.tool.constants import (
     ToolExecutionSource,
     ToolExecutionStatus,
 )
+from services.web.tool.execution_context import (
+    ApiExecutionContext,
+    ExecutionInputData,
+    record_exchange,
+)
 
 # 兼容历史模块拆分前从这里导入鉴权和附件响应的调用方。
 from services.web.tool.execution_history import (  # noqa: F401
@@ -129,7 +134,7 @@ def input_summary(config, params):
         if variable.is_show:
             item["value"] = values[variable.raw_name]
         summary.append(item)
-    return {"summary": summary}
+    return ExecutionInputData(summary=summary).model_dump(exclude_unset=True)
 
 
 def _execution_scope(scope):
@@ -201,16 +206,17 @@ def execute_sync(executor, params, *, namespace, tool_uid, username, scope, sour
                 config=executor.config,
                 params=params,
                 status=ToolExecutionStatus.PROCESSING,
-                context_data={"history_visible": record_history},
+                context_data=ApiExecutionContext(history_visible=record_history).model_dump(exclude_defaults=True),
             )
         return execution
 
     request = executor.prepare_request(params)
     if record_history:
         ensure_execution()
-    # 关闭历史时，仍为文件分配父记录以校验下载权限，纯 JSON 则沿用无历史执行。
+    # 翻页只在返回文件时创建隐藏的父记录，供附件鉴权使用。
     pending = PendingAttachments(ensure_execution)
     deadline = time.monotonic() + settings.API_TOOL_EXECUTE_DEFAULT_TIMEOUT
+    auth_config = executor.config.api_config.auth_config.model_dump()
     status_code = None
     published = False
     try:
@@ -218,20 +224,19 @@ def execute_sync(executor, params, *, namespace, tool_uid, username, scope, sour
         with executor.request_stream(request, allow_redirects=True) as response:
             status_code = response.status_code
             payload = parse_http_payload(response, on_file=pending.add, deadline=deadline, legacy_sync_json=True)
+        record_exchange(execution, "submit", request, auth_config, status_code, payload)
         failed = upstream_failed(status_code, payload.result)
         succeeded = not failed and payload.kind is not None
         message = "" if succeeded else gettext("上游返回异常")
         if failed:
-            payload.result = public_result(
-                payload.result, request, executor.config.api_config.auth_config.model_dump(), failure=True
-            )
+            payload.result = public_result(payload.result, request, auth_config, failure=True)
             message = upstream_error(payload.result, status_code)
         # 完整调试和混合附件会持久化 JSON，历史与即时响应必须使用同一份脱敏结果。
         # 普通同步 JSON 不保存结果，保留既有响应契约。
         publish_result = execution is not None and (source == ToolExecutionSource.DEBUG or bool(pending.pending))
         result = None
         if publish_result and succeeded:
-            result = public_result(payload.result, request, executor.config.api_config.auth_config.model_dump())
+            result = public_result(payload.result, request, auth_config)
         if execution is not None:
             finished = finish_execution(
                 execution,
@@ -261,6 +266,7 @@ def execute_sync(executor, params, *, namespace, tool_uid, username, scope, sour
             type(error).__name__,
             status_code if status_code is not None else "-",
         )
+        record_exchange(execution, "submit", request, auth_config, status_code, error=error)
         status_code = status_code if status_code is not None else 500
         message = str(error) if isinstance(error, ApiHttpPayloadError) else gettext("调用上游接口失败")
         if execution is not None:

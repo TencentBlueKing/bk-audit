@@ -369,7 +369,7 @@ def test_soft_limit_during_upload_cleans_unpublished_objects_and_keeps_original_
         _due(record)
         poll_api_tool_execution.run(record.pk)
         record.refresh_from_db()
-        assert record.status == "processing" and record.context_data["last_poll"] == "task_soft_timeout"
+        assert record.status == "processing" and record.context_data["poll"]["outcome"] == "task_soft_timeout"
         assert not stored and not record.attachments.exists()
         _due(record)
         poll_api_tool_execution.run(record.pk)
@@ -401,6 +401,8 @@ def test_ambiguous_submission_is_never_resubmitted(async_tool):
     record = ToolExecution.objects.get(uid=result["data"]["execution_id"])
     assert record.finished_at is not None and record.next_poll_at is None
     upstream.assert_called_once()
+    assert record.context_data["submit"]["error_type"] == "ReadTimeout"
+    assert record.context_data["submit"]["http_status"] is None
     assert upstream.call_args.kwargs["method"] == "post"
     dispatch.assert_not_called()
 
@@ -470,6 +472,8 @@ def test_worker_uses_old_snapshot_and_polls_last_success_only_once(async_tool):
     record = ToolExecution.objects.get(uid=result["data"]["execution_id"])
     assert result["data"]["message"] == ""
     assert record.status == "processing"
+    assert record.context_data["submit"]["http_status"] == 202
+    assert record.context_data["submit"]["response"]["data"]["id"] == "***"
     assert "old-upstream-id" not in json.dumps(record.context_data)
     assert "fixture-original" not in json.dumps(record.context_data)
 
@@ -488,6 +492,8 @@ def test_worker_uses_old_snapshot_and_polls_last_success_only_once(async_tool):
     record.refresh_from_db()
     assert record.status == "succeeded"
     assert record.output_data == {"count": 3}
+    assert record.context_data["poll"]["response"]["data"] == {"status": "SUCCESS", "payload": {"count": 3}}
+    assert "old-upstream-id" not in json.dumps(record.context_data)
     assert record.finished_at is not None and record.next_poll_at is None
     upstream.assert_called_once()
     assert upstream.call_args.kwargs["url"] == "https://files.example.invalid/status/old-upstream-id"
@@ -540,6 +546,8 @@ def test_missing_poll_status_cannot_match_literal_none(async_tool):
         poll_api_tool_execution.run(record.pk)
     record.refresh_from_db()
     assert record.status == "failed"
+    assert record.context_data["poll"]["response"] == {"data": {"sample": 1}}
+    assert record.context_data["poll"]["error_type"] == "ApiHttpPayloadError"
     assert "状态字段" in record.message
     assert record.next_poll_at is None and record.output_data is None
 
@@ -686,7 +694,7 @@ def test_real_worker_reads_web_snapshot_from_default_queue(async_tool, interrupt
                         worker_lock = f"celery:poll_api_tool_execution:{record.pk}"
                         wait_for_record(
                             record,
-                            lambda execution: execution.context_data.get("last_poll") == interruption
+                            lambda execution: execution.context_data.get("poll", {}).get("outcome") == interruption
                             and cache.get(worker_lock) is None,
                         )
                         assert time.monotonic() - started < 6
@@ -844,3 +852,53 @@ def test_terminal_poll_message_is_safe(async_tool, status, body, expected):
     record.refresh_from_db()
     assert record.status == "failed"
     assert record.message == expected
+
+
+@pytest.mark.django_db
+def test_submit_diagnostics_retain_error_details_but_not_auth(async_tool):
+    tool, scene = async_tool
+    details = [{"field": "condition", "reason": "out of range"}]
+    body = {"error": {"message": "bad input", "details": details}, "echo": "fixture-original"}
+    with patch("services.web.tool.executor.tool.requests.request", return_value=_response(400, body)):
+        record = ToolExecution.objects.get(uid=_run(tool, scene, True)["data"]["execution_id"])
+    assert record.status == "failed" and record.message == "bad input"
+    exchange = record.context_data["submit"]
+    assert exchange["request"]["json"] == {"filter": "example"}
+    assert "headers" not in exchange["request"]
+    assert exchange["http_status"] == 400
+    assert exchange["response"]["error"]["details"] == details
+    assert "fixture-original" not in json.dumps(record.context_data)
+
+
+@pytest.mark.django_db
+def test_latest_poll_replaces_previous_snapshot_and_preserves_submit(async_tool):
+    tool, scene = async_tool
+    with patch(
+        "services.web.tool.executor.tool.requests.request",
+        side_effect=[
+            _response(202, {"data": {"id": 7, "count": 7}}),
+            _response(200, {"data": {"status": "RUNNING", "progress": 0.4}}),
+            requests.ReadTimeout(),
+            _response(400, {"error": {"message": "invalid", "details": ["missing field"]}}),
+        ],
+    ):
+        record = ToolExecution.objects.get(uid=_run(tool, scene, True)["data"]["execution_id"])
+        _due(record)
+        poll_execution(record.pk)
+        record.refresh_from_db()
+        assert record.context_data["poll"]["outcome"] == "processing"
+        assert record.context_data["poll"]["response"]["data"]["progress"] == 0.4
+        _due(record)
+        poll_execution(record.pk)
+        record.refresh_from_db()
+        assert record.context_data["poll"]["error_type"] == "ReadTimeout"
+        assert record.context_data["poll"]["http_status"] is None
+        assert "response" not in record.context_data["poll"]
+        _due(record)
+        poll_execution(record.pk)
+    record.refresh_from_db()
+    assert record.status == "failed"
+    assert record.context_data["submit"]["response"]["data"] == {"id": "***", "count": 7}
+    assert record.context_data["poll"]["response"]["error"]["details"] == ["missing field"]
+    assert "outcome" not in record.context_data["poll"]
+    assert "last_poll" not in record.context_data

@@ -258,6 +258,8 @@ def test_sync_mixed_response_publishes_all_files_under_one_execution(file_tool):
     assert [item["filename"] for item in data["attachments"]] == ["report.md", "data.json"]
     assert record.created_by == USER
     assert record.context_data["history_visible"] is False
+    assert record.context_data["submit"]["response"] == {"count": 2}
+    assert record.context_data["submit"]["response_bytes"] == len(b'{"count": 2}')
     assert record.status == "succeeded"
     assert record.attachments.count() == len(write.call_args_list) == 2
     assert all("storage_key" not in item for item in data["attachments"])
@@ -589,3 +591,29 @@ def test_sync_history_respects_explicit_failure_envelope(file_tool, body, expect
     record = ToolExecution.objects.get(namespace=NAMESPACE)
     assert record.status == expected
     assert record.message == ("invalid" if expected == "failed" else "")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("budget", [0, 31, 32, 1024])
+def test_sync_snapshot_limit_is_independent_from_business_limit(file_tool, settings, budget):
+    tool, scene = file_tool
+    settings.API_TOOL_EXCHANGE_MAX_BYTES = budget
+    body = b'{"items": "' + b'a' * 19 + b'"}'
+    assert len(body) == 32
+    settings.API_TOOL_HTTP_MAX_JSON_BYTES = len(body)
+    with patch(
+        "services.web.tool.executor.tool.requests.request", return_value=UpstreamResponse("application/json", body)
+    ):
+        result = _run(tool, scene, True)["data"]
+    record = ToolExecution.objects.get(namespace=NAMESPACE)
+    assert record.status == "succeeded"
+    assert "history_visible" not in record.context_data
+    assert result["result"] == {"items": "a" * 19}
+    exchange = record.context_data["submit"]
+    assert exchange["response_bytes"] == len(body)
+    assert exchange["response_truncated"] == (budget < len(body))
+    assert ("request" in exchange) == (budget == 1024)
+    if budget < len(body):
+        assert "response" not in exchange
+    else:
+        assert exchange["response"] == result["result"]

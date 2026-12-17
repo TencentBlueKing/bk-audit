@@ -33,6 +33,7 @@ from services.web.tool.constants import (
     ToolExecutionStatus,
     ToolExecutionTaskType,
 )
+from services.web.tool.execution_context import upstream_response
 from services.web.tool.models import Tool, ToolExecution, ToolExecutionAttachment
 
 PREVIEW_CONTENT_TYPES = {
@@ -299,6 +300,7 @@ def execution_detail(execution, *, tool=None):
         **execution_summary(execution, timezone.now(), tool=tool),
         "updated_at": execution.updated_at or execution.created_at,
         "finished_at": execution.finished_at,
+        "upstream_response": upstream_response(execution.context_data),
         "result": execution.output_data if succeeded else None,
         "attachments": [attachment_metadata(attachment) for attachment in execution.attachments.order_by("pk")]
         if succeeded

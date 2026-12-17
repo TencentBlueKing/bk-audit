@@ -74,8 +74,21 @@ class ToolExecutionAdmin(ExecutionRecordAdmin):
         "finished_at",
         "next_poll_at",
         "deadline_at",
+        "upstream_requests",
     ]
     readonly_fields = fields
+
+    @admin.display(description=gettext_lazy("上游请求参数（不含认证头）"))
+    def upstream_requests(self, obj):
+        return json.dumps(
+            {
+                key: obj.context_data[key]["request"]
+                for key in ("submit", "poll")
+                if "request" in obj.context_data.get(key, {})
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
 
     def get_queryset(self, request):
         return ToolExecution._objects.all()

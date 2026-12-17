@@ -894,7 +894,9 @@ API_TOOL_EXECUTE_DEFAULT_TIMEOUT = int(os.getenv("BKAPP_API_TOOL_EXECUTE_DEFAULT
 # 非 JSON 摘录和异步上游错误提示的最大字符数。
 API_TOOL_EXECUTE_DEFAULT_MAX_RETURN_CHAR = int(os.getenv("BKAPP_API_TOOL_EXECUTE_DEFAULT_MAX_RETURN_CHAR", 1000))
 # 普通 JSON 或单个 Multipart JSON 部分的上限，单位字节，限制解析时的内存占用。
-API_TOOL_HTTP_MAX_JSON_BYTES = int(os.getenv("BKAPP_API_TOOL_HTTP_MAX_JSON_BYTES", 4 * 1024 * 1024))
+API_TOOL_HTTP_MAX_JSON_BYTES = int(os.getenv("BKAPP_API_TOOL_HTTP_MAX_JSON_BYTES", 16 * 1024 * 1024))
+# 单次调用额外留存的请求与响应正文预算，单位字节。超限仅省略排查副本，不截断业务结果。
+API_TOOL_EXCHANGE_MAX_BYTES = int(os.getenv("BKAPP_API_TOOL_EXCHANGE_MAX_BYTES", 1024 * 1024))
 # 单附件的读取上限，默认 500 MiB。大文件分片读入临时文件。
 API_TOOL_ATTACHMENT_MAX_FILE_BYTES = int(os.getenv("BKAPP_API_TOOL_ATTACHMENT_MAX_FILE_BYTES", 500 * 1024 * 1024))
 # PDF 排版会在 Web 进程展开整篇正文，转换上限独立于源文件下载上限。

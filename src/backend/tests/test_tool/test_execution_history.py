@@ -240,6 +240,7 @@ def test_execution_detail_uses_record_owner_namespace_and_public_fields(history_
     response = _get(f"executions/{record.uid}/")
     assert response.status_code == 200, response.data
     result = response.data
+    assert result["upstream_response"] == {}
     assert result["duration_ms"] == 3000
     assert result["result"] == {"items": [{"name": "example"}]}
     assert result["input_summary"] == [
@@ -646,3 +647,23 @@ def test_failed_execution_lists_the_same_message_as_detail(history_scope):
     listing = _get("executions/", {"tool_uid": str(tool.uid)})
     detail = _get(f"executions/{record.uid}/")
     assert listing.data["results"][0]["message"] == detail.data["message"] == record.message
+
+
+@pytest.mark.django_db
+def test_failed_detail_only_returns_public_exchange_fields(history_scope):
+    tool, scene, _, _ = history_scope
+    response = {"http_status": 400, "response": {"error": {"details": [{"field": "start_time"}]}}}
+    record = _execution(
+        tool,
+        scene,
+        status="failed",
+        context_data={
+            "submit": {"http_status": 202, "request": {"json": {"private": True}}},
+            "poll": {**response, "error_type": "InternalError", "request": {"method": "get"}},
+            "poll_snapshot": "encrypted",
+            "poll_dispatch": {"token": "private"},
+        },
+    )
+    detail = _get(f"executions/{record.uid}/").data
+    assert detail["upstream_response"] == {"submit": {"http_status": 202}, "poll": response}
+    assert "upstream_response" not in _get("executions/").data["results"][0]
