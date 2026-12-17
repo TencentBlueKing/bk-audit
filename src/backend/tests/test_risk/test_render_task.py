@@ -496,6 +496,40 @@ class TestRiskRenderTask(TestCase):
         report = RiskReport.objects.get(risk_id=self.risk.risk_id)
         self.assertEqual(report.content, "Newer report content")
 
+    @mock.patch("services.web.risk.tasks.render_risk_report.apply_async")
+    @mock.patch("services.web.risk.handlers.report.render_risk_report_content")
+    def test_stale_retry_hands_off_pending_events_without_retriggering_covered_events(
+        self, mock_render_content, mock_apply_async
+    ):
+        """过期任务跳过渲染时：若持锁前仅存在已被新任务覆盖的事件不重复触发；若期间到达更新事件则接力补跑。"""
+        base_time = datetime.datetime.now().timestamp()
+        newer_task_id = "newer-task"
+        older_task_id = "older-task"
+
+        # 较晚任务 (base_time + 20) 先完成渲染并落库，覆盖了 base_time + 10 的事件
+        cache.set(self.latest_time_key, base_time + 10)
+        mock_render_content.return_value = "Newer report content"
+        cache.set(self.lock_key, newer_task_id)
+        RiskReportHandler(risk_id=self.risk.risk_id, task_id=newer_task_id, task_start_time=base_time + 20).run()
+        mock_apply_async.assert_not_called()
+
+        # 场景 1：旧任务回来拿锁，latest_event_time 仍为 base_time + 10（<= last_success_time），不应重复触发
+        mock_render_content.reset_mock()
+        cache.set(self.lock_key, older_task_id)
+        RiskReportHandler(risk_id=self.risk.risk_id, task_id=older_task_id, task_start_time=base_time).run()
+        mock_render_content.assert_not_called()
+        mock_apply_async.assert_not_called()
+        self.assertIsNone(cache.get(self.lock_key))
+
+        # 场景 2：旧任务持锁期间到达新事件 (base_time + 30 > last_success_time)，跳过渲染但释放锁后应接力补跑
+        cache.set(self.latest_time_key, base_time + 30)
+        cache.set(self.lock_key, older_task_id)
+        RiskReportHandler(risk_id=self.risk.risk_id, task_id=older_task_id, task_start_time=base_time).run()
+        mock_render_content.assert_not_called()
+        mock_apply_async.assert_called_once()
+        self.assertEqual(mock_apply_async.call_args.kwargs["kwargs"]["risk_id"], self.risk.risk_id)
+        self.assertIsNone(cache.get(self.lock_key))
+
     def test_checkpoint_invalidated_when_strategy_config_changes_across_retries(self):
         """退避重投期间策略模板或 AI 提示词变化时，checkpoint 指纹变化并丢弃旧变量结果。"""
         from services.web.risk.report.renderer import _checkpoint_cache_key

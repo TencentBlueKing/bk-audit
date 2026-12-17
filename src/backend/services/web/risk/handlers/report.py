@@ -60,81 +60,88 @@ class RiskReportHandler:
         1. 验证/获取锁
         2. 业务逻辑（获取风险、校验、渲染、更新）
         3. finally 释放锁
-        4. 正常完成后检查尾部触发
+        4. 正常完成或跳过过期任务后检查尾部触发（避免持锁窗口内新事件漏补跑）
         """
         logger.info("[RiskReportHandler] Start rendering for risk_id=%s, task_id=%s", self.risk_id, self.task_id)
 
+        should_tail_trigger = False
         try:
-            # 1. 验证/获取锁
-            if not self._ensure_lock_ownership():
-                logger.info(
-                    "[RiskReportHandler] Failed to acquire lock. risk_id=%s, task_id=%s", self.risk_id, self.task_id
-                )
-                return
-
-            # 2. 获取风险单
-            risk = self._get_risk()
-            if not risk:
-                logger.info("[RiskReportHandler] Risk not found. risk_id=%s, task_id=%s", self.risk_id, self.task_id)
-                return
-
-            # 3. 校验风险单 (策略开启、报告开启)
-            if not risk.can_auto_generate_report():
-                logger.info("[RiskReportHandler] Render disabled. risk_id=%s, task_id=%s", self.risk_id, self.task_id)
-                return
-
-            # 3.5 若已有更晚启动的任务完成落库，当前过期任务直接退出，避免重复渲染或覆盖较新报告
-            if self._is_stale_task():
-                logger.info(
-                    "[RiskReportHandler] Skip stale render task before execution. risk_id=%s, task_id=%s",
-                    self.risk_id,
-                    self.task_id,
-                )
-                return
-
-            # 4. 执行渲染
-            report_content = self._render_report(risk)
-
-            # 5. 更新前再次校验 (防止渲染期间配置变更或更新任务先完成落库)
-            try:
-                risk.refresh_from_db()
-            except Risk.DoesNotExist:
-                logger.info(
-                    "[RiskReportHandler] Risk not found during execution. risk_id=%s, task_id=%s",
-                    self.risk_id,
-                    self.task_id,
-                )
-                return
-
-            if not risk.can_auto_generate_report():
-                logger.info(
-                    "[RiskReportHandler] Render disabled during execution. risk_id=%s, task_id=%s",
-                    self.risk_id,
-                    self.task_id,
-                )
-                return
-
-            if self._is_stale_task():
-                logger.info(
-                    "[RiskReportHandler] Skip writing stale render result. risk_id=%s, task_id=%s",
-                    self.risk_id,
-                    self.task_id,
-                )
-                return
-
-            # 5.5 内容质量检测（有问题则抛异常触发重试）
-            self._check_content_quality(report_content)
-
-            # 6. 更新报告
-            self._update_report(content=report_content)
-
-            logger.info("[RiskReportHandler] End rendering for risk_id=%s, task_id=%s", self.risk_id, self.task_id)
+            should_tail_trigger = self._run_with_lock()
         finally:
             # 统一释放锁
             self._release_lock()
 
-        # 7. 正常完成后检查尾部触发（在 finally 之后执行）
-        self._handle_tail_trigger()
+        # 7. 在释放锁之后检查尾部触发
+        if should_tail_trigger:
+            self._handle_tail_trigger()
+
+    def _run_with_lock(self) -> bool:
+        """持锁执行渲染流程；返回是否需要在释放锁后检查尾部触发。"""
+        # 1. 验证/获取锁
+        if not self._ensure_lock_ownership():
+            logger.info(
+                "[RiskReportHandler] Failed to acquire lock. risk_id=%s, task_id=%s", self.risk_id, self.task_id
+            )
+            return False
+
+        # 2. 获取风险单
+        risk = self._get_risk()
+        if not risk:
+            logger.info("[RiskReportHandler] Risk not found. risk_id=%s, task_id=%s", self.risk_id, self.task_id)
+            return False
+
+        # 3. 校验风险单 (策略开启、报告开启)
+        if not risk.can_auto_generate_report():
+            logger.info("[RiskReportHandler] Render disabled. risk_id=%s, task_id=%s", self.risk_id, self.task_id)
+            return False
+
+        # 3.5 若已有更晚启动的任务完成落库，跳过渲染但在释放锁后仍检查持锁期间的新事件
+        if self._is_stale_task():
+            logger.info(
+                "[RiskReportHandler] Skip stale render task before execution. risk_id=%s, task_id=%s",
+                self.risk_id,
+                self.task_id,
+            )
+            return True
+
+        # 4. 执行渲染
+        report_content = self._render_report(risk)
+
+        # 5. 更新前再次校验 (防止渲染期间配置变更或更新任务先完成落库)
+        try:
+            risk.refresh_from_db()
+        except Risk.DoesNotExist:
+            logger.info(
+                "[RiskReportHandler] Risk not found during execution. risk_id=%s, task_id=%s",
+                self.risk_id,
+                self.task_id,
+            )
+            return False
+
+        if not risk.can_auto_generate_report():
+            logger.info(
+                "[RiskReportHandler] Render disabled during execution. risk_id=%s, task_id=%s",
+                self.risk_id,
+                self.task_id,
+            )
+            return False
+
+        if self._is_stale_task():
+            logger.info(
+                "[RiskReportHandler] Skip writing stale render result. risk_id=%s, task_id=%s",
+                self.risk_id,
+                self.task_id,
+            )
+            return True
+
+        # 5.5 内容质量检测（有问题则抛异常触发重试）
+        self._check_content_quality(report_content)
+
+        # 6. 更新报告
+        self._update_report(content=report_content)
+
+        logger.info("[RiskReportHandler] End rendering for risk_id=%s, task_id=%s", self.risk_id, self.task_id)
+        return True
 
     def handle_max_retries_exceeded(self, exc: Exception):
         """
@@ -304,11 +311,20 @@ class RiskReportHandler:
 
     def _handle_tail_trigger(self):
         """
-        处理尾部触发：检查是否有新事件，直接触发新任务
+        处理尾部触发：检查是否有新事件，直接触发新任务。
+
+        水位取 max(task_start_time, last_success_time)，避免跳过过期任务时重复触发已落库的老事件，
+        同时确保旧任务持锁期间到达的更新事件不会丢失。
         """
         latest_event_time = cache.get(self.latest_event_time_key)
+        last_success_time = cache.get(self.last_success_time_key)
+        effective_watermark = (
+            max(self.task_start_time, float(last_success_time))
+            if last_success_time is not None
+            else self.task_start_time
+        )
 
-        if latest_event_time and float(latest_event_time) > self.task_start_time:
+        if latest_event_time and float(latest_event_time) > effective_watermark:
             new_task_id = str(uuid.uuid4())
             logger.info(
                 "[RiskReportHandler] New events arrived. Triggering new task with %ds delay. "
