@@ -74,6 +74,7 @@ from services.web.entry.constants import (
     INIT_SNAPSHOT_FINISHED_KEY,
     INIT_SYSTEM_FINISHED_KEY,
     INIT_SYSTEM_RULE_AUDIT_FINISHED_KEY,
+    RUM_CONFIG_KEY,
     SDK_CONFIG_KEY,
     get_manual_event_strategy_config,
 )
@@ -329,6 +330,7 @@ class SystemInitHandler:
         self.init_doc_config()
         self.init_sdk_config()
         self.init_agent_config()
+        self.init_rum_config()
 
     def init_sdk_config(self):
         """
@@ -390,6 +392,30 @@ class SystemInitHandler:
         serializer.is_valid(raise_exception=True)
         GlobalMetaConfig.set(AGENT_AUTH_KEY, serializer.validated_data)
         self.post_init(INIT_AGENT_CONFIG_FINISHED_KEY)
+
+    def init_rum_config(self):
+        """
+        每次初始化都覆盖 rum_config。
+
+        不写完成标记，这样重新执行可以更新采样率和地址，也能把已开启的环境切回关闭。
+        配置不完整或格式非法时写入 enabled=false，不中断 init_system。token 只留在环境变量里。
+        """
+        from services.web.entry.handler.entry import EntryHandler
+        from services.web.entry.rum import build_rum_meta_config
+
+        try:
+            config, notes = build_rum_meta_config(version=EntryHandler.get_version())
+        except Exception as err:  # NOCC:broad-except(配置构建失败时降级为关闭，避免阻断发布)
+            print(f"[InitRumConfig] BuildFailed type={type(err).__name__}")
+            config = {"enabled": False}
+            notes = ["build_failed"]
+        GlobalMetaConfig.set(RUM_CONFIG_KEY, config)
+        token_configured = bool(str(getattr(settings, "BKAPP_RUM_TOKEN", "") or "").strip())
+        print(
+            "[InitRumConfig] enabled={} token_configured={} notes={}".format(
+                config.get("enabled"), token_configured, ",".join(notes)
+            )
+        )
 
     def create_or_update_plugin_etl(self):
         """创建或更新采集入库"""
