@@ -126,15 +126,26 @@
             </template>
           </bk-alert>
           <div
-            v-else-if="isApiTool"
-            class="result-phase">
+            v-if="isApiTool && analysisPhase === 'success' && showSettledEmpty"
+            class="result-phase is-empty">
+            <img
+              alt=""
+              class="phase-empty-image"
+              src="/images/not-data.png">
+            <div class="phase-empty-title">暂无{{ usage.resultTitle }}</div>
+            <div class="phase-empty-desc">填写{{ usage.conditionTitle }}并点击「{{ usage.actionText }}」后在此查看结果</div>
+          </div>
+          <div
+            v-else-if="isApiTool && analysisPhase !== 'success'"
+            class="result-phase"
+            :class="{ 'is-empty': analysisPhase === 'idle' && !entryQuerying }">
             <template v-if="analysisPhase === 'idle' && !entryQuerying">
               <img
                 alt=""
                 class="phase-empty-image"
                 src="/images/not-data.png">
-              <div class="phase-title">暂无{{ usage.resultTitle }}</div>
-              <div class="phase-desc">填写{{ usage.conditionTitle }}并点击「{{ usage.actionText }}」后在此查看结果</div>
+              <div class="phase-empty-title">暂无{{ usage.resultTitle }}</div>
+              <div class="phase-empty-desc">填写{{ usage.conditionTitle }}并点击「{{ usage.actionText }}」后在此查看结果</div>
             </template>
             <template v-else-if="analysisPhase === 'processing' || entryQuerying">
               <audit-icon
@@ -143,7 +154,9 @@
               <div class="phase-title">{{ usage.actionText }}中...</div>
               <div class="phase-desc">任务完成后自动显示结果</div>
               <div class="phase-meta">
-                <span class="phase-time">已用时 <b>{{ elapsedText }}</b></span>
+                <span
+                  v-if="elapsedText"
+                  class="phase-time">已用时 <b>{{ elapsedText }}</b></span>
                 <bk-button
                   class="phase-link"
                   text
@@ -190,6 +203,7 @@
               <div class="phase-meta">
                 <span class="phase-time">耗时 <b>{{ elapsedText }}</b></span>
                 <bk-button
+                  v-if="activeExecutionId"
                   class="phase-link"
                   text
                   theme="primary"
@@ -218,15 +232,17 @@
 
               <!-- api工具 -->
               <api-search-result
-                v-show="showApiResult"
+                v-show="showApiResult && resultHasFields"
                 ref="apiSearchResultRef"
                 :get-tool-name-and-type="getToolNameAndType"
                 :has-result-files="resultFiles.length > 0"
+                hide-status
                 :max-height="maxHeight"
                 :risk-tool-params="riskToolParams"
                 :search-list="localSearchList"
                 :tool-details="toolDetails"
                 :uid="uid"
+                @display-change="resultHasFields = $event"
                 @executed="onToolExecuted"
                 @handle-field-down-click="handleFieldDownClick" />
             </bk-loading>
@@ -267,14 +283,18 @@
     @update:is-show="historyShow = $event" />
   <task-detail-drawer
     audience="plaza"
+    :error="detailError"
     :is-show="detailShow"
+    :loading="detailLoading"
     :record="activeRecord"
     :scene="usageScene || 'data_query'"
+    :show-mask="!historyShow"
     @preview="openReport"
     @update:is-show="detailShow = $event" />
   <report-preview-drawer
     :file="previewFile"
     :is-show="reportShow"
+    :show-mask="!historyShow && !detailShow"
     @update:is-show="reportShow = $event" />
   </div>
 </template>
@@ -291,6 +311,8 @@
 
   import useRequest from '@hooks/use-request';
 
+  import { executionListOrigin, publishExecutionDetail, subscribeExecutionDetail } from '@views/tools/api-tool/execution-sync';
+
   import FileResultList from '@views/tools/api-tool/components/file-result-list.vue';
   import HistoryDrawer from '@views/tools/api-tool/components/history-drawer.vue';
   import type { HistoryRecord } from '@views/tools/api-tool/components/history-drawer.vue';
@@ -301,7 +323,7 @@
 
   import { getSceneSystemParams } from '@utils/assist/scene-system-params';
 
-  import { attachmentsToFiles, isRunningStatus, mapExecution, mapStatus, resolveToolElapsed } from '@views/tools/api-tool/execution-map';
+  import { attachmentsToFiles, isRunningStatus, keepKnownTimes, mapExecution, mapStatus, resolveToolElapsed } from '@views/tools/api-tool/execution-map';
   import { clearDownstream } from '@views/tools/api-tool/selector-link';
   import { extractResultFiles, readUsageScene, type ResultFile, usageCopy } from '@views/tools/api-tool/ui-extension';
 
@@ -361,6 +383,7 @@
     clearValidate: () => void;
     executeBkVision: () => void;
     resetApiGroupData: () => void;
+    armAutoQuery: () => void;
     isLoading: boolean;
   }
 
@@ -436,6 +459,10 @@
     && (!isApiTool.value || analysisPhase.value === 'success'));
   const failureTitle = computed(() => `${usage.value.actionText}失败`);
   const analysisReason = ref('');
+  const resultHasFields = ref(false);
+  const showSettledEmpty = computed(() => analysisPhase.value === 'success'
+    && resultFiles.value.length === 0
+    && !resultHasFields.value);
   // 受理回包里的业务失败。轮询把任务记成完成后，没有可展示结果时仍用这条原因走失败态
   const resultError = ref('');
   const analysisEmpty = ref(false);
@@ -458,7 +485,7 @@
   const activeExecutionId = ref('');
 
   const elapsedStatus = computed((): HistoryRecord['status'] => {
-    if (analysisPhase.value === 'processing') return 'running';
+    if (analysisPhase.value === 'processing' || entryQuerying.value) return 'running';
     if (analysisPhase.value === 'timeout') return 'timeout';
     if (analysisPhase.value === 'failed') return 'failed';
     return 'success';
@@ -485,7 +512,10 @@
 
   const applyExecution = (detail: any) => {
     const record = mapExecution(detail);
-    activeRecord.value = record;
+    const keepOpenedDetail = detailShow.value
+      && !!openedDetailId.value
+      && openedDetailId.value !== record.id;
+    if (!keepOpenedDetail) activeRecord.value = keepKnownTimes(record, activeRecord.value);
     activeExecutionId.value = record.id;
     resultFiles.value = mapStatus(detail?.status) === 'success'
       ? attachmentsToFiles(detail?.attachments || [])
@@ -511,21 +541,24 @@
         analysisPhase.value = 'failed';
         analysisReason.value = innerMessage || resultError.value || `${usage.value.actionText}失败`;
         resultError.value = '';
+        resultHasFields.value = false;
         return;
       }
       if (!structured && resultError.value) {
         analysisPhase.value = 'failed';
         analysisReason.value = resultError.value;
         resultError.value = '';
+        resultHasFields.value = false;
         return;
       }
       resultError.value = '';
       analysisPhase.value = 'success';
-      analysisEmpty.value = resultFiles.value.length === 0 && (
-        structured === null || structured === undefined
-        || (typeof structured === 'object' && !Array.isArray(structured) && Object.keys(structured).length === 0)
-      );
-      if (structured) {
+      const displayable = structured !== null && structured !== undefined
+        && !(typeof structured === 'object' && !Array.isArray(structured) && Object.keys(structured).length === 0)
+        && !(Array.isArray(structured) && structured.length === 0);
+      analysisEmpty.value = resultFiles.value.length === 0 && !displayable;
+      resultHasFields.value = false;
+      if (displayable) {
         apiSearchResultRef.value?.setPreviewData?.({
           data: { status_code: 200, result: structured },
         });
@@ -548,7 +581,14 @@
     try {
       const detail = await ToolManageService.fetchExecutionDetail(executionId);
       if (seq !== executionSeq) return;
-      applyExecution(detail);
+      const published = publishExecutionDetail(detail);
+      // 列表摘要已经把这条标成结束时，这次进行中的回包会被丢掉。广场还停在查询中就再取一次详情，不能停轮询。
+      if (!published) {
+        if (isRunningStatus(detail?.status) && (analysisPhase.value === 'processing' || entryQuerying.value)) {
+          schedulePoll(executionId);
+        }
+        return;
+      }
       if (isRunningStatus(detail?.status)) schedulePoll(executionId);
     } catch (error: any) {
       if (seq !== executionSeq) return;
@@ -590,6 +630,7 @@
     });
     const publish = (data: { results?: Array<Record<string, any>>; page?: number; num_pages?: number; total?: number }) => {
       const rows = Array.isArray(data?.results) ? data.results : [];
+      rows.forEach(row => publishExecutionDetail(row, executionListOrigin));
       return {
         results: rows.map(mapExecution),
         page: Number(data?.page) || page,
@@ -746,6 +787,7 @@
       analysisPhase.value = 'processing';
       analysisReason.value = '';
       analysisEmpty.value = false;
+      resultHasFields.value = false;
       resultFiles.value = [];
       beginLocalElapsed();
       apiSearchResultRef.value.executeTool();
@@ -820,6 +862,9 @@
       : [outer?.message, body?.message, payload.errorMessage])
       .find(item => typeof item === 'string' && item.trim()) || '';
     const failedCode = body?.status_code != null && Number(body.status_code) !== 200;
+    const hasResult = body?.result != null && body.result !== ''
+      && !(typeof body.result === 'object' && !Array.isArray(body.result) && Object.keys(body.result).length === 0)
+      && !(Array.isArray(body.result) && body.result.length === 0);
     resultFiles.value = attachmentsToFiles(body.attachments || []).length
       ? attachmentsToFiles(body.attachments || [])
       : extractResultFiles(payload.data);
@@ -838,10 +883,17 @@
       durationMsRaw.value = Number(body.duration_ms);
     }
     stopTick();
-    if (payload.ok && !failedCode) {
+    const errorOnly = !body.execution_id
+      && body?.status_code == null
+      && !!failureText
+      && !hasResult
+      && resultFiles.value.length === 0;
+    if (!body.execution_id) activeExecutionId.value = '';
+    if (payload.ok && !failedCode && !errorOnly) {
       resultError.value = '';
+      resultHasFields.value = false;
       analysisPhase.value = 'success';
-      analysisEmpty.value = resultFiles.value.length === 0 && !body.result;
+      analysisEmpty.value = resultFiles.value.length === 0 && !hasResult;
       if (body.execution_id) activeExecutionId.value = body.execution_id;
     } else {
       analysisPhase.value = timeout ? 'timeout' : 'failed';
@@ -860,14 +912,44 @@
     reportShow.value = true;
   };
 
-  const openCurrentDetail = async () => {
+  const detailLoading = ref(false);
+  const detailError = ref('');
+  const openedDetailId = ref('');
+  let detailTicket = 0;
+
+  const loadOpenedDetail = async (executionId: string) => {
+    const ticket = detailTicket + 1;
+    detailTicket = ticket;
+    openedDetailId.value = executionId;
+    detailShow.value = true;
+    detailLoading.value = true;
+    detailError.value = '';
+    try {
+      const detail = await ToolManageService.fetchExecutionDetail(executionId);
+      if (ticket !== detailTicket) return;
+      const same = activeRecord.value?.id === executionId ? activeRecord.value : null;
+      activeRecord.value = keepKnownTimes(mapExecution(detail), same);
+      publishExecutionDetail(detail);
+    } catch (error: any) {
+      if (ticket !== detailTicket) return;
+      detailError.value = error?.message || '任务详情读取失败';
+    } finally {
+      if (ticket === detailTicket) detailLoading.value = false;
+    }
+  };
+
+  watch(detailShow, (show) => {
+    if (show) return;
+    detailTicket += 1;
+    detailLoading.value = false;
+    detailError.value = '';
+    openedDetailId.value = '';
+  });
+
+  const openCurrentDetail = () => {
     if (activeExecutionId.value) {
-      try {
-        const detail = await ToolManageService.fetchExecutionDetail(activeExecutionId.value);
-        applyExecution(detail);
-      } catch (error: any) {
-        analysisReason.value = error?.message || '任务详情读取失败';
-      }
+      loadOpenedDetail(activeExecutionId.value);
+      return;
     }
     if (!activeRecord.value) {
       const detailStatus = analysisPhase.value === 'processing'
@@ -877,19 +959,15 @@
           : 'success';
       activeRecord.value = buildRecord(detailStatus, analysisReason.value);
     }
+    openedDetailId.value = activeRecord.value?.id || '';
+    detailError.value = '';
+    detailLoading.value = false;
     detailShow.value = true;
   };
 
-  const openHistoryDetail = async (record: HistoryRecord) => {
-    activeRecord.value = record;
-    detailShow.value = true;
+  const openHistoryDetail = (record: HistoryRecord) => {
     if (!record.id) return;
-    try {
-      const detail = await ToolManageService.fetchExecutionDetail(record.id);
-      activeRecord.value = mapExecution(detail);
-    } catch (error: any) {
-      historyError.value = error?.message || '任务详情读取失败';
-    }
+    loadOpenedDetail(record.id);
   };
 
   const refillHistory = (record: HistoryRecord) => {
@@ -969,6 +1047,17 @@
   };
 
 
+  const armAutoQuery = () => {
+    if (!isApiTool.value || bootHistory) return;
+    entryQuerying.value = true;
+    analysisPhase.value = 'idle';
+    activeExecutionId.value = '';
+    const loading = loadHistory(false, true).finally(() => {
+      if (bootHistory === loading) bootHistory = null;
+    });
+    bootHistory = loading;
+  };
+
   const willAutoExecuteOnEnter = () => isApiTool.value && shouldAutoExecuteToolOnLoad(
     props.toolDetails?.tool_type,
     {
@@ -993,7 +1082,21 @@
     bootHistory = loading;
   }, { immediate: true });
 
+  const stopExecutionSync = subscribeExecutionDetail((detail, origin) => {
+    const id = String(detail?.execution_id || '');
+    if (!id || origin === executionListOrigin) return;
+    if (activeExecutionId.value === id) {
+      applyExecution(detail);
+      if (!isRunningStatus(detail?.status)) window.clearTimeout(pollTimer);
+      return;
+    }
+    if (openedDetailId.value === id) {
+      activeRecord.value = keepKnownTimes(mapExecution(detail), activeRecord.value);
+    }
+  });
+
   onBeforeUnmount(() => {
+    stopExecutionSync();
     window.clearInterval(elapsedTimer);
     window.clearTimeout(pollTimer);
   });
@@ -1005,6 +1108,7 @@
     clearValidate,
     executeBkVision,
     resetApiGroupData,
+    armAutoQuery,
     get isLoading() {
       return isLoading.value;
     },
@@ -1067,11 +1171,28 @@
   text-align: center;
 }
 
+.result-phase.is-empty {
+  gap: var(--bk-theme-space-8);
+}
+
 .phase-empty-image {
   display: block;
   width: 220px;
   height: 100px;
-  margin-bottom: 8px;
+}
+
+.phase-empty-title {
+  font-size: var(--bk-theme-font-size-base);
+  font-weight: 400;
+  line-height: var(--bk-theme-line-height-base);
+  color: var(--bk-theme-text-strong);
+}
+
+.phase-empty-desc {
+  font-size: var(--bk-theme-font-size-sm);
+  font-weight: 400;
+  line-height: var(--bk-theme-line-height-sm);
+  color: var(--bk-theme-text-default);
 }
 
 .phase-title {
