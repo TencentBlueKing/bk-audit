@@ -3,7 +3,7 @@ from unittest import mock
 
 from django.test import SimpleTestCase
 
-from api.bk_itsm_v4.default import SystemWorkflowList
+from api.bk_itsm_v4.default import SystemMigrate, SystemWorkflowList
 
 
 def _mock_response(data):
@@ -61,3 +61,22 @@ class TestSystemWorkflowListRequest(SimpleTestCase):
 
         kwargs = resource.session.request.call_args.kwargs
         self.assertNotIn("SYSTEM-TOKEN", kwargs["headers"])
+
+
+class TestSystemMigrateResponse(SimpleTestCase):
+    def test_success_response_is_unpacked_to_data(self):
+        """框架解包网关响应，只返回 data。"""
+        resource = SystemMigrate()
+        response = mock.MagicMock()
+        response.json.return_value = {
+            "result": True,
+            "code": "20000",
+            "message": "success",
+            "data": {"message": "ok"},
+            "request_id": "request-id",
+        }
+        response.raise_for_status.return_value = None
+        response.request.url = "http://bkitsm.test"
+        resource.session.request = mock.Mock(return_value=response)
+
+        self.assertEqual(resource.request({"file": "placeholder"}), {"message": "ok"})

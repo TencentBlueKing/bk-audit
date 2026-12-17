@@ -14,10 +14,16 @@ from api.bk_base_v4.default import BkBaseV4Resource, ResultTableInfo
 from services.web.bkbase.exceptions import BKBaseResourceMappingError
 from services.web.databus.collector.etl.etl_config_handler.base import BkBaseConfig
 from services.web.databus.collector.snapshot.system import v4
+from services.web.databus.collector.snapshot.system.base import (
+    get_file_path,
+    init_itsm_v4,
+)
 from services.web.databus.constants import ACTION_DATA_CONFIG_KEY
+from services.web.entry.constants import INIT_ITSM_V4_FINISHED_KEY
 from services.web.entry.init.base import SystemInitHandler
 
 SYSTEM_PATH = "services.web.databus.collector.snapshot.system.v4"
+MIGRATE_PATH = "services.web.databus.collector.snapshot.system.base"
 ENTRY_PATH = "services.web.entry.init.base"
 COMMAND_PATH = "services.web.databus.management.commands.iam_data_pull"
 
@@ -477,3 +483,110 @@ class SystemSnapshotEntrypointTests(SimpleTestCase):
             with self.assertRaisesMessage(CommandError, "禁止发布"):
                 call_command("init_system")
         later.assert_not_called()
+
+
+class ItsmV4MigrateInitTests(SimpleTestCase):
+    """ITSM V4 迁移文件导入。"""
+
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base_dir = Path(temp.name)
+        migrate_dir = self.base_dir / "support-files" / "migrate_files"
+        migrate_dir.mkdir(parents=True)
+        self.file_path = migrate_dir / "system_SJZX.json"
+        self.source = {
+            "form_models": [{"portal_id": "DEFAULT"}],
+            "workflows": [
+                {
+                    "workflow": {"portal_id": "DEFAULT"},
+                    "version": {
+                        "activities": {"a1": {"meta": {"processors": ["v_jbintu"], "processors_type": "user"}}}
+                    },
+                }
+            ],
+        }
+        self.file_path.write_text(json.dumps(self.source, ensure_ascii=False), encoding="utf-8")
+        override = override_settings(
+            BASE_DIR=str(self.base_dir),
+            ITSM_V4_MIGRATE_FILE_PATH="/support-files/migrate_files",
+            ITSM_V4_APPROVER="alice,bob",
+            BKAPP_ITSM_V4_PORTAL_ID="PORTAL_A",
+        )
+        override.enable()
+        self.addCleanup(override.disable)
+
+    def _call_init(self, result=None, error=None):
+        uploaded = {}
+
+        def system_migrate(file):
+            uploaded["name"] = Path(file.name).name
+            uploaded["data"] = json.loads(file.read().decode("utf-8"))
+            if error:
+                raise error
+            return result
+
+        # api 是动态代理，patch 用显式 new
+        with mock.patch(f"{MIGRATE_PATH}.api", new=mock.MagicMock()) as api:
+            api.bk_itsm_v4.system_migrate.side_effect = system_migrate
+            return init_itsm_v4(), api.bk_itsm_v4.system_migrate, uploaded
+
+    def test_uploads_patched_data_and_keeps_source_file_unchanged(self):
+        _, migrate, uploaded = self._call_init({"message": "ok"})
+        migrate.assert_called_once()
+        self.assertEqual(uploaded["name"], "system_SJZX.json")
+        self.assertEqual(uploaded["data"]["form_models"][0]["portal_id"], "PORTAL_A")
+        self.assertEqual(uploaded["data"]["workflows"][0]["workflow"]["portal_id"], "PORTAL_A")
+        activity = uploaded["data"]["workflows"][0]["version"]["activities"]["a1"]["meta"]
+        self.assertEqual(activity["processors"], ["alice", "bob"])
+        self.assertEqual(activity["processors_type"], "user")
+        self.assertEqual(json.loads(self.file_path.read_text(encoding="utf-8")), self.source)
+
+    def test_selects_first_json_in_sorted_order(self):
+        (self.file_path.parent / "a_first.json").write_text("{}", encoding="utf-8")
+        (self.file_path.parent / "note.txt").write_text("ignore", encoding="utf-8")
+        self.assertEqual(get_file_path(str(self.base_dir), "/support-files/migrate_files").name, "a_first.json")
+
+    def test_missing_file_fails_without_calling_gateway(self):
+        with override_settings(ITSM_V4_MIGRATE_FILE_PATH="/support-files/empty"):
+            result, migrate, uploaded = self._call_init({"message": "ok"})
+        self.assertIs(result, False)
+        migrate.assert_not_called()
+        self.assertEqual(uploaded, {})
+
+    def test_success_when_gateway_data_message_is_ok(self):
+        result, _, _ = self._call_init({"message": "ok"})
+        self.assertIs(result, True)
+
+    def test_failure_when_gateway_data_message_is_not_ok(self):
+        result, _, _ = self._call_init({"message": "failed"})
+        self.assertIs(result, False)
+
+    def test_failure_when_api_request_error(self):
+        error = APIRequestError(module_name="bk_itsm_v4", url="/api/v1/system/migrate/", result={"message": "error"})
+        result, _, _ = self._call_init(error=error)
+        self.assertIs(result, False)
+
+
+class ItsmV4InitEntrypointTests(SimpleTestCase):
+    """导入结果与完成标记传播。"""
+
+    @override_settings(BKAPP_ENABLE_ITSM_V4=True)
+    def test_success_writes_finished_marker(self):
+        with (
+            mock.patch.object(SystemInitHandler, "pre_check", return_value=False),
+            mock.patch(f"{ENTRY_PATH}.init_itsm_v4", return_value=True),
+            mock.patch.object(SystemInitHandler, "post_init") as post_init,
+        ):
+            self.assertIs(SystemInitHandler().init_itsm_v4(), True)
+        post_init.assert_called_once_with(INIT_ITSM_V4_FINISHED_KEY)
+
+    @override_settings(BKAPP_ENABLE_ITSM_V4=True)
+    def test_failure_keeps_marker_unset(self):
+        with (
+            mock.patch.object(SystemInitHandler, "pre_check", return_value=False),
+            mock.patch(f"{ENTRY_PATH}.init_itsm_v4", return_value=False),
+            mock.patch.object(SystemInitHandler, "post_init") as post_init,
+        ):
+            self.assertIs(SystemInitHandler().init_itsm_v4(), False)
+        post_init.assert_not_called()
