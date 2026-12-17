@@ -254,7 +254,7 @@ class DatasetList(DatasetResource):
 
 
 class DatasetListRaw(DatasetResource):
-    """获取个人有权限的结果表"""
+    """获取单个项目的结果表"""
 
     action = "/v4/databus/dataset/{namespace}/dataset_list_raw/"
     method = "POST"

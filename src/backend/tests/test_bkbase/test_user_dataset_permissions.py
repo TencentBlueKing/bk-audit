@@ -52,12 +52,11 @@ class UserDatasetPermissionTests(SimpleTestCase):
         ]
         page += [self.row(f"0_denied_{i}", query=False) for i in range(95)]
         self.pages = {
-            ("alpha", 1): {"list": page, "total": 101, "pages_num": 101},
-            ("alpha", 2): {"list": [self.row("7_alpha", "hdfs")], "total": 101, "pages_num": 101},
+            ("alpha", 1): {"list": page, "pages_num": 2},
+            ("alpha", 2): {"list": [self.row("7_alpha", "hdfs")], "pages_num": 2},
             ("beta", 1): {
                 "list": [self.row("7_alpha", "redis"), self.row("9_gamma"), self.row("8_beta", "channel")],
-                "total": 3,
-                "pages_num": 3,
+                "pages_num": 1,
             },
         }
         self.enterContext(mock.patch("requests.sessions.Session.request", side_effect=self.transport))
@@ -129,20 +128,27 @@ class UserDatasetPermissionTests(SimpleTestCase):
         self.assertNotIn("tenant", params)
         self.calls.append({"path": path, "params": deepcopy(params)})
         if raw:
-            self.assertEqual(params, {})
+            self.assertEqual(params["page_size"], table.RAW_PAGE_SIZE)
+            self.assertEqual(params["permissions"], ["query"])
             namespace = path.split("/dataset/", 1)[1].split("/", 1)[0]
-            rows = []
-            for page in (1, 2):
-                payload = self.pages.get((namespace, page))
-                if isinstance(payload, Exception):
-                    raise payload
-                if payload:
-                    rows.extend(deepcopy(payload["list"]))
-            # 不带 permissions 时上游按当前用户身份返回项目内可查询数据集。
+            page = params["page"]
+            first = self.pages.get((namespace, 1))
+            pages_num = (
+                first.get("pages_num", 0)
+                if isinstance(first, dict)
+                else max((number for name, number in self.pages if name == namespace), default=0)
+            )
+            payload = self.pages.get((namespace, page))
+            if isinstance(payload, Exception):
+                raise payload
+            if isinstance(payload, dict) and "pages_num" in payload:
+                pages_num = payload["pages_num"]
+            # permissions=["query"] 时上游只返回当前用户可查询的数据集。
+            rows = deepcopy(payload.get("list", [])) if isinstance(payload, dict) else []
             rows = [row for row in rows if row.get("permissions", {}).get("query") is True]
             for row in rows:
                 row["permission_result"] = {"query": True}
-            data = {"pages_num": int(bool(rows)), "list": rows}
+            data = {"pages_num": pages_num, "list": rows}
         elif path.endswith("/v4/tenants/tenant_a/namespaces"):
             self.assertEqual(params, {})
             data = deepcopy(self.projects)
@@ -230,7 +236,7 @@ class UserDatasetPermissionTests(SimpleTestCase):
             permissions.list_user_rts(self.context)
         self.assertEqual(len(self.calls), 1)
         self.projects[0]["metadata"]["tenant"] = "tenant_a"
-        self.pages[("alpha", 2)] = {"list": [], "pages_num": 101}
+        self.pages[("alpha", 2)] = {"list": [], "pages_num": 3}
         with self.assertRaises(BKBaseResourceMappingError):
             permissions.check_user_rt(self.context, rt_id="7_alpha")
 
@@ -279,7 +285,7 @@ class UserDatasetPermissionTests(SimpleTestCase):
         self.projects = [self.project("alpha")]
         rows = [self.row("7_one", query=None), self.row("7_two", query=1), self.row("7_three", query=False)]
         rows[0].pop("permissions")
-        self.pages[("alpha", 1)] = {"list": rows, "total": 3, "pages_num": 3}
+        self.pages[("alpha", 1)] = {"list": rows, "pages_num": 1}
         self.assertEqual(permissions.list_user_rts(self.context), [])
 
     def test_non_query_action_cannot_reuse_query_permission(self):
@@ -312,7 +318,10 @@ class UserDatasetPermissionTests(SimpleTestCase):
         self.assertEqual(selected, expected)
         self.assertEqual(result, expected)
         self.assertEqual(self.calls[0]["params"], {})
-        self.assertEqual([call["params"] for call in self.calls[1:]], [{}] * 2)
+        self.assertEqual(
+            [call["params"] for call in self.calls[1:]],
+            [{"page": page, "page_size": table.RAW_PAGE_SIZE, "permissions": ["query"]} for page in (1, 1, 2)],
+        )
         self.assertEqual(len({call["path"] for call in self.calls[1:]}), 2)
         self.assertTrue(all(call["path"].endswith("/dataset_list_raw/") for call in self.calls[1:]))
         self.spaces.assert_not_called()
@@ -328,8 +337,10 @@ class UserDatasetPermissionTests(SimpleTestCase):
             [{"label": "Synthetic 7_alpha", "value": "7_alpha"}, {"label": "Synthetic 8_beta", "value": "8_beta"}],
         )
         self.assertTrue(self.calls[0]["path"].endswith("/namespaces"))
-        self.assertEqual(len(self.calls), 2)
-        self.assertTrue(self.calls[1]["path"].endswith("/v4/databus/dataset/alpha/dataset_list_raw/"))
+        self.assertEqual(len(self.calls), 3)
+        self.assertTrue(
+            all(call["path"].endswith("/v4/databus/dataset/alpha/dataset_list_raw/") for call in self.calls[1:])
+        )
         with mock.patch.object(ListTables, "cache_type", None), self.assertRaises(PermissionDenied):
             ListTables().request({"table_type": "MineBizRt", "namespace": "audit", "bkbase_namespace": "unknown"})
 

@@ -31,7 +31,6 @@ from services.web.bkbase.constants import (
 from services.web.bkbase.exceptions import BKBaseReadTimeout, BKBaseResourceMappingError
 
 LIST_READ_BUDGET_SECONDS = 50.0
-DATASET_PAGE_SIZE = 100
 _READ_CANCELLED = ContextVar("bkbase_list_read_cancelled", default=None)
 _INCOMPLETE_CANDIDATES = ContextVar("bkbase_incomplete_candidates", default=None)
 
@@ -183,6 +182,73 @@ def bounded_read_map(function, items, *, expand=None):
             for future in pending:
                 future.cancel()
             executor.shutdown(wait=True, cancel_futures=True)
+
+
+# Raw 单页大小：页数越少，expand 串行轮数越少；大页响应实测仍快。
+RAW_PAGE_SIZE = 600
+
+
+def _validate_raw_pages_complete(pages, *, expect_empty=False):
+    """按 Raw 契约核对分页完整性：有 total 时汇总条数必须与之一致；零页时列表必须为空。"""
+    totals, count = set(), 0
+    for page in pages:
+        if not isinstance(page, dict) or not isinstance(page.get("list"), list):
+            raise BKBaseResourceMappingError(message="Invalid raw Dataset list response")
+        if expect_empty and page["list"]:
+            raise BKBaseResourceMappingError(message="Raw Dataset data with zero pages_num")
+        count += len(page["list"])
+        if "total" in page:
+            total = page["total"]
+            if type(total) is not int or total < 0:
+                raise BKBaseResourceMappingError(message="Invalid raw Dataset total")
+            totals.add(total)
+    if len(totals) > 1:
+        raise BKBaseResourceMappingError(message="Raw Dataset total changed")
+    if totals and count != next(iter(totals)):
+        raise BKBaseResourceMappingError(message="Raw Dataset pagination incomplete")
+
+
+def list_raw_pages(read_page, namespaces):
+    """按项目并发读取 Raw 全部分页：首屏拿页数，同池派生剩余页，缺页及条数不一致即失败。"""
+
+    def read(task):
+        namespace, page = task
+        response = read_page(namespace, page)
+        if not isinstance(response, dict) or type(response.get("pages_num")) is not int or response["pages_num"] < 0:
+            raise BKBaseResourceMappingError(message="Invalid raw Dataset pages_num")
+        return namespace, page, response["pages_num"], response
+
+    def expand(result):
+        namespace, page, pages_num, _ = result
+        if page != 1:
+            return []
+        return [(namespace, next_page) for next_page in range(2, pages_num + 1)]
+
+    results = bounded_read_map(read, [(name, 1) for name in namespaces], expand=expand)
+    pages = {name: {} for name in namespaces}
+    for namespace, page, pages_num, response in results:
+        if page in pages[namespace]:
+            raise BKBaseResourceMappingError(message="Repeated raw Dataset page")
+        pages[namespace][page] = (pages_num, response)
+    batches = []
+    for namespace in namespaces:
+        found = pages[namespace]
+        if 1 not in found:
+            raise BKBaseResourceMappingError(message="Missing raw Dataset first page")
+        expected = found[1][0]
+        if expected == 0:
+            # 零页也不能把矛盾数据当成空项目：list 必须为空，提供 total 时必须为 0。
+            _validate_raw_pages_complete([found[1][1]], expect_empty=True)
+            batches.append([])
+            continue
+        if sorted(found) != list(range(1, expected + 1)):
+            raise BKBaseResourceMappingError(message="Missing raw Dataset page")
+        if any(pages_num != expected for pages_num, _ in found.values()):
+            raise BKBaseResourceMappingError(message="Raw Dataset pages_num changed")
+        page_responses = [found[page][1] for page in range(1, expected + 1)]
+        _validate_raw_pages_complete(page_responses)
+        batches.append(page_responses)
+    return batches
 
 
 def _context(context):
@@ -421,8 +487,8 @@ def get_sensitivity_info_via_dataset(**params):
     return get_rt_sensitivity(context, params["data_set_id"])
 
 
-def _dataset_page(context, page, *, dataset_name=None, user_request=None, expected_total=None):
-    """以固定身份读取一页，拒绝total变化和不完整页，沿用本轮预算。"""
+def _dataset_page(context, page, *, user_request=None):
+    """以固定身份读取一页 Raw 数据集，沿用本轮预算。"""
     if not context.get("tenant") or not context.get("namespace"):
         raise BKBaseResourceMappingError(message="Missing dataset namespace")
     _remaining_read_time()
@@ -430,104 +496,75 @@ def _dataset_page(context, page, *, dataset_name=None, user_request=None, expect
         "tenant": context["tenant"],
         "namespace": context["namespace"],
         "page": page,
-        "page_size": DATASET_PAGE_SIZE,
+        "page_size": RAW_PAGE_SIZE,
+        "permissions": ["query"],
     }
-    if dataset_name is not None:
-        params["dataset_name"] = dataset_name
     if user_request is not None:
         params["_request"] = user_request
-        result = api.bk_base_v4.user_dataset_list(**params)
-    else:
-        result = api.bk_base_v4.dataset_list(**params)
-    if (
-        not isinstance(result, dict)
-        or not isinstance(result.get("list"), list)
-        or type(result.get("total")) is not int
-        or result["total"] < 0
-    ):
-        raise BKBaseResourceMappingError(message="Invalid dataset pagination response")
-    if expected_total is not None and result["total"] != expected_total:
-        raise BKBaseResourceMappingError(message="Dataset pagination total changed")
-    expected_count = max(0, min(DATASET_PAGE_SIZE, result["total"] - (page - 1) * DATASET_PAGE_SIZE))
-    if len(result["list"]) != expected_count:
-        raise BKBaseResourceMappingError(message="Incomplete dataset page")
-    return result
+        return api.bk_base_v4.user_dataset_list_raw(**params)
+    return api.bk_base_v4.dataset_list_raw(**params)
 
 
 def _dataset_rows(pages):
-    """按页序汇总同一项目，拒绝重复存储视角掩盖的缺页。"""
-    rows, identities = [], set()
+    """按页序汇总同一项目；同 RT 不同 type 合并为多个存储视角，不丢行。"""
+    rows, identities, totals = [], set(), set()
     for page in pages:
-        for row in page["list"]:
-            if (
-                isinstance(row, dict)
-                and isinstance(row.get("dataset_name"), str)
-                and isinstance(row.get("storage_type"), str)
-            ):
-                identity = (row["dataset_name"], row["storage_type"])
-                if identity in identities:
-                    raise BKBaseResourceMappingError(message="Duplicate Dataset across pagination")
-                identities.add(identity)
-            rows.append(row)
+        if not isinstance(page, dict) or not isinstance(page.get("list"), list):
+            raise BKBaseResourceMappingError(message="Invalid raw Dataset list response")
+        if "total" in page:
+            if type(page["total"]) is not int or page["total"] < 0:
+                raise BKBaseResourceMappingError(message="Invalid raw Dataset total")
+            totals.add(page["total"])
+        for item in page["list"]:
+            if not isinstance(item, dict):
+                raise BKBaseResourceMappingError(message="Invalid raw Dataset row")
+            rt_id = item.get("name") or item.get("dataset_name")
+            storage = item.get("type") or item.get("storage_type")
+            if not isinstance(rt_id, str) or not rt_id or not isinstance(storage, str):
+                raise BKBaseResourceMappingError(message="Invalid raw Dataset projection")
+            identity = (rt_id, storage)
+            if identity in identities:
+                raise BKBaseResourceMappingError(message="Duplicate Dataset across pagination")
+            identities.add(identity)
+            rows.append(
+                {
+                    "dataset_name": rt_id,
+                    "dataset_alias": item.get("alias") or item.get("dataset_alias"),
+                    "storage_type": storage,
+                    "permissions": item.get("permission_result") or item.get("permissions"),
+                }
+            )
+    if len(totals) > 1:
+        raise BKBaseResourceMappingError(message="Raw Dataset total changed")
     return rows
 
 
+def _project_dataset_rows(context, namespaces, *, user_request=None):
+    """按项目并发读取 Raw 全部分页，按项目/页序投影正式 Dataset 行。"""
+
+    def read_page(namespace, page):
+        return _dataset_page({**context, "namespace": namespace}, page, user_request=user_request)
+
+    return [_dataset_rows(pages) for pages in list_raw_pages(read_page, namespaces)]
+
+
 def list_datasets(context, *, dataset_name=None, user_request=None):
-    """单项目入口顺序读取，避免调用方已有worker时嵌套开池。"""
-    first = _dataset_page(context, 1, dataset_name=dataset_name, user_request=user_request)
-    pages = [first]
-    for page in range(2, (first["total"] + DATASET_PAGE_SIZE - 1) // DATASET_PAGE_SIZE + 1):
-        pages.append(
-            _dataset_page(
-                context, page, dataset_name=dataset_name, user_request=user_request, expected_total=first["total"]
-            )
-        )
-    return _dataset_rows(pages)
+    """单项目入口读取 Raw 分页，精确 RT 在结果中按 name 过滤。"""
+    namespace = context.get("namespace")
+    if not context.get("tenant") or not isinstance(namespace, str) or not namespace:
+        raise BKBaseResourceMappingError(message="Missing dataset namespace")
+    rows = _project_dataset_rows(context, [namespace], user_request=user_request)[0]
+    if dataset_name is not None:
+        rows = [row for row in rows if row["dataset_name"] == dataset_name]
+    return rows
 
 
 @list_read_scope()
 def list_project_datasets(context, namespaces, *, dataset_name=None, user_request=None):
     """全部项目首屏完成后，同池读取剩余页，按项目/页序返回完整集合。"""
-    namespaces = list(namespaces)
-
-    def read(task):
-        """读取固定项目/页，携带首屏total校验一致性。"""
-        index, page, total = task
-        result = _dataset_page(
-            {**context, "namespace": namespaces[index]},
-            page,
-            dataset_name=dataset_name,
-            user_request=user_request,
-            expected_total=total,
-        )
-        return index, page, result
-
-    def following_pages(result):
-        """只由首屏派生有限后续页，仍由原主调度派发。"""
-        index, page, data = result
-        if page != 1:
-            return []
-        return [
-            (index, next_page, data["total"])
-            for next_page in range(2, (data["total"] + DATASET_PAGE_SIZE - 1) // DATASET_PAGE_SIZE + 1)
-        ]
-
-    results = bounded_read_map(read, [(index, 1, None) for index in range(len(namespaces))], expand=following_pages)
-    pages = [{} for _ in namespaces]
-    for index, page, result in results:
-        if page in pages[index]:
-            raise BKBaseResourceMappingError(message="Repeated Dataset page")
-        pages[index][page] = result
-    batches = []
-    for project_pages in pages:
-        total = project_pages[1]["total"]
-        count = max(1, (total + DATASET_PAGE_SIZE - 1) // DATASET_PAGE_SIZE)
-        if sorted(project_pages) != list(range(1, count + 1)):
-            raise BKBaseResourceMappingError(message="Missing Dataset page")
-        rows = _dataset_rows([project_pages[page] for page in range(1, count + 1)])
-        if len(rows) != total:
-            raise BKBaseResourceMappingError(message="Incomplete Dataset count")
-        batches.append(rows)
+    batches = _project_dataset_rows(context, list(namespaces), user_request=user_request)
+    if dataset_name is not None:
+        batches = [[row for row in rows if row["dataset_name"] == dataset_name] for rows in batches]
     return batches
 
 
