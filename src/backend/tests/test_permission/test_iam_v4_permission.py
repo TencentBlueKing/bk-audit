@@ -249,7 +249,19 @@ class TestIAMV4Permission(SimpleTestCase):
         mock_list.assert_called_once_with(
             system_id="bk-audit",
             subject={"type": "user", "id": "admin"},
-            action_id=ActionEnum.LIST_RISK.id,
+            action_id=ActionEnum.VIEW_SCENE.id,
+        )
+
+    @override_settings(BK_IAM_SYSTEM_ID="bk-audit")
+    @mock.patch("apps.permission.handlers.iam_v4.api.bk_iam_v4.list_authorized_resource")
+    def test_has_action_any_permission_denies_risk_without_visible_scenes(self, mock_list):
+        mock_list.return_value = [{"type": "scene", "ids": []}]
+
+        self.assertFalse(IAMV4Permission(username="admin").has_action_any_permission(ActionEnum.LIST_RISK))
+        mock_list.assert_called_once_with(
+            system_id="bk-audit",
+            subject={"type": "user", "id": "admin"},
+            action_id=ActionEnum.VIEW_SCENE.id,
         )
 
     @override_settings(BK_IAM_SYSTEM_ID="bk-audit")
