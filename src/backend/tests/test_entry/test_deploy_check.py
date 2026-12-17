@@ -28,6 +28,26 @@ from services.web.entry.deploy_checks.probe import Probe
 
 @override_settings(BK_TENANT_ID="tenant_a")
 class ReadonlyTests(SimpleTestCase):
+    @override_settings(APP_CODE="audit-app")
+    @patch.dict("apps.meta.utils.saas.service_addresses", {"audit-app": {None: "https://fallback.test"}})
+    def test_notification_url_is_for_manual_review_only(self):
+        for value, expected in (
+            ("https://audit.test/app/", "https://audit.test/app/risk-manage/detail/<risk_id>"),
+            ("", "https://fallback.test/risk-manage/detail/<risk_id>"),
+            ("https://secret@audit.test", "已隐藏"),
+            ("https://audit.test/?token=secret", "已隐藏"),
+            ("https://[secret", "已隐藏"),
+        ):
+            with self.subTest(value=value), patch.dict("os.environ", {"BKAPP_AUDIT_APP_SAAS_URL": value}):
+                stdout, report = StringIO(), StringIO()
+                LocalChecks(Probe(stdout, report)).notification_url()
+                self.assertIn("[人工确认] local.notification.saas_url", stdout.getvalue())
+                self.assertIn(expected, stdout.getvalue())
+                row = json.loads(report.getvalue())
+                self.assertEqual(row["status"], "OBSERVE")
+                self.assertIn(expected, row["detail"])
+                self.assertNotIn("secret", report.getvalue() + stdout.getvalue())
+
     @override_settings(BKPAAS_MULTI_TENANT_MODE=True, IAM_PERMISSION_BACKEND="v4", BUILTIN_ASSET_SYSTEM_ID="asset-v4")
     def test_iam_local_contract_requires_explicit_udfs_and_builtin_actions(self):
         probe = Mock()
@@ -215,6 +235,17 @@ class ReadonlyTests(SimpleTestCase):
     BKBASE_API_VERSION="v4",
 )
 class CommandTests(SimpleTestCase):
+    @patch("services.web.entry.deploy_checks.local.get_saas_url", return_value="")
+    def test_missing_notification_url_does_not_fail_command(self, get_url):
+        stdout = StringIO()
+        with patch(
+            "services.web.entry.management.commands.deploy_check.sections",
+            return_value=[lambda probe: LocalChecks(probe).notification_url()],
+        ):
+            call_command("deploy_check", "--scope", "local", stdout=stdout)
+        self.assertIn("未解析到前端地址", stdout.getvalue())
+        self.assertIn("通过 0，异常 0", stdout.getvalue())
+
     @override_settings(APP_CODE="audit_app", SECRET_KEY="private", BK_IAM_SYSTEM_ID="audit", SYSTEM_TENANT_ID="system")
     @patch("api.bk_iam_v4.default.BK_IAM_V4_API_URL", "https://gateway.test/iam/prod")
     @patch("api.utils.APIGW_URL_FORMAT", "https://{api_name}.invalid/{stage}")

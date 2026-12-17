@@ -54,6 +54,7 @@ class LocalDeployCheckTests(TestCase):
             self.assertIn("local.base.space", results)
             self.assertIn("local.asset.manual_event", results)
             self.assertIn("local.gateway.public_key", results)
+            self.assertEqual(results["local.notification.saas_url"], "OBSERVE")
             self.assertEqual(results["local.approval.callback"], "MISSING")
             self.assertGreater(records[-1]["errors"], 0)
 

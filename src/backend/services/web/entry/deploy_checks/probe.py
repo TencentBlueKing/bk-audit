@@ -32,11 +32,12 @@ LABELS = {
     "SKIPPED": "跳过",
     "LOCAL_ONLY": "仅本地组包",
     "INFO": "样本",
+    "OBSERVE": "人工确认",
     "FAILED": "失败",
     "BLOCKED": "已拦截",
     "UNEXPECTED_DATA": "返回不符合预期",
 }
-NON_ERRORS = {"OK", "INFO", "SKIPPED", "BROWSER_REQUIRED", "NA", "LOCAL_ONLY"}
+NON_ERRORS = {"OK", "INFO", "OBSERVE", "SKIPPED", "BROWSER_REQUIRED", "NA", "LOCAL_ONLY"}
 
 
 REASONS = {

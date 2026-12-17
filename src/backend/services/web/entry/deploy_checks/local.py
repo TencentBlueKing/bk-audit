@@ -19,6 +19,7 @@ from apps.meta.utils.builtin_assets import (
     get_builtin_asset_system_id,
 )
 from apps.meta.utils.fields import STANDARD_FIELDS
+from apps.meta.utils.saas import get_saas_url
 from apps.notice.constants import ADMIN_NOTICE_GROUP_ID
 from apps.notice.models import NoticeGroup
 from apps.permission.handlers.resource_types import ResourceEnum
@@ -58,7 +59,7 @@ from services.web.strategy_v2.constants import (
 )
 from services.web.strategy_v2.models import Strategy
 
-from .diagnostics import nonblank, obj, positive_id
+from .diagnostics import nonblank, obj, positive_id, safe_url
 
 
 class LocalChecks:
@@ -364,6 +365,22 @@ class LocalChecks:
             else:
                 self.add("storage.doris_database", "NA", "先补齐事件 Doris 引用和物理表登记")
 
+    def notification_url(self):
+        # 与风险通知共用地址解析；目标域名由运维核对，不请求页面或发送通知。
+        key = f"BKAPP_{settings.APP_CODE.replace('-', '_').upper()}_SAAS_URL"
+        url = get_saas_url(settings.APP_CODE)
+        detail = "未解析到前端地址"
+        if url:
+            detail = "地址格式异常或包含敏感信息，已隐藏"
+            prefix = f"{url}/risk-manage/detail/"
+            try:
+                safe, _ = safe_url(prefix)
+            except ValueError:
+                safe = None
+            if safe == prefix and url.startswith(("http://", "https://")):
+                detail = f"实际地址：{url}；风险链接示例：{prefix}<risk_id>"
+        self.add("notification.saas_url", "OBSERVE", f"{key}｜{detail}；请核对通知 Worker 的前端地址")
+
     def gateway_and_approval(self):
         gateway = getattr(settings, "BK_APIGW_NAME", "")
         self.require("gateway.name", nonblank(gateway), "BKAPP_BK_APIGW_NAME")
@@ -404,6 +421,7 @@ def local(probe):
     for check in (
         checks.base,
         checks.deployment_contract,
+        checks.notification_url,
         checks.gateway_and_approval,
         checks.load_config,
         checks.plugins,

@@ -39,6 +39,7 @@ python manage.py deploy_check --output /reports/deploy-check.jsonl    # 另存�
 ```
 
 - 本地核对默认场景、通知组、采集和事件插件、资产快照、默认策略、存储、网关与审批配置。外部检查只读接口及返回内容，不创建资源、不发起审批、不修复数据。
+- 默认或 `--scope local` 时，`local.notification.saas_url` 展示当前进程解析的前端地址和风险链接示例（优先 `BKAPP_BK_AUDIT_SAAS_URL`，其次服务发现）。请确认域名属于本环境，并在发送通知的 Worker 核对生效值。仅供人工确认，不计入通过或异常，不发通知。
 - 多租户 V4 规则审计需将 `BKAPP_BKBASE_UDF_BUILD_ORIGIN_DATA_FUNC` 配为本租户在 BKBase 注册的函数名。本地检查还会核对审计系统 Action 与内置资源类型登记。IAM 探测使用本租户已登录活跃用户、审计系统和默认场景，调用只读授权查询及鉴权接口；空授权和正常拒绝均为有效响应，无用户或场景样本则跳过，不代表已验证权限。
 - 用户管理：检查租户虚拟管理员；用本租户最近登录且仍启用的用户检查所属部门和直属上级。无样本时这两项标记为 `SKIPPED / NO_TEST_SAMPLE`。多租户人员搜索和无快照操作人的姓名、组织路径由浏览器登录态调用 `bk-user-web`，在页面验收。单租户仍通过审计后端查询，[接口清单](../api/docs/identity-and-workflow.md#user_manage)不变。
 - `iam.system` 用实例租户核对审计系统 ID，`iam_callback_token` 用注册租户检查令牌；`paas.app` 按当前应用编码查询并核对返回的 `code`。无需另填样本。普通采集下发状态、个人可见项目和分享列表等需登录页面验证。
