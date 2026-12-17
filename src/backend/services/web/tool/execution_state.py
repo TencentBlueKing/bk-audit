@@ -60,7 +60,9 @@ def accept_submission(execution, *, encrypted_snapshot, interval):
 
 
 def reschedule_poll(execution, *, now, interval, stage):
-    context = {**execution.context_data, "last_poll": stage}
+    context = execution.context_data.copy()
+    context["poll"] = {**context.get("poll", {}), "outcome": stage}
+    context.pop("last_poll", None)
     context.pop(_POLL_DISPATCH, None)
     return bool(
         _active_execution(execution, ToolExecutionStatus.PROCESSING).update(
@@ -146,8 +148,16 @@ def finish_execution(
         values.update(output_data=result, updated_by=operator)
         if not record.created_by:
             values["created_by"] = operator
+        # 只合并本轮的排查信息，避免用 Worker 读到的旧租约覆盖数据库当前上下文。
+        context = record.context_data
+        for stage in ("submit", "poll"):
+            if stage in execution.context_data:
+                context[stage] = execution.context_data[stage]
         if result_kind is not None:
-            values["context_data"] = {**record.context_data, "result_kind": result_kind}
+            context["result_kind"] = result_kind
+        context.pop(_POLL_DISPATCH, None)
+        context.pop("last_poll", None)
+        values["context_data"] = context
         active.using(database).update(**values)
         if pending_files is not None and status == ToolExecutionStatus.SUCCEEDED:
             pending_files.publish(using=database)

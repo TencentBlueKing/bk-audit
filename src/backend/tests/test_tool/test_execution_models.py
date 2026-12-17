@@ -87,6 +87,14 @@ def test_new_admin_forms_support_data_sources_and_hide_execution_secrets():
     attachment_admin = admin.site._registry[attachment_model]
     assert {"uid", "tool_uid", "status"} <= set(execution_admin.get_fields(request))
     assert {"input_data", "context_data", "output_data"}.isdisjoint(execution_admin.get_fields(request))
+    record = execution_model(
+        context_data={
+            "submit": {"request": {"method": "post"}, "response": {"data": "upstream"}},
+            "poll_snapshot": "private",
+        }
+    )
+    assert "upstream_requests" in execution_admin.readonly_fields
+    assert json.loads(execution_admin.upstream_requests(record)) == {"submit": {"method": "post"}}
     assert {"uid", "execution", "filename"} <= set(attachment_admin.get_fields(request))
     assert {"storage_key", "extra"}.isdisjoint(attachment_admin.get_fields(request))
 

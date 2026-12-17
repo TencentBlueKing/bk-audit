@@ -69,6 +69,7 @@ class ApiHttpPayload:
     result: object = None
     attachments: list[dict] = field(default_factory=list)
     non_json_excerpt: str = ""
+    json_bytes: int | None = None
 
 
 def read_legacy_sync_json(response):
@@ -189,7 +190,9 @@ def _read_sync_json(raw, encoding):
     with BytesIO(raw) as body:
         buffered.raw = body
         try:
-            return ApiHttpPayload(ApiResultKind.JSON, buffered.json(parse_constant=_reject_non_finite))
+            return ApiHttpPayload(
+                ApiResultKind.JSON, buffered.json(parse_constant=_reject_non_finite), json_bytes=len(raw)
+            )
         except requests.exceptions.JSONDecodeError:
             return _non_json_payload(buffered)
         except (ValueError, RecursionError):
@@ -223,7 +226,7 @@ def _parse_multipart(chunks, boundary, on_file):
         raise ApiHttpPayloadError(gettext("上游 Multipart 缺少有效边界"))
     attachments = []
     result = None
-    has_json = False
+    json_bytes = None
     active = None
     try:
         for event in _decode_events(chunks, boundary.encode("ascii")):
@@ -239,7 +242,7 @@ def _parse_multipart(chunks, boundary, on_file):
                 if scope == "file":
                     if len(attachments) >= settings.API_TOOL_ATTACHMENT_MAX_FILES:
                         raise ApiHttpPayloadError(gettext("上游文件数量超出限制"))
-                elif disposition != "inline" or media_type != "application/json" or has_json:
+                elif disposition != "inline" or media_type != "application/json" or json_bytes is not None:
                     raise ApiHttpPayloadError(gettext("Multipart 只能包含一个显式 inline JSON 结果及独立附件"))
                 active = SpooledTemporaryFile(max_size=_SPOOL_SIZE, mode="w+b")
                 size = 0
@@ -253,18 +256,18 @@ def _parse_multipart(chunks, boundary, on_file):
                     else:
                         active.seek(0)
                         result = _read_json(active.read())
-                        has_json = True
+                        json_bytes = size
                     active.close()
                     active = None
-        if active is not None or (not attachments and not has_json):
+        if active is not None or (not attachments and json_bytes is None):
             raise ApiHttpPayloadError(gettext("上游 Multipart 响应没有完整结果"))
     finally:
         if active is not None:
             active.close()
-    kind = (
-        ApiResultKind.MIXED if has_json and attachments else ApiResultKind.FILES if attachments else ApiResultKind.JSON
-    )
-    return ApiHttpPayload(kind, result, attachments)
+    kind = ApiResultKind.JSON
+    if attachments:
+        kind = ApiResultKind.MIXED if json_bytes is not None else ApiResultKind.FILES
+    return ApiHttpPayload(kind, result, attachments, json_bytes=json_bytes)
 
 
 def parse_http_payload(response, *, on_file=None, deadline=None, legacy_sync_json=False):
@@ -316,7 +319,7 @@ def parse_http_payload(response, *, on_file=None, deadline=None, legacy_sync_jso
         if legacy_sync_json:
             return _read_sync_json(raw, response.encoding)
         try:
-            return ApiHttpPayload(ApiResultKind.JSON, _read_json(raw))
+            return ApiHttpPayload(ApiResultKind.JSON, _read_json(raw), json_bytes=len(raw))
         except ApiHttpPayloadError:
             if success and (media_type == "application/json" or media_type.endswith("+json")):
                 raise

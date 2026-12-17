@@ -6,6 +6,8 @@ MySQL 保存执行状态和下一次到期时间。Celery Beat 定期派发扫�
 
 | 配置 | 默认值 | 作用 |
 | --- | --- | --- |
+| `BKAPP_API_TOOL_HTTP_MAX_JSON_BYTES` | 16 MiB | 普通 JSON 和 Multipart 内联 JSON 的读取上限。超限时不解析部分结果。 |
+| `BKAPP_API_TOOL_EXCHANGE_MAX_BYTES` | 1 MiB | 每次调用排查副本的请求与响应正文合计预算。优先保留响应，超限省略正文，业务结果独立处理。 |
 | `BKAPP_API_TOOL_EXECUTE_DEFAULT_TIMEOUT` | 120 秒 | 同步执行和完整同步调试的上游 HTTP 请求与读体预算。 |
 | `BKAPP_API_TOOL_POLL_SCAN_INTERVAL` | 10 秒 | Beat 扫描周期。Redis 降重键默认保留 9 秒，数据库派发租约最长 30 秒。 |
 | `BKAPP_API_TOOL_POLL_SCAN_BATCH` | 100 条 | 单轮派发的候选上限，也是遗留回执与到期执行单次事务的条数上限。 |
@@ -26,6 +28,8 @@ Redis 降重键到期后自动释放。缓存故障时扫描仍使用 MySQL 原�
 扫描和单条轮询沿用 Celery 默认早 ACK 与共享默认队列。常规 Worker 消费 `celery,default`，扫描本身和指标投递也可能排队。遗留提交在到期后按批收敛为 `submit_unknown`。达到总截止时间仍在处理的记录收敛为 `timed_out`，排队消息由 Worker 检查状态后退出。每次重派仍查询第一次提交返回的上游任务 ID。
 
 ## 单次执行排障
+
+在执行详情的 `upstream_response` 中查看首次调用和最后一次轮询。使用执行 ID 在后台执行记录中查看请求参数，认证头、URL 内联查询串和轮询实际地址不展示。加密轮询快照只供 Worker 使用。排查副本仅保留 JSON 正文，文件通过原有附件权限链路读取。调大 JSON 读取上限前应核对 Web、Worker 并发内存和数据库写入容量。
 
 用 `execution_id` 回读执行详情，并按失败请求的 `trace_id` 或 `request_id` 检索应用日志。同步执行异常搜索 `API tool sync failed`，异步提交回执异常搜索 `API tool submit receipt unavailable`。日志正文包含 `execution_uid`、`stage`、`error_type` 和 `upstream_http_status`，凭据、请求参数和异常正文留在日志之外。
 

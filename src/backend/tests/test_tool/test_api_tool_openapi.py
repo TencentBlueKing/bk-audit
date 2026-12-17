@@ -141,6 +141,15 @@ def test_history_schema_uses_actual_pagination_and_public_record_shape(schema):
     assert set(status["enum"]) == {"submitting", "processing", "succeeded", "failed", "timed_out", "submit_unknown"}
     assert record["finished_at"]["nullable"]
     assert record["result"]["nullable"]
+    exchanges = _component(schema, record["upstream_response"])["properties"]
+    assert set(exchanges) == {"submit", "poll"}
+    for stage in exchanges.values():
+        assert set(_component(schema, stage)["properties"]) == {
+            "http_status",
+            "response",
+            "response_bytes",
+            "response_truncated",
+        }
     assert {"id", "context_data", "input_data", "storage_key"}.isdisjoint(record)
 
 

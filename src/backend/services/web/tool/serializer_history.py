@@ -95,9 +95,22 @@ class ToolExecutionListItemSerializer(serializers.Serializer):
     input_summary = ToolExecutionInputSummarySerializer(many=True)
 
 
+class UpstreamResponseSerializer(serializers.Serializer):
+    http_status = serializers.IntegerField(allow_null=True, help_text="上游 HTTP 状态码，未取得响应时为空")
+    response = serializers.JSONField(required=False, allow_null=True, help_text="已保护凭据的上游 JSON 正文")
+    response_bytes = serializers.IntegerField(required=False, help_text="原始 JSON 字节数")
+    response_truncated = serializers.BooleanField(required=False, help_text="排查副本超限时省略正文")
+
+
+class ExecutionResponsesSerializer(serializers.Serializer):
+    submit = UpstreamResponseSerializer(required=False, help_text="同步调用或异步提交")
+    poll = UpstreamResponseSerializer(required=False, help_text="最近一次轮询")
+
+
 class ToolExecutionDetailResponseSerializer(ToolExecutionListItemSerializer):
     updated_at = serializers.DateTimeField(format="iso-8601")
     finished_at = serializers.DateTimeField(format="iso-8601", allow_null=True)
+    upstream_response = ExecutionResponsesSerializer(help_text="仅供排查，上线前的历史记录返回空对象")
     result = serializers.JSONField(allow_null=True)
     attachments = ToolAttachmentMetadataSerializer(many=True)
 
