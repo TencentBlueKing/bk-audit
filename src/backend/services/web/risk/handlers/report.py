@@ -224,7 +224,7 @@ class RiskReportHandler:
                 self.risk_id,
                 self.task_id,
             )
-            self.finalize(allow_tail_trigger=True)
+            self.finalize(allow_tail_trigger=True, raise_on_enqueue_error=True)
             return False
 
         # 4. 执行渲染
@@ -265,7 +265,7 @@ class RiskReportHandler:
                 self.risk_id,
                 self.task_id,
             )
-            self.finalize(allow_tail_trigger=True)
+            self.finalize(allow_tail_trigger=True, raise_on_enqueue_error=True)
             return False
 
         # 5.5 内容质量检测（有问题则抛异常交由外层决定重试或终态收尾）
@@ -281,7 +281,7 @@ class RiskReportHandler:
         )
 
         # 7. 终态收尾：若有未覆盖新事件则原子交接给唯一补跑任务，否则原子释放锁
-        self.finalize(allow_tail_trigger=updated)
+        self.finalize(allow_tail_trigger=updated, raise_on_enqueue_error=True)
         return updated
 
     def prepare_retry(self, *, countdown: float) -> bool:
@@ -298,7 +298,7 @@ class RiskReportHandler:
         cache.touch(self.latest_event_time_key, timeout=_event_state_ttl())
         return True
 
-    def finalize(self, *, allow_tail_trigger: bool = True) -> None:
+    def finalize(self, *, allow_tail_trigger: bool = True, raise_on_enqueue_error: bool = False) -> None:
         """逻辑任务终态唯一出口：有待处理新事件时原子交接给唯一补跑任务，否则原子释放锁并复查竞态窗口。"""
         if not self._owns_lock():
             logger.info(
@@ -308,7 +308,7 @@ class RiskReportHandler:
             )
             return
 
-        if allow_tail_trigger and self._handle_tail_trigger():
+        if allow_tail_trigger and self._handle_tail_trigger(raise_on_enqueue_error=raise_on_enqueue_error):
             # 锁已原子交接给补跑任务，无需释放
             return
 
@@ -369,13 +369,17 @@ class RiskReportHandler:
         if cache.get(self.lock_key) is not None or self._is_stale_task():
             return False
 
-        # 锁自然过期恢复：仅当存在未覆盖事件、风险仍允许自动渲染且非手动报告时，按 nx=True 重新认领
+        # 锁自然过期恢复：
+        # 1) 存在未覆盖的 latest_event_time；或
+        # 2) 首次排队任务因长时间积压导致锁和事件水位均自然过期，且尚无任何已落库报告与成功水位
         latest_event_time = cache.get(self.latest_event_time_key)
-        if latest_event_time is None:
-            return False
         last_success_time = cache.get(self.last_success_time_key)
-        if last_success_time is not None and float(latest_event_time) <= float(last_success_time):
-            return False
+        if latest_event_time is not None:
+            if last_success_time is not None and float(latest_event_time) <= float(last_success_time):
+                return False
+        else:
+            if last_success_time is not None or RiskReport.objects.filter(risk_id=self.risk_id).exists():
+                return False
 
         risk = self._get_risk()
         if not risk or not risk.can_auto_generate_report():
@@ -551,7 +555,7 @@ class RiskReportHandler:
             return float(latest_event_time)
         return None
 
-    def _handle_tail_trigger(self) -> bool:
+    def _handle_tail_trigger(self, *, raise_on_enqueue_error: bool = False) -> bool:
         """检查持锁期间是否有未覆盖的新事件；如有则原子交接锁给唯一补跑任务并返回 True。
 
         水位取 max(task_start_time, last_success_time)，既不重复触发已落库的旧事件，
@@ -603,7 +607,24 @@ class RiskReportHandler:
                 countdown=countdown,
             )
         except Exception:
-            # 投递失败时立刻回滚刚交接的锁，避免死锁，保留 latest_event_time 供后续恢复
+            if raise_on_enqueue_error:
+                # 正常路径投递 Broker 失败时尝试把锁回退给当前任务，交由外层 Celery 重试交接
+                restored = _cas_set_lock(
+                    self.lock_key,
+                    new_task_id,
+                    self.task_id,
+                    timeout=_render_lock_ttl(countdown=settings.RENDER_RETRY_DELAY),
+                )
+                if not restored:
+                    _cas_delete_lock(self.lock_key, new_task_id)
+                logger.exception(
+                    "[RiskReportHandler] Tail trigger enqueue failed, restored=%s. risk_id=%s, task_id=%s",
+                    restored,
+                    self.risk_id,
+                    self.task_id,
+                )
+                raise
+            # 终态兜底路径不再递归重试：直接回滚刚交接的锁，避免死锁，保留 latest_event_time 供恢复
             _cas_delete_lock(self.lock_key, new_task_id)
             logger.exception(
                 "[RiskReportHandler] Tail trigger enqueue failed, rolled back lock. risk_id=%s, new_task_id=%s",

@@ -619,7 +619,8 @@ class TestRiskReportHandlerUnit(TestCase):
         self.assertEqual(cache.get(self.lock_key), self.task_id)
 
     def test_ensure_lock_ownership_rejects_missing_lock(self):
-        """测试锁不存在时禁止失权任务重抢锁"""
+        """测试已存在报告且无新事件水位时，锁缺失禁止失权任务重抢锁"""
+        RiskReport.objects.create(risk=self.risk, content="Existing report", status=RiskReportStatus.AUTO)
         cache.delete(self.lock_key)
 
         result = self.handler._ensure_lock_ownership()
@@ -1124,3 +1125,56 @@ class TestRiskReportLifecycleInvariants(TestCase):
         mock_touch.assert_called_once()
         self.assertEqual(mock_touch.call_args.args[0], self.latest_time_key)
         self.assertEqual(cache.get(self.latest_time_key), 5000.0)
+
+    @mock.patch("services.web.risk.handlers.report.render_risk_report_content")
+    def test_first_render_recovers_when_both_lock_and_event_watermark_expired(self, mock_render_content):
+        """首次排队超 125 分钟导致锁和事件水位均过期时，未生成过报告的有效首次任务仍可认领并生成报告。"""
+        cache.delete(self.lock_key)
+        cache.delete(self.latest_time_key)
+        cache.delete(self.last_success_key)
+        mock_render_content.return_value = "First report after long queue"
+
+        render_risk_report(risk_id=self.risk.risk_id, task_id="first-expired-task")
+
+        mock_render_content.assert_called_once()
+        self.assertEqual(RiskReport.objects.get(risk_id=self.risk.risk_id).content, "First report after long queue")
+
+        # 已生成过报告后，再收到锁与水位皆空的旧任务时拒绝重跑
+        mock_render_content.reset_mock()
+        cache.delete(self.lock_key)
+        cache.delete(self.latest_time_key)
+        render_risk_report(risk_id=self.risk.risk_id, task_id="stale-after-first")
+        mock_render_content.assert_not_called()
+
+        # 切换手动报告后，即便从未产生过 last_success_time 且水位为空也绝不认领
+        RiskReport.objects.filter(risk_id=self.risk.risk_id).update(status=RiskReportStatus.MANUAL, content="Manual")
+        cache.delete(self.lock_key)
+        cache.delete(self.latest_time_key)
+        cache.delete(self.last_success_key)
+        render_risk_report(risk_id=self.risk.risk_id, task_id="stale-manual-expired")
+        mock_render_content.assert_not_called()
+        self.assertEqual(RiskReport.objects.get(risk_id=self.risk.risk_id).content, "Manual")
+
+    @mock.patch("services.web.risk.tasks.render_risk_report.retry")
+    @mock.patch("services.web.risk.tasks.render_risk_report.apply_async")
+    @mock.patch("services.web.risk.handlers.report.render_risk_report_content")
+    def test_tail_handover_broker_failure_restores_claim_and_retries(
+        self, mock_render_content, mock_apply_async, mock_retry
+    ):
+        """P2：正常渲染后尾部交接投递 Broker 失败时，应回退锁给当前任务并触发报告级重试，不吞异常丢事件。"""
+        from celery.exceptions import Retry
+
+        base_time = datetime.datetime.now().timestamp()
+        task_id = "tail-retry-task"
+        cache.set(self.lock_key, task_id)
+        cache.set(self.latest_time_key, base_time + 100)
+        mock_render_content.return_value = "Rendered content before handover error"
+        mock_apply_async.side_effect = RuntimeError("broker temporarily down")
+        mock_retry.side_effect = Retry("retry handover")
+
+        with self.assertRaises(Retry):
+            render_risk_report(risk_id=self.risk.risk_id, task_id=task_id)
+
+        mock_retry.assert_called_once()
+        # 锁已回退并续期到原任务名下，等待重投再次交接
+        self.assertEqual(cache.get(self.lock_key), task_id)
