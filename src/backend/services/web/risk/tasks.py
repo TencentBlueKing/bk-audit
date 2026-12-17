@@ -58,7 +58,11 @@ from core.observability import (
 )
 from core.utils.data import data_chunks
 from services.web.bkbase import query as bkbase_query
-from services.web.common.ai import AIAgentTask, AIWorkloadQueue
+from services.web.common.ai import (
+    AGENT_RETRY_COUNT_HEADER,
+    AIAgentTask,
+    AIWorkloadQueue,
+)
 from services.web.common.monitor import (
     AnalyseReportGenerateFailedEvent,
     RiskExportFailedEvent,
@@ -155,10 +159,50 @@ def _validate_analyse_report_content(content: str, report_id: int) -> str:
     return extracted
 
 
+REPORT_RETRY_COUNT_HEADER = "risk_report_retry_count"
+RENDER_TASK_START_TIME_HEADER = "risk_report_task_start_time"
+
+
 class RenderRiskReportTask(AIAgentTask):
-    """后台风险报告自动渲染任务基类：Agent 限流预算耗尽后执行统一失败收尾与尾部检测。"""
+    """后台风险报告自动渲染任务基类：隔离报告级与限流重试预算，并跨重投保留事件水位。"""
 
     abstract = True
+
+    def __call__(self, *args, **kwargs):
+        orig_headers = getattr(self.request, "headers", None)
+        headers = dict(orig_headers or {})
+        injected_start_time = RENDER_TASK_START_TIME_HEADER not in headers
+        if injected_start_time:
+            headers[RENDER_TASK_START_TIME_HEADER] = time.time()
+            self.request.headers = headers
+        try:
+            return super().__call__(*args, **kwargs)
+        finally:
+            if injected_start_time:
+                self.request.headers = orig_headers
+
+    def get_task_start_time(self) -> float:
+        headers = getattr(self.request, "headers", None) or {}
+        raw = headers.get(RENDER_TASK_START_TIME_HEADER)
+        return float(raw) if raw is not None else time.time()
+
+    def retry_report_failure(self, *, countdown: int):
+        """按独立报告级重试预算触发重试，不与 AIAgentTask 的限流重试次数互相挤占。"""
+        headers = dict(getattr(self.request, "headers", None) or {})
+        report_retries = int(headers.get(REPORT_RETRY_COUNT_HEADER, 0) or 0)
+        max_report_retries = int(settings.RENDER_MAX_RETRY)
+        if report_retries >= max_report_retries:
+            raise MaxRetriesExceededError(f"Risk report retry budget exhausted ({report_retries}/{max_report_retries})")
+
+        headers[REPORT_RETRY_COUNT_HEADER] = report_retries + 1
+        # 显式初始化独立限流计数，避免后续首次限流退化为读取 Celery 总 request.retries
+        headers.setdefault(AGENT_RETRY_COUNT_HEADER, 0)
+        celery_retries = int(getattr(self.request, "retries", 0) or 0)
+        return self.retry(
+            countdown=countdown,
+            max_retries=max(max_report_retries, celery_retries + 1),
+            headers=headers,
+        )
 
     def on_agent_rate_limit_exhausted(self, *, error: AgentRateLimited, args: tuple, kwargs: dict) -> None:
         risk_id = kwargs.get("risk_id") or (args[0] if len(args) > 0 else "")
@@ -170,7 +214,11 @@ class RenderRiskReportTask(AIAgentTask):
             error,
         )
         if risk_id and task_id:
-            RiskReportHandler(risk_id=risk_id, task_id=task_id).handle_max_retries_exceeded(error)
+            RiskReportHandler(
+                risk_id=risk_id,
+                task_id=task_id,
+                task_start_time=self.get_task_start_time(),
+            ).handle_max_retries_exceeded(error)
 
 
 @celery_app.task(
@@ -194,7 +242,12 @@ def render_risk_report(self, risk_id: str, task_id: str):
     5. 无新事件 -> 释放锁
     """
     checkpoint_key = getattr(self.request, "id", None) or task_id
-    handler = RiskReportHandler(risk_id=risk_id, task_id=task_id, checkpoint_key=checkpoint_key)
+    handler = RiskReportHandler(
+        risk_id=risk_id,
+        task_id=task_id,
+        checkpoint_key=checkpoint_key,
+        task_start_time=self.get_task_start_time(),
+    )
     try:
         handler.run()
     except AgentRateLimited:
@@ -212,7 +265,7 @@ def render_risk_report(self, risk_id: str, task_id: str):
             handler.handle_max_retries_exceeded(exc)
             raise
         try:
-            self.retry(countdown=settings.RENDER_RETRY_DELAY)
+            self.retry_report_failure(countdown=settings.RENDER_RETRY_DELAY)
         except MaxRetriesExceededError:
             handler.handle_max_retries_exceeded(exc)
             raise
@@ -221,7 +274,7 @@ def render_risk_report(self, risk_id: str, task_id: str):
         # 注意：handler.run() 的 finally 块已经释放了锁，这里不需要再释放
         try:
             # 失败重试（不传 exc 参数，确保达到上限时 raise MaxRetriesExceededError）
-            self.retry(countdown=settings.RENDER_RETRY_DELAY)
+            self.retry_report_failure(countdown=settings.RENDER_RETRY_DELAY)
         except MaxRetriesExceededError:
             # 达到最大重试次数
             handler.handle_max_retries_exceeded(exc)

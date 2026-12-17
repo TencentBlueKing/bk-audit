@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 import datetime
+import hashlib
+import json
 import uuid
 from typing import Optional
 
@@ -14,6 +16,7 @@ from core.exceptions import ApiRequestError
 from services.web.common.monitor import RiskReportRenderFailedEvent
 from services.web.risk.constants import (
     RISK_EVENT_LATEST_TIME_KEY,
+    RISK_RENDER_LAST_SUCCESS_TIME_KEY,
     RISK_RENDER_LOCK_KEY,
     ContentQualityError,
     RiskReportStatus,
@@ -31,14 +34,23 @@ class RiskReportHandler:
     负责：锁管理、前置校验、渲染执行、尾部触发检测
     """
 
-    def __init__(self, risk_id: str, task_id: str, checkpoint_key: Optional[str] = None):
+    def __init__(
+        self,
+        risk_id: str,
+        task_id: str,
+        checkpoint_key: Optional[str] = None,
+        task_start_time: Optional[float] = None,
+    ):
         self.risk_id = risk_id
         self.task_id = task_id
         self.checkpoint_key = checkpoint_key or task_id
         self.lock_key = RISK_RENDER_LOCK_KEY.format(risk_id=risk_id)
         self.latest_event_time_key = RISK_EVENT_LATEST_TIME_KEY.format(risk_id=risk_id)
-        # 记录 Handler 初始化时间作为任务开始时间
-        self.task_start_time = datetime.datetime.now().timestamp()
+        self.last_success_time_key = RISK_RENDER_LAST_SUCCESS_TIME_KEY.format(risk_id=risk_id)
+        # 记录任务初始起始水位（跨限流重投时由任务透传首轮时间戳，避免漏掉持锁期间到达的新事件）
+        self.task_start_time = (
+            float(task_start_time) if task_start_time is not None else datetime.datetime.now().timestamp()
+        )
 
     def run(self):
         """
@@ -71,10 +83,19 @@ class RiskReportHandler:
                 logger.info("[RiskReportHandler] Render disabled. risk_id=%s, task_id=%s", self.risk_id, self.task_id)
                 return
 
+            # 3.5 若已有更晚启动的任务完成落库，当前过期任务直接退出，避免重复渲染或覆盖较新报告
+            if self._is_stale_task():
+                logger.info(
+                    "[RiskReportHandler] Skip stale render task before execution. risk_id=%s, task_id=%s",
+                    self.risk_id,
+                    self.task_id,
+                )
+                return
+
             # 4. 执行渲染
             report_content = self._render_report(risk)
 
-            # 5. 更新前再次校验 (防止渲染期间配置变更)
+            # 5. 更新前再次校验 (防止渲染期间配置变更或更新任务先完成落库)
             try:
                 risk.refresh_from_db()
             except Risk.DoesNotExist:
@@ -88,6 +109,14 @@ class RiskReportHandler:
             if not risk.can_auto_generate_report():
                 logger.info(
                     "[RiskReportHandler] Render disabled during execution. risk_id=%s, task_id=%s",
+                    self.risk_id,
+                    self.task_id,
+                )
+                return
+
+            if self._is_stale_task():
+                logger.info(
+                    "[RiskReportHandler] Skip writing stale render result. risk_id=%s, task_id=%s",
                     self.risk_id,
                     self.task_id,
                 )
@@ -181,6 +210,21 @@ class RiskReportHandler:
             logger.error("[RiskReportHandler] Risk not found. risk_id=%s, task_id=%s", self.risk_id, self.task_id)
             return None
 
+    def _is_stale_task(self) -> bool:
+        """判断当前任务是否已落后于最近一次成功落库的更晚渲染任务。"""
+        last_success_time = cache.get(self.last_success_time_key)
+        return last_success_time is not None and float(last_success_time) > self.task_start_time
+
+    def _build_checkpoint_version(self, risk: Risk, report_config: ReportConfig) -> str:
+        """计算本次渲染输入的版本指纹（模板/AI 变量配置 + 事件水位），输入变化时自动失效旧断点。"""
+        version_payload = {
+            "report_config": report_config.model_dump(mode="json"),
+            "latest_event_time": str(cache.get(self.latest_event_time_key) or ""),
+            "event_end_time": str(getattr(risk, "event_end_time", "") or ""),
+        }
+        serialized = json.dumps(version_payload, sort_keys=True, ensure_ascii=False)
+        return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
     def _render_report(self, risk: Risk) -> str:
         """
         调用渲染器在当前进程内直接生成报告，避免跨队列同步等待造成 Worker 死锁与孤儿渲染。
@@ -197,13 +241,15 @@ class RiskReportHandler:
             )
             raise ReportConfigError(str(exc)) from exc
 
-        # 进程内直接执行模板渲染（后台事件触发不使用缓存，使用 checkpoint 复用限流重投前已完成的变量）
+        # 进程内直接执行模板渲染（后台事件触发不使用缓存，按输入指纹校验 checkpoint 断点复用）
+        checkpoint_version = self._build_checkpoint_version(risk, report_config)
         try:
             result = render_risk_report_content(
                 risk=risk,
                 report_config=report_config,
                 enable_cache=False,
                 checkpoint_key=self.checkpoint_key,
+                checkpoint_version=checkpoint_version,
             )
             logger.info("[RiskReportHandler] Render task completed. risk_id=%s, task_id=%s", self.risk_id, self.task_id)
             return result if isinstance(result, str) else str(result)
@@ -220,7 +266,7 @@ class RiskReportHandler:
             raise
 
     def _update_report(self, content: str):
-        """更新报告内容"""
+        """更新报告内容并推进最近成功水位，防止较旧退避任务覆盖新报告。"""
         try:
             # 1. 尝试直接创建（最快，且原子）
             # 使用 atomic 包裹，确保 IntegrityError 只回滚这个 savepoint，不破坏外层事务
@@ -231,6 +277,17 @@ class RiskReportHandler:
             # 2. 如果已存在（违反唯一约束），则更新
             RiskReport.objects.filter(risk_id=self.risk_id).update(content=content, status=RiskReportStatus.AUTO)
             logger.info("[RiskReportHandler] Report updated. risk_id=%s", self.risk_id)
+
+        last_success_time = cache.get(self.last_success_time_key)
+        watermark = (
+            max(float(last_success_time), self.task_start_time)
+            if last_success_time is not None
+            else self.task_start_time
+        )
+        watermark_timeout = (
+            max(int(settings.RENDER_TASK_TIMEOUT), int(settings.AI_AGENT_TASK_RETRY_DEADLINE_SECONDS)) + 3600
+        )
+        cache.set(self.last_success_time_key, watermark, timeout=watermark_timeout)
 
     def _check_content_quality(self, content: str):
         """检测报告内容质量，异常时上报监控事件并抛出 ContentQualityError
