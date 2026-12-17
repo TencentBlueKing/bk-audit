@@ -323,6 +323,15 @@ def get_user_rawdata_tail(*, bk_data_id):
     return tail_source(context, binding["data_id"])
 
 
+def _search_bklog_projects(owner, *, for_tail=False):
+    if not isinstance(owner, CollectorConfig) or owner.source_platform != SourcePlatformChoices.BKLOG:
+        return False
+    # 单租户仅在 API Push 首绑时跨项目查找；多租户普通日志也可能同步到 bklog。
+    if not use_multi_tenant_mode():
+        return not for_tail and owner.custom_type == CustomTypeEnum.OTLP_LOG
+    return owner.custom_type in (CustomTypeEnum.LOG, CustomTypeEnum.OTLP_LOG)
+
+
 def resolve_synced_source(context, collector, *, raw_data_id=None):
     """唯一定位BKLog同步资源并保存实际DataId关联，不重复创建源。"""
     raw_id = (
@@ -332,12 +341,8 @@ def resolve_synced_source(context, collector, *, raw_data_id=None):
     )
     if _positive_raw_data_id(raw_id) is None:
         raise BKBaseResourceMappingError(message="Invalid synced raw DataID")
-    is_api_push = (
-        isinstance(collector, CollectorConfig)
-        and collector.source_platform == SourcePlatformChoices.BKLOG
-        and collector.custom_type == CustomTypeEnum.OTLP_LOG
-    )
-    return bind_source(collector, _synced_source_binding(context, raw_id, api_push=is_api_push))
+    binding = _synced_source_binding(context, raw_id, search_bklog=_search_bklog_projects(collector))
+    return bind_source(collector, binding)
 
 
 def _source_desires_stopped(resource):
@@ -2616,14 +2621,14 @@ def _list_sources_across_projects(context, projects, raw_data_id, *, use_bulk: b
 
 
 def _synced_source_binding(
-    context, raw_data_id, *, api_push=False, strict_identity=False, use_predefined_projects=False
+    context, raw_data_id, *, search_bklog=False, strict_identity=False, use_predefined_projects=False
 ):
     """按数字 ID 沿预定义项目优先级查找 DataSource；单项目查失败不阻塞，跨项目多命中按优先级取首个。"""
     if _positive_raw_data_id(raw_data_id) is None:
         raise BKBaseResourceMappingError(message="Invalid raw_data_id")
 
-    use_bulk = api_push or use_predefined_projects
-    if api_push:
+    use_bulk = search_bklog or use_predefined_projects
+    if search_bklog:
         projects = tuple(dict.fromkeys(settings.BKBASE_V4_API_PUSH_SOURCE_PROJECTS))
     elif use_predefined_projects:
         projects = tuple(dict.fromkeys((*data_source_projects(context), *settings.BKBASE_V4_API_PUSH_SOURCE_PROJECTS)))
@@ -2862,4 +2867,7 @@ def get_rawdata_tail(*, owner=None, **params):
             raise BKBaseResourceMappingError(message="DataId binding does not match raw_data_id")
         if binding.get("data_id"):
             return tail_source(context, binding["data_id"])
-    return tail_source(context, _synced_source_binding(context, params["bk_data_id"])["data_id"])
+    binding = _synced_source_binding(
+        context, params["bk_data_id"], search_bklog=_search_bklog_projects(owner, for_tail=True)
+    )
+    return tail_source(context, binding["data_id"])

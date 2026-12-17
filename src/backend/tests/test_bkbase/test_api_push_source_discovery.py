@@ -1,4 +1,4 @@
-"""API Push 跨项目来源查找的回归测试。"""
+"""BKLog 采集项跨项目来源查找的回归测试。"""
 
 from copy import deepcopy
 from unittest import mock
@@ -105,7 +105,54 @@ class ApiPushSourceDiscoveryTests(TestCase):
         self.get_data.assert_not_called()
         self.assert_unbound()
 
-    def test_other_collector_types_keep_configured_project_scope(self):
+    @override_settings(BKPAAS_MULTI_TENANT_MODE=True)
+    def test_multi_tenant_log_binds_bklog_source(self):
+        self.collector.custom_type = CustomTypeEnum.LOG
+        source.resolve_synced_source(self.context, self.collector)
+        self.assert_searched("audit", "audit_ingest", "bklog")
+        self.collector.refresh_from_db()
+        self.assertEqual(self.collector.bkbase_v4_resources["data_source"], self.source_ref)
+        self.assertEqual(self.collector.bkbase_v4_resources["data_id"], self.data_ref)
+
+    @override_settings(
+        BKPAAS_MULTI_TENANT_MODE=True, BKBASE_API_VERSION="v4", BKBASE_V4_TENANT="tenant_a", BK_TENANT_ID="tenant_a"
+    )
+    def test_multi_tenant_log_tail_discovers_without_binding_and_prefers_saved_ref(self):
+        self.collector.custom_type = CustomTypeEnum.LOG
+        tail = self.patch_api("data_id_tail", return_value=["sample"])
+        self.assertEqual(source.get_rawdata_tail(owner=self.collector, bk_data_id=631), [{"value": "sample"}])
+        self.assert_searched("audit", "audit_ingest", "bklog")
+        tail.assert_called_once_with(namespace="shared_raw", name="data_opaque")
+        self.assert_unbound()
+
+        self.list_sources.reset_mock()
+        self.collector.bkbase_v4_resources = {"data_id": self.ref("DataId", "audit", "saved")}
+        source.get_rawdata_tail(owner=self.collector, bk_data_id=631)
+        self.list_sources.assert_not_called()
+        tail.assert_called_with(namespace="audit", name="saved")
+
+    @override_settings(
+        BKPAAS_MULTI_TENANT_MODE=False,
+        BKBASE_API_VERSION="v4",
+        BKBASE_V4_TENANT="tenant_a",
+        BKBASE_V4_NAMESPACE="audit",
+    )
+    def test_single_tenant_unbound_api_push_tail_keeps_original_scope(self):
+        with self.assertRaisesMessage(BKBaseResourceMappingError, "Synced DataSource missing or ambiguous"):
+            source.get_rawdata_tail(owner=self.collector, bk_data_id=631)
+        self.assert_searched("audit", "audit_ingest")
+
+    @override_settings(BKPAAS_MULTI_TENANT_MODE=True, BKBASE_V4_NAMESPACE="audit")
+    def test_existing_bkbase_source_does_not_search_bklog(self):
+        self.collector.source_platform = SourcePlatformChoices.BKBASE
+        self.collector.custom_type = CustomTypeEnum.LOG
+        with self.assertRaises(BKBaseResourceMappingError):
+            source.resolve_synced_source(self.context, self.collector)
+        self.assert_searched("audit", "audit_ingest")
+        self.assert_unbound()
+
+    @override_settings(BKPAAS_MULTI_TENANT_MODE=False, BKBASE_V4_NAMESPACE="audit")
+    def test_single_tenant_log_keeps_configured_project_scope(self):
         self.collector.custom_type = CustomTypeEnum.LOG
         with self.assertRaises(BKBaseResourceMappingError):
             source.resolve_synced_source(self.context, self.collector)
