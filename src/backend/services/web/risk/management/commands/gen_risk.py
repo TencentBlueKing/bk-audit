@@ -36,6 +36,16 @@ class AuditEventKafkaRecordConsumer(KafkaRecordConsumer):
         self.eligible_strategy_ids = RiskHandler.fetch_eligible_strategy_ids()
         self._process_counter = None
 
+    def process_poll_data(self, data: dict):
+        # 同一次 poll 的所有分区共享同一个计数器，处理完全部分区后统一上报一次
+        counter = RiskEventProcessCounter()
+        self._process_counter = counter
+        try:
+            super().process_poll_data(data)
+        finally:
+            self._process_counter = None
+            counter.flush()
+
     def process_records(self, records: list):
         if records:
             first_record = records[0]
@@ -49,14 +59,17 @@ class AuditEventKafkaRecordConsumer(KafkaRecordConsumer):
                 records[-1].offset,
             )
         self.eligible_strategy_ids = RiskHandler.fetch_eligible_strategy_ids()  # 更新 eligible_strategy_ids
-        # 一个 Kafka poll 批次共用一个计数器，批次结束时聚合上报一次，避免逐条投递监控任务
-        counter = RiskEventProcessCounter()
-        self._process_counter = counter
+        own_counter = self._process_counter is None
+        if own_counter:
+            # 未经过 poll 批次直接调用时，按本次记录列表单独聚合上报
+            self._process_counter = RiskEventProcessCounter()
+        counter = self._process_counter
         try:
             super().process_records(records)
         finally:
-            self._process_counter = None
-            counter.flush()
+            if own_counter:
+                self._process_counter = None
+                counter.flush()
 
     def process_record(self, record):
         key_present = record.key is not None

@@ -165,6 +165,43 @@ class TestAuditEventKafkaRecordConsumer(TestCase):
         self.assertEqual(delay_mock.call_count, 1)
         self.assertEqual(self._reported(delay_mock), {("301", skipped, ""): 2})
 
+    @override_settings(LOG_EXPORT_STATUS_DATA_ID=123, LOG_EXPORT_STATUS_ACCESS_TOKEN="token")
+    @patch("core.connection.ping_db")
+    @patch("core.monitor.report_metric_to_bk_monitor.delay")
+    @patch("services.web.risk.management.commands.gen_risk.RiskHandler.fetch_eligible_strategy_ids", return_value=set())
+    def test_process_reports_metric_once_for_all_partitions_in_poll(self, _mock_fetch, delay_mock, _mock_ping_db):
+        now_ms = int(datetime.datetime.now().timestamp() * 1000)
+        poll_result = {}
+        for partition in (0, 1):
+            poll_result[MockTopicPartition("queue_test", partition)] = [
+                make_record(
+                    "queue_test",
+                    partition,
+                    offset,
+                    value={
+                        "strategy_id": 400 + partition,
+                        "raw_event_id": f"poll-{partition}-{offset}",
+                        "event_time": now_ms,
+                        "event_data": {},
+                        "event_evidence": "[]",
+                    },
+                )
+                for offset in range(1, 6)
+            ]
+        mock_consumer = MagicMock()
+        mock_consumer.poll.side_effect = [poll_result, {}]
+        consumer = AuditEventKafkaRecordConsumer(
+            consumer=mock_consumer, timeout_ms=1000, max_records=100, sleep_time=0.01, sleep_wait=False
+        )
+
+        consumer.process()
+
+        skipped = RiskEventProcessResult.SKIPPED.value
+        self.assertEqual(delay_mock.call_count, 1)
+        reported = self._reported(delay_mock)
+        self.assertEqual(reported, {("400", skipped, ""): 5, ("401", skipped, ""): 5})
+        self.assertEqual(sum(reported.values()), 10)
+
     @patch("services.web.risk.tasks.process_risk_ticket")
     @patch("services.web.risk.handlers.risk.RiskHandler.send_risk_notice")
     @patch("core.connection.ping_db")

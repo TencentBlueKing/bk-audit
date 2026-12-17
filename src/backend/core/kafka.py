@@ -52,9 +52,12 @@ class KafkaRecordConsumer:
             )
             # 重连 db，防止消费者长时间没有消费数据的情况下， db 连接因为空闲被释放
             ping_db()
-            for records in data.values():
-                self.process_records(records)
+            self.process_poll_data(data)
             self.consumer.commit()
+
+    def process_poll_data(self, data: dict):
+        for records in data.values():
+            self.process_records(records)
 
     def process_records(self, records: list):
         for record in records:
