@@ -238,6 +238,17 @@
           </div>
         </div>
         <div
+          v-else-if="responsePhase === 'settled-empty'"
+          class="response-state">
+          <img
+            alt=""
+            class="response-empty-image"
+            src="/images/not-data.png">
+          <div class="response-empty-title">
+            暂无响应结果
+          </div>
+        </div>
+        <div
           v-else-if="responsePhase === 'processing'"
           class="response-state">
           <audit-icon
@@ -344,6 +355,7 @@
   import GameLinkedSelect from '@views/tools/api-tool/components/game-linked-select.vue';
   import ReportPreviewDrawer from '@views/tools/api-tool/components/report-preview-drawer.vue';
   import { attachmentsToFiles, isRunningStatus } from '@views/tools/api-tool/execution-map';
+  import { executionListOrigin, publishExecutionDetail, subscribeExecutionDetail } from '@views/tools/api-tool/execution-sync';
   import { clearDownstream } from '@views/tools/api-tool/selector-link';
   import { type ResultFile } from '@views/tools/api-tool/ui-extension';
 
@@ -398,7 +410,7 @@
   const { t } = useI18n();
   const { messageSuccess, messageError } = useMessage();
   const responseOpen = ref(false);
-  const responsePhases = ['empty', 'processing', 'failed', 'json', 'files'] as const;
+  const responsePhases = ['empty', 'settled-empty', 'processing', 'failed', 'json', 'files'] as const;
   const responsePhase = ref<(typeof responsePhases)[number]>('empty');
   let debugSeq = 0;
   const resultFiles = ref<ResultFile[]>([]);
@@ -553,10 +565,13 @@
     failureMessage.value = '';
     processing.value = false;
     result.value = toPrettyJson(payload ?? {});
-    responsePhase.value = resultFiles.value.length ? 'files' : 'json';
     const hasJson = payload !== undefined && payload !== null && payload !== ''
       && !(typeof payload === 'object' && !Array.isArray(payload) && Object.keys(payload as object).length === 0)
       && !(Array.isArray(payload) && payload.length === 0);
+    responsePhase.value = !hasJson && resultFiles.value.length === 0
+      ? 'settled-empty'
+      : (resultFiles.value.length ? 'files' : 'json');
+    if (!hasJson && resultFiles.value.length === 0) result.value = '';
     const resultKind = resultFiles.value.length ? (hasJson ? 'mixed' : 'files') : 'json';
     emits('deBugDone', result.value, true, executionId, resultKind, sentConditions());
   };
@@ -579,6 +594,17 @@
       const detail = await ToolManageService.fetchExecutionDetail(executionId);
       if (seq !== debugSeq) return;
       resultFiles.value = attachmentsToFiles(detail?.attachments || []);
+      const published = publishExecutionDetail(detail);
+      if (!published) {
+        if (processing.value && isRunningStatus(detail?.status)) {
+          pollTimer = window.setTimeout(() => {
+            if (seq !== debugSeq) return;
+            pollExecution(executionId);
+          }, 5000);
+        }
+        return;
+      }
+      if (!processing.value) return;
       if (isRunningStatus(detail?.status)) {
         responsePhase.value = 'processing';
         processing.value = true;
@@ -896,7 +922,19 @@
     return executeDebugRequest();
   };
 
-  onUnmounted(() => window.clearTimeout(pollTimer));
+  const stopExecutionSync = subscribeExecutionDetail((detail, origin) => {
+    if (origin === executionListOrigin) return;
+    if (String(detail?.execution_id || '') !== runningExecutionId.value || !processing.value) return;
+    if (isRunningStatus(detail?.status)) return;
+    window.clearTimeout(pollTimer);
+    if (detail?.status === 'succeeded') finishSuccess(detail.result, runningExecutionId.value);
+    else finishFailure(detail?.message || '调试失败');
+  });
+
+  onUnmounted(() => {
+    stopExecutionSync();
+    window.clearTimeout(pollTimer);
+  });
 
   const syncLinkedValue = (rawName: string) => {
     list.value = clearDownstream(list.value.map(item => ({

@@ -101,10 +101,27 @@
       <div class="top-line" />
       <div
         id="scroll-dialog-content"
+        :class="{ 'is-api-tool': toolDetails?.tool_type === 'api' }"
         :style="{ height: dialogHeight }">
         <scroll-faker>
+          <tool-content
+            v-if="toolDetails?.tool_type === 'api'"
+            ref="toolContentRef"
+            :content-style="{ height: 'auto' }"
+            :drill-down-item-config="drillDownItemConfig"
+            :drill-down-item-row-data="drillDownItemRowData"
+            :get-tool-name-and-type="getToolNameAndType"
+            :is-drill-down-open="isDrillDownOpen"
+            :max-height="dialogTableHeight"
+            :risk-tool-params="riskToolParams"
+            :search-list="searchList"
+            :source="source"
+            :tool-details="toolDetails"
+            :uid="uid"
+            @open-field-down="handleFieldDownClick"
+            @update:search-list="(val: SearchItem[]) => searchList = val" />
           <template
-            v-if="toolDetails?.tool_type === 'data_search' || toolDetails?.tool_type === 'api'">
+            v-else-if="toolDetails?.tool_type === 'data_search'">
             <div>
               <div
                 v-if="showQueryInput"
@@ -162,25 +179,11 @@
                 </div>
                 <div class="top-search-result">
                   <bk-loading :loading="isLoading">
-                    <!-- sql工具 -->
                     <data-search-result
-                      v-if="toolDetails?.tool_type === 'data_search'"
                       ref="dataSearchResultRef"
                       :get-tool-name-and-type="getToolNameAndType"
                       :max-height="dialogTableHeight"
                       remote-pagination
-                      :risk-tool-params="riskToolParams"
-                      :search-list="searchList"
-                      :tool-details="toolDetails"
-                      :uid="uid"
-                      @handle-field-down-click="handleFieldDownClick" />
-
-                    <!-- api工具 -->
-                    <api-search-result
-                      v-show="toolDetails?.tool_type === 'api'"
-                      ref="apiSearchResultRef"
-                      :get-tool-name-and-type="getToolNameAndType"
-                      :max-height="dialogTableHeight"
                       :risk-tool-params="riskToolParams"
                       :search-list="searchList"
                       :tool-details="toolDetails"
@@ -239,10 +242,10 @@
 
   import ToolTips from '@components/show-tooltips-text/index.vue';
 
-  import ApiSearchResult from './api-search-result.vue';
   import BkVisionResult from './bk-vision-result.vue';
   import DataSearchResult from './data-search-result.vue';
   import DialogHeader from './dialog-header.vue';
+  import ToolContent from '../tool-content.vue';
 
   import useRequest from '@/hooks/use-request';
   import { getSceneSystemParams, getToolDetailScopeQuery } from '@/utils/assist/scene-system-params';
@@ -357,7 +360,7 @@
   const rules = ref({});
   const formRef = ref();
   const dataSearchResultRef = ref();
-  const apiSearchResultRef = ref();
+  const toolContentRef = ref<InstanceType<typeof ToolContent>>();
   const bkVisionResultRef = ref();
 
   const router = useRouter();
@@ -386,15 +389,7 @@
   // API / SQL 工具在无参数或参数均不可见时，隐藏查询输入区域
   const showQueryInput = computed(() => hasVisibleSearchParams(searchList.value));
 
-  const isLoading = computed(() => {
-    if (dataSearchResultRef.value) {
-      return dataSearchResultRef.value.isLoading;
-    }
-    if (apiSearchResultRef.value) {
-      return apiSearchResultRef.value.isLoading;
-    }
-    return false;
-  });
+  const isLoading = computed(() => dataSearchResultRef.value?.isLoading || false);
 
   // 获取工具详情
   const buildFetchToolDetailParams = (toolUid: string) => ({
@@ -410,6 +405,12 @@
     onSuccess: (data) => {
       uid.value = data.uid;
 
+      if (data.tool_type === 'api' && !isFullScreen.value) {
+        if (dialogWidth.value === '50%') dialogWidth.value = '1120px';
+        if (dialogHeight.value === '50vh') {
+          dialogHeight.value = `${Math.max(640, Math.round(window.innerHeight * 0.72))}px`;
+        }
+      }
       if (data.tool_type !== 'bk_vision') {
         // 创建弹框form
         createDialogContent(data);
@@ -526,8 +527,6 @@
     // 调用子组件的执行方法
     if (toolDetails.value?.tool_type === 'data_search' && dataSearchResultRef.value) {
       dataSearchResultRef.value.executeTool();
-    } else if (toolDetails.value?.tool_type === 'api' && apiSearchResultRef.value) {
-      apiSearchResultRef.value.executeTool();
     }
   };
 
@@ -701,6 +700,25 @@
       const isValid = props.source
         ? searchList.value.map(e => (isParamRequired(e.required) ? validateField(e) : true)).every(e => e)
         : searchList.value.every(validateField);
+      const shouldQuery = !showQueryInput.value || isValid;
+
+      if (currentToolDetail.tool_type === 'api') {
+        let tries = 0;
+        const applyApiContent = () => {
+          if (!toolContentRef.value && tries < 5) {
+            tries += 1;
+            nextTick(applyApiContent);
+            return;
+          }
+          toolContentRef.value?.setFormItemData(searchList.value);
+          if (shouldQuery) {
+            toolContentRef.value?.armAutoQuery();
+            nextTick(() => toolContentRef.value?.submit());
+          }
+        };
+        applyApiContent();
+        return;
+      }
 
       if (formItemRef.value) {
         // form-item赋值
@@ -713,7 +731,7 @@
       }
 
       // 无可见查询参数，或校验通过时自动查询
-      if (!showQueryInput.value || isValid) {
+      if (shouldQuery) {
         submit();
       }
     });
@@ -803,10 +821,11 @@
     const uid = dialogUid.value;
     isShow.value = false;
     dialogWidth.value = '50%';
+    dialogHeight.value = '50vh';
     isFullScreen.value = false;
     try {
       handleReset();
-      apiSearchResultRef.value?.resetGroupData();
+      toolContentRef.value?.resetApiGroupData();
       bkVisionResultRef.value?.closeBK();
     } finally {
       emit('close', uid);
@@ -1041,6 +1060,15 @@
   width: 100%;
   height: 1px;
   margin-top: var(--bk-theme-space-12);background: var(--bk-theme-border-default);
+}
+
+.is-api-tool {
+  background: var(--bk-theme-surface-page);
+}
+
+.is-api-tool :deep(.tool-content-root) {
+  height: auto;
+  padding: var(--bk-theme-space-16) var(--bk-theme-space-24);
 }
 
 .top-search {

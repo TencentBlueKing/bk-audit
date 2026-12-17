@@ -20,20 +20,34 @@
     :show-footer="false"
     show-header-slot
     title=""
+    :show-mask="showMask"
     :width="640"
+    :z-index="100010"
     @update:is-show="emit('update:isShow', $event)">
     <template #header>
       <div class="detail-header">
         <span class="detail-title">{{ title }}</span>
         <bk-tag
-          v-if="statusTag"
+          v-if="statusTag && !loading"
           :theme="statusTag.theme">
           {{ statusTag.text }}
         </bk-tag>
       </div>
     </template>
+    <bk-loading
+      v-if="loading"
+      class="detail-loading"
+      loading
+      title="加载中">
+      <div class="detail-loading-holder" />
+    </bk-loading>
     <div
-      v-if="record"
+      v-else-if="error"
+      class="detail-request-error">
+      {{ error }}
+    </div>
+    <div
+      v-else-if="record"
       class="task-detail">
       <bk-alert
         v-if="record.status === 'failed' || record.status === 'timeout'"
@@ -147,8 +161,14 @@
     scene: string;
     record: HistoryRecord | null;
     audience?: RecordAudience;
+    showMask?: boolean;
+    loading?: boolean;
+    error?: string;
   }>(), {
     audience: 'plaza',
+    showMask: true,
+    loading: false,
+    error: '',
   });
 
   const emit = defineEmits<Emits>();
@@ -221,13 +241,10 @@
     if (props.audience === 'debug') {
       if (status === 'success') return { text: '调试成功', theme: 'success' as const };
       if (status === 'running') return { text: '调试中', theme: 'warning' as const };
-      if (status === 'timeout') return { text: '调试超时', theme: 'danger' as const };
       return { text: '调试失败', theme: 'danger' as const };
     }
-    if (props.record?.upstreamStatus === 'submit_unknown') return { text: '提交结果未知', theme: 'warning' as const };
     if (status === 'success') return { text: '已完成', theme: 'success' as const };
     if (status === 'running') return { text: runningLabel.value, theme: 'warning' as const };
-    if (status === 'timeout') return { text: '已超时', theme: 'danger' as const };
     return { text: '失败', theme: 'danger' as const };
   });
 
@@ -236,7 +253,6 @@
       return props.record.reason || '提交结果未知，请确认是否重新提交';
     }
     if (props.record?.reason) return props.record.reason;
-    if (props.record?.status === 'timeout') return '任务已超时';
     return props.audience === 'debug' ? '调试失败' : '分析失败';
   });
 
@@ -295,6 +311,17 @@
   }, { immediate: true });
 </script>
 <style lang="postcss" scoped>
+  .detail-loading-holder {
+    height: 240px;
+  }
+
+  .detail-request-error {
+    padding: 24px 40px;
+    font-size: 12px;
+    line-height: 20px;
+    color: var(--bk-theme-text-weak);
+  }
+
   .detail-header {
     display: inline-flex;
     gap: var(--bk-theme-space-8);
@@ -312,7 +339,7 @@
     flex-direction: column;
     gap: 24px;
     box-sizing: border-box;
-    padding: 24px 40px 24px 46px;
+    padding: 24px 40px;
   }
 
   .task-detail > section {
@@ -348,10 +375,10 @@
 
   .task-label {
     display: flex;
-    flex: 0 0 100px;
+    flex: 0 0 84px;
     justify-content: flex-end;
-    width: 100px;
-    max-width: 100px;
+    width: 84px;
+    max-width: 84px;
     overflow: hidden;
     color: var(--bk-theme-color-neutral-3);
   }

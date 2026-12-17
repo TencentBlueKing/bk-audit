@@ -17,7 +17,7 @@ const readDurationMs = (value: unknown) => {
   return Number.isFinite(ms) ? ms : null;
 };
 
-/** 进行中：现在减提交时间；已结束：结束时间减提交时间，没有结束时间再用 duration_ms。 */
+/** 进行中满 1 秒才显示，之前留空，不用 0 秒、1 秒占位或 --；已结束：结束时间减提交时间，没有结束时间再用 duration_ms。 */
 export const resolveToolElapsed = (input: {
   status: HistoryRecord['status'];
   submittedAt?: string | null;
@@ -27,9 +27,10 @@ export const resolveToolElapsed = (input: {
 }) => {
   const start = parseAt(input.submittedAt);
   if (input.status === 'running') {
-    if (Number.isNaN(start)) return '--';
-    const seconds = Math.max(0, Math.floor(((input.now ?? Date.now()) - start) / 1000));
-    return formatDurationClock(seconds);
+    if (Number.isNaN(start)) return '';
+    const elapsed = Math.floor(((input.now ?? Date.now()) - start) / 1000);
+    if (elapsed < 1) return '';
+    return formatDurationClock(elapsed);
   }
   const end = parseAt(input.finishedAt);
   if (!Number.isNaN(start) && !Number.isNaN(end) && end >= start) {
@@ -159,5 +160,19 @@ export const mapExecution = (row: any): HistoryRecord => {
     finishedAt: formatTime(finishedAtRaw),
     finishedAtRaw,
     files: status === 'success' ? attachmentsToFiles(row?.attachments) : [],
+  };
+};
+
+/** 后来的摘要包没有时间时，保留同一条记录上已经展示过的更新时间和结束时间。 */
+export const keepKnownTimes = (next: HistoryRecord, prev?: HistoryRecord | null): HistoryRecord => {
+  if (!prev || prev.id !== next.id) return next;
+  const prefer = (incoming?: string, current?: string) => (
+    incoming && incoming !== '--' ? incoming : (current || incoming || '--')
+  );
+  return {
+    ...next,
+    updatedAt: prefer(next.updatedAt, prev.updatedAt),
+    finishedAt: prefer(next.finishedAt, prev.finishedAt),
+    finishedAtRaw: next.finishedAtRaw || prev.finishedAtRaw || '',
   };
 };

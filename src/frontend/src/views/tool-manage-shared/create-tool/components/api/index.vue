@@ -234,18 +234,22 @@
     @update:is-show="debugRecordShow = $event" />
   <task-detail-drawer
     audience="debug"
+    :error="debugDetailError"
     :is-show="debugDetailShow"
+    :loading="debugDetailLoading"
     :record="activeDebugRecord"
     :scene="debugScene"
+    :show-mask="!debugRecordShow"
     @preview="openDebugReport"
     @update:is-show="debugDetailShow = $event" />
   <report-preview-drawer
     :file="debugPreviewFile"
     :is-show="debugReportShow"
+    :show-mask="!debugRecordShow && !debugDetailShow"
     @update:is-show="debugReportShow = $event" />
 </template>
 <script setup lang='tsx'>
-  import { computed, nextTick, onMounted, ref, watch } from 'vue';
+  import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
   import { useI18n } from 'vue-i18n';
 
   import MetaManageService from '@service/meta-manage';
@@ -274,7 +278,8 @@
     validateDynamicFields,
     validateResponseConfig,
   } from '@views/tools/api-tool/ui-extension';
-  import { isRunningStatus, mapExecution } from '@views/tools/api-tool/execution-map';
+  import { isRunningStatus, keepKnownTimes, mapExecution } from '@views/tools/api-tool/execution-map';
+  import { executionListOrigin, publishExecutionDetail, subscribeExecutionDetail } from '@views/tools/api-tool/execution-sync';
 
   import CardPartVue from '../card-part.vue';
 
@@ -476,16 +481,34 @@
   const debugRecordShow = ref(false);
   const debugRecordLoading = ref(false);
   const debugDetailShow = ref(false);
+  const debugDetailLoading = ref(false);
+  const debugDetailError = ref('');
   const activeDebugRecord = ref<HistoryRecord | null>(null);
+  let debugDetailTicket = 0;
   const debugRecords = ref<HistoryRecord[]>([]);
   const lastDebugExecutionId = ref('');
   const debugScene = computed(() => props.formDataConfig?.usage_scene || 'data_query');
   const debugHistoryRecords = computed(() => debugRecords.value);
   const debugReportShow = ref(false);
   const debugPreviewFile = ref<ResultFile | null>(null);
-  const openDebugDetail = (record: HistoryRecord) => {
-    activeDebugRecord.value = record;
+  const openDebugDetail = async (record: HistoryRecord) => {
+    if (!record.id) return;
+    const ticket = debugDetailTicket + 1;
+    debugDetailTicket = ticket;
     debugDetailShow.value = true;
+    debugDetailLoading.value = true;
+    debugDetailError.value = '';
+    try {
+      const detail = await ToolManageService.fetchExecutionDetail(record.id);
+      if (ticket !== debugDetailTicket) return;
+      const same = activeDebugRecord.value?.id === record.id ? activeDebugRecord.value : null;
+      activeDebugRecord.value = keepKnownTimes(mapExecution(detail), same);
+    } catch (error: any) {
+      if (ticket !== debugDetailTicket) return;
+      debugDetailError.value = error?.message || '任务详情读取失败';
+    } finally {
+      if (ticket === debugDetailTicket) debugDetailLoading.value = false;
+    }
   };
   const openDebugReport = (file: ResultFile) => {
     debugPreviewFile.value = file;
@@ -503,7 +526,8 @@
         page: 1,
         page_size: 10,
       });
-      const rows = Array.isArray(data?.results) ? data.results : [];
+      const rows: Array<Record<string, any>> = Array.isArray(data?.results) ? data.results : [];
+      rows.forEach(row => publishExecutionDetail(row, executionListOrigin));
       debugRecords.value = rows.map(mapExecution);
     } catch (error: any) {
       if (error?.code === 'CANCEL') return;
@@ -517,6 +541,20 @@
   watch(debugRecordShow, (show) => {
     if (show) loadDebugRecords();
   });
+  const stopExecutionSync = subscribeExecutionDetail((detail, origin) => {
+    if (origin === executionListOrigin) return;
+    const id = String(detail?.execution_id || '');
+    if (activeDebugRecord.value?.id === id) {
+      activeDebugRecord.value = keepKnownTimes(mapExecution(detail), activeDebugRecord.value);
+    }
+  });
+  watch(debugDetailShow, (show) => {
+    if (show) return;
+    debugDetailTicket += 1;
+    debugDetailLoading.value = false;
+    debugDetailError.value = '';
+  });
+  onBeforeUnmount(stopExecutionSync);
   let syncingResponse = false;
   // 编辑模式下，之前是否已设置过分页（用于回显时直接展示分页设置模块）
   const hasInitPagination = ref(false);
