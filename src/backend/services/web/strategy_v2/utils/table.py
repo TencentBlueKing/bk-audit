@@ -97,6 +97,9 @@ class TableHandler:
 
 
 _RAW_RT_ID = re.compile(r"[0-9]+_[A-Za-z0-9_]+")
+# 调度下沉到 bkbase.metadata，权限层与选表层共用。
+RAW_PAGE_SIZE = bkbase_metadata.RAW_PAGE_SIZE
+list_raw_pages = bkbase_metadata.list_raw_pages
 
 
 def _raw_tables(batch):
@@ -108,9 +111,10 @@ def _raw_tables(batch):
     for row in batch["list"]:
         if not isinstance(row, dict):
             raise BKBaseResourceMappingError(message="Invalid raw Dataset row")
-        # 不请求 permissions 时行里没有权限结果；带上权限结果则严格按 query=True 收敛。
+        # 个人和平台都显式请求 query，必须同时请求权限结果才允许进入候选。
+        # permission_result 或 permissions 缺失/为空时同样拒绝，禁止无权限结果的行混入。
         grant = row.get("permission_result") or row.get("permissions")
-        if grant is not None and (not isinstance(grant, dict) or grant.get("query") is not True):
+        if not isinstance(grant, dict) or grant.get("query") is not True:
             continue
         rt_id = row.get("name") or row.get("dataset_name")
         # 保存链路 check_owner_result_tables 只接受标准逻辑 RT ID；混入其他名称时不能进入候选。
@@ -122,16 +126,48 @@ def _raw_tables(batch):
 
 
 def list_v4_raw_tables(context, projects, request):
-    """按项目英文名并发读取 V4 原始数据集，沿用列表读预算，按逻辑 ID 去重。"""
+    """按项目英文名分页读取 V4 原始数据集，沿用列表读预算，按逻辑 ID 去重。"""
 
-    def read(namespace):
-        return api.bk_base_v4.user_dataset_list_raw(tenant=context["tenant"], namespace=namespace, _request=request)
+    # 个人接口同样带 permissions，和平台路径语义一致：只保留 query=True 的行。
+    def read_page(namespace, page):
+        return api.bk_base_v4.user_dataset_list_raw(
+            tenant=context["tenant"],
+            namespace=namespace,
+            page=page,
+            page_size=RAW_PAGE_SIZE,
+            permissions=["query"],
+            _request=request,
+        )
 
     tables = {}
-    for batch in bkbase_metadata.bounded_read_map(read, projects):
-        for rt_id, alias in _raw_tables(batch).items():
-            tables.setdefault(rt_id, alias)
+    for pages in list_raw_pages(read_page, projects):
+        for batch in pages:
+            for rt_id, alias in _raw_tables(batch).items():
+                tables.setdefault(rt_id, alias)
     return [{"result_table_id": rt_id, "result_table_name": alias} for rt_id, alias in sorted(tables.items())]
+
+
+def list_platform_raw_tables(context, namespace):
+    """按平台身份分页读取单个项目的可查询数据集，沿用列表读预算。"""
+    # 带 permissions 才能按 query=True 收敛，与正式 dataset_list 的 _queryable_tables 语义一致。
+    def read_page(ns, page):
+        return api.bk_base_v4.dataset_list_raw(
+            tenant=context["tenant"], namespace=ns, page=page, page_size=RAW_PAGE_SIZE, permissions=["query"]
+        )
+
+    tables = {}
+    for pages in list_raw_pages(read_page, [namespace]):
+        for batch in pages:
+            for rt_id, alias in _raw_tables(batch).items():
+                tables[rt_id] = alias
+    return [
+        {
+            "result_table_id": rt_id,
+            "result_table_name": alias,
+            "bk_biz_id": int(rt_id.split("_", 1)[0]),
+        }
+        for rt_id, alias in sorted(tables.items())
+    ]
 
 
 def v4_projects(context, *, namespace=None):
@@ -158,7 +194,7 @@ def list_scoped_v4_tables(
         return list_v4_raw_tables(context, projects, request) if projects else []
     context = {**get_bkbase_context(), "rt_namespaces": {}}
     tables = (
-        bkbase_permissions.list_namespace_result_tables(bkbase_namespace, context=context)
+        list_platform_raw_tables(context, bkbase_namespace)
         if bkbase_namespace is not None
         else bkbase_permissions.list_queryable_result_tables(
             result_table_ids or [], context=context, skip_missing=skip_missing
