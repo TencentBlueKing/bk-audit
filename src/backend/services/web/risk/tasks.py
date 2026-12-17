@@ -155,12 +155,32 @@ def _validate_analyse_report_content(content: str, report_id: int) -> str:
     return extracted
 
 
+class RenderRiskReportTask(AIAgentTask):
+    """后台风险报告自动渲染任务基类：Agent 限流预算耗尽后执行统一失败收尾与尾部检测。"""
+
+    abstract = True
+
+    def on_agent_rate_limit_exhausted(self, *, error: AgentRateLimited, args: tuple, kwargs: dict) -> None:
+        risk_id = kwargs.get("risk_id") or (args[0] if len(args) > 0 else "")
+        task_id = kwargs.get("task_id") or (args[1] if len(args) > 1 else "")
+        logger_celery.warning(
+            "[RenderRiskReportRateLimited] risk_id=%s, task_id=%s, error=%s",
+            risk_id,
+            task_id,
+            error,
+        )
+        if risk_id and task_id:
+            RiskReportHandler(risk_id=risk_id, task_id=task_id).handle_max_retries_exceeded(error)
+
+
 @celery_app.task(
     bind=True,
+    base=RenderRiskReportTask,
+    queue=AIWorkloadQueue.RISK_SINGLE,
     time_limit=settings.RENDER_TASK_TIMEOUT + 60,  # 宽限 60s
     max_retries=settings.RENDER_MAX_RETRY,
     acks_late=True,  # 任务级别的延迟确认
-    rate_limit=settings.RENDER_TASK_RATE_LIMIT,  # 限流：防止下游服务被打爆
+    rate_limit=settings.RISK_SINGLE_ANALYSE_TASK_RATE_LIMIT,  # 限流：防止下游服务被打爆
 )
 def render_risk_report(self, risk_id: str, task_id: str):
     """
@@ -168,18 +188,17 @@ def render_risk_report(self, risk_id: str, task_id: str):
 
     工作流：
     1. 获取 Redis 锁
-    2. 执行渲染
+    2. 进程内直接执行渲染（复用 AIAgentTask 限流退避与 checkpoint 断点续跑）
     3. 检查任务期间是否有新事件
     4. 有新事件 -> 递归触发新任务
     5. 无新事件 -> 释放锁
     """
-    handler = RiskReportHandler(risk_id=risk_id, task_id=task_id)
+    checkpoint_key = getattr(self.request, "id", None) or task_id
+    handler = RiskReportHandler(risk_id=risk_id, task_id=task_id, checkpoint_key=checkpoint_key)
     try:
         handler.run()
-    except AgentRateLimited as exc:
-        # 限流由 render_template 的 AIAgentTask 负责退避重投；报告级不再重跑整份报告。
-        logger_celery.warning("[RenderRiskReportRateLimited] risk_id=%s, task_id=%s, error=%s", risk_id, task_id, exc)
-        handler.handle_max_retries_exceeded(exc)
+    except AgentRateLimited:
+        # 交给 RenderRiskReportTask / AIAgentTask 执行有界退避重投，预算耗尽后触发失败收尾。
         raise
     except ReportConfigError as exc:
         # 配置无法解析是确定性错误，重试整份报告不会成功。
