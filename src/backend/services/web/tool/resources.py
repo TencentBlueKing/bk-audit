@@ -50,7 +50,7 @@ from core.utils.data import preserved_order_sort
 from services.web.bkbase import permissions as bkbase_permissions
 from services.web.common.caller_permission import (
     CurrentType,
-    should_skip_permission_from,
+    assert_caller_context_permission,
 )
 from services.web.common.constants import BindingResourceType, ScopeType
 from services.web.common.scope_permission import ScopeContext, ScopePermission
@@ -663,7 +663,11 @@ class GetToolEnumMappingByCollectionKeys(ToolBase):
         # 特殊权限分支：当来自调用方上下文（目前支持 risk）时，校验其权限
         validated_request_data["current_type"] = CurrentType.TOOL.value
         validated_request_data["current_object_id"] = validated_request_data["related_object_id"]
-        should_skip_permission_from(validated_request_data, get_request_username())
+        assert_caller_context_permission(
+            validated_request_data,
+            get_request_username(),
+            f'工具:{validated_request_data["related_object_id"]}',
+        )
         return resource.meta.get_enum_mapping_by_collection_keys(**validated_request_data)
 
 
@@ -700,7 +704,11 @@ class GetToolEnumMappingByCollection(ToolBase):
         # 特殊权限分支：当来自调用方上下文（目前支持 risk）时，校验其权限
         validated_request_data["current_type"] = CurrentType.TOOL.value
         validated_request_data["current_object_id"] = validated_request_data["related_object_id"]
-        should_skip_permission_from(validated_request_data, get_request_username())
+        assert_caller_context_permission(
+            validated_request_data,
+            get_request_username(),
+            f'工具:{validated_request_data["related_object_id"]}',
+        )
         return resource.meta.get_enum_mapping_by_collection(**validated_request_data)
 
 
@@ -1288,11 +1296,10 @@ class ExecuteTool(ToolBase):
 
         # 特殊权限分支：当来自调用方上下文（目前支持 risk）时，校验其权限，命中则跳过原有工具权限校验
         check_request_data = deepcopy(validated_request_data)
-        check_request_data["caller_validated"] = True
         check_request_data["current_type"] = CurrentType.TOOL.value
         check_request_data["current_object_id"] = uid
         check_request_data["tool_variables"] = params.get("tool_variables", [])
-        should_skip_permission_from(check_request_data, get_request_username())
+        assert_caller_context_permission(check_request_data, get_request_username(), f'工具:{uid}')
 
         # smart_page 工具参数结构适配:
         #   原始格式: {"data_source_name": "xxx", "params": {"game_ids": ["100","200"], "operator": "admin"}}
@@ -1368,6 +1375,14 @@ class GetToolInputVariableCandidates(ToolBase):
     def perform_request(self, validated_request_data):
         uid = validated_request_data["uid"]
         raw_name = validated_request_data["raw_name"]
+
+        # 特殊权限分支：携带调用方上下文（目前支持 risk）时必须校验通过，
+        # 与 ExecuteTool 保持一致的纵深防御，避免视图层被绕过
+        check_request_data = deepcopy(validated_request_data)
+        check_request_data["current_type"] = CurrentType.TOOL.value
+        check_request_data["current_object_id"] = uid
+        check_request_data["tool_variables"] = []
+        assert_caller_context_permission(check_request_data, get_request_username(), f'工具:{uid}')
 
         # 查找工具
         tool = Tool.last_version_tool(uid=uid)

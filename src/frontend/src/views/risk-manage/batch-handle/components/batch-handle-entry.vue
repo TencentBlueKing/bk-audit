@@ -22,6 +22,7 @@
     :event-fields="visibleEventFields"
     :risk-fields="riskFields"
     :risk-ids="riskIds"
+    :risk-options="rows"
     :scope="scope"
     :username="username"
     @success="handleSuccess" />
@@ -167,6 +168,7 @@
     rowCache.set(String(row.risk_id), {
       risk_id: row.risk_id,
       status: row.status,
+      title: row.title || '',
       strategy_id: row.strategy_id,
       scene_id: row.scene_id,
       permission: row.permission,

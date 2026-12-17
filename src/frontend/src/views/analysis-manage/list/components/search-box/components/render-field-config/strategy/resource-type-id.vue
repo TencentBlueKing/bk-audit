@@ -64,6 +64,8 @@
 
   import useRequest from '@hooks/use-request';
 
+  import { getSceneSystemParams } from '@/utils/assist/scene-system-params';
+
   import type { IFieldConfig } from '../config';
   import useMultiCommon from '../hooks/use-multi-common';
 
@@ -107,8 +109,11 @@
   } = useMultiCommon(props, t('全部'));
 
   watch(() => props.model.system_id, (systemId) => {
+    const { scope_type: scopeType, scope_id: scopeId } = getSceneSystemParams();
     run({
-      system_ids: Array.isArray(systemId) ? systemId.join(',') : '',
+      system_ids: Array.isArray(systemId) ? systemId.join(',') : (systemId || ''),
+      scope_type: scopeType || undefined,
+      scope_id: scopeId || undefined,
     });
   }, {
     immediate: true,

@@ -6,15 +6,15 @@ Celery 队列只描述任务的执行特征、资源占用和 SLA，不与 `AIAg
 
 | Workload | Queue / Worker | 适用任务 |
 |---|---|---|
-| 常规任务 | `celery,default` / `worker` | 字段统计、系统选择、条件检索、风险报告编排等不直接调用 Agent 的任务 |
-| 常规 AI | `ai_default` / `ai-default` | 意图识别、会话/报告标题、用户侧分析报告、日志分析、AI 统计、AI 变量预览等 Agent 调用 |
-| 单风险报告（兼容） | `risk_single_analyse` / `risk-single` | 策略自动触发、量大的单风险报告模板渲染；保留历史队列和任务级限流 |
+| 常规任务 | `celery,default` / `worker` | 字段统计、系统选择、条件检索、周期巡检与异步监控上报等不直接调用 Agent 的任务 |
+| 常规 AI | `ai_default` / `ai-default` | 意图识别、会话/报告标题、用户侧分析报告、日志分析、AI 统计、AI 变量预览、交互式单风险报告预览与手动生成（`render_template`） |
+| 单风险自动报告 | `risk_single_analyse` / `risk-single` | 策略自动触发、量大的后台单风险报告完整渲染与落库（`render_risk_report`）；进程内直接执行模板渲染，保留历史队列和任务级限流 |
 
-`ai-default` 只消费 `ai_default`，通过 `BKAPP_AI_DEFAULT_CONCURRENCY` 调整并发。`risk-single` 只消费兼容队列 `risk_single_analyse`，通过 `BKAPP_RISK_SINGLE_ANALYSE_CONCURRENCY` 调整并发，避免常规 AI 的积压影响高吞吐历史链路。
+`ai-default` 只消费 `ai_default`，通过 `BKAPP_AI_DEFAULT_CONCURRENCY` 调整并发。`risk-single` 只消费 `risk_single_analyse`，通过 `BKAPP_RISK_SINGLE_ANALYSE_CONCURRENCY` 调整并发，避免后台批量自动渲染的积压影响常规默认队列及用户交互式 AI 链路。
 
 ## Agent 配额与队列解耦
 
-Agent 总配额由公共出站 client 的 Redis 全局限流器按 `AIAgentCode` 控制，跨 Web、Celery、进程和 Pod 共用。`AUDIT_REPORT` 固定 client 默认保留 `risk_single_analyse` 的 Celery `rate_limit`；普通 AI 任务会按请求显式接入全局限流器。
+Agent 总配额由公共出站 client 的 Redis 全局限流器按 `AIAgentCode` 控制，跨 Web、Celery、进程和 Pod 共用。`render_risk_report` 在 `risk_single_analyse` 上保留任务级 `rate_limit`，同时 `AUDIT_REPORT` 固定 client 受全局限流器约束；普通 AI 任务与交互式 `render_template` 在 `ai_default` 上不叠任务级限流，统一按请求走全局限流器。
 
 所有 Agent 未配置部署变量时默认使用全局 `10/m`，避免新增 `AIAgentCode` 后因漏配而绕过限流。`BKAPP_AI_AGENT_DEFAULT_RATE_LIMIT` 可调整全局默认值，`BKAPP_AI_<AGENT>_RATE_LIMIT` 可按 Agent 独立覆盖；标题生成、批量分析和 AI 变量预览仍兼容原任务限流环境变量。默认 `10/m` 对齐改造前 `5/m × 2` 个 Worker 副本的总吞吐。
 
@@ -37,3 +37,14 @@ Agent 总配额由公共出站 client 的 Redis 全局限流器按 `AIAgentCode`
 | `beat` | 无 | 定时任务调度 |
 | `gen-risk` | 无 | 风险生成 |
 | `log-export` | `log_export` | 日志导出 |
+
+## Celery Worker 与 RabbitMQ 连接规划
+
+增加或拆分 Worker 进程前，先按 **进程数 × 4** 估算 RabbitMQ 连接占用。参考 [app_desc.yaml](../app_desc.yaml)，
+按目标环境的实际副本数和每副本的 Worker 进程数计算。Worker 命令中的 `-c` 调整单进程并发，
+连接数不随 gevent 协程数或单次处理的风险、日志数量线性增长。
+
+Web 进程首次投递 Celery 任务时建立连接，随后连接会保持。容量规划应以有投递流量时的连接数为
+基准，并计入新增进程所需连接。以 RabbitMQ 连接上限的 70% 作为规划水位。预计超过该水位时，
+优先复用 `default` 等现有队列，或先扩容 Broker。只有下游限流、长任务隔离或独立容量治理确有
+需要时再新增专属 Worker。

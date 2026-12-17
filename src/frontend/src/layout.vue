@@ -156,7 +156,7 @@
           <audit-menu-item index="processedManage">
             <audit-icon
               class="menu-item-icon"
-              type="yunxingjilu" />
+              type="shijian" />
             {{ t('处理历史') }}
           </audit-menu-item>
           <audit-menu-item index="attentionManage">
@@ -170,7 +170,7 @@
             index="confirmManage">
             <audit-icon
               class="menu-item-icon"
-              type="gaojingshijian" />
+              type="completed" />
             {{ t('待我确认') }}
           </audit-menu-item>
           <audit-menu-item
@@ -187,7 +187,7 @@
             index="riskManage">
             <audit-icon
               class="menu-item-icon"
-              type="gaojingshijian" />
+              type="quanbu" />
             {{ t('所有风险') }}
           </audit-menu-item>
         </template>

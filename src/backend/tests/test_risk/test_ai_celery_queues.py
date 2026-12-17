@@ -41,7 +41,6 @@ class TestAICeleryWorkloadRouting(TestCase):
             execute_system_selection,
             execute_log_search,
             generate_field_statistics,
-            render_risk_report,
         ):
             with self.subTest(task=task.name):
                 self.assertIn(getattr(task, "queue", None), {None, "celery", "default"})
@@ -54,6 +53,7 @@ class TestAICeleryWorkloadRouting(TestCase):
             generate_conversation_title,
             generate_log_analysis_title,
             render_ai_variable,
+            render_template,
             execute_log_analysis,
             generate_ai_statistics,
         ):
@@ -62,11 +62,12 @@ class TestAICeleryWorkloadRouting(TestCase):
                 self.assertIsNone(task.rate_limit)
                 self.assertIsInstance(task, AIAgentTask)
 
-    def test_single_risk_report_keeps_legacy_queue_and_rate_limit(self):
-        self.assertEqual(render_template.queue, AIWorkloadQueue.RISK_SINGLE)
-        self.assertEqual(render_template.rate_limit, settings.RISK_SINGLE_ANALYSE_TASK_RATE_LIMIT)
-        self.assertIsInstance(render_template, AIAgentTask)
-        self.assertNotEqual(generate_analyse_report.queue, render_template.queue)
+    def test_single_risk_auto_report_uses_dedicated_queue_and_rate_limit(self):
+        self.assertEqual(render_risk_report.queue, AIWorkloadQueue.RISK_SINGLE)
+        self.assertEqual(render_risk_report.rate_limit, settings.RISK_SINGLE_ANALYSE_TASK_RATE_LIMIT)
+        self.assertIsInstance(render_risk_report, AIAgentTask)
+        self.assertNotEqual(render_risk_report.queue, render_template.queue)
+        self.assertNotEqual(generate_analyse_report.queue, render_risk_report.queue)
 
     def test_app_desc_workers_consume_workload_queues(self):
         desc = yaml.safe_load(APP_DESC.read_text())
@@ -97,7 +98,7 @@ class TestAICeleryWorkloadRouting(TestCase):
         )
 
     def test_app_desc_replicas_prefer_gevent_over_scale_out(self):
-        """I/O 队列用 gevent 并发换吞吐，副本与线上一致压在 2，避免 RabbitMQ 常驻连接打满。"""
+        """I/O 队列用 gevent 并发换吞吐，副本数与线上配置一致，避免 RabbitMQ 常驻连接打满。"""
         desc = yaml.safe_load(APP_DESC.read_text())
         processes = desc["modules"]["api"]["processes"]
         self.assertEqual(
@@ -117,7 +118,7 @@ class TestAICeleryWorkloadRouting(TestCase):
             },
             {
                 "worker": 2,
-                "risk-worker": 2,
+                "risk-worker": 4,
                 "log-export": 2,
                 "ai-default": 2,
                 "risk-single": 2,

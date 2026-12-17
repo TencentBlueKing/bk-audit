@@ -195,8 +195,8 @@
             ref="whitelistFormRef"
             data-testid="batch-whitelist-form"
             embedded
-            locked-type="false_positive"
             :initial-scope="initialScope"
+            locked-type="false_positive"
             :scene-id="availability.sceneId"
             show-apply-hint />
         </template>
@@ -226,6 +226,42 @@
               multiple />
           </bk-form-item>
         </template>
+
+        <template v-else-if="formData.method === 'bksecDispatch'">
+          <div
+            class="bksec-batch-preview"
+            data-testid="batch-bksec-preview">
+            <div
+              v-if="!bksecPreview.error.value"
+              class="bksec-batch-preview__title">
+              <span class="bksec-batch-preview__title-text">
+                {{ t('BKSEC工单信息') }}
+              </span>
+              <span class="bksec-batch-preview__title-desc">
+                {{ t('共 {count} 张工单，每条风险单生成一张', { count }) }}
+              </span>
+            </div>
+            <bk-select
+              v-if="riskIds.length > 1"
+              v-model="bksecPreviewRiskId"
+              class="bksec-batch-preview__select"
+              filterable
+              :placeholder="t('请选择风险单')">
+              <bk-option
+                v-for="item in bksecRiskOptions"
+                :id="item.id"
+                :key="item.id"
+                :name="item.name" />
+            </bk-select>
+            <bk-loading :loading="bksecPreview.loading.value">
+              <ticket-preview-panel
+                :error="bksecPreview.error.value"
+                :rows="bksecPreview.rows.value"
+                :warnings="bksecPreview.warnings.value"
+                @retry="loadBksecPreview" />
+            </bk-loading>
+          </div>
+        </template>
       </bk-form>
       <whitelist-confirm-dialog ref="confirmRef" />
       <div
@@ -249,9 +285,10 @@
         {{ t('确定') }}
       </bk-button>
       <bk-button
-       
+
         :disabled="isSubmitting"
-        @click="handleCancel" style="margin-left: var(--bk-theme-space-8)">
+        style="margin-left: var(--bk-theme-space-8)"
+        @click="handleCancel">
         {{ t('取消') }}
       </bk-button>
     </template>
@@ -280,8 +317,21 @@
 
   import { buildScopeFromRisk } from '@views/risk-manage/whitelist';
 
-  import { submitBatchProcess, submitBatchWhitelist, type PackageParamValue } from '../adapter';
-  import { defaultBatchAction, type BatchActionId, type BatchAvailability } from '../evaluate';
+  import TicketPreviewPanel from '@views/risk-manage/bksec-dispatch/ticket-preview-panel.vue';
+  import { useTicketPreview } from '@views/risk-manage/bksec-dispatch/use-ticket-preview';
+
+  import {
+    submitBatchProcess,
+    submitBatchWhitelist,
+    submitBksecDispatch,
+    type PackageParamValue,
+  } from '../adapter';
+  import {
+    defaultBatchAction,
+    type BatchActionId,
+    type BatchAvailability,
+    type BatchRiskRow,
+  } from '../evaluate';
 
   import {
     buildSubmitPaParams,
@@ -311,6 +361,7 @@
   interface Props {
     count: number;
     riskIds: string[];
+    riskOptions?: BatchRiskRow[];
     availability: BatchAvailability;
     scope?: 'scene' | 'all';
     riskFields?: FieldItem[];
@@ -323,6 +374,7 @@
     username: '',
     riskFields: () => [],
     eventFields: () => [],
+    riskOptions: () => [],
   });
 
   const emit = defineEmits<{(e: 'success'): void }>();
@@ -334,6 +386,7 @@
     misreport: 'misreport',
     unmisreport: 'unmisreport',
     whitelist: 'whitelist',
+    bksec: 'bksecDispatch',
   };
 
   const ACTION_BY_METHOD: Record<string, BatchActionId> = {
@@ -343,6 +396,7 @@
     misreport: 'misreport',
     unmisreport: 'unmisreport',
     whitelist: 'whitelist',
+    bksecDispatch: 'bksec',
   };
 
   const { t } = useI18n();
@@ -358,6 +412,8 @@
   const failures = ref<Array<{ risk_id: string; reason: string }>>([]);
   const hasProcessed = ref(false);
   const paramsDetailData = ref<Record<string, PackageParam>>({});
+  const bksecPreview = useTicketPreview();
+  const bksecPreviewRiskId = ref('');
 
   const createForm = () => {
     const action = defaultBatchAction(props.availability.actions);
@@ -381,13 +437,33 @@
     package: '处理套餐',
     misreport: '标记误报',
     unmisreport: '解除误报',
+    bksec: 'BKSEC发单',
   };
 
-  const actionOptions = computed(() => props.availability.actions.map(action => ({
-    ...action,
-    method: METHOD_BY_ACTION[action.id],
-    label: action.id === 'whitelist' ? t(roleText.text.value.method) : t(actionLabels[action.id]),
-  })));
+  const actionOptions = computed(() => props.availability.actions
+    .filter(action => action.visible !== false)
+    .map(action => ({
+      ...action,
+      method: METHOD_BY_ACTION[action.id],
+      label: action.id === 'whitelist' ? t(roleText.text.value.method) : t(actionLabels[action.id]),
+    })));
+
+  const bksecRiskOptions = computed(() => props.riskIds.map((id) => {
+    const row = (props.riskOptions || []).find(item => String(item.risk_id) === id);
+    const title = String(row?.title || '').trim();
+    return {
+      id,
+      name: title ? `${id} | ${title}` : id,
+    };
+  }));
+
+  const loadBksecPreview = () => {
+    if (!bksecPreviewRiskId.value) {
+      bksecPreview.reset();
+      return;
+    }
+    bksecPreview.load(bksecPreviewRiskId.value);
+  };
 
   const initialScope = computed(() => (
     props.availability.strategyUnique
@@ -498,8 +574,21 @@
 
   const hasUserInputParams = computed(() => Object.values(paramsDetailData.value).some(isUserInput));
 
-  watch(() => formData.value.method, () => {
+  watch(() => formData.value.method, (method) => {
     formRef.value?.clearValidate?.();
+    if (method === 'bksecDispatch') {
+      // 只写 riskId，由下方 watch 统一拉预览，避免切换方法时重复请求 ticket/preview
+      bksecPreviewRiskId.value = props.riskIds[0] || '';
+      return;
+    }
+    bksecPreviewRiskId.value = '';
+    bksecPreview.reset();
+  });
+
+  watch(bksecPreviewRiskId, () => {
+    if (formData.value.method === 'bksecDispatch') {
+      loadBksecPreview();
+    }
   });
 
   watch(
@@ -514,6 +603,8 @@
     paramsDetailData.value = {};
     failures.value = [];
     hasProcessed.value = false;
+    bksecPreviewRiskId.value = '';
+    bksecPreview.reset();
     editorKey.value += 1;
     formRef.value?.clearValidate?.();
   };
@@ -541,7 +632,10 @@
       ? getSceneSystemParams().scope_id || props.availability.sceneId
       : props.availability.sceneId;
     if (sceneId) {
-      fetchApplications({ scene_id: sceneId });
+      fetchApplications({
+        scene_id: sceneId,
+        include_builtin: false,
+      });
     }
   };
 
@@ -661,6 +755,29 @@
     if (action === 'whitelist') {
       return;
     }
+    if (action === 'bksec') {
+      isSubmitting.value = true;
+      failures.value = [];
+      try {
+        const receipt = await submitBksecDispatch(props.riskIds);
+        if (receipt.failed.length) {
+          failures.value = receipt.failed;
+          hasProcessed.value = hasProcessed.value || receipt.success_count > 0;
+          if (receipt.success_count > 0) {
+            messageSuccess(t('部分风险 BKSEC 发单成功'));
+          }
+          return;
+        }
+        messageSuccess(t('BKSEC发单成功'));
+        isShow.value = false;
+        emit('success');
+      } catch {
+        // 请求层已提示错误，弹窗保持打开
+      } finally {
+        isSubmitting.value = false;
+      }
+      return;
+    }
     isSubmitting.value = true;
     failures.value = [];
     try {
@@ -703,6 +820,32 @@
     font-size: 12px;
     line-height: 20px;
     color: var(--bk-theme-text-default);
+  }
+
+  .bksec-batch-preview__title {
+    display: flex;
+    margin-bottom: var(--bk-theme-space-12);
+    gap: var(--bk-theme-space-8);
+    align-items: baseline;
+  }
+
+  .bksec-batch-preview__title-text {
+    font-size: var(--bk-theme-font-size-base);
+    font-weight: var(--bk-theme-font-weight-bold);
+    line-height: var(--bk-theme-line-height-base);
+    color: var(--bk-theme-text-strong);
+  }
+
+  .bksec-batch-preview__title-desc {
+    font-size: var(--bk-theme-font-size-sm);
+    line-height: 20px;
+    color: var(--bk-theme-text-default);
+    font-weight: 400;
+  }
+
+  .bksec-batch-preview__select {
+    width: 100%;
+    margin-bottom: var(--bk-theme-space-12);
   }
 
   .misreport-alert {

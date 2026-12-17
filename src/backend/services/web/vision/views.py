@@ -31,7 +31,10 @@ from apps.permission.handlers.drf import IAMPermission, InstanceActionPermission
 from apps.permission.handlers.resource_types import ResourceEnum
 from core.exceptions import ValidationError
 from core.models import get_request_username
-from core.utils.data import get_value_by_request_or_path
+from core.utils.data import (
+    get_request_permission_value,
+    validate_request_permission_targets,
+)
 from core.utils.renderers import API200Renderer
 from services.web.common.caller_permission import should_skip_permission_from
 from services.web.common.constants import BindingResourceType
@@ -50,11 +53,11 @@ class ToolVisionPermission(BasePermission):
         self.try_skip_permission = try_skip_permission
 
     def has_permission(self, request, view):
-        # 优先：从 query 参数 constants[...] 中抽取上下文做 caller 鉴权
-        # 仅当 constants 存在且校验通过时放行（通常用于 Meta 接口）
+        # 优先：从请求中抽取 constants 上下文做 caller 鉴权
+        # 仅当 constants 存在且校验通过时放行
         panel_id, tool_uid = self.get_tool_and_panel_id(request)
         if self.try_skip_permission:
-            constants = self._extract_constants_from_query(request)
+            constants = self._extract_constants(request)
             constants['current_type'] = "tool"
             constants['current_object_id'] = tool_uid
             if should_skip_permission_from(constants, request.user.username):
@@ -73,8 +76,33 @@ class ToolVisionPermission(BasePermission):
     def has_object_permission(self, request, view, obj):
         return self.has_permission(request, view)
 
-    @staticmethod
-    def _extract_constants_from_query(request) -> dict:
+    # caller 上下文参数白名单：命中则作为权限上下文，其余归入 tool_variables
+    CALLER_PARAMS = (
+        "caller_resource_type",
+        "caller_resource_id",
+        "drill_field",
+        "event_start_time",
+        "event_end_time",
+        "tool_variables",
+    )
+
+    @classmethod
+    def _extract_constants(cls, request) -> dict:
+        """按请求 method 从对应数据源抽取 constants 权限上下文。
+
+        BKVision SDK 对两类接口的 constants 传参形态不同：
+        - meta(GET)：axios params 序列化为 constants[xxx]=yyy 平铺键，落在 query
+        - dataset/field/variable(POST)：以 [{flag, value, uid}] 数组放在 body 的
+          option.constants 中（initPlan.js 的 buildQueryParams / fetchOptionData）
+
+        与取数层保持同一数据源，避免鉴权层与执行层读到不同的一份上下文。
+        """
+        if request.method in ("GET", "HEAD"):
+            return cls._extract_constants_from_query(request)
+        return cls._extract_constants_from_body(request)
+
+    @classmethod
+    def _extract_constants_from_query(cls, request) -> dict:
         """从 query_params 中抽取 constants[...] 的键值作为权限上下文"""
         params = getattr(request, "query_params", {}) or {}
         extracted = {'tool_variables': []}
@@ -84,21 +112,33 @@ class ToolVisionPermission(BasePermission):
                     inner_key = k[len("constants[") : -1]
                     if inner_key:
                         extracted[inner_key] = v
-        caller_params = [
-            "caller_resource_type",
-            "caller_resource_id",
-            "drill_field",
-            "event_start_time",
-            "event_end_time",
-            "tool_variables",
-        ]
         for k, v in extracted.copy().items():
-            if k not in caller_params:
+            if k not in cls.CALLER_PARAMS:
                 extracted['tool_variables'].append({'raw_name': k, 'value': extracted.pop(k)})
         return extracted
 
+    @classmethod
+    def _extract_constants_from_body(cls, request) -> dict:
+        """从请求体 option.constants 数组中抽取权限上下文"""
+        extracted = {'tool_variables': []}
+        with contextlib.suppress(Exception):
+            data = getattr(request, "data", None) or {}
+            option = data.get("option") or {}
+            constants = option.get("constants") or []
+            for item in constants:
+                if not isinstance(item, dict):
+                    continue
+                flag = item.get("flag")
+                if not flag:
+                    continue
+                if flag in cls.CALLER_PARAMS:
+                    extracted[flag] = item.get("value")
+                else:
+                    extracted['tool_variables'].append({'raw_name': flag, 'value': item.get("value")})
+        return extracted
+
     def get_tool_and_panel_id(self, request) -> Tuple[str, str]:
-        instance_id: str = request.query_params.get("share_uid") or request.data.get("share_uid")
+        instance_id = get_request_permission_value(request, "share_uid")
         panel = get_object_or_404(VisionPanel, id=instance_id)
         actual_instance_id = panel.vision_id
         tool_uid = None
@@ -143,8 +183,6 @@ class API200ViewSet(ResourceViewSet, abc.ABC):
 
 
 class BKVisionViewSet(ResourceViewSet, abc.ABC):
-    escape_scenario = [Scenario.PER_APP.value]  # 去除接口鉴权
-
     def get_permissions(self):
         return []
 
@@ -170,22 +208,21 @@ class PanelsViewSet(BKVisionViewSet):
 
 class BKVisionInstanceViewSet(BKVisionViewSet):
     def get_permissions(self):
-        try:
-            instance_id = self.get_instance_id()
-        except ValidationError:
-            return []
+        # 生成 OpenAPI 时没有具体报表实例，仅声明权限类型，避免文档生成触发实例查询。
+        if getattr(self, "swagger_fake_view", False):
+            return [UsePanelPermission(get_instance_id=self.get_instance_id)]
+        # 缺 share_uid 属协议错误，直接 400；不再在异常分支返回空权限列表
+        instance_id = self.get_instance_id()
 
         panel: VisionPanel = get_object_or_404(VisionPanel, id=instance_id)
-        # 部分场景无需鉴权
-        if panel.scenario in self.escape_scenario:
-            return []
-        elif panel.scenario == Scenario.TOOL.value:
-            # 工具场景除了meta无需鉴权
-            return []
+        if panel.scenario == Scenario.TOOL.value:
+            # 工具场景：走工具使用权限 + 图表分享权限（与原 MetaViewSet 一致）
+            return [ToolVisionPermission(try_skip_permission=True)]
+        # DEFAULT 与 PER_APP 统一走报表使用权限
         return [UsePanelPermission(get_instance_id=self.get_instance_id)]
 
     def get_instance_id(self):
-        instance_id: str = self.request.query_params.get("share_uid") or self.request.data.get("share_uid")
+        instance_id = get_request_permission_value(self.request, "share_uid")
         if instance_id:
             return instance_id
         raise ValidationError(message=gettext("无法获取报表ID"))
@@ -195,17 +232,6 @@ class MetaViewSet(API200ViewSet, BKVisionInstanceViewSet):
     resource_routes = [
         ResourceRoute("GET", resource.vision.query_meta, endpoint="query"),
     ]
-
-    def get_permissions(self):
-        try:
-            instance_id = self.get_instance_id()
-        except ValidationError:
-            return [ToolVisionPermission(try_skip_permission=True)]
-
-        panel: VisionPanel = get_object_or_404(VisionPanel, id=instance_id)
-        if panel.scenario == Scenario.TOOL.value:
-            return [ToolVisionPermission(try_skip_permission=True)]
-        return super().get_permissions()
 
 
 class DatasetViewSet(API200ViewSet, BKVisionInstanceViewSet):
@@ -270,7 +296,7 @@ class SceneManageBaseViewSet(ResourceViewSet):
     """场景管理相关接口基类（统一 scene_id 提取和场景管理员权限）。"""
 
     def get_scene_id(self):
-        scene_id = self.request.query_params.get("scene_id") or self.request.data.get("scene_id")
+        scene_id = get_request_permission_value(self.request, "scene_id")
         if scene_id:
             return scene_id
         raise ValidationError(message=gettext("无法获取场景ID"))
@@ -308,7 +334,7 @@ class ScenePanelManageViewSet(SceneManageBaseViewSet):
         )
         from services.web.scene.models import ResourceBinding
 
-        panel_id = get_value_by_request_or_path(self.request, "panel_id")
+        panel_id = self.kwargs.get("panel_id")
         if not panel_id:
             raise ValidationError(message=gettext("无法获取报表ID"))
 
@@ -324,6 +350,7 @@ class ScenePanelManageViewSet(SceneManageBaseViewSet):
         ).first()
         if not binding_scene:
             raise ValidationError(message=gettext("无法获取场景ID"))
+        validate_request_permission_targets(self.request, panel_id=panel_id, scene_id=binding_scene.scene_id)
         return str(binding_scene.scene_id)
 
     def get_permissions(self):
@@ -352,29 +379,18 @@ class SceneReportGroupManageViewSet(SceneManageBaseViewSet):
     lookup_field = "group_id"
     group_bound_actions = {"update", "destroy"}
 
-    def _get_scene_id_from_request(self):
-        scene_id = self.request.query_params.get("scene_id") or self.request.data.get("scene_id")
-        if scene_id:
-            return scene_id
-        raise ValidationError(message=gettext("无法获取场景ID"))
-
     def _get_scene_id_from_group(self):
-        group_id = (
-            self.kwargs.get("group_id")
-            or self.request.query_params.get("group_id")
-            or self.request.data.get("group_id")
-        )
+        group_id = self.kwargs.get("group_id")
         if not group_id:
             raise ValidationError(message=gettext("无法获取分组ID"))
 
         group = get_object_or_404(SceneReportGroup, id=group_id)
+        validate_request_permission_targets(self.request, group_id=group_id, scene_id=group.scene_id)
         return str(group.scene_id)
 
     def get_permissions(self):
         get_instance_id = (
-            self._get_scene_id_from_group
-            if self.action in self.group_bound_actions
-            else self._get_scene_id_from_request
+            self._get_scene_id_from_group if self.action in self.group_bound_actions else self.get_scene_id
         )
         return [
             InstanceActionPermission(

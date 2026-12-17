@@ -39,6 +39,9 @@ class Table(DRFBaseModel):
     table_name: str  # 表名
     alias: Optional[str] = None  # 别名
     storage: Optional[str] = None  # 存储
+    # table_name 为内部构造的派生表（子查询字符串）时声明，豁免标识符白名单校验。
+    # 仅供构造子查询的内部代码使用，不暴露给任何请求参数。
+    raw_sql: bool = False
 
 
 class BaseField(BaseModel):

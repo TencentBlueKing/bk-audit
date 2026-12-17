@@ -11,7 +11,7 @@ from iam import Resource, Subject
 from iam.eval.constants import KEYWORD_BK_IAM_PATH
 from iam.utils import gen_perms_apply_data
 
-from apps.permission.handlers.actions import ActionMeta, get_action_by_id
+from apps.permission.handlers.actions import ActionEnum, ActionMeta, get_action_by_id
 from apps.permission.handlers.resource_types import get_resource_by_id
 from core.exceptions import PermissionException
 
@@ -252,6 +252,9 @@ class IAMV4Permission:
     def has_action_any_permission(self, action: Union[ActionMeta, str]) -> bool:
         """Approximate V3 policy-query existence checks with V4 direct auth or top-level lookup."""
         action = self._get_action(action)
+        if action.id == ActionEnum.LIST_RISK.id:
+            # Risk visibility follows scene grants; IAM cannot reverse-query child risks.
+            return bool(self.get_authorized_resource_ids(ActionEnum.VIEW_SCENE, "scene"))
         if self._is_v4_no_resource_action(action):
             return self.is_allowed(action, resources=[])
         for resource_type in self._action_auth_resource_types(action):

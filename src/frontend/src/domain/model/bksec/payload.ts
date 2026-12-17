@@ -24,7 +24,17 @@ export interface PreviewRiskPayload {
 
 export interface TicketPreviewRequest {
   risk_id: string;
-  bksec_config: BksecConfigPayload;
+  /** 策略配置页预览时传；风险列表手动发单不传，由后端按策略反查 */
+  bksec_config?: BksecConfigPayload;
+}
+
+export interface BksecDispatchRequest {
+  risk_ids: string[];
+}
+
+export interface BksecDispatchResult {
+  success_count: number;
+  failed: Array<{ risk_id: string; reason: string }>;
 }
 
 export interface TestSendRequest {

@@ -55,7 +55,7 @@
         </template>
         <template #content>
           <div
-            style="display: flex;width: 100%;flex-wrap: wrap;margin-top: -10px;">
+            style="display: flex;width: 100%;flex-wrap: wrap;gap: var(--bk-theme-form-item-gap);">
             <bk-vision-components
               v-for="comItem in comList"
               :key="comItem.raw_name"
@@ -63,7 +63,7 @@
               :config="comItem"
               :disabled="isUpdateSubmit"
               :report-lists-panels="reportListsPanels"
-              style="width: 22%;margin: 0 1.5%;margin-top: 10px;"
+              style="width: calc((100% - 3 * var(--bk-theme-form-item-gap)) / 4);"
               @change="(val: any) => handleVisionChange(val, comItem.raw_name)"
               @change-is-default-value="(val: boolean) => handleIsDefaultValue(val, comItem.description)" />
           </div>
@@ -93,27 +93,63 @@
         </template>
         <template #content>
           <div
-            style="display: flex;width: 100%;flex-wrap: wrap;margin-top: -10px;">
+            style="display: flex;width: 100%;flex-wrap: wrap;gap: var(--bk-theme-form-item-gap);">
             <div
               v-for="(variables, variableIndex) in toolInfoVariable"
               :key="variableIndex"
               :class="getClass(variables)"
-              style="width: 22%;margin: 0 1.5%;margin-top: 10px;">
+              style="width: calc((100% - 3 * var(--bk-theme-form-item-gap)) / 4);">
               <div class="variables-title">
                 <span
                   v-bk-tooltips="{
                     disabled: variables.display_name === '',
                     content: variables.display_name
                   }"> {{ variables.raw_name }}</span>
-                <bk-checkbox
-                  class="title-right"
-                  :disabled="isUpdateSubmit"
-                  :model-value="variables.is_default_value"
-                  size="small"
-                  @change="(checked: boolean | string | number) =>
-                    handleVariableDefaultValueToggle(checked === true, variableIndex)">
-                  {{ t('使用默认值') }}
-                </bk-checkbox>
+                <bk-popover
+                  ext-cls="default-value-confirm-pop"
+                  :is-show="showVariableConfirmIndex === variableIndex"
+                  :width="280"
+                  placement="top"
+                  theme="light"
+                  trigger="manual">
+                  <bk-checkbox
+                    class="title-right"
+                    :disabled="isUpdateSubmit"
+                    :model-value="variables.is_default_value"
+                    size="small"
+                    @change="(checked: boolean | string | number) =>
+                      handleVariableDefaultValueToggle(checked === true, variableIndex)">
+                    {{ t('使用默认值') }}
+                  </bk-checkbox>
+                  <template #content>
+                    <div
+                      class="default-value-confirm"
+                      style="font-size: var(--bk-theme-font-size-sm); line-height: var(--bk-theme-line-height-sm); color: var(--bk-theme-text-default);">
+                      <div style="display: flex; align-items: flex-start; gap: var(--bk-theme-space-8);">
+                        <audit-icon
+                          style="flex: none; font-size: 14px; color: var(--bk-theme-border-strong);"
+                          type="info-fill" />
+                        <span>{{ t('当启用「使用默认值」选项后，若在 BKVision 嵌入管理页面中对变量值进行修改，当前工具会有参数更新提示') }}</span>
+                      </div>
+                      <div
+                        class="confirm-actions"
+                        style="margin-top: var(--bk-theme-space-16); text-align: right;">
+                        <bk-button
+                          size="small"
+                          theme="primary"
+                          @click="handleConfirmVariableDefaultValue">
+                          {{ t('确认') }}
+                        </bk-button>
+                        <bk-button
+                          size="small"
+                          style="margin-left: var(--bk-theme-space-8)"
+                          @click="handleCancelVariableDefaultValue">
+                          {{ t('取消') }}
+                        </bk-button>
+                      </div>
+                    </div>
+                  </template>
+                </bk-popover>
               </div>
               <div>
                 <div
@@ -140,7 +176,6 @@
     @change-submit="handleUpdateSubmit" />
 </template>
 <script setup lang='tsx'>
-  import { InfoBox } from 'bkui-vue';
   import { nextTick, ref, watch } from 'vue';
   import { useI18n } from 'vue-i18n';
 
@@ -258,28 +293,38 @@
     });
   };
   // 变量是否使用默认值
+  const showVariableConfirmIndex = ref<number | null>(null);
+  // 勾选即时生效（输入框随之禁用），气泡只作说明与可撤销入口
   const handleVariableDefaultValueToggle = (checked: boolean, index: number) => {
+    const variable = toolInfoVariable.value[index];
     if (checked) {
-      InfoBox({
-        title: t('提示'),
-        closeIcon: false,
-        content: t('当启用「使用默认值」选项后，若在 BKVision 嵌入管理页面中对变量值进行修改，当前工具会有参数更新提示'),
-        onConfirm() {
-          const variable = toolInfoVariable.value[index];
-          toolInfoVariable.value[index] = {
-            ...variable,
-            is_default_value: true,
-            default_value: variable.raw_default_value || '',
-          };
-        },
-      });
+      toolInfoVariable.value[index] = {
+        ...variable,
+        is_default_value: true,
+        default_value: variable.raw_default_value || '',
+      };
+      showVariableConfirmIndex.value = index;
       return;
     }
-    const variable = toolInfoVariable.value[index];
     toolInfoVariable.value[index] = {
       ...variable,
       is_default_value: false,
     };
+    showVariableConfirmIndex.value = null;
+  };
+  const handleConfirmVariableDefaultValue = () => {
+    showVariableConfirmIndex.value = null;
+  };
+  const handleCancelVariableDefaultValue = () => {
+    const index = showVariableConfirmIndex.value;
+    if (index !== null) {
+      const variable = toolInfoVariable.value[index];
+      toolInfoVariable.value[index] = {
+        ...variable,
+        is_default_value: false,
+      };
+    }
+    showVariableConfirmIndex.value = null;
   };
 
   // 更新变量
@@ -514,6 +559,10 @@
       font-size: var(--bk-theme-font-size-sm);
       color: var(--bk-theme-text-default);
     }
+
+    :deep(.bk-checkbox-input) {
+      border-radius: var(--bk-theme-radius-4);
+    }
   }
 }
 
@@ -530,6 +579,13 @@
   display: inline-block;
   transform: rotate(-90deg);
   transition: transform .2s ease;
+}
+
+/* 气泡确认窗浮层在 body 下：公共主题的 overflow: hidden 会裁掉尖角，
+   且卡片阴影不是 Popover 阴影规范，仅对本气泡覆盖。 */
+:global(.bk-popover.bk-pop2-content.default-value-confirm-pop) {
+  overflow: visible;
+  box-shadow: var(--bk-theme-shadow-popover);
 }
 
 </style>

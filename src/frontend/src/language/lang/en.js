@@ -15,6 +15,7 @@
   to the current version of the project delivered to anyone in the future.
 */
 export default {
+  样例数据暂不可用: 'Sample data is temporarily unavailable',
   '': ' ',
   ' ': ' ',
   蓝鲸审计中心: 'BK Audit Center',
@@ -499,6 +500,7 @@ export default {
   正常: 'Normal',
   异常: 'Abnormal',
   '确认离开当前页？': 'Are you sure to leave current page ?',
+  离开: 'Leave',
   离开将会导致未保存信息丢失: 'Leaving will cause unsaved information to be lost',
   是否启用该策略: 'Do you want to enable this strategy ?',
   暂不启用: 'No',

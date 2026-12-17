@@ -105,7 +105,7 @@
     {
       title: t('变量名称'),
       colKey: 'name',
-      width: 200,
+      width: 260,
     },
     {
       title: t('引用方式'),
@@ -156,6 +156,8 @@
 <style lang="postcss" scoped>
 .risk-info {
   padding: var(--bk-theme-space-16) var(--bk-theme-space-32) 0;
+  background-color: var(--bk-theme-surface-default);
+  box-shadow: none;
 
   .search-input-box {
     position: relative;
@@ -176,6 +178,18 @@
 
   .search-input {
     width: 100%;
+  }
+
+  :deep(.audit-tdesign-list) {
+    border: none;
+    border-radius: 0;
+  }
+
+  :deep(.audit-tdesign-list),
+  :deep(.audit-tdesign-list *),
+  :deep(.audit-tdesign-list *::before),
+  :deep(.audit-tdesign-list *::after) {
+    box-shadow: none !important;
   }
 
   :deep(.t-table) {

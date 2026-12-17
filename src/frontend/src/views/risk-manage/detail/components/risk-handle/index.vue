@@ -294,6 +294,7 @@
     defaultValue: [],
     defaultParams: {
       scene_id: props.data.scene_id,
+      include_builtin: false,
     },
     // manual: true,
     onSuccess() {
@@ -593,6 +594,7 @@
     if (data.scene_id) {
       fetchApplicationsAll({
         scene_id: data.scene_id,
+        include_builtin: false,
       });
     }
   }, {

@@ -83,8 +83,10 @@ import '@/css/theme/index.css';
 
 window.changeConfirm = false;
 
-Promise.all([RootManageService.config(), EntryManageService.watermark(), RootManageService.getUserPermission()])
-  .then(async ([config, data]) => {
+RootManageService.config()
+  .then(async (config) => {
+    // Establish the login session before starting other requests that also use it.
+    const [data] = await Promise.all([EntryManageService.watermark(), RootManageService.getUserPermission()]);
     const BKApp = createApp(App);
     const rumStartup = readRumStartup(config.rum);
     sessionStorage.setItem('BK_AUDIT_CONFIG', JSON.stringify(configWithoutRumToken(config)));

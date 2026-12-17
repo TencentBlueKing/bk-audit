@@ -980,9 +980,17 @@ class AutoProcess(RiskFlowBaseHandler):
         pa_params = pa_params if pa_params is not None else (self.rule.pa_params if self.rule else {})
         if not isinstance(pa_params, dict):
             pa_params = {}
-        # BKSEC 自动规则：pa_params 存的是模板，派单时按当前风险渲染成终值。
+        # BKSEC 规则/手动发单：pa_params 存的是模板，派单时按当前风险渲染成终值。
         # 渲染上下文只组装一次（load_risk_events 为外部查询，不可按字段重复触发）
-        is_bksec_auto_rule = bool(getattr(self.rule, "auto_strategy_id", None))
+        # 自动规则、内置套餐或手动标志都触发 BKSEC 渲染（内置套餐可持久恢复）。
+        is_bksec_auto_rule = (
+            bool(getattr(self.rule, "auto_strategy_id", None))
+            or bool(getattr(self.process_application, "is_builtin", False))
+            or bool((pa_config or {}).get("bksec_manual"))
+        )
+        # 内部标志不写入流转历史 extra
+        if isinstance(pa_config, dict):
+            pa_config.pop("bksec_manual", None)
         bksec_context = None
         if is_bksec_auto_rule:
             from services.web.risk.bksec.render import build_render_context
@@ -1029,9 +1037,20 @@ class AutoProcess(RiskFlowBaseHandler):
         # 没有任务创建任务
         result = api.bk_sops.create_task(**params)
         api.bk_sops.start_task(task_id=result["task_id"], bk_biz_id=settings.DEFAULT_BK_BIZ_ID)
+        try:
+            task_status = api.bk_sops.get_task_status(task_id=result["task_id"], bk_biz_id=settings.DEFAULT_BK_BIZ_ID)
+        except Exception:  # NOCC:broad-except(状态查询失败不能丢掉已创建的任务关联)
+            # create/start 已成功，远端任务可能已经在执行；这里只回退为乐观 RUNNING，
+            # 保证执行记录和 task_id 落库，后续 sync_auto_result 会再刷新真实状态。
+            logger.exception(
+                "[AutoProcess] get_task_status failed, keep task_id=%s risk_id=%s",
+                result.get("task_id"),
+                self.risk.risk_id,
+            )
+            task_status = {"state": SOPSTaskStatus.RUNNING.value}
         process_result = {
             "task": result,
-            "status": api.bk_sops.get_task_status(task_id=result["task_id"], bk_biz_id=settings.DEFAULT_BK_BIZ_ID),
+            "status": task_status,
             # 套餐/任务快照：执行记录据此展示（历史节点无快照时由记录接口走规则链路兜底）
             "pa_id": self.process_application.id,
             "pa_name": self.process_application.name,

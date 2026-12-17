@@ -44,24 +44,30 @@ class RiskCallerPermission(BaseCallerPermission):
 
         current_type = kwargs.get("current_type")
         current_object_id = kwargs.get("current_object_id")
-        caller_validated = kwargs.get("caller_validated")
         # 1) 先校验风险查看权限（失败会抛出权限异常，成功继续）
-        if not caller_validated:
-            perm = RiskViewPermission(actions=[ActionEnum.LIST_RISK], resource_meta=ResourceEnum.RISK)
-            perm.has_risk_permission(instance_id, username)
+        perm = RiskViewPermission(actions=[ActionEnum.LIST_RISK], resource_meta=ResourceEnum.RISK)
+        perm.has_risk_permission(instance_id, username)
         # 2) 基于 current_type+current_object_id/extra_context 做关系校验
-        if current_type and current_object_id:
-            valid = self.extra_context_validate(current_type, current_object_id, instance_id, kwargs)
-            if not valid:
-                # 下钻权限校验失败诊断日志（保留用于排障定位）
-                logger.warning(
-                    "[drill_perm_diag] extra_context_validate failed: risk=%s current_type=%s current_object_id=%s",
-                    instance_id,
-                    current_type,
-                    current_object_id,
-                )
-            return valid
-        return True
+        # 缺少关联对象即拒绝：仅凭 caller 上下文无法确定实际访问目标，
+        # 放行等于允许调用方跳过原有工具/策略权限校验
+        if not current_type or not current_object_id:
+            logger.warning(
+                "[drill_perm_diag] missing drill context: risk=%s current_type=%s current_object_id=%s",
+                instance_id,
+                current_type,
+                current_object_id,
+            )
+            raise PermissionException(f'使用{CallerResourceType.RISK.value}:{instance_id}', '?')
+        valid = self.extra_context_validate(current_type, current_object_id, instance_id, kwargs)
+        if not valid:
+            # 下钻权限校验失败诊断日志（保留用于排障定位）
+            logger.warning(
+                "[drill_perm_diag] extra_context_validate failed: risk=%s current_type=%s current_object_id=%s",
+                instance_id,
+                current_type,
+                current_object_id,
+            )
+        return valid
 
     def extra_context_validate(self, current_type, current_object_id, instance_id, kwargs):
         # 如果存在current_type但current_type异常则检验不通过
@@ -157,19 +163,19 @@ def should_skip_permission(
 
 
 def extract_caller_context(source: Any) -> Tuple[Optional[str], Optional[str]]:
-    """从 dict 或 request 中提取 caller_resource_type 与 caller_resource_id"""
+    """从 dict 或 request 中提取 caller_resource_type 与 caller_resource_id
+
+    对 request 源只读取请求体：调用方上下文属于安全判定输入，
+    允许 query 参数覆盖会让鉴权层与执行层读到不同的一份数据。
+    """
+    if isinstance(source, _Mapping):
+        return source.get("caller_resource_type"), source.get("caller_resource_id")
     crt = None
     cri = None
-
-    if isinstance(source, _Mapping):
-        crt = source.get("caller_resource_type")
-        cri = source.get("caller_resource_id")
-        return crt, cri
-    for attr in ("data", "query_params"):
-        if hasattr(source, attr):
-            with suppress(Exception):
-                crt = crt or getattr(source, attr).get("caller_resource_type")
-                cri = cri or getattr(source, attr).get("caller_resource_id")
+    with suppress(Exception):
+        data = getattr(source, "data", None) or {}
+        crt = data.get("caller_resource_type")
+        cri = data.get("caller_resource_id")
     return crt, cri
 
 
@@ -183,6 +189,8 @@ def extract_extra_variables(source: Any) -> Dict[str, Any]:
       - event_start_time：当 current_type=tool 且调用方传入了执行变量时，提取事件开始时间
       - event_end_time：当 current_type=tool 且调用方传入了执行变量时，提取事件结束时间
       - drill_field：当 current_type=tool 时，指定应使用的字段 drill_config
+
+    对 request 源只读取请求体，与 extract_caller_context 保持同一数据源。
     """
     extra: Dict[str, Any] = {}
 
@@ -194,16 +202,14 @@ def extract_extra_variables(source: Any) -> Dict[str, Any]:
             "event_end_time",
             "drill_field",
             "tool_variables",
-            "caller_validated",
         ):
             extra[variable] = mapping.get(variable)
 
     if isinstance(source, _Mapping):
         _collect(source)
     else:
-        for attr in ("data", "query_params"):
-            if hasattr(source, attr):
-                _collect(getattr(source, attr))
+        with suppress(Exception):
+            _collect(getattr(source, "data", None) or {})
     return extra
 
 
@@ -695,3 +701,16 @@ def should_skip_permission_from(source: Any, username: str) -> bool:
     crt, cri = extract_caller_context(source)
     extras = extract_extra_variables(source)
     return should_skip_permission(crt, cri, username, **extras)
+
+
+def assert_caller_context_permission(source: Any, username: str, target_desc: str) -> None:
+    """资源层二次校验：请求携带调用方上下文时，必须校验通过才允许继续执行。
+
+    未携带上下文时由视图层的原有权限（UseToolPermission 等）把关，此处不拦截，
+    避免打断合法的直接执行；携带上下文却未通过校验则拒绝，防止视图层被绕过。
+    """
+    crt, cri = extract_caller_context(source)
+    if not crt or not cri:
+        return
+    if not should_skip_permission_from(source, username):
+        raise PermissionException(f'使用{target_desc}', '?')

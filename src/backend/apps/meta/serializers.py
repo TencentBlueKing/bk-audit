@@ -646,7 +646,7 @@ class GlobalMetaConfigPostSerializer(GlobalMetaConfigInfoSerializer):
     config_value = serializers.JSONField()
 
 
-class SystemSearchBaseSerialzier(serializers.Serializer):
+class SystemSearchBaseSerialzier(OptionalScopeQuerySerializer):
     namespace = serializers.CharField()
     system_ids = serializers.CharField(label=gettext_lazy("系统ID"), required=False, allow_null=True, allow_blank=True)
 

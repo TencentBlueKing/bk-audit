@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 
 import requests
 from bk_resource.exceptions import APIRequestError
-from django.core.exceptions import ImproperlyConfigured
+from django.core.exceptions import ImproperlyConfigured, PermissionDenied
 from django.test import RequestFactory, SimpleTestCase, override_settings
 from urllib3.exceptions import ReadTimeoutError
 
@@ -110,9 +110,10 @@ class ListPerformanceTests(SimpleTestCase):
         }
 
     def transport(self, method, url, **kwargs):
-        self.assertEqual(method, "GET")
         path = urlparse(url).path
-        params = kwargs.get("params", {})
+        if not path.endswith("/dataset_list_raw/"):
+            self.assertEqual(method, "GET")
+        params = kwargs.get("params", {}) if method == "GET" else kwargs.get("json", {})
         auth = json.loads(kwargs["headers"]["x-bkapi-authorization"])
         self.assertEqual(kwargs["headers"]["X-Bk-Tenant-Id"], "tenant_a")
         platform = auth.get("bk_username") == "synthetic_admin"
@@ -127,7 +128,26 @@ class ListPerformanceTests(SimpleTestCase):
                 },
             )
             self.assertNotIn("cookie", {key.lower() for key in kwargs["headers"]})
-        if path.endswith("/namespaces"):
+        if path.endswith("/dataset_list_raw/"):
+            self.assertEqual(method, "POST")
+            self.assertFalse(platform)
+            kind = "UserDatasetListRaw"
+            self.assertEqual(params, {})
+            self.assertNotIn("page", params)
+            self.assertNotIn("page_size", params)
+            namespace = path.split("/dataset/", 1)[1].split("/", 1)[0]
+            # 不带 permissions 时上游按当前用户身份返回项目内可查询数据集。
+            rows = [
+                row
+                for row in deepcopy(self.rows.get(namespace, []))
+                if auth["bk_username"] != "user_b"
+                and row["dataset_name"] not in self.denied_for_all_users
+                and row["permissions"].get("query") is True
+            ]
+            for row in rows:
+                row["permission_result"] = {"query": True}
+            data = {"pages_num": int(bool(rows)), "list": rows}
+        elif path.endswith("/namespaces"):
             kind = "NamespacesList" if platform else "UserNamespacesList"
             data = [
                 {
@@ -354,15 +374,155 @@ class ListPerformanceTests(SimpleTestCase):
             )
         )
 
-    def test_mine_keeps_all_projects_pages_and_strict_query_permissions(self):
-        # 过滤前要多读两页；147_也匹配47_，必须继续按业务号精确剔除。
+    def test_mine_bulk_reads_keep_all_projects_raw_datasets_and_query_permissions(self):
+        # 按项目英文名批量读取后仅按逻辑ID去重，不再按业务号前缀剔除。
         unrelated = [{**self.row(i), "dataset_name": f"48_other_{i}"} for i in range(201)]
         self.rows["project_999"] = unrelated + self.rows["project_999"]
         self.rows["shared"].append({**self.row(300), "dataset_name": "147_other_300"})
         result = ListTables().request({"table_type": "MineBizRt", "bk_biz_id": 47})
-        self.assertEqual([row["value"] for row in result], [self.rt_id(i) for i in range(152)])
-        self.assertEqual(Counter(row["kind"] for row in self.calls), {"UserNamespacesList": 1, "UserDatasetList": 123})
-        self.assertTrue(any("project_999" in row["path"] and row["params"].get("page") == 2 for row in self.calls))
+        self.assertEqual(
+            [row["value"] for row in result],
+            ["147_other_300"] + [self.rt_id(i) for i in range(152)] + sorted(f"48_other_{i}" for i in range(201)),
+        )
+        self.assertEqual(
+            Counter(row["kind"] for row in self.calls), {"UserNamespacesList": 1, "UserDatasetListRaw": 122}
+        )
+        self.assertTrue(any("project_999" in row["path"] and row["params"] == {} for row in self.calls))
+
+    def raw_dataset_request(self, cls, *, body=None, data=None, **kwargs):
+        """直接调用原始数据集资源，返回响应与实际发出的请求参数。"""
+        endpoint = cls()
+        response = requests.Response()
+        response.status_code = 200
+        response._content = json.dumps(
+            {"result": True, "code": "00", "data": {"list": []} if data is None else data}
+        ).encode()
+        with mock.patch.object(endpoint.session, "request", return_value=response) as send:
+            result = endpoint.request({"tenant": "tenant_a", "namespace": "project_999", **(body or {})}, **kwargs)
+        return result, send.call_args.kwargs
+
+    def test_raw_dataset_request_keeps_only_explicit_body_fields(self):
+        data = {"pages_num": 1, "list": [self.row(0)]}
+        combinations = (
+            ({}, {}),
+            ({"page": 1, "page_size": 10}, {"page": 1, "page_size": 10}),
+            (
+                {"page": 1, "page_size": 10, "permissions": ["view", "query"]},
+                {"page": 1, "page_size": 10, "permissions": ["view", "query"]},
+            ),
+            (
+                {"permissions": ["view", "query", "edit", "delete"]},
+                {"permissions": ["view", "query", "edit", "delete"]},
+            ),
+            ({"page": None, "page_size": None, "permissions": None}, {}),
+            ({"permissions": []}, {"permissions": []}),
+        )
+        for body, expected in combinations:
+            with self.subTest(body=body):
+                result, sent = self.raw_dataset_request(sdk.DatasetListRaw, body=body, data=data)
+                self.assertEqual(result, data)
+                self.assertEqual(sent["method"], "POST")
+                self.assertTrue(sent["url"].endswith("/v4/databus/dataset/project_999/dataset_list_raw/"))
+                self.assertEqual(sent["json"], expected)
+                self.assertEqual(sent["headers"]["X-Bk-Tenant-Id"], "tenant_a")
+                self.assertEqual(
+                    json.loads(sent["headers"]["x-bkapi-authorization"]),
+                    {
+                        "bk_app_code": "synthetic_app",
+                        "bk_app_secret": "synthetic_secret",
+                        "bk_username": "synthetic_admin",
+                        "access_token": "synthetic_platform_token",
+                    },
+                )
+                self.assertNotIn("cookie", {key.lower() for key in sent["headers"]})
+
+    def test_raw_dataset_optional_response_fields_do_not_raise(self):
+        for body in ({}, {"page": 1, "page_size": 10}, {"permissions": ["query"]}):
+            for data in ({}, {"list": []}, {"pages_num": 0, "list": []}, {"pages_num": 1, "list": [self.row(0)]}):
+                with self.subTest(body=body, data=data):
+                    result, _ = self.raw_dataset_request(
+                        sdk.UserDatasetListRaw, body=body, data=data, _request=self.request
+                    )
+                    self.assertEqual(result, data)
+
+    def test_raw_dataset_personal_identity_ignores_spoofed_username(self):
+        data = {"pages_num": 1, "list": [self.row(0)]}
+        result, sent = self.raw_dataset_request(
+            sdk.UserDatasetListRaw,
+            body={"permissions": ["query"]},
+            data=data,
+            _request=self.request,
+            bk_username="spoofed",
+            _is_backend=True,
+        )
+        self.assertEqual(result, data)
+        self.assertEqual(sent["json"], {"permissions": ["query"]})
+        self.assertEqual(
+            json.loads(sent["headers"]["x-bkapi-authorization"]),
+            {
+                "bk_app_code": "synthetic_app",
+                "bk_app_secret": "synthetic_secret",
+                "bk_username": "user_a",
+                "bk_token": "synthetic",
+            },
+        )
+        self.assertEqual(sent["headers"]["X-Bk-Tenant-Id"], "tenant_a")
+        self.assertIs(self.auth.call_args.args[0], self.request)
+
+    def test_raw_dataset_anonymous_request_never_borrows_platform_identity(self):
+        endpoint = sdk.UserDatasetListRaw()
+        with mock.patch("api.bk_base_v4.default.get_local_request", return_value=None), mock.patch.object(
+            endpoint.session, "request"
+        ) as send, self.assertRaises(PermissionDenied):
+            endpoint.request({"tenant": "tenant_a", "namespace": "project_999", "permissions": ["query"]})
+        send.assert_not_called()
+
+    def test_raw_dataset_post_uses_sdk_default_timeout_inside_read_scope(self):
+        """目录成功后 raw POST 按剩余预算设超时，其他写入类 POST 仍用 SDK 默认超时。"""
+        captured = []
+        original_before = sdk.BkBaseV4Resource.before_request
+
+        def capture(resource, kwargs):
+            result = original_before(resource, kwargs)
+            if resource.action.endswith("/dataset_list_raw/") or isinstance(resource, sdk.DirectAuthByResources):
+                captured.append((resource, kwargs.get("timeout")))
+            return result
+
+        context = {
+            "version": "v4",
+            "tenant": "tenant_a",
+            "namespace": "audit",
+            "user": "user_a",
+            "request": self.request,
+        }
+        with mock.patch.object(sdk.BkBaseV4Resource, "before_request", capture):
+            with metadata.list_read_scope():
+                projects, request = table.v4_projects(context, namespace=None)
+                self.assertTrue(projects)
+                remaining = sdk.READ_DEADLINE.get() - time.monotonic()
+                self.assertGreater(remaining, 0)
+                self.assertTrue(table.list_v4_raw_tables(context, projects, request))
+            response = requests.Response()
+            response.status_code = 200
+            response.url = "https://bkbase_v4/v4/auth/users/direct_auth_by_resources/"
+            response.request = requests.Request("POST", response.url).prepare()
+            response._content = json.dumps({"result": True, "code": "00", "data": []}).encode()
+            write = sdk.DirectAuthByResources()
+            with mock.patch.object(write.session, "request", return_value=response):
+                write.request(
+                    {"tenant": "tenant_a", "user_id": "actual_user", "resource_ids": ["7_a"]},
+                    _request=self.request,
+                    _is_backend=True,
+                )
+        raw_timeouts = [timeout for resource, timeout in captured if resource.action.endswith("/dataset_list_raw/")]
+        write_timeouts = [timeout for resource, timeout in captured if isinstance(resource, sdk.DirectAuthByResources)]
+        self.assertTrue(raw_timeouts)
+        self.assertTrue(all(hasattr(timeout, "total") for timeout in raw_timeouts))
+        self.assertTrue(all(0 < timeout.total <= remaining for timeout in raw_timeouts))
+        self.assertTrue(all(timeout.total <= sdk.READ_MAX_TIMEOUT for timeout in raw_timeouts))
+        self.assertTrue(all(timeout.total < sdk.UserDatasetListRaw.TIMEOUT for timeout in raw_timeouts))
+        self.assertEqual(write_timeouts, [sdk.DirectAuthByResources.TIMEOUT])
+        self.assertIsNone(sdk.READ_DEADLINE.get())
 
     def test_unselected_business_keeps_other_business_tables(self):
         self.rows["shared"].append({**self.row(300), "dataset_name": "147_other_300"})
@@ -683,7 +843,7 @@ class ListPerformanceTests(SimpleTestCase):
                 ), self.assertRaises(
                     APIRequestError
                 ) as raised:
-                    ListTables().request({"table_type": "MineBizRt", "bk_biz_id": 47})
+                    permissions.get_project_data(project_id=1)
                 self.assertIs(raised.exception.__cause__, failure)
                 self.assertEqual(sorted(entered), [("failure_0", 1), ("failure_1", 1)])
                 self.assertCountEqual(exited, entered)
@@ -742,7 +902,7 @@ class ListPerformanceTests(SimpleTestCase):
 
         def concurrent(method, url, **kwargs):
             nonlocal active, peak
-            if url.endswith("/dataset_list/") and kwargs.get("params", {}).get("page") == 1:
+            if url.endswith("/dataset_list_raw/") and kwargs["json"] == {}:
                 with self.lock:
                     active += 1
                     peak = max(peak, active)
@@ -780,6 +940,36 @@ class ListPerformanceTests(SimpleTestCase):
         self.assertEqual([row["kind"] for row in self.calls], ["UserNamespacesList"])
         self.assertIsNone(sdk.READ_DEADLINE.get())
 
+    def test_in_flight_raw_post_is_interrupted_by_remaining_budget(self):
+        """预算耗尽后在途 raw POST 按剩余预算中断，不拖到自身 120ms 才返回。"""
+        self.projects = ["budget_a", "budget_b"]
+        original = self.transport
+        entered, timeouts = [], []
+
+        def slow_raw(method, url, **kwargs):
+            if url.endswith("/dataset_list_raw/"):
+                timeout = kwargs["timeout"]
+                self.assertTrue(hasattr(timeout, "total"))
+                timeouts.append(timeout.total)
+                entered.append(url)
+                # 模拟真实 requests 按 total 中断读；请求本身需要 120ms。
+                time.sleep(min(0.12, timeout.total))
+                raise requests.Timeout("Synthetic deadline-bound raw POST")
+            return original(method, url, **kwargs)
+
+        with mock.patch.object(metadata, "LIST_READ_BUDGET_SECONDS", 0.025), override_settings(
+            BKBASE_V4_LIST_READ_WORKERS=1
+        ), mock.patch("requests.sessions.Session.request", side_effect=slow_raw):
+            started = time.monotonic()
+            with self.assertRaises(BKBaseReadTimeout):
+                ListTables().request({"table_type": "MineBizRt", "bk_biz_id": 47})
+            elapsed = time.monotonic() - started
+        self.assertEqual(len(entered), 1)
+        self.assertTrue(all(0 < timeout <= 0.025 for timeout in timeouts))
+        self.assertLess(elapsed, 0.1)
+        self.assertFalse(any(thread.name.startswith("bkbase-list") for thread in threading.enumerate()))
+        self.assertIsNone(sdk.READ_DEADLINE.get())
+
     def test_single_http_timeout_is_a_clear_gateway_timeout(self):
         with mock.patch("requests.sessions.Session.request", side_effect=requests.Timeout("Synthetic timeout")):
             with self.assertRaises(BKBaseReadTimeout) as raised:
@@ -788,7 +978,7 @@ class ListPerformanceTests(SimpleTestCase):
         self.assertIsNone(sdk.READ_DEADLINE.get())
 
     def test_response_body_read_timeout_is_a_clear_gateway_timeout(self):
-        for endpoint in ("/namespaces", "/dataset_list/"):
+        for endpoint in ("/namespaces", "/dataset_list_raw/"):
             with self.subTest(endpoint=endpoint):
                 timeout = ReadTimeoutError(None, "/synthetic/", "Synthetic response body timeout")
                 original = self.transport
@@ -796,7 +986,10 @@ class ListPerformanceTests(SimpleTestCase):
                 def body_timeout(method, url, **kwargs):
                     if not url.endswith(endpoint):
                         return original(method, url, **kwargs)
-                    self.assertGreater(sdk.READ_DEADLINE.get() - time.monotonic(), 1)
+                    deadline = sdk.READ_DEADLINE.get()
+                    # bounded_read_map 用 copy_context 传递预算，子线程同样读到有效截止时间。
+                    self.assertIsNotNone(deadline)
+                    self.assertGreater(deadline - time.monotonic(), 1)
                     response = requests.Response()
                     response.status_code = 200
                     response.raw = SimpleNamespace(stream=mock.Mock(side_effect=timeout))
@@ -854,7 +1047,7 @@ class ListPerformanceTests(SimpleTestCase):
             BKBASE_V4_LIST_READ_WORKERS=2
         ), mock.patch("requests.sessions.Session.request", side_effect=slow_pages):
             with self.assertRaises(BKBaseReadTimeout):
-                ListTables().request({"table_type": "MineBizRt", "bk_biz_id": 47})
+                permissions.get_project_data(project_id=1)
         self.assertEqual(len(entered), 2)
         self.assertTrue(all(0 < timeout <= 0.2 for timeout in timeouts))
         self.assertFalse(any(thread.name.startswith("bkbase-list") for thread in threading.enumerate()))
@@ -879,7 +1072,7 @@ class ListPerformanceTests(SimpleTestCase):
         with override_settings(BKBASE_V4_LIST_READ_WORKERS=2), mock.patch(
             "requests.sessions.Session.request", side_effect=failing
         ), self.assertRaises(APIRequestError):
-            ListTables().request({"table_type": "MineBizRt", "bk_biz_id": 47})
+            permissions.get_project_data(project_id=1)
         self.assertEqual(set(entered), {"failure_0", "failure_1"})
         self.assertFalse(any(thread.name.startswith("bkbase-list") for thread in threading.enumerate()))
         self.assertIsNone(sdk.READ_DEADLINE.get())
@@ -925,7 +1118,7 @@ class ListPerformanceTests(SimpleTestCase):
         self.assertEqual(second, [])
         self.assertEqual(Counter(row["kind"] for row in self.calls)["UserNamespacesList"], 2)
 
-    def test_incomplete_personal_page_fails_instead_of_partial_success(self):
+    def test_incomplete_page_fails_instead_of_partial_success(self):
         original = self.transport
 
         def truncated(method, url, **kwargs):
@@ -938,4 +1131,4 @@ class ListPerformanceTests(SimpleTestCase):
 
         with mock.patch("requests.sessions.Session.request", side_effect=truncated):
             with self.assertRaises(BKBaseResourceMappingError):
-                ListTables().request({"table_type": "MineBizRt", "bk_biz_id": 47})
+                permissions.get_project_data(project_id=1)

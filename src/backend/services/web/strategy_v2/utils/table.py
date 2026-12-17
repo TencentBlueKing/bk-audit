@@ -17,12 +17,14 @@ to the current version of the project delivered to anyone in the future.
 """
 
 import abc
+import re
 from typing import List, Set
 
-from bk_resource import resource
+from bk_resource import api, resource
 from blueapps.utils.logger import logger
 from blueapps.utils.request_provider import get_request_username
 from django.conf import settings
+from django.core.exceptions import PermissionDenied
 from django.db.models import Q
 from django.utils.module_loading import import_string
 
@@ -94,6 +96,55 @@ class TableHandler:
         return data
 
 
+_RAW_RT_ID = re.compile(r"[0-9]+_[A-Za-z0-9_]+")
+
+
+def _raw_tables(batch):
+    """解析单个项目的 dataset_list_raw 响应；只保留可被保存链路核权的逻辑 RT ID。"""
+    # dataset_list_raw 的行用 name/alias；dataset_name/dataset_alias 属于正式 dataset_list。
+    if not isinstance(batch, dict) or not isinstance(batch.get("list"), list):
+        raise BKBaseResourceMappingError(message="Invalid raw Dataset list response")
+    tables = {}
+    for row in batch["list"]:
+        if not isinstance(row, dict):
+            raise BKBaseResourceMappingError(message="Invalid raw Dataset row")
+        # 不请求 permissions 时行里没有权限结果；带上权限结果则严格按 query=True 收敛。
+        grant = row.get("permission_result") or row.get("permissions")
+        if grant is not None and (not isinstance(grant, dict) or grant.get("query") is not True):
+            continue
+        rt_id = row.get("name") or row.get("dataset_name")
+        # 保存链路 check_owner_result_tables 只接受标准逻辑 RT ID；混入其他名称时不能进入候选。
+        if not isinstance(rt_id, str) or not _RAW_RT_ID.fullmatch(rt_id):
+            continue
+        alias = row.get("alias") or row.get("dataset_alias")
+        tables.setdefault(rt_id, alias if isinstance(alias, str) and alias else rt_id)
+    return tables
+
+
+def list_v4_raw_tables(context, projects, request):
+    """按项目英文名并发读取 V4 原始数据集，沿用列表读预算，按逻辑 ID 去重。"""
+
+    def read(namespace):
+        return api.bk_base_v4.user_dataset_list_raw(tenant=context["tenant"], namespace=namespace, _request=request)
+
+    tables = {}
+    for batch in bkbase_metadata.bounded_read_map(read, projects):
+        for rt_id, alias in _raw_tables(batch).items():
+            tables.setdefault(rt_id, alias)
+    return [{"result_table_id": rt_id, "result_table_name": alias} for rt_id, alias in sorted(tables.items())]
+
+
+def v4_projects(context, *, namespace=None):
+    """取当前用户项目目录；显式项目名必须先核权，再作为 dataset_list_raw 的路径参数。"""
+    request = bkbase_permissions.require_user(context)
+    projects = bkbase_permissions.list_user_projects(context=context)
+    if namespace is not None:
+        if namespace not in projects:
+            raise PermissionDenied("BKBase project is not accessible to the authenticated user")
+        projects = [namespace]
+    return projects, request
+
+
 @bkbase_metadata.list_read_scope()
 def list_scoped_v4_tables(
     *, table_type, namespace, bkbase_namespace=None, result_table_ids=None, scene_id=None, skip_missing=False
@@ -102,8 +153,9 @@ def list_scoped_v4_tables(
     if get_bkbase_version() != BKBaseVersion.V4 or table_type not in ("BizRt", "BuildIn", "MineBizRt"):
         raise BKBaseResourceMappingError(message="Unsupported scoped BKBase table type or version")
     if table_type == "MineBizRt":
-        # 个人表沿用原有场景外提交语义，不套用平台候选的排除项、场景交集或Binding筛选。
-        return bkbase_permissions.list_user_namespace_result_tables(bkbase_namespace)
+        context = get_bkbase_context(user=bkbase_permissions.get_request_username() or "")
+        projects, request = v4_projects(context, namespace=bkbase_namespace)
+        return list_v4_raw_tables(context, projects, request) if projects else []
     context = {**get_bkbase_context(), "rt_namespaces": {}}
     tables = (
         bkbase_permissions.list_namespace_result_tables(bkbase_namespace, context=context)
@@ -166,20 +218,8 @@ class EventLogTableHandler(TableHandler):
             # 如果检查失败，抛出异常
             raise Exception(f"检查场景授权系统失败: {str(e)}")
 
-        collector_plugin_id = GlobalMetaConfig.get(
-            config_key=COLLECTOR_PLUGIN_ID,
-            config_level=ConfigLevelChoices.NAMESPACE.value,
-            instance_key=self.namespace,
-        )
-        plugin = CollectorPlugin.objects.get(collector_plugin_id=collector_plugin_id)
-        return [
-            {
-                "label": plugin.collector_plugin_name,
-                "value": CollectorPlugin.make_table_id(
-                    settings.DEFAULT_BK_BIZ_ID, plugin.collector_plugin_name_en
-                ).replace(".", "_"),
-            }
-        ]
+        plugin = CollectorPlugin.get_namespace_collector(self.namespace)
+        return [{"label": plugin.collector_plugin_name, "value": plugin.result_table_id}]
 
 
 class BuildInTableHandler(TableHandler):
@@ -336,22 +376,30 @@ class MineBizRtTableHandler(TableHandler):
     def __init__(self, table_type: str, *args, **kwargs):
         super().__init__(table_type)
         self.bk_biz_id = kwargs.get("bk_biz_id")
+        self.bkbase_namespace = kwargs.get("bkbase_namespace")
         self.bk_username = get_request_username() or ""
 
-    def list_tables(self) -> List[dict]:
-        """
-        获取列表数据
-        - 不传 bk_biz_id: 只返回业务列表
-        - 传 bk_biz_id: 返回该业务下的结果表
-        """
+    @bkbase_metadata.list_read_scope()
+    def list_v4_tables(self) -> List[dict]:
+        """先取个人项目，再按项目英文名用 dataset_list_raw 读取，一级返回结果表。"""
+        context = get_bkbase_context(user=self.bk_username)
+        projects, request = v4_projects(context, namespace=self.bkbase_namespace)
+        if not projects:
+            return []
+        return [
+            {"label": row["result_table_name"], "value": row["result_table_id"]}
+            for row in list_v4_raw_tables(context, projects, request)
+        ]
+
+    def list_v3_tables(self) -> List[dict]:
+        """保留 V3 原有业务目录与按业务取表协议，失败时按旧行为返回空列表。"""
         try:
-            # V4已选业务直接读取个人表权限，避免先为未使用的业务列表重复枚举。
-            if not self.bk_biz_id or get_bkbase_version() == BKBaseVersion.V3:
-                biz_list_result = bkbase_permissions.get_bizs_list(
-                    bk_username=self.bk_username, action_id=UserAuthActionEnum.RT_QUERY, dimension=AUTH_DIMENSION_BIZ
-                )
-                if not isinstance(biz_list_result, list):
-                    return []
+            # V3 沿用旧协议：先校验业务列表，再按是否指定业务返回目录或结果表。
+            biz_list_result = bkbase_permissions.get_bizs_list(
+                bk_username=self.bk_username, action_id=UserAuthActionEnum.RT_QUERY, dimension=AUTH_DIMENSION_BIZ
+            )
+            if not isinstance(biz_list_result, list):
+                return []
 
             # 如果指定了业务 ID，只返回该业务下的结果表
             if self.bk_biz_id:
@@ -368,8 +416,6 @@ class MineBizRtTableHandler(TableHandler):
                     if isinstance(result_tables, dict)
                     else []
                 )
-
-                # 返回结果表列表
                 return [
                     {
                         "label": rt.get("result_table_name", ""),
@@ -390,14 +436,17 @@ class MineBizRtTableHandler(TableHandler):
             # 按业务 ID 排序
             biz_trees.sort(key=lambda x: int(x["value"]) if x["value"].isdigit() else 0)
             return biz_trees
-
         except BKBaseResourceMappingError:
             raise
         except Exception as e:
-            if get_bkbase_version() == BKBaseVersion.V4:
-                raise
             logger.error("[ListTables] 获取业务列表失败: %s", e)
             return []
+
+    def list_tables(self) -> List[dict]:
+        """V4 走项目原始数据集，V3 保留业务目录及按业务取表协议。"""
+        if get_bkbase_version() == BKBaseVersion.V4:
+            return self.list_v4_tables()
+        return self.list_v3_tables()
 
 
 class RuleAuditSourceTypeChecker:

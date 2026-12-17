@@ -27,7 +27,7 @@ from apps.meta.models import System
 from apps.meta.permissions import SearchLogPermission, SearchLogSystemSearchPermission
 from apps.meta.views.system_views import SystemsViewSet
 from apps.permission.handlers.actions import ActionEnum
-from apps.permission.handlers.drf import AnyOfPermissions
+from apps.permission.handlers.drf import AnyOfPermissions, IAMPermission
 from core.exceptions import PermissionException
 from services.web.common.constants import ScopeType
 from services.web.scene.models import Scene, SceneSystem
@@ -185,15 +185,19 @@ class TestSearchLogPermission(TestCase):
 
 
 class TestSystemsViewSetPermissions(TestCase):
-    def test_create_system_has_no_iam_permission_check(self):
+    def test_create_system_requires_platform_permission(self):
         view = SystemsViewSet()
         view.action = "create"
 
-        self.assertEqual(view.get_permissions(), [])
+        permission = view.get_permissions()[0]
+        self.assertIsInstance(permission, IAMPermission)
+        self.assertEqual(permission.actions, [ActionEnum.MANAGE_PLATFORM])
 
     def test_update_audit_status_requires_system_admin_permission_without_source_check(self):
         view = SystemsViewSet()
         view.action = "audit_status"
+        view.kwargs = {"system_id": "test-system"}
+        view.request = SimpleNamespace(query_params={}, data={})
 
         permissions = view.get_permissions()
 

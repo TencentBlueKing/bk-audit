@@ -166,7 +166,7 @@
   import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
   import { useRoute, useRouter } from 'vue-router';
 
-  import { InfoBox } from 'bkui-vue';
+  import { openAuditConfirm } from '@utils/assist/audit-confirm';
 
   import ToolManageService from '@service/tool-manage';
 
@@ -343,14 +343,12 @@
   // 关闭所有确认弹窗（使用 InfoBox）
   const handleContextCloseAll = () => {
     hideContextMenu();
-    InfoBox({
+    openAuditConfirm({
+      kind: 'danger',
       title: '确认关闭所有工具？',
-      subTitle: '关闭后将返回工具广场',
+      description: '关闭后将返回工具广场',
       confirmText: '关闭',
       cancelText: '取消',
-      headerAlign: 'center' as any,
-      contentAlign: 'center' as any,
-      confirmButtonTheme: 'danger' as any,
       onConfirm: () => {
         emit('close');
       },

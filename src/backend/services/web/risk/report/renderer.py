@@ -308,6 +308,7 @@ def _render_template(
     variables: dict[str, Any],
     max_workers: int = 10,
     checkpoint_key: str | None = None,
+    checkpoint_version: str | None = None,
 ) -> str:
     """渲染模板
 
@@ -323,6 +324,7 @@ def _render_template(
         variables: 普通变量字典，会直接传递给Jinja2渲染
         max_workers: 线程池最大工作线程数
         checkpoint_key: 渲染任务标识；传入时按任务复用已完成变量结果，避免限流重投重复调用
+        checkpoint_version: 渲染输入指纹；传入时校验缓存与当前配置/事件版本一致，变化则丢弃旧断点
 
     Returns:
         渲染后的字符串
@@ -349,7 +351,12 @@ def _render_template(
             logger_celery.exception("[RenderTemplate] checkpoint load failed")
             cached = None
         if isinstance(cached, dict):
-            checkpoint_results.update(cached)
+            if checkpoint_version is not None:
+                # 带版本指纹的断点仅在输入一致时复用；配置或事件水位变化时整份丢弃
+                if cached.get("version") == checkpoint_version and isinstance(cached.get("results"), dict):
+                    checkpoint_results.update(cached["results"])
+            else:
+                checkpoint_results.update(cached)
     results: dict[str, Any] = dict(checkpoint_results)
     pending_calls = [call for call in provider_calls if call.original_expr not in results]
     rate_limit_error: AgentRateLimited | None = None
@@ -381,8 +388,13 @@ def _render_template(
     if rate_limit_error is not None:
         # 成功变量一次性写入 checkpoint，重投时不会再执行；限流异常交给 AIAgentTask 退避重投
         if checkpoint_key:
+            payload: dict[str, Any] = (
+                {"version": checkpoint_version, "results": checkpoint_results}
+                if checkpoint_version is not None
+                else checkpoint_results
+            )
             try:
-                cache.set(_checkpoint_cache_key(checkpoint_key), checkpoint_results, timeout=_CHECKPOINT_TIMEOUT)
+                cache.set(_checkpoint_cache_key(checkpoint_key), payload, timeout=_CHECKPOINT_TIMEOUT)
             except Exception:  # NOCC:broad-except(写入失败不能覆盖限流异常，否则重投语义丢失)
                 logger_celery.exception("[RenderTemplate] checkpoint save failed")
         raise rate_limit_error
@@ -410,8 +422,7 @@ def _render_template(
 @celery_app.task(
     bind=True,
     base=AIAgentTask,
-    queue=AIWorkloadQueue.RISK_SINGLE,
-    rate_limit=settings.RISK_SINGLE_ANALYSE_TASK_RATE_LIMIT,
+    queue=AIWorkloadQueue.DEFAULT,
     max_retries=settings.AI_AGENT_TASK_MAX_RETRIES,
     acks_late=True,
     time_limit=settings.RENDER_TASK_TIMEOUT,

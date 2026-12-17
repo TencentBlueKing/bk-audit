@@ -24,6 +24,7 @@ from bk_resource.utils.common_utils import get_md5
 from django.conf import settings
 from django.core.cache import cache
 
+from core.models import get_request_username
 from services.web.common.constants import ScopeQueryField
 from services.web.vision.constants import KeyVariable, PanelType
 from services.web.vision.handlers.filter import (
@@ -48,7 +49,11 @@ def modify_panel_meta(handler: DataFilter, chart_config: dict, vision_data: dict
 
 
 class VariablesBasedDataSetQueryCacheMixIn:
-    """基于panel_id+variables进行缓存的数据集查询"""
+    """基于panel_id+variables+用户进行缓存的数据集查询
+
+    缓存查找发生在权限过滤（BasicVisionHandlerMixIn.check_data）之后，
+    缓存键额外纳入用户名，使缓存条目按用户隔离。
+    """
 
     def query_dataset(self, params: dict) -> dict:
         option = params.get("option", {})
@@ -67,8 +72,8 @@ class VariablesBasedDataSetQueryCacheMixIn:
         return result
 
     def _generate_cache_key(self, variables: dict, panel_id) -> Optional[str]:
-        """根据variables生成缓存键"""
-        cache_key = json.dumps(variables, sort_keys=True) + '_' + panel_id
+        """根据variables+panel_id+用户名生成缓存键"""
+        cache_key = json.dumps(variables, sort_keys=True) + '_' + panel_id + '_' + get_request_username()
         return "variables_based_data_set_query_cache_" + get_md5(cache_key.encode())
 
 
@@ -205,15 +210,23 @@ class ScenarioViewHandler(BasicVisionHandlerMixIn, VisionHandler):
     filter_handler_class = ScenarioViewFilter
 
 
-class SystemDiagnosisVisionHandler(VariablesBasedDataSetQueryCacheMixIn, BasicVisionHandlerMixIn, VisionHandler):
-    """系统诊断审计报表数据处理器，支持基于独立诊断权限的系统过滤"""
+class SystemDiagnosisVisionHandler(BasicVisionHandlerMixIn, VariablesBasedDataSetQueryCacheMixIn, VisionHandler):
+    """系统诊断审计报表数据处理器，支持基于独立诊断权限的系统过滤
+
+    继承顺序保证权限过滤（check_data）先于缓存查找执行：
+    未通过过滤的输入直接抛错，不读缓存也不写缓存。
+    """
 
     action_key_variable = KeyVariable.SYSTEM_ID
     filter_handler_class = SystemDiagnosisFilter
 
 
-class SingleSystemDiagnosisVisionHandler(VariablesBasedDataSetQueryCacheMixIn, BasicVisionHandlerMixIn, VisionHandler):
-    """单系统诊断审计报表数据处理器，支持基于管理员权限的系统过滤"""
+class SingleSystemDiagnosisVisionHandler(BasicVisionHandlerMixIn, VariablesBasedDataSetQueryCacheMixIn, VisionHandler):
+    """单系统诊断审计报表数据处理器，支持基于管理员权限的系统过滤
+
+    继承顺序保证权限过滤（check_data）先于缓存查找执行：
+    未通过过滤的输入直接抛错，不读缓存也不写缓存。
+    """
 
     action_key_variable = KeyVariable.SYSTEM_ID
     filter_handler_class = SingleSystemDiagnosisFilter

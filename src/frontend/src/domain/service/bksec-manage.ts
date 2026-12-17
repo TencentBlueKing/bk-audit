@@ -43,7 +43,7 @@ export default {
     return this.fetchProjects(params)
       .then(projects => projects.flatMap(project => project.riskTypes));
   },
-  fetchTicketPreview(params: { risk_id: string; bksec_config: BksecConfigPayload }) {
+  fetchTicketPreview(params: { risk_id: string; bksec_config?: BksecConfigPayload }) {
     return BksecManageSource.fetchTicketPreview(params)
       .then(({ data }) => data);
   },

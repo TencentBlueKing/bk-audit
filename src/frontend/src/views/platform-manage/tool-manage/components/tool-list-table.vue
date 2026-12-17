@@ -846,42 +846,30 @@
               onClick={() => emit('edit', row)}>
               {t('编辑')}
             </bk-button>
-            <bk-popover
-              extCls="tool-more-action-popover"
-              placement="bottom-start"
-              theme="light"
-              trigger="click">
-              {{
-                default: () => (
-                  <bk-button
-                    text
-                    class="more-action-btn">
-                    <audit-icon type="more" />
-                  </bk-button>
-                ),
-                content: () => (
-                  <div class="more-action-menu">
-                    {isReferenced ? (
-                      <span
-                        v-bk-tooltips={{
-                          content: t('该工具正在被{strategies}使用，无法删除', { strategies: referencedStrategyNames }),
-                          placement: 'bottom',
-                          extCls: 'tool-strategy-ref-tips',
-                        }}>
-                        <span class="delete-disabled">{t('删除')}</span>
-                      </span>
-                    ) : (
-                      <bk-button
-                        text
-                        class="mr8"
-                        onClick={() => emit('delete', row)}>
-                        {t('删除')}
-                      </bk-button>
-                    )}
-                  </div>
-                ),
-              }}
-            </bk-popover>
+            {isReferenced ? (
+              <span
+                class="delete-disabled-wrap"
+                v-bk-tooltips={{
+                  content: t('该工具正在被{strategies}使用，无法删除', { strategies: referencedStrategyNames }),
+                  placement: 'bottom',
+                  extCls: 'tool-strategy-ref-tips',
+                }}>
+                <bk-button
+                  text
+                  theme="primary"
+                  disabled
+                  class="action-btn-disabled">
+                  {t('删除')}
+                </bk-button>
+              </span>
+            ) : (
+              <bk-button
+                text
+                theme="primary"
+                onClick={() => emit('delete', row)}>
+                {t('删除')}
+              </bk-button>
+            )}
           </div>
         );
       },
@@ -990,17 +978,6 @@
     .action-btn {
       margin-right: var(--bk-theme-space-8);
     }
-
-    .more-action-btn {
-      padding: 0 var(--bk-theme-space-4);
-      font-size: 16px;
-      color: var(--bk-theme-text-weak);
-      cursor: pointer;
-
-      &:hover {
-        color: var(--bk-theme-color-brand-2);
-      }
-    }
   }
 
   .report-config-list {
@@ -1064,6 +1041,22 @@
     .hover-show-icon {
       visibility: visible;
     }
+  }
+
+  :deep(.delete-disabled-wrap) {
+    cursor: not-allowed;
+  }
+
+  :deep(.action-cell .action-btn-disabled.bk-button.bk-button-primary.is-text),
+  :deep(.action-cell .action-btn-disabled.bk-button.bk-button-primary.is-text.is-disabled) {
+    color: var(--bk-theme-border-strong) !important;
+    pointer-events: none;
+    cursor: not-allowed;
+  }
+
+  :deep(.action-cell .action-btn-disabled.bk-button.bk-button-primary.is-text:hover),
+  :deep(.action-cell .action-btn-disabled.bk-button.bk-button-primary.is-text.is-disabled:hover) {
+    color: var(--bk-theme-border-strong) !important;
   }
 </style>
 
@@ -1313,45 +1306,4 @@
     visibility: hidden;
   }
 
-  .tool-more-action-popover.bk-popover.bk-pop2-content {
-    padding: 0;
-  }
-
-  .more-action-menu {
-    display: flex;
-    flex-direction: column;
-    min-width: 30px;
-
-    .mr8 {
-      display: block;
-      width: 100%;padding: var(--bk-theme-space-8) var(--bk-theme-space-16);
-      font-size: 12px;
-      color: var(--bk-theme-text-default);
-
-      &:hover {
-        background-color: var(--bk-theme-surface-subtle);
-      }
-    }
-
-    .mr8-disabled {
-      color: var(--bk-theme-border-strong);
-
-      &:hover {
-        color: var(--bk-theme-border-strong);
-        background-color: transparent;
-      }
-    }
-
-    .delete-disabled {
-      display: block;
-      width: 100%;padding: var(--bk-theme-space-8) var(--bk-theme-space-16);
-      font-size: 12px;
-      color: var(--bk-theme-border-strong);
-      cursor: not-allowed;
-
-      &:hover {
-        background-color: transparent;
-      }
-    }
-  }
 </style>

@@ -64,6 +64,8 @@ from services.web.databus.models import CollectorConfig, CollectorPlugin
 PLUGIN_OPERATION_EXCEPTIONS = (APIRequestError, BKBaseException, LockError, DatabusException)
 PLUGIN_RETRY_STEPS = "plugin_retry_steps"
 NULLABLE_AUDIT_JSON_FIELDS = frozenset(field.field_name for field in (INSTANCE_DATA, INSTANCE_ORIGIN_DATA, EXTEND_DATA))
+V3_CLEAN_START_PENDING_KEY = "v3_clean_start_pending"
+V3_CLEAN_START_MESSAGE_KEY = "v3_clean_start_message"
 
 
 def _convert_named_regex_groups(pattern):
@@ -861,18 +863,30 @@ def configure_clean(owner, params, *, rt_owner=False, publish=True, _locked_clea
     if get_bkbase_version() == BKBaseVersion.V3:
         field = "processing_id" if hasattr(owner, "processing_id") else "bkbase_processing_id"
         processing_id = getattr(owner, field)
+        binding = owner.bkbase_v4_resources or {}
+        start_pending = binding.get(V3_CLEAN_START_PENDING_KEY) is True
         request = deepcopy(params)
         if processing_id:
             request["processing_id"] = processing_id
             api.bk_base.databus_cleans_put(**request)
-            stop_bkbase_clean(owner.bkbase_table_id, processing_id)
+            if not start_pending:
+                stop_bkbase_clean(owner.bkbase_table_id, processing_id)
             result = {"result_table_id": owner.bkbase_table_id, "processing_id": processing_id}
         else:
             result = api.bk_base.databus_cleans_post(**request)
             setattr(owner, field, result["processing_id"])
             owner.bkbase_table_id = result["result_table_id"]
             owner.save(update_fields=[field, "bkbase_table_id"])
-        start_bkbase_clean(result["result_table_id"], result["processing_id"])
+        try:
+            start_bkbase_clean(result["result_table_id"], result["processing_id"])
+        except Exception as err:
+            update_owner_binding(
+                owner,
+                {V3_CLEAN_START_PENDING_KEY: True, V3_CLEAN_START_MESSAGE_KEY: str(err)},
+            )
+            raise
+        if binding.get(V3_CLEAN_START_PENDING_KEY) or (owner.bkbase_v4_resources or {}).get(V3_CLEAN_START_PENDING_KEY):
+            update_owner_binding(owner, {}, remove=[V3_CLEAN_START_PENDING_KEY, V3_CLEAN_START_MESSAGE_KEY])
         return result
     context = get_bkbase_context()
     field = "processing_id" if hasattr(owner, "processing_id") else "bkbase_processing_id"
@@ -1308,16 +1322,53 @@ def backfill_ready_logical_table_ids(context, model, *, after_pk, limit):
     return len(ids), updated, len(ids) - updated - len(failures), failures, next_after_pk
 
 
-def poll_clean_operations():
-    """逐条推进删源或清洗，错误隔离且超时停止重试，保留引用供人工重试。"""
-    if get_bkbase_version() != BKBaseVersion.V4:
-        return
-    context = get_bkbase_context()
+def _read_collector_clean(context, collector):
+    """只读查询采集项已有 Clean 的状态，兼容迁移绑定，不改规则或启停意图。"""
     from services.web.bkbase.resource_migration import (
         MIGRATION_BINDING_KEY,
         observe_imported_resource,
     )
 
+    binding = collector.bkbase_v4_resources or {}
+    try:
+        if MIGRATION_BINDING_KEY in binding:
+            result = observe_imported_resource(context, collector)
+        else:
+            ref = binding["clean"]
+            current = api.bk_base_v4.clean_get(**resource_params(context, ref, kind="Clean"))
+            result = operation_result(current, ref, "observe")
+        return result, result.get("message", "")
+    except (APIRequestError, BKBaseException, LockError) as error:
+        message = str(error)
+        logger.exception("BKBase V4 Clean observation failed: %s", collector.pk)
+        return {"task_state": None, "message": message}, message
+
+
+def observe_collector_clean(collector, *, context=None):
+    """只读确认已创建的 V4 Clean 就绪状态，保留原规则和启停意图。"""
+    if get_bkbase_version() != BKBaseVersion.V4:
+        return {}
+    binding = collector.bkbase_v4_resources or {}
+    if not binding.get("clean"):
+        raise BKBaseResourceMappingError(message="Collector has no V4 Clean binding")
+    if binding.get("pending_action") == "delete":
+        raise BKBaseResourceMappingError(
+            message="Collector Clean is pending delete; observation cannot continue deletion"
+        )
+    context = context or get_bkbase_context()
+    result, message = _read_collector_clean(context, collector)
+    ready = result.get("task_state") == TaskState.RUNNING and binding.get("pending_action") != "delete"
+    update_owner_binding(collector, {"clean_ready": ready, "clean_message": message})
+    return {**result, "clean_ready": ready}
+
+
+def poll_clean_operations():
+    """逐条推进删源或清洗，错误隔离且超时停止重试，保留引用供人工重试。"""
+    if get_bkbase_version() != BKBaseVersion.V4:
+        return
+    from services.web.bkbase.resource_migration import MIGRATION_BINDING_KEY
+
+    context = get_bkbase_context()
     queryset = CollectorConfig.objects.filter(bkbase_v4_resources__clean__isnull=False).filter(
         Q(bkbase_v4_resources__blocked__isnull=True) | Q(bkbase_v4_resources__blocked=False)
     )
@@ -1326,22 +1377,18 @@ def poll_clean_operations():
         if binding.get("clean_ready") and binding.get("pending_action") != "delete":
             continue
         count = binding.get("poll_count", 0) + 1
-        result, message = {}, ""
-        try:
-            if binding.get("pending_action") == "delete":
+        if binding.get("pending_action") == "delete":
+            try:
                 result = delete_collector(collector)
                 if result.get("deleted"):
                     continue
-            elif MIGRATION_BINDING_KEY in binding:
-                result = observe_imported_resource(context, collector)
-            else:
-                ref = binding["clean"]
-                current = api.bk_base_v4.clean_get(**resource_params(context, ref, kind="Clean"))
-                result = operation_result(current, ref, "observe")
-            message = result.get("message", "")
-        except (APIRequestError, BKBaseException, LockError) as error:
-            message = str(error)
-            logger.exception("BKBase V4 Clean observation failed: %s", collector.pk)
+                message = result.get("message", "")
+            except (APIRequestError, BKBaseException, LockError) as error:
+                message = str(error)
+                result = {}
+                logger.exception("BKBase V4 Clean delete observation failed: %s", collector.pk)
+        else:
+            result, message = _read_collector_clean(context, collector)
         ready = result.get("task_state") == TaskState.RUNNING and binding.get("pending_action") != "delete"
         imported_stopped = (
             MIGRATION_BINDING_KEY in binding

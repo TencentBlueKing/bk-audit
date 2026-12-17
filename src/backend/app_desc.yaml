@@ -2,10 +2,6 @@ spec_version: 2
 modules:
   api:
     language: Python
-    env_variables:
-      - key: CELERY_RDBSIG
-        value: 1
-        description: 支持通过信号celery的rdb
     processes:
       web:
         command: gunicorn wsgi -w 4 -k gevent -b :$PORT --access-logfile - --error-logfile - --access-logformat '[%(h)s] %({request_id}i)s %(u)s %(t)s "%(r)s" %(s)s %(D)s %(b)s "%(f)s" "%(a)s"'
@@ -18,7 +14,7 @@ modules:
       risk-worker:
         command: supervisord -n -c support-files/supervisor/risk_worker.conf
         plan: 2C4G5R
-        replicas: 2
+        replicas: 4
       notice:
         command: python manage.py celery worker -O fair -l info -Q notice -P gevent -c 128 -E
         plan: 2C2G5R
@@ -64,5 +60,5 @@ modules:
     language: Python
     processes:
       web:
-        command: celery -A blueapps.core flower --port=$PORT --basic-auth=$BKAPP_FLOWER_USERNAME:$BKAPP_FLOWER_PASSWARD --persistent=True --db=/app/flower.db --state_save_interval=15000
+        command: celery -A blueapps.core flower --port=$PORT --conf=support-files/flower/audit_flower.py --persistent=True --db=/app/flower.db --state_save_interval=15000
         replicas: 1

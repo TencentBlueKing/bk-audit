@@ -505,7 +505,7 @@
     padding: 0 var(--bk-theme-space-16) !important;
     font-weight: var(--bk-theme-font-weight-regular);
     color: var(--bk-theme-table-header-text) !important;
-    background-color: var(--bk-theme-surface-soft) !important;
+    background-color: var(--bk-theme-table-header-bg) !important;
     border-right: none !important;
     border-bottom: 1px solid var(--bk-theme-table-header-divider) !important;
     border-left: none !important;

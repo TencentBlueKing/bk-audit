@@ -55,6 +55,8 @@ export default {
   fetchApplicationsAll(params: {
     scene_id?: string
     has_execution_records?: boolean
+    /** 是否包含内置套餐；选择场景传 false，展示/映射可省略（默认 true） */
+    include_builtin?: boolean
   }) {
     return ProcessApplicationManageSource.getApplicationsAll(params)
       .then(({ data }) => data);

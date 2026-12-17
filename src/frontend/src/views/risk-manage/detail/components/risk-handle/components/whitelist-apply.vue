@@ -173,6 +173,7 @@
       return false;
     });
   });
+
   const ticket = computed(() => {
     const source = raw.value || {};
     return source.process_result?.ticket

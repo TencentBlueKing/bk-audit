@@ -53,9 +53,13 @@
 
   const router = useRouter();
   const route = useRoute();
-  const defaultComponentType: StepComponentKey = 'logCreate';
+  // 不再展示新建数据上报选择页，进入后直接从下一步页面开始
+  const defaultComponentType: StepComponentKey = 'newLogCollector';
   const getQueryComponentType = () => {
     const routeQueryType = route.query.type as StepComponentKey;
+    if (routeQueryType === 'logCreate') {
+      return defaultComponentType;
+    }
     return componentMap[routeQueryType] ? routeQueryType : defaultComponentType;
   };
 

@@ -52,6 +52,9 @@ export default {
     isGroup: true,
     headerTips: 'systemInfo',
     sideMenus,
+    // 跟随一级页面（系统列表）的显影规则：所有二级页面同步隐藏左侧导航，但保留页面标题
+    hideSidebar: true,
+    keepPageTitle: true,
   },
   children: [
     // 引导页
@@ -87,7 +90,6 @@ export default {
         skeleton: 'system-diagnose',
         headerTips: 'systemDiagnose',
         activeRoute: 'systemList',
-
       },
     },
     {
