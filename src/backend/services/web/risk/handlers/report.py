@@ -295,13 +295,11 @@ class RiskReportHandler:
             )
             return False
 
-        latest_event_time = cache.get(self.latest_event_time_key)
-        if latest_event_time is not None:
-            cache.set(self.latest_event_time_key, float(latest_event_time), timeout=_event_state_ttl())
+        cache.touch(self.latest_event_time_key, timeout=_event_state_ttl())
         return True
 
     def finalize(self, *, allow_tail_trigger: bool = True) -> None:
-        """逻辑任务终态唯一出口：有待处理新事件时原子交接给唯一补跑任务，否则原子释放锁。"""
+        """逻辑任务终态唯一出口：有待处理新事件时原子交接给唯一补跑任务，否则原子释放锁并复查竞态窗口。"""
         if not self._owns_lock():
             logger.info(
                 "[RiskReportHandler] Skip finalize because lock is not owned. risk_id=%s, task_id=%s",
@@ -314,7 +312,20 @@ class RiskReportHandler:
             # 锁已原子交接给补跑任务，无需释放
             return
 
-        self._release_lock()
+        released = self._release_lock()
+        if released and allow_tail_trigger:
+            # Double-check：闭合「读取水位 -> 释放锁」毫秒窗口内恰好有新事件到达被旧锁拦截的竞态
+            pending_event_time = self._get_pending_event_time()
+            if pending_event_time is not None:
+                risk = self._get_risk()
+                if risk and risk.can_auto_generate_report():
+                    try:
+                        schedule_render_task(self.risk_id, event_time=pending_event_time)
+                    except Exception:
+                        logger.exception(
+                            "[RiskReportHandler] Post-release double-check schedule failed. risk_id=%s",
+                            self.risk_id,
+                        )
 
     def handle_max_retries_exceeded(self, exc: Exception):
         """处理重试预算耗尽或确定性失败：上报监控事件并执行统一终态交接/释放。"""
@@ -349,20 +360,50 @@ class RiskReportHandler:
         return cache.get(self.lock_key) == self.task_id
 
     def _ensure_lock_ownership(self) -> bool:
-        """严格验证锁所有权并原子续期；锁为空或属于他人时一律返回 False，禁止失权任务重抢锁。"""
-        return _cas_set_lock(self.lock_key, self.task_id, self.task_id, timeout=_render_lock_ttl())
+        """验证锁所有权并原子续期；仅在排队久等导致锁自然过期且仍满足恢复条件时允许重新认领。"""
+        lock_ttl = _render_lock_ttl()
+        if _cas_set_lock(self.lock_key, self.task_id, self.task_id, timeout=lock_ttl):
+            return True
 
-    def _release_lock(self):
+        # 锁已被其他在途任务持有，或当前任务已落后于较新完成任务时直接退出
+        if cache.get(self.lock_key) is not None or self._is_stale_task():
+            return False
+
+        # 锁自然过期恢复：仅当存在未覆盖事件、风险仍允许自动渲染且非手动报告时，按 nx=True 重新认领
+        latest_event_time = cache.get(self.latest_event_time_key)
+        if latest_event_time is None:
+            return False
+        last_success_time = cache.get(self.last_success_time_key)
+        if last_success_time is not None and float(latest_event_time) <= float(last_success_time):
+            return False
+
+        risk = self._get_risk()
+        if not risk or not risk.can_auto_generate_report():
+            return False
+        if RiskReport.objects.filter(risk_id=self.risk_id, status=RiskReportStatus.MANUAL).exists():
+            return False
+
+        acquired = bool(cache.set(self.lock_key, self.task_id, nx=True, timeout=lock_ttl))
+        if acquired:
+            logger.info(
+                "[RiskReportHandler] Recovered expired queue lock. risk_id=%s, task_id=%s",
+                self.risk_id,
+                self.task_id,
+            )
+        return acquired
+
+    def _release_lock(self) -> bool:
         """原子释放锁（仅释放仍属于 self.task_id 的锁，绝不误删新任务的锁）。"""
         if _cas_delete_lock(self.lock_key, self.task_id):
             logger.info("[RiskReportHandler] Lock released. risk_id=%s, task_id=%s", self.risk_id, self.task_id)
-        else:
-            logger.info(
-                "[RiskReportHandler] Lock not owned. risk_id=%s, task_id=%s, current_lock=%s",
-                self.risk_id,
-                self.task_id,
-                cache.get(self.lock_key),
-            )
+            return True
+        logger.info(
+            "[RiskReportHandler] Lock not owned. risk_id=%s, task_id=%s, current_lock=%s",
+            self.risk_id,
+            self.task_id,
+            cache.get(self.lock_key),
+        )
+        return False
 
     def _get_risk(self) -> Optional[Risk]:
         """获取风险单"""
@@ -497,12 +538,8 @@ class RiskReportHandler:
         if issues:
             raise ContentQualityError(issues)
 
-    def _handle_tail_trigger(self) -> bool:
-        """检查持锁期间是否有未覆盖的新事件；如有则原子交接锁给唯一补跑任务并返回 True。
-
-        水位取 max(task_start_time, last_success_time)，既不重复触发已落库的旧事件，
-        又确保等待补跑期间 lock_key 不断链（前端持续显示生成中且无并发重复补跑）。
-        """
+    def _get_pending_event_time(self) -> Optional[float]:
+        """返回晚于有效水位的最新未覆盖事件时间；无未覆盖事件返回 None。"""
         latest_event_time = cache.get(self.latest_event_time_key)
         last_success_time = cache.get(self.last_success_time_key)
         effective_watermark = (
@@ -510,8 +547,17 @@ class RiskReportHandler:
             if last_success_time is not None
             else self.task_start_time
         )
+        if latest_event_time and float(latest_event_time) > effective_watermark:
+            return float(latest_event_time)
+        return None
 
-        if not (latest_event_time and float(latest_event_time) > effective_watermark):
+    def _handle_tail_trigger(self) -> bool:
+        """检查持锁期间是否有未覆盖的新事件；如有则原子交接锁给唯一补跑任务并返回 True。
+
+        水位取 max(task_start_time, last_success_time)，既不重复触发已落库的旧事件，
+        又确保等待补跑期间 lock_key 不断链（前端持续显示生成中且无并发重复补跑）。
+        """
+        if self._get_pending_event_time() is None:
             logger.info(
                 "[RiskReportHandler] No new events. Task completed. risk_id=%s, task_id=%s",
                 self.risk_id,
