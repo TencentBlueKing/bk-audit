@@ -8,6 +8,7 @@ from api.bk_plugins_ai_agent.exceptions import AgentRateLimited
 from api.constants import AIAgentCode
 from services.web.risk.constants import (
     RISK_EVENT_LATEST_TIME_KEY,
+    RISK_RENDER_LAST_SUCCESS_TIME_KEY,
     RISK_RENDER_LOCK_KEY,
     ContentQualityError,
     RiskReportStatus,
@@ -90,10 +91,12 @@ class TestRiskRenderTask(TestCase):
         )
         self.lock_key = RISK_RENDER_LOCK_KEY.format(risk_id=self.risk.risk_id)
         self.latest_time_key = RISK_EVENT_LATEST_TIME_KEY.format(risk_id=self.risk.risk_id)
+        self.last_success_key = RISK_RENDER_LAST_SUCCESS_TIME_KEY.format(risk_id=self.risk.risk_id)
 
         # Clear cache
         cache.delete(self.lock_key)
         cache.delete(self.latest_time_key)
+        cache.delete(self.last_success_key)
 
     @mock.patch("services.web.risk.tasks.render_risk_report.apply_async")
     def test_trigger_render_task_success(self, mock_apply_async):
@@ -364,6 +367,183 @@ class TestRiskRenderTask(TestCase):
         # 验证监控事件被上报
         mock_report_event.assert_called_once()
 
+    @mock.patch("core.monitor.api.bk_monitor.report_event")
+    @mock.patch("services.web.risk.tasks.render_risk_report.retry")
+    @mock.patch("services.web.risk.handlers.report.render_risk_report_content")
+    def test_report_retry_budget_isolated_after_rate_limit_retries(
+        self, mock_render_content, mock_retry, mock_report_event
+    ):
+        """连续 3 次限流重投后，首次可重试质检失败仍保有完整报告级重试预算。"""
+        from celery.exceptions import MaxRetriesExceededError, Retry
+
+        from services.web.common.ai import AGENT_RETRY_COUNT_HEADER
+        from services.web.risk.tasks import REPORT_RETRY_COUNT_HEADER
+
+        mock_render_content.return_value = ""  # 触发可重试的内容质量异常
+        mock_retry.side_effect = Retry("report retry")
+
+        task_id = "test-isolated-budget"
+        cache.set(self.lock_key, task_id)
+
+        render_risk_report.push_request(
+            id="celery-task-1",
+            retries=3,
+            headers={AGENT_RETRY_COUNT_HEADER: 3},
+        )
+        try:
+            with self.assertRaises(Retry):
+                render_risk_report(risk_id=self.risk.risk_id, task_id=task_id)
+        finally:
+            render_risk_report.pop_request()
+
+        mock_retry.assert_called_once()
+        retry_kwargs = mock_retry.call_args.kwargs
+        self.assertEqual(retry_kwargs["max_retries"], 4)
+        self.assertEqual(retry_kwargs["headers"][REPORT_RETRY_COUNT_HEADER], 1)
+        self.assertEqual(retry_kwargs["headers"][AGENT_RETRY_COUNT_HEADER], 3)
+
+        # 当报告级重试次数达到 RENDER_MAX_RETRY=3 时才耗尽并上报最终失败
+        mock_retry.reset_mock()
+        mock_report_event.reset_mock()
+        cache.set(self.lock_key, task_id)
+        render_risk_report.push_request(
+            id="celery-task-1",
+            retries=6,
+            headers={AGENT_RETRY_COUNT_HEADER: 3, REPORT_RETRY_COUNT_HEADER: 3},
+        )
+        try:
+            with self.assertRaises(MaxRetriesExceededError):
+                render_risk_report(risk_id=self.risk.risk_id, task_id=task_id)
+        finally:
+            render_risk_report.pop_request()
+
+        mock_retry.assert_not_called()
+        # 1 次内容质量告警 + 1 次最终失败告警
+        self.assertEqual(mock_report_event.call_count, 2)
+
+    @mock.patch("services.web.risk.tasks.render_risk_report.apply_async")
+    @mock.patch("core.monitor.api.bk_monitor.report_event")
+    @mock.patch("services.web.risk.tasks.render_risk_report.retry_agent_rate_limit")
+    @mock.patch("services.web.risk.handlers.report.render_risk_report_content")
+    def test_rate_limit_exhausted_preserves_start_time_for_tail_trigger(
+        self, mock_render_content, mock_retry_rate_limit, mock_report_event, mock_apply_async
+    ):
+        """持锁渲染期间收到新事件且本轮限流耗尽时，耗尽回调保留初始水位并触发尾部补跑。"""
+        err = AgentRateLimited(AIAgentCode.AUDIT_REPORT)
+        task_id = "test-exhausted-tail"
+        cache.set(self.lock_key, task_id)
+
+        def render_and_new_event(*args, **kwargs):
+            # 模拟持锁渲染期间（晚于 task_start_time）收到新事件，仅更新 latest_event_time
+            cache.set(self.latest_time_key, datetime.datetime.now().timestamp() + 5)
+            raise err
+
+        mock_render_content.side_effect = render_and_new_event
+        mock_retry_rate_limit.side_effect = err
+
+        with self.assertRaises(AgentRateLimited):
+            render_risk_report(risk_id=self.risk.risk_id, task_id=task_id)
+
+        mock_report_event.assert_called_once()
+        mock_apply_async.assert_called_once()
+        self.assertEqual(mock_apply_async.call_args.kwargs["kwargs"]["risk_id"], self.risk.risk_id)
+
+    @mock.patch("services.web.risk.tasks.render_risk_report.apply_async")
+    @mock.patch("services.web.risk.handlers.report.render_risk_report_content")
+    def test_rate_limit_retry_preserves_initial_watermark_for_tail_trigger(self, mock_render_content, mock_apply_async):
+        """跨次限流重投恢复成功后，仍沿用首轮起始水位触发持锁期间到达新事件的尾部补跑。"""
+        from services.web.risk.tasks import RENDER_TASK_START_TIME_HEADER
+
+        mock_render_content.return_value = "Recovered report after rate limit"
+        initial_start = datetime.datetime.now().timestamp() - 120
+        # 新事件在首轮启动后 10 秒到达（早于本次重投执行时刻，但晚于首轮水位）
+        cache.set(self.latest_time_key, initial_start + 10)
+        task_id = "test-watermark-resume"
+        cache.set(self.lock_key, task_id)
+
+        render_risk_report.push_request(
+            id="celery-task-resume",
+            retries=1,
+            headers={RENDER_TASK_START_TIME_HEADER: initial_start},
+        )
+        try:
+            render_risk_report(risk_id=self.risk.risk_id, task_id=task_id)
+        finally:
+            render_risk_report.pop_request()
+
+        mock_apply_async.assert_called_once()
+        self.assertEqual(mock_apply_async.call_args.kwargs["kwargs"]["risk_id"], self.risk.risk_id)
+
+    @mock.patch("services.web.risk.handlers.report.render_risk_report_content")
+    def test_stale_retry_does_not_overwrite_newer_report(self, mock_render_content):
+        """较晚任务已完成落库后，更早启动的旧退避任务重拿锁时直接退出，不覆盖较新报告。"""
+        base_time = datetime.datetime.now().timestamp()
+        newer_task_id = "newer-task"
+        older_task_id = "older-task"
+
+        # 较晚任务先完成渲染并落库
+        mock_render_content.return_value = "Newer report content"
+        cache.set(self.lock_key, newer_task_id)
+        RiskReportHandler(risk_id=self.risk.risk_id, task_id=newer_task_id, task_start_time=base_time + 20).run()
+
+        # 更早启动的旧退避任务随后重拿锁
+        mock_render_content.reset_mock()
+        mock_render_content.return_value = "Stale report content"
+        cache.set(self.lock_key, older_task_id)
+        RiskReportHandler(risk_id=self.risk.risk_id, task_id=older_task_id, task_start_time=base_time).run()
+
+        mock_render_content.assert_not_called()
+        report = RiskReport.objects.get(risk_id=self.risk.risk_id)
+        self.assertEqual(report.content, "Newer report content")
+
+    def test_checkpoint_invalidated_when_strategy_config_changes_across_retries(self):
+        """退避重投期间策略模板或 AI 提示词变化时，checkpoint 指纹变化并丢弃旧变量结果。"""
+        from services.web.risk.report.renderer import _checkpoint_cache_key
+
+        self.strategy.report_config = {
+            "template": "{{ ai.summary }}|{{ ai.detail }}",
+            "ai_variables": [
+                {"name": "ai.summary", "prompt_template": "PROMPT_V1"},
+                {"name": "ai.detail", "prompt_template": "PROMPT_DETAIL"},
+            ],
+        }
+        self.strategy.save()
+
+        prompts_seen = []
+
+        def fake_execute_ai_agent(self_provider, prompt: str) -> str:
+            prompts_seen.append(prompt)
+            if "PROMPT_DETAIL" in prompt and len(prompts_seen) <= 2:
+                raise AgentRateLimited(AIAgentCode.AUDIT_REPORT)
+            return f"RESULT({prompt})"
+
+        task_id = "test-ckpt-version"
+        ckpt_key = f"ckpt-{task_id}"
+        self.addCleanup(cache.delete, _checkpoint_cache_key(ckpt_key))
+
+        with mock.patch("services.web.risk.report.providers.AIProvider._execute_ai_agent", new=fake_execute_ai_agent):
+            cache.set(self.lock_key, task_id)
+            with self.assertRaises(AgentRateLimited):
+                RiskReportHandler(risk_id=self.risk.risk_id, task_id=task_id, checkpoint_key=ckpt_key).run()
+
+            # 退避期间修改策略 prompt
+            self.strategy.report_config = {
+                "template": "{{ ai.summary }}|{{ ai.detail }}",
+                "ai_variables": [
+                    {"name": "ai.summary", "prompt_template": "PROMPT_V2"},
+                    {"name": "ai.detail", "prompt_template": "PROMPT_DETAIL"},
+                ],
+            }
+            self.strategy.save()
+
+            cache.set(self.lock_key, task_id)
+            RiskReportHandler(risk_id=self.risk.risk_id, task_id=task_id, checkpoint_key=ckpt_key).run()
+
+        report = RiskReport.objects.get(risk_id=self.risk.risk_id)
+        self.assertIn("RESULT(PROMPT_V2)", report.content)
+        self.assertNotIn("RESULT(PROMPT_V1)", report.content)
+        self.assertIn("PROMPT_V2", prompts_seen)
+
 
 class TestRiskReportHandlerUnit(TestCase):
     """RiskReportHandler 单元测试 - 细粒度方法测试"""
@@ -383,10 +563,12 @@ class TestRiskReportHandlerUnit(TestCase):
         self.handler = RiskReportHandler(risk_id=self.risk.risk_id, task_id=self.task_id)
         self.lock_key = RISK_RENDER_LOCK_KEY.format(risk_id=self.risk.risk_id)
         self.latest_time_key = RISK_EVENT_LATEST_TIME_KEY.format(risk_id=self.risk.risk_id)
+        self.last_success_key = RISK_RENDER_LAST_SUCCESS_TIME_KEY.format(risk_id=self.risk.risk_id)
 
         # Clear cache
         cache.delete(self.lock_key)
         cache.delete(self.latest_time_key)
+        cache.delete(self.last_success_key)
 
     def test_ensure_lock_ownership_renew(self):
         """测试锁续期场景"""
