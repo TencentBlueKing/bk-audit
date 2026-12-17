@@ -206,7 +206,7 @@
     </component>
   </div>
   <!-- 异步受理、进行中或仅文件结果由外层状态区和文件卡片展示，不当成查询失败或无数据 -->
-  <template v-else-if="isExecutionEnvelope || hasResultFiles" />
+  <template v-else-if="isExecutionEnvelope || hasResultFiles || hideStatus" />
   <!-- 未查询时显示空占位（请求失败走下方异常态，避免误显示暂无数据） -->
   <div v-else-if="!hasExecuteRequestError && (!toolExecuteData || Object.keys(toolExecuteData).length === 0)">
     <bk-exception
@@ -372,11 +372,14 @@
     riskToolParams?: Record<string, any>;
     previewData?: unknown;
     hasResultFiles?: boolean;
+    /** 广场页由外层状态卡展示空结果和失败，这里只画字段 */
+    hideStatus?: boolean;
   }
 
   interface Emits {
     (e: 'handleFieldDownClick', item: OutputFields, data: Record<any, any>, uid?: string): void;
     (e: 'executed', payload: { ok: boolean; data: unknown; errorMessage: string }): void;
+    (e: 'display-change', hasFields: boolean): void;
   }
 
   const props = withDefaults(defineProps<Props>(), {
@@ -384,12 +387,16 @@
     riskToolParams: () => ({}),
     previewData: undefined,
     hasResultFiles: false,
+    hideStatus: false,
   });
   const emit = defineEmits<Emits>();
 
   const { t } = useI18n();
 
   const groupData = ref<GroupTableConfig[]>([]);
+  watch(groupData, (groups) => {
+    emit('display-change', groups.length > 0);
+  });
 
   const COLUMN_MIN_WIDTH = 200;
 

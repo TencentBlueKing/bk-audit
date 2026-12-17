@@ -17,7 +17,9 @@
     :show-footer="false"
     show-header-slot
     title=""
+    :show-mask="showMask"
     :width="fullscreen ? '100%' : 960"
+    :z-index="100020"
     @update:is-show="emit('update:isShow', $event)">
     <template #header>
       <div class="report-header">
@@ -107,10 +109,13 @@
   import { pdfAttachmentUrl, saveAttachment } from '../execution-map';
   import type { ResultFile } from '../ui-extension';
 
-  const props = defineProps<{
+  const props = withDefaults(defineProps<{
     isShow: boolean;
     file: ResultFile | null;
-  }>();
+    showMask?: boolean;
+  }>(), {
+    showMask: true,
+  });
   const emit = defineEmits<{(e: 'update:isShow', value: boolean): void }>();
 
   const fullscreen = ref(false);
