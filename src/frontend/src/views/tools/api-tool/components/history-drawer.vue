@@ -20,6 +20,7 @@
     :show-footer="false"
     :title="drawerTitle"
     :width="analysis ? 1280 : 960"
+    :z-index="100000"
     @update:is-show="emit('update:isShow', $event)">
     <div class="history-panel">
       <div
@@ -95,13 +96,15 @@
   </audit-sideslider>
 </template>
 <script setup lang="tsx">
+  import tippy, { type Instance, type SingleTarget } from 'tippy.js';
   import { computed, nextTick, onUnmounted, ref, watch } from 'vue';
 
   import ShowTooltipsText from '@components/show-tooltips-text/index.vue';
   import TableSkeleton from '@components/table-skeleton/index.vue';
   import TdesignList from '@components/tdesign-list/index.vue';
 
-  import { resolveToolElapsed } from '../execution-map';
+  import { mapExecution, resolveToolElapsed } from '../execution-map';
+  import { executionListOrigin, subscribeExecutionDetail } from '../execution-sync';
   import { usageCopy, type ResultFile } from '../ui-extension';
 
   export type RecordAudience = 'plaza' | 'debug';
@@ -172,8 +175,50 @@
     remoteError.value = '';
     listRef.value?.fetchData({ page: 1 });
   };
+  const statusPatch = ref<Record<string, HistoryRecord>>({});
+  const stopExecutionSync = subscribeExecutionDetail((detail, origin) => {
+    const record = mapExecution(detail);
+    if (!record.id) return;
+    const previous = statusPatch.value[record.id];
+    // 列表行没有最近更新、结束时间和结果。只改状态和耗时，避免把详情里已经拿到的字段盖空。
+    const next = origin === executionListOrigin && previous
+      ? {
+        ...previous,
+        status: record.status,
+        upstreamStatus: record.upstreamStatus,
+        durationMs: record.durationMs ?? previous.durationMs,
+        durationText: record.durationText,
+        submittedAt: record.submittedAt || previous.submittedAt,
+        reason: record.reason || previous.reason,
+      }
+      : record;
+    statusPatch.value = { ...statusPatch.value, [record.id]: next };
+  });
   const hoverKey = ref('');
   let popTimer: number | undefined;
+  let failTip: Instance | null = null;
+  const hideFailTip = () => {
+    failTip?.destroy();
+    failTip = null;
+  };
+  const showFailTip = (event: MouseEvent, content: string) => {
+    const el = event.currentTarget;
+    if (!(el instanceof HTMLElement) || !content) return;
+    hideFailTip();
+    failTip = tippy(el as SingleTarget, {
+      content,
+      placement: 'top',
+      appendTo: () => document.body,
+      theme: 'history-fail-tip',
+      maxWidth: 300,
+      interactive: false,
+      arrow: true,
+      offset: [0, 8],
+      zIndex: 100030,
+      trigger: 'manual',
+    });
+    failTip.show();
+  };
   const openPop = (key: string) => {
     window.clearTimeout(popTimer);
     hoverKey.value = key;
@@ -210,6 +255,8 @@
     stopDurationTimer();
     stopHistoryPoll();
     window.clearTimeout(popTimer);
+    hideFailTip();
+    stopExecutionSync();
   });
 
   const durationOf = (row: HistoryRecord) => (
@@ -235,14 +282,11 @@
     if (props.audience === 'debug') {
       if (status === 'success') return '调试成功';
       if (status === 'running') return '调试中';
-      if (status === 'timeout') return '调试超时';
       return '调试失败';
     }
-    if (row?.upstreamStatus === 'submit_unknown') return '提交结果未知';
     if (status === 'success') return '已完成';
-    if (status === 'failed') return '失败';
     if (status === 'running') return `${usageCopy(props.scene).actionText}中`;
-    return '已超时';
+    return '失败';
   };
 
   const conditionValue = (item: HistoryCondition) => item.value || '--';
@@ -265,7 +309,7 @@
               placement="bottom"
               theme="light"
               trigger="manual"
-              zIndex={3000}
+              zIndex={100030}
               v-slots={{
                 default: () => (
                   <bk-tag
@@ -305,8 +349,9 @@
 
   const columns = computed(() => {
     const clock = now.value;
+    const patch = statusPatch.value;
+    const currentRow = (row: HistoryRecord) => patch[row.id] || row;
     const isDebug = props.audience === 'debug';
-    const showDetail = isDebug || analysis.value;
     const showRefill = !isDebug;
     return [
       {
@@ -327,15 +372,18 @@
         colKey: 'durationText',
         width: 120,
         align: 'center',
-        cell: (_: unknown, { row }: { row: HistoryRecord }) => (
-          row.status === 'running'
+        className: 'history-duration-col',
+        cell: (_: unknown, { row }: { row: HistoryRecord }) => {
+          const current = currentRow(row);
+          const text = current.status === 'running'
             ? resolveToolElapsed({
               status: 'running',
-              submittedAt: row.submittedAt,
+              submittedAt: current.submittedAt,
               now: clock,
             })
-            : durationOf(row)
-        ),
+            : durationOf(current);
+          return <div class="history-duration">{text}</div>;
+        },
         sorter: true,
         sortType: 'all',
       },
@@ -344,28 +392,20 @@
         colKey: 'status',
         width: 120,
         cell: (_: unknown, { row }: { row: HistoryRecord }) => {
-          const theme = row.status === 'success' ? 'success' : row.status === 'running' ? 'warning' : 'danger';
-          const tag = <bk-tag theme={theme}>{statusText(row.status, row)}</bk-tag>;
-          const showFailTip = !isDebug
-            && Boolean(row.reason)
-            && (row.status === 'failed' || row.status === 'timeout');
-          if (!showFailTip) {
-            return <span class="history-status">{tag}</span>;
-          }
+          const current = currentRow(row);
+          const theme = current.status === 'success' ? 'success' : current.status === 'running' ? 'warning' : 'danger';
+          const failed = current.status === 'failed' || current.status === 'timeout';
+          const reason = failed ? (current.reason || '').trim() : '';
           return (
-            <span class="history-status">
-              <bk-popover
-                boundary="body"
-                extCls="history-fail-tip"
-                maxWidth={300}
-                placement="top"
-                theme="light"
-                width={300}
-                zIndex={3000}
-                v-slots={{
-                  default: () => tag,
-                  content: () => <div class="history-fail-tip-body">{row.reason}</div>,
-                }} />
+            <span
+              class="history-status audit-tag-no-ellipsis"
+              onMouseenter={(event: MouseEvent) => showFailTip(event, reason)}
+              onMouseleave={hideFailTip}>
+              <bk-tag
+                class="audit-tag-no-ellipsis"
+                theme={theme}>
+                {statusText(current.status, current)}
+              </bk-tag>
             </span>
           );
         },
@@ -373,25 +413,26 @@
       {
         title: '操作',
         colKey: 'ops',
-        width: showDetail && showRefill ? 180 : 120,
-        cell: (_: unknown, { row }: { row: HistoryRecord }) => (
+        width: showRefill ? 180 : 120,
+        cell: (_: unknown, { row }: { row: HistoryRecord }) => {
+          const current = currentRow(row);
+          return (
           <span class="history-ops">
-            {showDetail ? (
-              <bk-button text theme="primary" onClick={() => emit('detail', row)}>查看详情</bk-button>
-            ) : null}
+            <bk-button text theme="primary" onClick={() => emit('detail', current)}>查看详情</bk-button>
             {showRefill ? (
-              <span v-bk-tooltips={row.status === 'running' ? { content: analysis.value ? '任务进行中暂不可重新分析' : '任务进行中暂不可重新查询' } : { disabled: true }}>
+              <span v-bk-tooltips={current.status === 'running' ? { content: analysis.value ? '任务进行中暂不可重新分析' : '任务进行中暂不可重新查询' } : { disabled: true }}>
                 <bk-button
-                  disabled={row.status === 'running'}
+                  disabled={current.status === 'running'}
                   text
                   theme="primary"
-                  onClick={() => emit('refill', row)}>
+                  onClick={() => emit('refill', current)}>
                   {analysis.value ? '重新分析' : '重新查询'}
                 </bk-button>
               </span>
             ) : null}
           </span>
-        ),
+          );
+        },
       },
     ];
   });
@@ -497,6 +538,24 @@
     gap: var(--bk-theme-space-4);
   }
 
+  :deep(th.history-duration-col),
+  :deep(td.history-duration-col) {
+    text-align: center !important;
+  }
+
+  :deep(th.history-duration-col .t-table__th-cell-inner) {
+    justify-content: center;
+  }
+
+  :deep(.history-duration) {
+    width: 100%;
+    text-align: center;
+  }
+
+  :global(.bk-select-popover) {
+    z-index: 100040 !important;
+  }
+
   :deep(.history-status) {
     display: inline-flex;
     gap: var(--bk-theme-space-4);
@@ -513,25 +572,33 @@
     color: var(--bk-theme-color-danger-1);
   }
 
-  :global(.history-fail-tip.bk-pop2-content) {
-    z-index: 3000;
-    box-sizing: border-box;
-    width: 300px;
+  :global(.tippy-box[data-theme~='history-fail-tip']) {
+    z-index: 100030;
     max-width: 300px;
-    overflow: visible;
+    color: var(--bk-theme-text-strong);
+    background-color: var(--bk-theme-surface-default);
+    border-radius: var(--bk-theme-overlay-radius);
+    box-shadow: var(--bk-theme-shadow-popover);
   }
 
-  :global(.history-fail-tip .history-fail-tip-body) {
+  :global(.tippy-box[data-theme~='history-fail-tip'] > .tippy-content) {
     max-height: 240px;
+    padding: 8px 12px;
     overflow-x: hidden;
     overflow-y: auto;
+    font-size: var(--bk-theme-font-size-sm);
+    line-height: var(--bk-theme-line-height-sm);
     word-break: break-word;
     white-space: pre-wrap;
     user-select: text;
   }
 
+  :global(.tippy-box[data-theme~='history-fail-tip'][data-placement^='top'] > .tippy-arrow::before) {
+    border-top-color: var(--bk-theme-surface-default);
+  }
+
   :global(.history-condition-pop.bk-pop2-content) {
-    z-index: 3000;
+    z-index: 100030;
     padding: 12px 16px;
     border-radius: var(--bk-theme-overlay-radius);
     box-shadow: var(--bk-theme-shadow-popover);
