@@ -49,21 +49,17 @@ class ReadonlyTests(SimpleTestCase):
                 self.assertNotIn("secret", report.getvalue() + stdout.getvalue())
 
     @override_settings(BKPAAS_MULTI_TENANT_MODE=True, IAM_PERMISSION_BACKEND="v4", BUILTIN_ASSET_SYSTEM_ID="asset-v4")
-    def test_iam_local_contract_requires_explicit_udfs_and_builtin_actions(self):
+    def test_iam_local_contract_only_checks_origin_data_udf_and_builtin_actions(self):
         probe = Mock()
         with (
-            patch.dict(
-                "os.environ",
-                {"BKAPP_BKBASE_UDF_BUILD_ORIGIN_DATA_FUNC": "custom", "BKAPP_BKBASE_UDF_JSON_EXTRACT_FUNC": " "},
-                clear=True,
-            ),
+            patch.dict("os.environ", {"BKAPP_BKBASE_UDF_BUILD_ORIGIN_DATA_FUNC": "custom"}, clear=True),
             patch("services.web.entry.deploy_checks.local.Action.objects.filter") as actions,
         ):
             actions.return_value.exclude.return_value.exclude.return_value.exists.return_value = False
             LocalChecks(probe).deployment_contract()
         rows = {call.args[0]: call.args[1] for call in probe.emit.call_args_list}
         self.assertEqual(rows["local.config.BKAPP_BKBASE_UDF_BUILD_ORIGIN_DATA_FUNC"], "OK")
-        self.assertEqual(rows["local.config.BKAPP_BKBASE_UDF_JSON_EXTRACT_FUNC"], "MISSING")
+        self.assertNotIn("local.config.BKAPP_BKBASE_UDF_JSON_EXTRACT_FUNC", rows)
         self.assertEqual(rows["local.iam.actions"], "MISSING")
         actions.assert_called_once_with(system_id="asset-v4")
 

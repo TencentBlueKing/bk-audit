@@ -164,8 +164,8 @@ class LocalChecks:
     def deployment_contract(self):
         if not (use_multi_tenant_mode() and settings.IAM_PERMISSION_BACKEND == "v4"):
             return
-        for key in ("BKAPP_BKBASE_UDF_BUILD_ORIGIN_DATA_FUNC", "BKAPP_BKBASE_UDF_JSON_EXTRACT_FUNC"):
-            self.require("config." + key, nonblank(os.environ.get(key)), "需显式配置 " + key)
+        key = "BKAPP_BKBASE_UDF_BUILD_ORIGIN_DATA_FUNC"
+        self.require("config." + key, nonblank(os.environ.get(key)), "需显式配置 " + key)
         system = get_builtin_asset_system_id()
         self.require(
             "iam.actions",
