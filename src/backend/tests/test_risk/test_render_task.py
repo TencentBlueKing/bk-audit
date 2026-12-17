@@ -213,12 +213,13 @@ class TestRiskRenderTask(TestCase):
         # 验证递归触发 (使用 apply_async 和 countdown)
         mock_apply_async.assert_called_once()
         call_kwargs = mock_apply_async.call_args.kwargs
-        assert call_kwargs['kwargs']['risk_id'] == self.risk.risk_id
-        assert call_kwargs['kwargs']['task_id'] != task_id  # 应该是新的 UUID
-        assert 'countdown' in call_kwargs
+        assert call_kwargs["kwargs"]["risk_id"] == self.risk.risk_id
+        new_task_id = call_kwargs["kwargs"]["task_id"]
+        assert new_task_id != task_id  # 应该是新的 UUID
+        assert "countdown" in call_kwargs
 
-        # 验证锁已释放（新任务会自己获取锁）
-        assert cache.get(self.lock_key) is None
+        # 验证锁已原子交接给新补跑任务（等待补跑期间详情页保持生成中且不留无锁空窗）
+        assert cache.get(self.lock_key) == new_task_id
 
     def test_handler_validate_fail(self):
         """测试：校验失败释放锁"""
@@ -305,7 +306,8 @@ class TestRiskRenderTask(TestCase):
 
         mock_retry.assert_called_once()
         mock_report_event.assert_not_called()
-        self.assertIsNone(cache.get(self.lock_key))
+        # 退避期间继续持有锁并续期，避免前端提前停止轮询或并发重复调度
+        self.assertEqual(cache.get(self.lock_key), task_id)
 
     @mock.patch("core.monitor.api.bk_monitor.report_event")
     @mock.patch("services.web.risk.tasks.render_risk_report.retry_agent_rate_limit")
@@ -521,14 +523,15 @@ class TestRiskRenderTask(TestCase):
         mock_apply_async.assert_not_called()
         self.assertIsNone(cache.get(self.lock_key))
 
-        # 场景 2：旧任务持锁期间到达新事件 (base_time + 30 > last_success_time)，跳过渲染但释放锁后应接力补跑
+        # 场景 2：旧任务持锁期间到达新事件 (base_time + 30 > last_success_time)，跳过渲染并将锁原子交接给唯一补跑任务
         cache.set(self.latest_time_key, base_time + 30)
         cache.set(self.lock_key, older_task_id)
         RiskReportHandler(risk_id=self.risk.risk_id, task_id=older_task_id, task_start_time=base_time).run()
         mock_render_content.assert_not_called()
         mock_apply_async.assert_called_once()
+        next_task_id = mock_apply_async.call_args.kwargs["kwargs"]["task_id"]
         self.assertEqual(mock_apply_async.call_args.kwargs["kwargs"]["risk_id"], self.risk.risk_id)
-        self.assertIsNone(cache.get(self.lock_key))
+        self.assertEqual(cache.get(self.lock_key), next_task_id)
 
     def test_checkpoint_invalidated_when_strategy_config_changes_across_retries(self):
         """退避重投期间策略模板或 AI 提示词变化时，checkpoint 指纹变化并丢弃旧变量结果。"""
@@ -615,15 +618,14 @@ class TestRiskReportHandlerUnit(TestCase):
         # 验证锁仍然存在
         self.assertEqual(cache.get(self.lock_key), self.task_id)
 
-    def test_ensure_lock_ownership_acquire(self):
-        """测试新获取锁场景"""
-        # 锁不存在
+    def test_ensure_lock_ownership_rejects_missing_lock(self):
+        """测试锁不存在时禁止失权任务重抢锁"""
         cache.delete(self.lock_key)
 
         result = self.handler._ensure_lock_ownership()
 
-        self.assertTrue(result)
-        self.assertEqual(cache.get(self.lock_key), self.task_id)
+        self.assertFalse(result)
+        self.assertIsNone(cache.get(self.lock_key))
 
     def test_ensure_lock_ownership_held_by_other(self):
         """测试锁被他人持有"""
@@ -654,16 +656,20 @@ class TestRiskReportHandlerUnit(TestCase):
 
     @mock.patch("services.web.risk.tasks.render_risk_report.apply_async")
     def test_handle_tail_trigger_new_events(self, mock_apply_async):
-        """测试尾部触发逻辑 - 有新事件"""
+        """测试尾部触发逻辑 - 有新事件时原子交接锁给唯一补跑任务"""
         self.handler.task_start_time = 1000.0
+        cache.set(self.lock_key, self.task_id)
         cache.set(self.latest_time_key, "1500.0")  # 有新事件
 
-        self.handler._handle_tail_trigger()
+        triggered = self.handler._handle_tail_trigger()
 
+        self.assertTrue(triggered)
         mock_apply_async.assert_called_once()
         call_kwargs = mock_apply_async.call_args.kwargs
         self.assertEqual(call_kwargs["kwargs"]["risk_id"], self.handler.risk_id)
-        self.assertNotEqual(call_kwargs["kwargs"]["task_id"], self.handler.task_id)
+        new_task_id = call_kwargs["kwargs"]["task_id"]
+        self.assertNotEqual(new_task_id, self.handler.task_id)
+        self.assertEqual(cache.get(self.lock_key), new_task_id)
         self.assertIn("countdown", call_kwargs)
 
     @mock.patch("services.web.risk.tasks.render_risk_report.apply_async")
@@ -688,32 +694,57 @@ class TestRiskReportHandlerUnit(TestCase):
 
     def test_update_report_create_new(self):
         """测试创建新报告"""
-        self.handler._update_report(content="Test Report Content")
+        cache.set(self.lock_key, self.task_id)
+        updated = self.handler._update_report(content="Test Report Content")
 
+        self.assertTrue(updated)
         report = RiskReport.objects.get(risk_id=self.risk.risk_id)
         self.assertEqual(report.content, "Test Report Content")
         self.assertEqual(report.status, RiskReportStatus.AUTO)
 
     def test_update_report_update_existing(self):
-        """测试更新已存在的报告"""
-        # 先创建一个报告
-        RiskReport.objects.create(risk=self.risk, content="Old Content", status=RiskReportStatus.MANUAL)
+        """测试更新已存在的自动报告"""
+        RiskReport.objects.create(risk=self.risk, content="Old Content", status=RiskReportStatus.AUTO)
+        cache.set(self.lock_key, self.task_id)
 
-        self.handler._update_report(content="New Content")
+        updated = self.handler._update_report(content="New Content")
 
+        self.assertTrue(updated)
         report = RiskReport.objects.get(risk_id=self.risk.risk_id)
         self.assertEqual(report.content, "New Content")
         self.assertEqual(report.status, RiskReportStatus.AUTO)
 
+    def test_update_report_does_not_overwrite_manual_report(self):
+        """切换为手动报告后，在途自动渲染任务不得覆盖手动结果"""
+        RiskReport.objects.create(risk=self.risk, content="Manual Content", status=RiskReportStatus.MANUAL)
+        cache.set(self.lock_key, self.task_id)
+
+        updated = self.handler._update_report(content="Auto Content")
+
+        self.assertFalse(updated)
+        report = RiskReport.objects.get(risk_id=self.risk.risk_id)
+        self.assertEqual(report.content, "Manual Content")
+        self.assertEqual(report.status, RiskReportStatus.MANUAL)
+
+    def test_update_report_rejects_lost_lock(self):
+        """失去锁所有权后不得写回数据库"""
+        cache.set(self.lock_key, "newer-task-id")
+
+        updated = self.handler._update_report(content="Stale Content")
+
+        self.assertFalse(updated)
+        self.assertFalse(RiskReport.objects.filter(risk_id=self.risk.risk_id).exists())
+
     @mock.patch.object(RiskReportHandler, "_ensure_lock_ownership", return_value=True)
+    @mock.patch.object(RiskReportHandler, "_owns_lock", return_value=True)
     @mock.patch.object(RiskReportHandler, "_get_risk")
     @mock.patch.object(RiskReportHandler, "_render_report")
     @mock.patch.object(RiskReportHandler, "_check_content_quality")
-    @mock.patch.object(RiskReportHandler, "_update_report")
+    @mock.patch.object(RiskReportHandler, "_update_report", return_value=True)
     @mock.patch.object(RiskReportHandler, "_release_lock")
-    @mock.patch.object(RiskReportHandler, "_handle_tail_trigger")
+    @mock.patch.object(RiskReportHandler, "_handle_tail_trigger", return_value=False)
     def test_run_success_flow(
-        self, mock_tail, mock_release, mock_update, mock_quality, mock_render, mock_get_risk, mock_lock
+        self, mock_tail, mock_release, mock_update, mock_quality, mock_render, mock_get_risk, mock_owns, mock_lock
     ):
         """测试正常执行流程"""
         mock_risk = mock.MagicMock()
@@ -728,19 +759,19 @@ class TestRiskReportHandlerUnit(TestCase):
         mock_render.assert_called_once_with(mock_risk)
         mock_quality.assert_called_once_with("渲染内容")
         mock_update.assert_called_once()
-        mock_release.assert_called_once()
         mock_tail.assert_called_once()
+        mock_release.assert_called_once()
 
     @mock.patch.object(RiskReportHandler, "_ensure_lock_ownership", return_value=False)
     @mock.patch.object(RiskReportHandler, "_get_risk")
     @mock.patch.object(RiskReportHandler, "_release_lock")
     def test_run_lock_failed(self, mock_release, mock_get_risk, mock_lock):
-        """测试获取锁失败时直接退出"""
+        """测试未持有锁时直接退出，不触碰他人的锁"""
         self.handler.run()
 
         mock_lock.assert_called_once()
         mock_get_risk.assert_not_called()
-        mock_release.assert_called_once()  # finally 仍会执行
+        mock_release.assert_not_called()
 
     @mock.patch.object(RiskReportHandler, "_ensure_lock_ownership", return_value=True)
     @mock.patch.object(RiskReportHandler, "_get_risk", return_value=None)
@@ -774,7 +805,7 @@ class TestRiskReportHandlerUnit(TestCase):
     @mock.patch.object(RiskReportHandler, "_release_lock")
     @mock.patch.object(RiskReportHandler, "_handle_tail_trigger")
     def test_run_render_exception(self, mock_tail, mock_release, mock_render, mock_get_risk, mock_lock):
-        """测试渲染异常时正确释放锁"""
+        """测试渲染异常时保留锁交由外层 Task 决定续期重试或终态收尾"""
         mock_risk = mock.MagicMock()
         mock_risk.can_auto_generate_report.return_value = True
         mock_get_risk.return_value = mock_risk
@@ -783,8 +814,8 @@ class TestRiskReportHandlerUnit(TestCase):
             self.handler.run()
 
         self.assertIn("渲染失败", str(context.exception))
-        mock_release.assert_called_once()  # finally 确保释放锁
-        mock_tail.assert_not_called()  # 异常时不触发尾部
+        mock_release.assert_not_called()
+        mock_tail.assert_not_called()
 
     # ========== _check_content_quality 方法测试 ==========
 
@@ -839,3 +870,193 @@ class TestRiskReportHandlerUnit(TestCase):
         # 上报虽然失败，但质量问题仍然存在，应抛出 ContentQualityError
         with self.assertRaises(ContentQualityError):
             self.handler._check_content_quality("")
+
+
+class TestRiskReportLifecycleInvariants(TestCase):
+    """覆盖统一生命周期核心验收场景：唯一补跑交接、退避轮询连续、手动防覆盖、TTL 与异常恢复。"""
+
+    def setUp(self):
+        self.strategy = Strategy.objects.create(
+            strategy_id=300,
+            strategy_name="Lifecycle Strategy",
+            report_enabled=True,
+            report_auto_render=True,
+            report_config={"template": "default"},
+        )
+        self.risk = Risk.objects.create(
+            risk_id="test_lifecycle_001",
+            strategy=self.strategy,
+            raw_event_id="evt_lifecycle_001",
+            event_time=datetime.datetime.now(),
+            auto_generate_report=True,
+        )
+        self.lock_key = RISK_RENDER_LOCK_KEY.format(risk_id=self.risk.risk_id)
+        self.latest_time_key = RISK_EVENT_LATEST_TIME_KEY.format(risk_id=self.risk.risk_id)
+        self.last_success_key = RISK_RENDER_LAST_SUCCESS_TIME_KEY.format(risk_id=self.risk.risk_id)
+        cache.delete(self.lock_key)
+        cache.delete(self.latest_time_key)
+        cache.delete(self.last_success_key)
+
+    @mock.patch("services.web.risk.tasks.render_risk_report.apply_async")
+    @mock.patch("services.web.risk.handlers.report.render_risk_report_content")
+    def test_existing_followup_prevents_old_retry_from_duplicate_scheduling_or_ai_call(
+        self, mock_render_content, mock_apply_async
+    ):
+        """场景 1：B 为新事件 C 原子交接了补跑 D 后，旧任务 A 恢复时直接退出，绝不重复投递或调用 AI。"""
+        base_time = 2000.0
+        task_b = "task-b"
+        task_a = "task-a"
+
+        cache.set(self.lock_key, task_b)
+        cache.set(self.latest_time_key, base_time + 5)  # B 渲染期间收到事件 C
+        mock_render_content.return_value = "Report from B"
+
+        RiskReportHandler(risk_id=self.risk.risk_id, task_id=task_b, task_start_time=base_time).run()
+
+        # B 已将锁原子交接给唯一补跑任务 D
+        mock_apply_async.assert_called_once()
+        task_d = mock_apply_async.call_args.kwargs["kwargs"]["task_id"]
+        self.assertEqual(cache.get(self.lock_key), task_d)
+
+        # 旧退避任务 A 在补跑 D 开始前恢复：锁已属 D，A 不调用 AI、不重复投递、不破坏 D 的锁
+        mock_render_content.reset_mock()
+        mock_apply_async.reset_mock()
+        render_risk_report(risk_id=self.risk.risk_id, task_id=task_a)
+
+        mock_render_content.assert_not_called()
+        mock_apply_async.assert_not_called()
+        self.assertEqual(cache.get(self.lock_key), task_d)
+
+    @mock.patch("services.web.risk.tasks.render_risk_report.apply_async")
+    @mock.patch("services.web.risk.tasks.render_risk_report.retry")
+    @mock.patch("services.web.risk.handlers.report.render_risk_report_content")
+    def test_report_generating_stays_true_across_backoff_and_followup_until_terminal(
+        self, mock_render_content, mock_retry, mock_apply_async
+    ):
+        """场景 2：从首次调度 -> 限流退避 -> 补跑排队全程保持生成中，最终无新事件才结束轮询。"""
+        from celery.exceptions import Retry
+
+        from services.web.risk.handlers.report import schedule_render_task
+
+        t0 = datetime.datetime.now().timestamp()
+        first_task_id = schedule_render_task(self.risk.risk_id, event_time=t0, delay=300)
+        self.assertIsNotNone(first_task_id)
+        self.assertEqual(cache.get(self.lock_key), first_task_id)
+
+        # 连续到达的新事件仅合并水位，不重复入队
+        self.assertIsNone(schedule_render_task(self.risk.risk_id, event_time=t0 + 10, delay=300))
+        mock_apply_async.assert_called_once()
+
+        # 第 1 次尝试遇限流退避：锁保持且不断链（详情接口 report_generating 仍为 True）
+        mock_render_content.side_effect = AgentRateLimited(AIAgentCode.AUDIT_REPORT)
+        mock_retry.side_effect = Retry("rate limited")
+        with self.assertRaises(Retry):
+            render_risk_report(risk_id=self.risk.risk_id, task_id=first_task_id)
+        self.assertEqual(cache.get(self.lock_key), first_task_id)
+        retry_headers = mock_retry.call_args.kwargs["headers"]
+
+        # 退避期间再来更新事件，重投成功落库后原子交接给补跑任务（仍保持生成中）
+        schedule_render_task(self.risk.risk_id, event_time=t0 + 5000, delay=300)
+        mock_render_content.side_effect = None
+        mock_render_content.return_value = "First completed report"
+        render_risk_report.push_request(id="celery-lifecycle-1", retries=1, headers=retry_headers)
+        try:
+            render_risk_report(risk_id=self.risk.risk_id, task_id=first_task_id)
+        finally:
+            render_risk_report.pop_request()
+
+        self.assertEqual(mock_apply_async.call_count, 2)
+        followup_task_id = mock_apply_async.call_args.kwargs["kwargs"]["task_id"]
+        self.assertEqual(cache.get(self.lock_key), followup_task_id)
+
+        # 补跑任务在 t0+6000 完成后再无新事件，锁最终释放，前端结束轮询
+        mock_render_content.return_value = "Final latest report"
+        RiskReportHandler(risk_id=self.risk.risk_id, task_id=followup_task_id, task_start_time=t0 + 6000).run()
+        self.assertIsNone(cache.get(self.lock_key))
+        self.assertEqual(RiskReport.objects.get(risk_id=self.risk.risk_id).content, "Final latest report")
+
+    @mock.patch("services.web.risk.handlers.report.render_risk_report_content")
+    def test_manual_switch_cancels_lock_and_blocks_in_flight_auto_write(self, mock_render_content):
+        """场景 3：渲染期间用户切为手动报告并保存后，撤锁且在途自动任务不能覆盖手动内容。"""
+        from services.web.risk.handlers.report import cancel_pending_render
+
+        task_id = "in-flight-auto"
+        cache.set(self.lock_key, task_id)
+
+        def render_while_user_switches_manual(*args, **kwargs):
+            RiskReport.objects.create(risk=self.risk, content="Manual edited content", status=RiskReportStatus.MANUAL)
+            self.risk.auto_generate_report = False
+            self.risk.save(update_fields=["auto_generate_report"])
+            cancel_pending_render(self.risk.risk_id)
+            return "Stale auto content"
+
+        mock_render_content.side_effect = render_while_user_switches_manual
+        render_risk_report(risk_id=self.risk.risk_id, task_id=task_id)
+
+        self.assertIsNone(cache.get(self.lock_key))
+        report = RiskReport.objects.get(risk_id=self.risk.risk_id)
+        self.assertEqual(report.content, "Manual edited content")
+        self.assertEqual(report.status, RiskReportStatus.MANUAL)
+
+    def test_ttl_covers_hard_time_limit_and_retry_deadline(self):
+        """场景 4：锁 TTL 严格大于单次硬时限（1860s），事件水位 TTL 覆盖排队 + 重试 deadline + 硬时限。"""
+        from django.conf import settings
+
+        from services.web.risk.handlers.report import _event_state_ttl, _render_lock_ttl
+
+        hard_time_limit = settings.RENDER_TASK_TIMEOUT + 60
+        self.assertGreater(_render_lock_ttl(), hard_time_limit)
+        self.assertGreater(_render_lock_ttl(countdown=300), hard_time_limit + 300)
+        self.assertGreater(
+            _event_state_ttl(),
+            settings.RENDER_TASK_TIMEOUT + settings.AI_AGENT_TASK_RETRY_DEADLINE_SECONDS + settings.RENDER_TASK_DELAY,
+        )
+
+    @mock.patch("services.web.risk.tasks.render_risk_report.apply_async")
+    def test_broker_enqueue_failure_rolls_back_lock_for_recovery(self, mock_apply_async):
+        """场景 5a：首次调度或尾部交接投递 MQ 失败时自动回滚锁，不留幽灵锁，后续可恢复。"""
+        from services.web.risk.handlers.report import schedule_render_task
+
+        # 首次调度投递失败
+        mock_apply_async.side_effect = RuntimeError("broker unavailable")
+        with self.assertRaises(RuntimeError):
+            schedule_render_task(self.risk.risk_id, event_time=4000.0, delay=300)
+        self.assertIsNone(cache.get(self.lock_key))
+        self.assertEqual(cache.get(self.latest_time_key), 4000.0)
+
+        # 恢复后重新调度可顺利拿锁
+        mock_apply_async.side_effect = None
+        recovered_task_id = schedule_render_task(self.risk.risk_id, event_time=4010.0, delay=300)
+        self.assertIsNotNone(recovered_task_id)
+        self.assertEqual(cache.get(self.lock_key), recovered_task_id)
+
+        # 尾部交接投递失败时也回滚刚交接的锁
+        cache.set(self.latest_time_key, 5000.0)
+        mock_apply_async.side_effect = RuntimeError("broker unavailable")
+        handler = RiskReportHandler(risk_id=self.risk.risk_id, task_id=recovered_task_id, task_start_time=4010.0)
+        self.assertFalse(handler._handle_tail_trigger())
+        self.assertIsNone(cache.get(self.lock_key))
+
+    @mock.patch("services.web.risk.handlers.report.render_risk_report_content")
+    def test_hard_time_limit_releases_only_owned_lock(self, mock_render_content):
+        """场景 5b：遭遇 TimeLimitExceeded 时仅释放自己的锁；若锁已被新任务持有则绝不误删。"""
+        from celery.exceptions import TimeLimitExceeded
+
+        # 仍持锁时触发硬超时：释放自己的锁，允许后续任务恢复
+        task_id = "timeout-owner"
+        cache.set(self.lock_key, task_id)
+        mock_render_content.side_effect = TimeLimitExceeded("1860s exceeded")
+        with self.assertRaises(TimeLimitExceeded):
+            render_risk_report(risk_id=self.risk.risk_id, task_id=task_id)
+        self.assertIsNone(cache.get(self.lock_key))
+
+        # 执行中锁被新任务接管后再触发硬超时：绝不误删新任务的锁
+        def steal_lock_and_timeout(*args, **kwargs):
+            cache.set(self.lock_key, "newer-owner")
+            raise TimeLimitExceeded("1860s exceeded")
+
+        cache.set(self.lock_key, task_id)
+        mock_render_content.side_effect = steal_lock_and_timeout
+        with self.assertRaises(TimeLimitExceeded):
+            render_risk_report(risk_id=self.risk.risk_id, task_id=task_id)
+        self.assertEqual(cache.get(self.lock_key), "newer-owner")
