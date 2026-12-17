@@ -635,13 +635,17 @@ class TestRiskReportHandlerMaxRetries(TestCase):
 
     def test_handle_max_retries_exceeded_triggers_tail_check(self):
         """测试达到最大重试次数后检查尾部触发"""
+        from django.core.cache import cache
+
         from services.web.risk.handlers.report import RiskReportHandler
 
         handler = RiskReportHandler(risk_id=self.risk.risk_id, task_id="test-task-tail")
+        cache.set(handler.lock_key, "test-task-tail")
+        self.addCleanup(cache.delete, handler.lock_key)
         test_exception = Exception("Render failed")
 
         with mock.patch("services.web.risk.handlers.report.RiskReportRenderFailedEvent.report", autospec=True):
-            with mock.patch.object(handler, "_handle_tail_trigger") as mock_tail:
+            with mock.patch.object(handler, "_handle_tail_trigger", return_value=False) as mock_tail:
                 handler.handle_max_retries_exceeded(test_exception)
 
                 # 验证尾部触发检查被调用

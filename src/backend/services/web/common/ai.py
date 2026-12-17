@@ -40,15 +40,27 @@ class AIAgentTask(Task):
             return super().__call__(*args, **kwargs)
         except AgentRateLimited as error:
             try:
-                self.retry_agent_rate_limit(error)
+                self.retry_agent_rate_limit(error, args=args, kwargs=kwargs)
             except AgentRateLimited:
                 self.on_agent_rate_limit_exhausted(error=error, args=args, kwargs=kwargs)
                 raise
 
+    def before_agent_rate_limit_retry(
+        self, *, error: AgentRateLimited, countdown: float, args: tuple, kwargs: dict
+    ) -> bool:
+        """限流退避重投前的领域钩子；返回 False 时放弃重投并直接结束当前任务。"""
+
+        return True
+
+    def on_agent_rate_limit_retry_error(self, *, error: Exception, args: tuple, kwargs: dict) -> None:
+        """限流重投投递到 Broker 失败时的领域兜底钩子。"""
+
     def on_agent_rate_limit_exhausted(self, *, error: AgentRateLimited, args: tuple, kwargs: dict) -> None:
         """总重试预算耗尽后的领域收尾扩展点，默认无需额外状态处理。"""
 
-    def retry_agent_rate_limit(self, error: AgentRateLimited) -> NoReturn:
+    def retry_agent_rate_limit(
+        self, error: AgentRateLimited, *, args: tuple = (), kwargs: dict | None = None
+    ) -> NoReturn | None:
         """按指数退避、抖动、最大次数和总 deadline 调度下一次执行。"""
 
         headers = dict(getattr(self.request, "headers", None) or {})
@@ -81,6 +93,15 @@ class AIAgentTask(Task):
             )
             raise error
 
+        task_kwargs = kwargs or {}
+        if not self.before_agent_rate_limit_retry(
+            error=error,
+            countdown=countdown,
+            args=args,
+            kwargs=task_kwargs,
+        ):
+            return None
+
         headers[AGENT_RETRY_STARTED_AT_HEADER] = started_at
         headers[AGENT_RETRY_COUNT_HEADER] = retries + 1
         logger.warning(
@@ -91,9 +112,18 @@ class AIAgentTask(Task):
                 "retry_countdown": countdown,
             },
         )
-        raise self.retry(
-            exc=error,
-            countdown=countdown,
-            max_retries=max(max_retries, celery_retries + 1),
-            headers=headers,
-        )
+        try:
+            raise self.retry(
+                exc=error,
+                countdown=countdown,
+                max_retries=max(max_retries, celery_retries + 1),
+                headers=headers,
+            )
+        except Exception as retry_err:
+            # Celery Retry 属于正常重投信号（BaseException/Retry），此处只兜底 Broker 投递失败
+            from celery.exceptions import Retry
+
+            if isinstance(retry_err, Retry):
+                raise
+            self.on_agent_rate_limit_retry_error(error=retry_err, args=args, kwargs=task_kwargs)
+            raise

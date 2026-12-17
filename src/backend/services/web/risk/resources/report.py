@@ -26,6 +26,7 @@ from django.utils.translation import gettext, gettext_lazy
 from apps.audit.resources import AuditMixinResource
 from apps.permission.handlers.actions import ActionEnum
 from services.web.risk.constants import RiskReportStatus
+from services.web.risk.handlers.report import cancel_pending_render
 from services.web.risk.models import Risk, RiskAuditInstance, RiskReport
 from services.web.risk.report.task_submitter import submit_render_task
 from services.web.risk.report_config import ReportConfig
@@ -155,6 +156,10 @@ class CreateRiskReport(RiskReportMeta):
         risk.auto_generate_report = auto_generate
         risk.save(update_fields=["auto_generate_report"])
 
+        if not auto_generate:
+            # 切换手动报告时立即撤销在途自动渲染锁，结束页面轮询并阻断旧任务写回
+            transaction.on_commit(lambda: cancel_pending_render(risk_id))
+
         setattr(risk, "instance_origin_data", origin_data)
         self.add_audit_instance_to_context(instance=RiskAuditInstance(risk))
         return report
@@ -188,6 +193,9 @@ class UpdateRiskReport(RiskReportMeta):
         # 更新风险的自动生成标记
         risk.auto_generate_report = auto_generate
         risk.save(update_fields=["auto_generate_report"])
+
+        if not auto_generate:
+            transaction.on_commit(lambda: cancel_pending_render(risk_id))
 
         setattr(risk, "instance_origin_data", origin_data)
         self.add_audit_instance_to_context(instance=RiskAuditInstance(risk))
