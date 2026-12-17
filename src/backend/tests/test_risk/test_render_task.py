@@ -1060,3 +1060,67 @@ class TestRiskReportLifecycleInvariants(TestCase):
         with self.assertRaises(TimeLimitExceeded):
             render_risk_report(risk_id=self.risk.risk_id, task_id=task_id)
         self.assertEqual(cache.get(self.lock_key), "newer-owner")
+
+    @mock.patch("services.web.risk.handlers.report.render_risk_report_content")
+    def test_queued_task_recovers_after_lock_ttl_expiry_without_breaking_manual_or_superseded(
+        self, mock_render_content
+    ):
+        """P1：排队超时导致锁自然过期后，合法任务可重新认领并落库；但切手动或已被覆盖时拒绝恢复。"""
+        base_time = datetime.datetime.now().timestamp()
+        cache.delete(self.lock_key)  # 模拟排队超 40 分钟锁自然过期
+        cache.set(self.latest_time_key, base_time - 10)
+        mock_render_content.return_value = "Recovered after queue backlog"
+
+        render_risk_report(risk_id=self.risk.risk_id, task_id="queued-task-1")
+        self.assertEqual(RiskReport.objects.get(risk_id=self.risk.risk_id).content, "Recovered after queue backlog")
+
+        # 若该事件已被覆盖（latest_event_time <= last_success_time），旧任务锁过期后不再重跑
+        mock_render_content.reset_mock()
+        cache.delete(self.lock_key)
+        render_risk_report(risk_id=self.risk.risk_id, task_id="queued-task-dup")
+        mock_render_content.assert_not_called()
+
+        # 若已切换为手动报告，即便存在新事件水位也不允许恢复认领
+        RiskReport.objects.filter(risk_id=self.risk.risk_id).update(status=RiskReportStatus.MANUAL, content="Manual")
+        cache.set(self.latest_time_key, base_time + 1000)
+        cache.delete(self.lock_key)
+        render_risk_report(risk_id=self.risk.risk_id, task_id="queued-task-manual")
+        mock_render_content.assert_not_called()
+        self.assertIsNone(cache.get(self.lock_key))
+
+    @mock.patch("services.web.risk.tasks.render_risk_report.apply_async")
+    def test_finalize_double_check_schedules_event_arriving_before_lock_release(self, mock_apply_async):
+        """P2：_handle_tail_trigger 判断无新事件后、_release_lock 前新事件到达，放锁后复查能兜底补跑。"""
+        base_time = datetime.datetime.now().timestamp()
+        task_id = "race-release-task"
+        cache.set(self.lock_key, task_id)
+        cache.set(self.latest_time_key, base_time - 5)
+        handler = RiskReportHandler(risk_id=self.risk.risk_id, task_id=task_id, task_start_time=base_time)
+
+        orig_release = handler._release_lock
+
+        def release_after_late_event():
+            # 模拟在 _handle_tail_trigger 读完水位后、锁释放前到达了新事件
+            cache.set(self.latest_time_key, base_time + 50)
+            return orig_release()
+
+        with mock.patch.object(handler, "_release_lock", side_effect=release_after_late_event):
+            handler.finalize(allow_tail_trigger=True)
+
+        mock_apply_async.assert_called_once()
+        self.assertEqual(mock_apply_async.call_args.kwargs["kwargs"]["risk_id"], self.risk.risk_id)
+        self.assertEqual(cache.get(self.lock_key), mock_apply_async.call_args.kwargs["kwargs"]["task_id"])
+
+    def test_prepare_retry_touches_event_ttl_without_overwriting_value(self):
+        """P2：prepare_retry 仅通过 cache.touch 刷新事件水位 TTL，绝不回写旧值覆盖并发新事件。"""
+        task_id = "retry-touch-task"
+        cache.set(self.lock_key, task_id)
+        cache.set(self.latest_time_key, 5000.0)
+        handler = RiskReportHandler(risk_id=self.risk.risk_id, task_id=task_id)
+
+        with mock.patch("services.web.risk.handlers.report.cache.touch", wraps=cache.touch) as mock_touch:
+            self.assertTrue(handler.prepare_retry(countdown=15))
+
+        mock_touch.assert_called_once()
+        self.assertEqual(mock_touch.call_args.args[0], self.latest_time_key)
+        self.assertEqual(cache.get(self.latest_time_key), 5000.0)
