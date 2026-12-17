@@ -19,10 +19,12 @@ to the current version of the project delivered to anyone in the future.
 import datetime
 from collections import namedtuple
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
+from services.web.risk.constants import RiskEventProcessResult
+from services.web.risk.handlers.risk import RiskHandler
 from services.web.risk.management.commands.gen_risk import AuditEventKafkaRecordConsumer
 from services.web.risk.models import Risk
 from services.web.scene.constants import (
@@ -71,10 +73,13 @@ class TestAuditEventKafkaRecordConsumer(TestCase):
 
         # After refresh, eligible ids should be updated to second value
         self.assertEqual(consumer.eligible_strategy_ids, {20})
-        # And generate_risk called with each record value and refreshed eligible set
-        mock_generate.assert_any_call({"event": 1}, {20})
-        mock_generate.assert_any_call({"event": 2}, {20})
+        # And generate_risk called with each record value, refreshed eligible set and the same batch counter
+        mock_generate.assert_any_call({"event": 1}, {20}, counter=ANY)
+        mock_generate.assert_any_call({"event": 2}, {20}, counter=ANY)
         self.assertEqual(mock_generate.call_count, 2)
+        counters = [call.kwargs["counter"] for call in mock_generate.call_args_list]
+        self.assertIsNotNone(counters[0])
+        self.assertIs(counters[0], counters[1])
 
     @patch("services.web.risk.management.commands.gen_risk.RiskHandler.generate_risk")
     def test_process_record_forwards_to_handler(self, mock_generate):
@@ -84,7 +89,81 @@ class TestAuditEventKafkaRecordConsumer(TestCase):
         consumer.eligible_strategy_ids = {99}
         record = make_record("queue_test", 0, 1, value={"hello": "world"})
         consumer.process_record(record)
-        mock_generate.assert_called_once_with({"hello": "world"}, {99})
+        mock_generate.assert_called_once_with({"hello": "world"}, {99}, counter=None)
+
+    @staticmethod
+    def _reported(delay_mock):
+        """把异步任务的投递参数整理成 {(策略, 结果, 原因): 条数}。"""
+
+        reported = {}
+        for call in delay_mock.call_args_list:
+            report_data = call.args[0]
+            for record in report_data["data"]:
+                dimension = record["dimension"]
+                key = (dimension["strategy_id"], dimension["result"], dimension["reason"])
+                reported[key] = reported.get(key, 0) + record["metrics"]["risk_event_process_count"]
+        return reported
+
+    @override_settings(LOG_EXPORT_STATUS_DATA_ID=123, LOG_EXPORT_STATUS_ACCESS_TOKEN="token")
+    @patch("core.monitor.report_metric_to_bk_monitor.delay")
+    @patch("services.web.risk.management.commands.gen_risk.RiskHandler.fetch_eligible_strategy_ids", return_value=set())
+    def test_process_records_reports_metric_once_per_batch(self, _mock_fetch, delay_mock):
+        now_ms = int(datetime.datetime.now().timestamp() * 1000)
+        values = [
+            {
+                "strategy_id": 301,
+                "raw_event_id": f"batch-{index}",
+                "event_time": now_ms,
+                "event_data": {},
+                "event_evidence": "[]",
+            }
+            for index in (1, 2, 3)
+        ]
+        values[2]["strategy_id"] = 302
+        values.append({"strategy_id": 301, "raw_event_id": "batch-manual", "manual_event_id": "manual-1"})
+        records = [make_record("queue_test", 0, index + 1, value=value) for index, value in enumerate(values)]
+        consumer = AuditEventKafkaRecordConsumer(
+            consumer=self._build_consumer(), timeout_ms=1000, max_records=100, sleep_time=0.1
+        )
+
+        consumer.process_records(records)
+
+        skipped = RiskEventProcessResult.SKIPPED.value
+        self.assertEqual(delay_mock.call_count, 1)
+        self.assertEqual(self._reported(delay_mock), {("301", skipped, ""): 2, ("302", skipped, ""): 1})
+
+    @override_settings(LOG_EXPORT_STATUS_DATA_ID=123, LOG_EXPORT_STATUS_ACCESS_TOKEN="token")
+    @patch("core.monitor.report_metric_to_bk_monitor.delay")
+    @patch("services.web.risk.management.commands.gen_risk.RiskHandler.fetch_eligible_strategy_ids", return_value=set())
+    def test_process_records_flushes_batch_counter_when_one_record_raises(self, _mock_fetch, delay_mock):
+        now_ms = int(datetime.datetime.now().timestamp() * 1000)
+        values = [
+            {
+                "strategy_id": 301,
+                "raw_event_id": raw_event_id,
+                "event_time": now_ms,
+                "event_data": {},
+                "event_evidence": "[]",
+            }
+            for raw_event_id in ("boom", "ok-1", "ok-2")
+        ]
+        records = [make_record("queue_test", 0, index + 1, value=value) for index, value in enumerate(values)]
+        consumer = AuditEventKafkaRecordConsumer(
+            consumer=self._build_consumer(), timeout_ms=1000, max_records=100, sleep_time=0.1
+        )
+        original_generate_risk = RiskHandler.generate_risk
+
+        def flaky_generate_risk(handler, event, eligible_strategy_ids, manual=False, counter=None):
+            if event.get("raw_event_id") == "boom":
+                raise RuntimeError("boom")
+            return original_generate_risk(handler, event, eligible_strategy_ids, manual=manual, counter=counter)
+
+        with patch.object(RiskHandler, "generate_risk", flaky_generate_risk):
+            consumer.process_records(records)
+
+        skipped = RiskEventProcessResult.SKIPPED.value
+        self.assertEqual(delay_mock.call_count, 1)
+        self.assertEqual(self._reported(delay_mock), {("301", skipped, ""): 2})
 
     @patch("services.web.risk.tasks.process_risk_ticket")
     @patch("services.web.risk.handlers.risk.RiskHandler.send_risk_notice")
