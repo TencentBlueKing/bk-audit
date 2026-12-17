@@ -138,13 +138,10 @@ class TestRiskRenderTask(TestCase):
         mock_apply_async.assert_not_called()
         assert cache.get(self.lock_key) is None
 
-    @mock.patch("services.web.risk.handlers.report.submit_render_task")
-    def test_render_task_execution(self, mock_submit):
-        """测试：任务正常执行流程（使用 submit_render_task）"""
-        # Mock submit_render_task 返回的 AsyncResult
-        mock_async_result = mock.MagicMock()
-        mock_async_result.get.return_value = "Auto generated report"
-        mock_submit.return_value = mock_async_result
+    @mock.patch("services.web.risk.handlers.report.render_risk_report_content")
+    def test_render_task_execution(self, mock_render_content):
+        """测试：任务在进程内直接渲染并落库，不跨队列阻塞等待"""
+        mock_render_content.return_value = "Auto generated report"
 
         task_id = "test-task-uuid"
         # 上锁（模拟 Handler 触发，锁持有者是 task_id）
@@ -153,11 +150,9 @@ class TestRiskRenderTask(TestCase):
         # 执行任务
         render_risk_report(risk_id=self.risk.risk_id, task_id=task_id)
 
-        # 验证 submit_render_task 被调用
-        mock_submit.assert_called_once()
-
-        # 验证 get() 被调用（同步等待）
-        mock_async_result.get.assert_called_once()
+        # 验证进程内直调 render_risk_report_content 并透传 checkpoint_key
+        mock_render_content.assert_called_once()
+        self.assertEqual(mock_render_content.call_args.kwargs["checkpoint_key"], task_id)
 
         # 验证报告生成
         report = RiskReport.objects.get(risk_id=self.risk.risk_id)
@@ -167,21 +162,19 @@ class TestRiskRenderTask(TestCase):
         # 验证锁释放
         assert cache.get(self.lock_key) is None
 
-    @mock.patch("services.web.risk.handlers.report.submit_render_task")
-    def test_render_task_disable_cache_for_auto_trigger(self, mock_submit):
+    @mock.patch("services.web.risk.handlers.report.render_risk_report_content")
+    def test_render_task_disable_cache_for_auto_trigger(self, mock_render_content):
         """测试：后台事件触发时 enable_cache=False"""
-        mock_async_result = mock.MagicMock()
-        mock_async_result.get.return_value = "Auto generated report"
-        mock_submit.return_value = mock_async_result
+        mock_render_content.return_value = "Auto generated report"
 
         task_id = "test-task-uuid"
         cache.set(self.lock_key, task_id)
 
         render_risk_report(risk_id=self.risk.risk_id, task_id=task_id)
 
-        # 验证 submit_render_task 被调用时 enable_cache=False
-        mock_submit.assert_called_once()
-        call_kwargs = mock_submit.call_args[1]
+        # 验证 render_risk_report_content 被调用时 enable_cache=False
+        mock_render_content.assert_called_once()
+        call_kwargs = mock_render_content.call_args[1]
         self.assertFalse(call_kwargs["enable_cache"])
 
     def test_lock_ownership_fail(self):
@@ -198,12 +191,10 @@ class TestRiskRenderTask(TestCase):
         assert cache.get(self.lock_key) == "other-task-uuid"
 
     @mock.patch("services.web.risk.tasks.render_risk_report.apply_async")
-    @mock.patch("services.web.risk.handlers.report.submit_render_task")
-    def test_render_task_tail_trigger(self, mock_submit, mock_apply_async):
+    @mock.patch("services.web.risk.handlers.report.render_risk_report_content")
+    def test_render_task_tail_trigger(self, mock_render_content, mock_apply_async):
         """测试：尾部触发逻辑"""
-        mock_async_result = mock.MagicMock()
-        mock_async_result.get.return_value = "report content"
-        mock_submit.return_value = mock_async_result
+        mock_render_content.return_value = "report content"
 
         task_id = "task-uuid-1"
         start_time = datetime.datetime.now().timestamp()
@@ -241,12 +232,10 @@ class TestRiskRenderTask(TestCase):
         assert cache.get(self.lock_key) is None
 
     @mock.patch("services.web.risk.tasks.render_risk_report.retry")
-    @mock.patch("services.web.risk.handlers.report.submit_render_task")
-    def test_render_task_retry_on_failure(self, mock_submit, mock_retry):
+    @mock.patch("services.web.risk.handlers.report.render_risk_report_content")
+    def test_render_task_retry_on_failure(self, mock_render_content, mock_retry):
         """测试：渲染失败触发重试"""
-        mock_async_result = mock.MagicMock()
-        mock_async_result.get.side_effect = Exception("Render service unavailable")
-        mock_submit.return_value = mock_async_result
+        mock_render_content.side_effect = Exception("Render service unavailable")
 
         task_id = "test-task-uuid"
         cache.set(self.lock_key, task_id)
@@ -278,12 +267,10 @@ class TestRiskRenderTask(TestCase):
 
     @mock.patch("core.monitor.api.bk_monitor.report_event")
     @mock.patch("services.web.risk.tasks.render_risk_report.retry")
-    @mock.patch("services.web.risk.handlers.report.submit_render_task")
-    def test_render_task_does_not_retry_template_error(self, mock_submit, mock_retry, mock_report_event):
+    @mock.patch("services.web.risk.handlers.report.render_risk_report_content")
+    def test_render_task_does_not_retry_template_error(self, mock_render_content, mock_retry, mock_report_event):
         """模板渲染错误属于永久失败，不再重跑整份报告。"""
-        mock_async_result = mock.MagicMock()
-        mock_async_result.get.return_value = "[Render Error: invalid template] " * 2
-        mock_submit.return_value = mock_async_result
+        mock_render_content.return_value = "[Render Error: invalid template] " * 2
 
         task_id = "test-task-uuid"
         cache.set(self.lock_key, task_id)
@@ -297,12 +284,36 @@ class TestRiskRenderTask(TestCase):
 
     @mock.patch("core.monitor.api.bk_monitor.report_event")
     @mock.patch("services.web.risk.tasks.render_risk_report.retry")
-    @mock.patch("services.web.risk.handlers.report.submit_render_task")
-    def test_render_task_does_not_retry_rate_limited(self, mock_submit, mock_retry, mock_report_event):
-        """Agent 限流由子任务重试，报告级不再重跑。"""
-        mock_async_result = mock.MagicMock()
-        mock_async_result.get.side_effect = AgentRateLimited(AIAgentCode.AUDIT_REPORT)
-        mock_submit.return_value = mock_async_result
+    @mock.patch("services.web.risk.handlers.report.render_risk_report_content")
+    def test_render_task_rate_limited_delegates_to_ai_agent_task(
+        self, mock_render_content, mock_retry, mock_report_event
+    ):
+        """Agent 限流交给 AIAgentTask 退避重投；首次限流不触发报告级失败告警。"""
+        from celery.exceptions import Retry
+
+        mock_render_content.side_effect = AgentRateLimited(AIAgentCode.AUDIT_REPORT)
+        mock_retry.side_effect = Retry("rate limited")
+
+        task_id = "test-task-uuid"
+        cache.set(self.lock_key, task_id)
+
+        with self.assertRaises(Retry):
+            render_risk_report(risk_id=self.risk.risk_id, task_id=task_id)
+
+        mock_retry.assert_called_once()
+        mock_report_event.assert_not_called()
+        self.assertIsNone(cache.get(self.lock_key))
+
+    @mock.patch("core.monitor.api.bk_monitor.report_event")
+    @mock.patch("services.web.risk.tasks.render_risk_report.retry_agent_rate_limit")
+    @mock.patch("services.web.risk.handlers.report.render_risk_report_content")
+    def test_render_task_rate_limit_exhausted_reports_failure(
+        self, mock_render_content, mock_retry_rate_limit, mock_report_event
+    ):
+        """Agent 限流预算耗尽后触发 on_agent_rate_limit_exhausted 上报失败事件。"""
+        err = AgentRateLimited(AIAgentCode.AUDIT_REPORT)
+        mock_render_content.side_effect = err
+        mock_retry_rate_limit.side_effect = err
 
         task_id = "test-task-uuid"
         cache.set(self.lock_key, task_id)
@@ -310,17 +321,15 @@ class TestRiskRenderTask(TestCase):
         with self.assertRaises(AgentRateLimited):
             render_risk_report(risk_id=self.risk.risk_id, task_id=task_id)
 
-        mock_retry.assert_not_called()
         mock_report_event.assert_called_once()
+        self.assertIsNone(cache.get(self.lock_key))
 
     @mock.patch("core.monitor.api.bk_monitor.report_event")
     @mock.patch("services.web.risk.tasks.render_risk_report.retry")
-    @mock.patch("services.web.risk.handlers.report.submit_render_task")
-    def test_render_task_retries_content_generation_issue(self, mock_submit, mock_retry, mock_report_event):
+    @mock.patch("services.web.risk.handlers.report.render_risk_report_content")
+    def test_render_task_retries_content_generation_issue(self, mock_render_content, mock_retry, mock_report_event):
         """空内容等生成类质量问题仍允许报告级重试。"""
-        mock_async_result = mock.MagicMock()
-        mock_async_result.get.return_value = ""
-        mock_submit.return_value = mock_async_result
+        mock_render_content.return_value = ""
 
         task_id = "test-task-uuid"
         cache.set(self.lock_key, task_id)
@@ -332,12 +341,10 @@ class TestRiskRenderTask(TestCase):
 
     @mock.patch("core.monitor.api.bk_monitor.report_event")
     @mock.patch("services.web.risk.tasks.render_risk_report.retry")
-    @mock.patch("services.web.risk.handlers.report.submit_render_task")
-    def test_render_task_max_retries_exceeded(self, mock_submit, mock_retry, mock_report_event):
+    @mock.patch("services.web.risk.handlers.report.render_risk_report_content")
+    def test_render_task_max_retries_exceeded(self, mock_render_content, mock_retry, mock_report_event):
         """测试：达到最大重试次数后正确处理"""
-        mock_async_result = mock.MagicMock()
-        mock_async_result.get.side_effect = Exception("Persistent failure")
-        mock_submit.return_value = mock_async_result
+        mock_render_content.side_effect = Exception("Persistent failure")
 
         task_id = "test-task-uuid"
         cache.set(self.lock_key, task_id)

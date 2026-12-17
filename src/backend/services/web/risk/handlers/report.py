@@ -9,6 +9,7 @@ from django.core.cache import cache
 from django.db import IntegrityError, transaction
 from pydantic import ValidationError as PydanticValidationError
 
+from api.bk_plugins_ai_agent.exceptions import AgentRateLimited
 from core.exceptions import ApiRequestError
 from services.web.common.monitor import RiskReportRenderFailedEvent
 from services.web.risk.constants import (
@@ -20,7 +21,7 @@ from services.web.risk.constants import (
 from services.web.risk.exceptions import ReportConfigError
 from services.web.risk.models import Risk, RiskReport
 from services.web.risk.report.quality import check_and_report_quality
-from services.web.risk.report.task_submitter import submit_render_task
+from services.web.risk.report.task_submitter import render_risk_report_content
 from services.web.risk.report_config import ReportConfig
 
 
@@ -30,9 +31,10 @@ class RiskReportHandler:
     负责：锁管理、前置校验、渲染执行、尾部触发检测
     """
 
-    def __init__(self, risk_id: str, task_id: str):
+    def __init__(self, risk_id: str, task_id: str, checkpoint_key: Optional[str] = None):
         self.risk_id = risk_id
         self.task_id = task_id
+        self.checkpoint_key = checkpoint_key or task_id
         self.lock_key = RISK_RENDER_LOCK_KEY.format(risk_id=risk_id)
         self.latest_event_time_key = RISK_EVENT_LATEST_TIME_KEY.format(risk_id=risk_id)
         # 记录 Handler 初始化时间作为任务开始时间
@@ -181,9 +183,7 @@ class RiskReportHandler:
 
     def _render_report(self, risk: Risk) -> str:
         """
-        调用渲染器生成报告
-
-        使用 submit_render_task 提交渲染任务，同步等待结果
+        调用渲染器在当前进程内直接生成报告，避免跨队列同步等待造成 Worker 死锁与孤儿渲染。
         """
         # 解析报告配置；配置非法属于确定性错误，不应重试整份报告
         try:
@@ -197,14 +197,19 @@ class RiskReportHandler:
             )
             raise ReportConfigError(str(exc)) from exc
 
-        # 提交渲染任务并同步等待结果（后台事件触发，不使用缓存）
-        async_result = submit_render_task(risk=risk, report_config=report_config, enable_cache=False)
-
-        # 同步等待渲染结果（阻塞直到完成）
+        # 进程内直接执行模板渲染（后台事件触发不使用缓存，使用 checkpoint 复用限流重投前已完成的变量）
         try:
-            result = async_result.get(timeout=settings.RENDER_TASK_TIMEOUT)
+            result = render_risk_report_content(
+                risk=risk,
+                report_config=report_config,
+                enable_cache=False,
+                checkpoint_key=self.checkpoint_key,
+            )
             logger.info("[RiskReportHandler] Render task completed. risk_id=%s, task_id=%s", self.risk_id, self.task_id)
             return result if isinstance(result, str) else str(result)
+        except AgentRateLimited:
+            # 限流异常交给外层 AIAgentTask 退避重投，不在此按失败堆栈刷错误日志
+            raise
         except Exception as e:
             logger.exception(
                 "[RiskReportHandler] Render task failed: risk_id=%s, task_id=%s, error=%s",

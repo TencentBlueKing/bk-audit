@@ -410,8 +410,7 @@ def _render_template(
 @celery_app.task(
     bind=True,
     base=AIAgentTask,
-    queue=AIWorkloadQueue.RISK_SINGLE,
-    rate_limit=settings.RISK_SINGLE_ANALYSE_TASK_RATE_LIMIT,
+    queue=AIWorkloadQueue.DEFAULT,
     max_retries=settings.AI_AGENT_TASK_MAX_RETRIES,
     acks_late=True,
     time_limit=settings.RENDER_TASK_TIMEOUT,
