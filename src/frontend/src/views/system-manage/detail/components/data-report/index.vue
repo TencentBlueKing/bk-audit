@@ -15,7 +15,9 @@
   to the current version of the project delivered to anyone in the future.
 -->
 <template>
-  <div class="log-report-list">
+  <div
+    class="log-report-list"
+    :class="{ 'with-create-form': showCreateForm }">
     <div class="header">
       <div class="title">
         <span class="title-text">日志数据上报</span>
@@ -23,6 +25,7 @@
         <span class="title-desc">所有采集任务将合并为一份系统在审计中心的日志</span>
       </div>
       <bk-button
+        v-if="!showCreateForm"
         icon="plus-line"
         theme="primary"
         @click="handleCreateLogReport">
@@ -32,11 +35,11 @@
     <!-- 列表 -->
     <div
       ref="listRef"
-      :style="{ height: `${listHeight}px` }">
+      :style="showCreateForm ? undefined : { height: `${listHeight}px` }">
       <bk-loading
         class="log-report-skeleton"
         :loading="isListLoading"
-        :style="{ height: `${listHeight}px` }">
+        :style="showCreateForm ? undefined : { height: `${listHeight}px` }">
         <!-- 如果有采集任务或api推送才显示 -->
         <scroll-faker
           v-if="hasCollectorData || data.enabled"
@@ -313,9 +316,19 @@
             </div>
           </template>
         </scroll-faker>
+        <!-- 接入流程里始终展示新建数据上报表单，有数据时上方回显已上报日志 -->
+        <div
+          v-if="showCreateForm"
+          class="empty-content with-create-form">
+          <log-create
+            ref="logCreateRef"
+            show-form-actions
+            @create-log-report="handleCreateLogReport"
+            @refresh="fetchAllData" />
+        </div>
         <!-- 暂无数据 -->
         <div
-          v-else
+          v-else-if="!hasCollectorData && !data.enabled"
           class="empty-content">
           <bk-exception
             description="暂无数据"
@@ -336,6 +349,8 @@
   } from 'vue';
   import { useI18n } from 'vue-i18n';
   import { useRoute, useRouter } from 'vue-router';
+
+  import LogCreate from '@views/system-manage/log-create/components/index.vue';
 
   import CollectorManageService from '@service/collector-manage';
   import DataIdManageService from '@service/dataid-manage';
@@ -359,6 +374,16 @@
 
   import useRequest from '@/hooks/use-request';
 
+  interface Props {
+    showCreateForm?: boolean;
+  }
+  interface Emits {
+    (e: 'dataEnabled', value: boolean): void;
+  }
+
+  withDefaults(defineProps<Props>(), { showCreateForm: false });
+  const emits = defineEmits<Emits>();
+
   interface IStatus {
     [status: string]: Component
   }
@@ -373,6 +398,7 @@
   const route = useRoute();
 
   const listRef = ref();
+  const logCreateRef = ref();
   const dataIdStatusComRef = ref();
   const isHide = ref(false);
   const listHeight = ref(0);
@@ -402,11 +428,27 @@
 
   const hasCollectorData = computed(() => collectorLists.value.length > 0 || dataIdList.value.length > 0);
 
+  // 按选择页的上报方式直达下一步页面（与 log-create 的 resolveNextComponent 口径一致）
+  const resolveCreateType = (formData?: { logType?: string; reportMethod?: string }) => {
+    if (formData?.reportMethod === 'bkbase') {
+      return 'bkbase';
+    }
+    if (formData?.logType === 'apiPush') {
+      return 'newLogApi';
+    }
+    return 'newLogCollector';
+  };
+
+  const getCreateType = () => resolveCreateType(logCreateRef.value?.formData);
+
   const handleCreateLogReport = () => {
     const url = router.resolve({
       name: 'logCreate',
       params: {
         systemId: route.params.id,
+      },
+      query: {
+        type: getCreateType(),
       },
     }).href;
     window.open(url, '_blank');
@@ -611,7 +653,7 @@
     },
   });
 
-  onMounted(() => {
+  const fetchAllData = () => {
     const systemId = route.params.id;
     const apiPushPromise = fetchApiPush({
       system_id: systemId,
@@ -628,13 +670,17 @@
 
     Promise.all([apiPushPromise, apiPushHostPromise, collectorPromise, dataIdPromise]).finally(() => {
       isListLoading.value = false;
+      // 已有采集任务或 API PUSH 即视为已完成日志上报
+      emits('dataEnabled', hasCollectorData.value || data.value.enabled);
     });
 
     nextTick(() => {
       const { top } = getOffset(listRef.value);
       listHeight.value = window.innerHeight - top - 80;
     });
-  });
+  };
+
+  onMounted(fetchAllData);
 
 </script>
 
@@ -642,8 +688,11 @@
 .log-report-list {
   display: flex;
   flex-direction: column;
-  height: 100%;padding: var(--bk-theme-space-16) var(--bk-theme-space-6);
+  height: 100%;
+  padding: var(--bk-theme-space-16) var(--bk-theme-space-24);
   background: var(--bk-theme-surface-default);
+  border-radius: var(--bk-theme-card-radius);
+  box-shadow: var(--bk-theme-card-shadow);
 }
 
 .log-report-skeleton {
@@ -659,7 +708,7 @@
     align-items: center;
 
     .title-text {
-      font-size: 18px;
+      font-size: var(--bk-theme-font-size-base);
       font-weight: 600;
       line-height: 26px;
       color: var(--bk-theme-text-strong);
@@ -689,9 +738,65 @@
   justify-content: center;
 }
 
+/* 接入流程里直接展示新建数据上报表单 */
+/* 表单收起时由卡片自身提供底部留白，避免 margin 折叠与 flex 拉伸影响 */
+.log-report-list.with-create-form:has(.form-collapse-title.is-folded) {
+  padding-bottom: var(--bk-theme-space-24);
+
+  .empty-content.with-create-form {
+    flex: 0 0 auto;
+  }
+}
+
+.log-report-list.with-create-form {
+  padding-top: var(--bk-theme-space-16);
+  padding-bottom: 0;
+
+  .header {
+    margin-bottom: 0;
+  }
+
+  .title {
+    margin-bottom: 0;
+  }
+}
+
+.empty-content.with-create-form {
+  display: block;
+  height: auto;
+  margin-top: var(--bk-theme-space-24);
+}
+
+/* 接入流程里回显卡片随内容撑开，不用固定高度滚动 */
+.log-report-list.with-create-form :deep(.data-list) {
+  height: auto;
+  margin-top: var(--bk-theme-space-24);
+}
+
+:deep(.log-create-wrapper .log-form) {
+  margin-top: 0;
+}
+
+:deep(.log-create-wrapper .guide-steps-wrapper) {
+  margin-top: 0;
+}
+
+:deep(.log-create-wrapper) {
+  padding: 0;
+  background: transparent;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+:deep(.log-create-wrapper .log-create-header),
+:deep(.log-create-wrapper .footer-actions) {
+  display: none;
+}
+
 :deep(.data-list) {
   height: 100%;padding: var(--bk-theme-space-16) var(--bk-theme-space-16);
   background: var(--bk-theme-surface-subtle);
+  border-radius: var(--bk-theme-radius-8);
 
   .scroll-faker-content {
     display: flex;
@@ -704,7 +809,7 @@
     display: flex;
     padding: var(--bk-theme-space-16);
     background: var(--bk-theme-surface-default);
-    border-radius: var(--bk-theme-message-radius);
+    border-radius: var(--bk-theme-radius-8);
 
     /* box-shadow: 0 2px 4px 0 #0d191929; */
     flex-direction: column;

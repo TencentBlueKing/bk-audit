@@ -211,6 +211,7 @@
                 data={row} />
         }
         <bk-dropdown
+          trigger="click"
           style="margin-left: 8px">
           {{
             default: () => <bk-button text>
@@ -811,6 +812,16 @@
 .risk-manage-list-page-wrap {
   position: relative;
   padding-bottom: var(--bk-theme-space-32);
+}
+
+.risk-status-creating,
+.risk-status-creating__icon {
+  font-size: var(--bk-theme-font-size-base);
+  color: var(--bk-theme-color-brand-2);
+}
+
+.risk-status-creating__icon {
+  animation: spin 1s linear infinite;
 }
 
 .risk-label-status {

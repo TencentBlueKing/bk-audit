@@ -20,33 +20,20 @@
       {{ t('关联事件') }}
     </div>
     <div class="body">
-      <div class="list">
-        <div>
-          <div
-            v-for="(_, index) in 3"
-            :key="index"
-            class="list-item"
-            :class="[
-              { active: active === index },
-            ]"
-            @click="() => active = index">
-            {{ `2024-04-1${index} 02:00:00` }}
-          </div>
-        </div>
-      </div>
+      <link-event-timeline
+        :active-index="active"
+        :events="events"
+        :show-add="false"
+        @select="active = $event" />
       <div class="list-item-detail">
-        <div
-          class="title"
-          style="padding-left: 12px">
+        <div class="title">
           {{ t('基本信息') }}
         </div>
+      <div class="base-info info-field-rows">
         <div
-          class="base-info">
-          <render-info-block
-            v-for="(basicArr, basicIndex) in basicInfo"
-            :key="basicIndex"
-            class="flex"
-            style="margin-bottom: 12px; margin-top: var(--bk-theme-space-16)">
+          v-for="(basicArr, basicIndex) in basicInfo"
+          :key="basicIndex"
+          class="info-field-row">
             <render-info-item
               v-for="(basicItem, itemIndex) in basicArr"
               :key="itemIndex"
@@ -61,21 +48,18 @@
                 {{ t('查看') }}
               </bk-button>
             </render-info-item>
-          </render-info-block>
+          </div>
         </div>
         <!-- 事件数据 -->
-        <div
-          class="title"
-          style="padding-left: 12px">
+        <div class="title">
           {{ t('事件结果') }}
         </div>
-        <div
-          class="data-info">
-          <template v-if="eventData.length">
-            <render-info-block
-              v-for="(keyArr, keyIndex) in eventData"
-              :key="keyIndex"
-              class="flex" style="margin-top: var(--bk-theme-space-16)">
+      <div class="data-info info-field-rows">
+        <template v-if="eventData.length">
+          <div
+            v-for="(keyArr, keyIndex) in eventData"
+            :key="keyIndex"
+            class="info-field-row">
               <render-info-item
                 v-for="(key, index) in keyArr"
                 :key="index"
@@ -83,7 +67,7 @@
                 :label-width="labelWidth">
                 {{ key.map_config?.target_value || ('以实际内容为准') }}
               </render-info-item>
-            </render-info-block>
+            </div>
           </template>
           <template v-else>
             <div
@@ -118,10 +102,11 @@
     useI18n,
   } from 'vue-i18n';
 
+  import EventModel from '@model/event/event';
   import StrategyFieldEvent from '@model/strategy/strategy-field-event';
 
   // import Tooltips from '@components/show-tooltips-text/index.vue';
-  import RenderInfoBlock from '@views/strategy-manage/list/components/render-info-block.vue';
+  import LinkEventTimeline from '@views/risk-manage/detail/components/link-event-timeline.vue';
 
   import RenderInfoItem from './render-info-item.vue';
 
@@ -151,6 +136,13 @@
   const props = defineProps<Props>();
   const { t, locale } = useI18n();
   const active = ref<number>(0);
+
+  /** 预览用固定事件时间，交给与风险详情同一的时间轴组件展示 */
+  const events = Array.from({ length: 3 }, (_, index) => {
+    const item = new EventModel();
+    item.event_time = `2024-04-1${index} 02:00:00`;
+    return item;
+  });
 
   const labelWidth = computed(() => (locale.value === 'en-US' ? 160 : 120));
 
@@ -185,41 +177,21 @@
 
   .body {
     display: flex;
+    flex-direction: column;
     margin-top: var(--bk-theme-space-12);
 
-    .list {
-      display: inline-block;
-      height: 500px;
-      min-width: 164px;
-      overflow: hidden;
-      text-align: center;
-      background: var(--bk-theme-surface-subtle);
-      border-radius: var(--bk-theme-tag-radius);
-
-      .list-item {
-        height: 32px;
-        line-height: 32px;
-        cursor: pointer;
-
-        &:hover {
-          background-color: var(--bk-theme-border-weak);
-        }
-      }
-
-      .active {
-        color: var(--bk-theme-color-brand-2) !important;
-        background: var(--bk-theme-fill-selected);
-        border-left: 2px solid var(--bk-theme-color-brand-2);
-
-        &:hover {
-          background: var(--bk-theme-fill-selected) !important;
-        }
-      }
-    }
-
     .list-item-detail {
-      width: calc(100% - 164px);
-      padding-left: var(--bk-theme-space-12);
+      width: 100%;
+      padding-left: 0;
+
+      > .title {
+        font-size: var(--bk-theme-font-size-sm);
+        font-weight: var(--bk-theme-font-weight-bold);
+      }
+
+      > .title:first-child {
+        margin-top: var(--bk-theme-space-24);
+      }
 
       .important-information {
         padding: var(--bk-theme-space-12) 0;
@@ -241,12 +213,26 @@
         }
       }
 
-      .base-info {
-        padding: 0 var(--bk-theme-space-24);
-        margin-bottom: var(--bk-theme-space-24);
+      .info-field-rows {
+        display: flex;
+        flex-direction: column;
+        gap: var(--bk-theme-space-12);
+        width: 100%;
+      }
+
+      .info-field-row {
+        display: flex;
+        flex-flow: row nowrap;
+        gap: var(--bk-theme-space-24);
+        align-items: flex-start;
+        width: 100%;
 
         .render-info-item {
-          width: 50%;
+          width: calc(50% - 12px);
+          max-width: calc(50% - 12px);
+          min-width: 0;
+          box-sizing: border-box;
+          flex: 0 0 calc(50% - 12px);
           align-items: flex-start;
 
           .info-value {
@@ -255,8 +241,13 @@
         }
       }
 
+      .base-info {
+        margin-top: var(--bk-theme-space-12);
+        margin-bottom: var(--bk-theme-space-24);
+      }
+
       .data-info {
-        margin: var(--bk-theme-space-16) 0 var(--bk-theme-space-24);
+        margin: var(--bk-theme-space-12) 0 var(--bk-theme-space-24);
 
         /* border: 1px solid var(--bk-theme-border-weak); */
 

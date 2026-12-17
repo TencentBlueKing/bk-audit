@@ -122,10 +122,7 @@
 
     .system-base-box {
       .system-name {
-        display: flex;
-        align-items: center;
-        gap: var(--bk-theme-space-8);
-        font-size: 20px;
+        font-size: var(--bk-theme-font-size-lg);
         font-weight: bold;
         line-height: 26px;
         color: var(--bk-theme-text-strong);

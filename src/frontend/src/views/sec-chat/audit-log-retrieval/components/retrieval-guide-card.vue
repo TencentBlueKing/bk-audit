@@ -338,12 +338,20 @@
   }
 
   const SUGGESTION_LIMIT = 4;
+  /** 当前登录用户名取自启动时写入的全局配置 */
+  const currentUsername = (() => {
+    try {
+      return JSON.parse(sessionStorage.getItem('BK_AUDIT_CONFIG') || '{}').username || '';
+    } catch {
+      return '';
+    }
+  })();
   /** 无真实常用操作时的空态引导（与展示上限一致，固定 4 条） */
   const COMMON_OPERATION_DEMOS = [
-    '查询「替换为实际用户」近 7 天的删除操作',
+    `查询「${currentUsername}」近 7 天的删除操作`,
     '查询「替换为实际安装包」近 7 天的下载操作',
-    '查询「替换为实际用户」近 7 天成功的操作',
-    '查询「替换为实际用户」近 30 天 API 操作',
+    `查询「${currentUsername}」近 7 天成功的操作`,
+    `查询「${currentUsername}」近 30 天 API 操作`,
   ];
   /** 常用/历史操作 tooltip：限制宽度，长文本自动换行 */
   const SUGGEST_TOOLTIP_MAX_WIDTH = 360;
@@ -661,7 +669,7 @@
   .column-label {
     margin-bottom: var(--bk-theme-space-8);
     font-size: 12px;
-    font-weight: 700;
+    font-weight: var(--bk-theme-font-weight-regular);
     line-height: 20px;
     color: var(--bk-theme-text-strong);
   }
@@ -865,7 +873,6 @@
       font-weight: var(--bk-theme-font-weight-regular);
       color: var(--bk-theme-table-header-text);
       background: var(--bk-theme-surface-muted);
-      border-bottom: 1px solid var(--bk-theme-table-header-divider);
       box-shadow: inset 0 -1px 0 var(--bk-theme-table-header-divider);
     }
 
