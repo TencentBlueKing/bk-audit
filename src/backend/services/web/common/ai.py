@@ -18,6 +18,7 @@ from api.bk_plugins_ai_agent.exceptions import AgentRateLimited
 logger = logging.getLogger(__name__)
 
 AGENT_RETRY_STARTED_AT_HEADER = "ai_agent_retry_started_at"
+AGENT_RETRY_COUNT_HEADER = "ai_agent_retry_count"
 
 
 class AIWorkloadQueue(TextChoices):
@@ -50,7 +51,13 @@ class AIAgentTask(Task):
     def retry_agent_rate_limit(self, error: AgentRateLimited) -> NoReturn:
         """按指数退避、抖动、最大次数和总 deadline 调度下一次执行。"""
 
-        retries = int(getattr(self.request, "retries", 0) or 0)
+        headers = dict(getattr(self.request, "headers", None) or {})
+        celery_retries = int(getattr(self.request, "retries", 0) or 0)
+        # 优先使用独立限流重试计数，避免与业务级重试共用 Celery request.retries 时互相挤占预算
+        if AGENT_RETRY_COUNT_HEADER in headers:
+            retries = int(headers[AGENT_RETRY_COUNT_HEADER] or 0)
+        else:
+            retries = celery_retries
         max_retries = int(settings.AI_AGENT_TASK_MAX_RETRIES)
         if retries >= max_retries:
             logger.warning(
@@ -65,7 +72,6 @@ class AIAgentTask(Task):
         countdown = min(base * (2**retries), maximum) + random.uniform(0, jitter)
 
         now = time.time()
-        headers = dict(getattr(self.request, "headers", None) or {})
         started_at = float(headers.get(AGENT_RETRY_STARTED_AT_HEADER) or now)
         deadline = started_at + float(settings.AI_AGENT_TASK_RETRY_DEADLINE_SECONDS)
         if now + countdown > deadline:
@@ -76,6 +82,7 @@ class AIAgentTask(Task):
             raise error
 
         headers[AGENT_RETRY_STARTED_AT_HEADER] = started_at
+        headers[AGENT_RETRY_COUNT_HEADER] = retries + 1
         logger.warning(
             "AI agent task delayed by rate limit",
             extra={
@@ -87,6 +94,6 @@ class AIAgentTask(Task):
         raise self.retry(
             exc=error,
             countdown=countdown,
-            max_retries=max_retries,
+            max_retries=max(max_retries, celery_retries + 1),
             headers=headers,
         )

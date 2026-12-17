@@ -63,6 +63,7 @@ def render_risk_report_content(
     *,
     enable_cache: bool = False,
     checkpoint_key: str | None = None,
+    checkpoint_version: str | None = None,
 ) -> str:
     """在当前进程内直接渲染风险报告正文，避免跨队列同步等待造成 Worker 阻塞。"""
     providers, variables = build_render_context(
@@ -75,6 +76,7 @@ def render_risk_report_content(
         providers=providers,
         variables=variables,
         checkpoint_key=checkpoint_key,
+        checkpoint_version=checkpoint_version,
     )
 
 
