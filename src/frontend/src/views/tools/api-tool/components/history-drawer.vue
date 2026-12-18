@@ -18,6 +18,7 @@
   <audit-sideslider
     :is-show="isShow"
     :show-footer="false"
+    :quick-close="false"
     :title="drawerTitle"
     :width="analysis ? 1280 : 960"
     :z-index="100000"
