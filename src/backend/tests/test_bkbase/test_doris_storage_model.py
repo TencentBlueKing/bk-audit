@@ -31,7 +31,7 @@ class DorisStorageModelTests(SimpleTestCase):
         spec = storage.convert_storage_config(replica)
         self.assertEqual(spec["tableInfo"]["data_model"], "duplicate_table")
         resource = DataStorageCreate()
-        response = mock.Mock()
+        response = mock.Mock(status_code=200, history=[])
         response.raise_for_status.return_value = None
         response.json.return_value = {"result": True, "code": "00", "data": {"metadata": {"name": "storage_a"}}}
         resource.session.request = mock.Mock(return_value=response)
