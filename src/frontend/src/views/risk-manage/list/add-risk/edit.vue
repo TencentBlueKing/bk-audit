@@ -256,6 +256,7 @@
   import CardPartVue from '../../../scene-config/tool-manege/create-tool/components/card-part.vue';
   import RuleConditionDisplay from '../../../strategy-manage/list/components/rule-condition-display.vue';
   import {
+    emptyDeadline,
     getRuleWhere,
     type RuleDisplayItem,
   } from '../../../strategy-manage/list/components/use-strategy-detail-rules';
@@ -407,6 +408,7 @@
         risk_guidance: rule.risk_guidance ?? strategy.risk_guidance ?? '',
         processor: rule.processor ?? [],
         follower: rule.follower ?? [],
+        deadline: emptyDeadline(),
       };
     });
   };

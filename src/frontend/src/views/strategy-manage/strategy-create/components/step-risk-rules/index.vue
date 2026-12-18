@@ -317,8 +317,10 @@
                     </div>
                   </div>
 
-                  <!-- 风险处理时限：勾选展开、风险升级通知、底部实时通知预览 -->
-                  <div class="rule-section">
+                  <!-- 审计策略：处理时限在发现规则；全局策略改到分派规则（第 5 步） -->
+                  <div
+                    v-if="showRuleNoticeGroups"
+                    class="rule-section">
                     <risk-deadline
                       v-model="rule.deadline"
                       :variable-groups="deadlineVariableGroups"

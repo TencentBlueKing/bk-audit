@@ -10,7 +10,7 @@
               extCls: 'convergence-tips',
             }"
             class="tips-icon"
-            type="info-fill" />
+            type="tishi" />
         </div>
         <span class="updater">--</span>
       </div>
@@ -59,27 +59,40 @@
             </td>
             <td>{{ t('{minutes} 分钟', { minutes: rule.windowMinutes }) }}</td>
             <td>
-              <span class="capsule">{{ rule.enabled ? t('启用') : t('停用') }}</span>
+              <audit-popconfirm
+                :cancel-text="t('取消')"
+                :confirm-handler="() => toggleRuleEnabled(rule)"
+                :confirm-text="t('确认')"
+                :content="rule.enabled
+                  ? t('停用后，对应通知将逐条发送，请确认是否停用')
+                  : t('启用后，对应通知将在收敛窗口结束后合并发送，请确认是否启用')"
+                :title="rule.enabled ? t('停用收敛规则确认') : t('启用收敛规则确认')">
+                <bk-switcher
+                  size="small"
+                  theme="primary"
+                  :model-value="rule.enabled" />
+              </audit-popconfirm>
             </td>
             <td class="actions">
-              <bk-button
-                text
-                theme="primary"
-                @click="toggleRule(rule)">
-                {{ rule.enabled ? t('停用') : t('启用') }}
-              </bk-button>
               <bk-button
                 text
                 theme="primary"
                 @click="openRule(rule)">
                 {{ t('编辑') }}
               </bk-button>
-              <bk-button
-                text
-                theme="primary"
-                @click="removeRule(rule.id)">
-                {{ t('删除') }}
-              </bk-button>
+              <audit-popconfirm
+                :cancel-text="t('取消')"
+                :confirm-handler="() => removeRule(rule.id)"
+                :confirm-text="t('删除')"
+                :content="t('确认删除「{name}」？删除后不可恢复。', { name: rule.name })"
+                placement="bottom-end"
+                :title="t('确认删除该收敛规则？')">
+                <bk-button
+                  text
+                  theme="primary">
+                  {{ t('删除') }}
+                </bk-button>
+              </audit-popconfirm>
             </td>
           </tr>
         </tbody>
@@ -125,7 +138,7 @@
               :model-value="userTargets(level.id)"
               multiple
               :placeholder="t('搜索并选择内部用户')"
-              @change="(value: string[]) => changeUsers(level.id, value)" />
+              @change="(value: string | string[]) => changeUsers(level.id, value)" />
             <p
               v-if="proxyError[level.id]"
               class="error-text">
@@ -142,7 +155,7 @@
       :quick-close="false"
       :title="editingId ? t('编辑收敛规则') : t('新增收敛规则')"
       width="480">
-      <bk-form
+      <audit-form
         ref="formRef"
         form-type="vertical"
         :model="draft"
@@ -194,7 +207,7 @@
               theme="primary" />
           </bk-form-item>
         </div>
-      </bk-form>
+      </audit-form>
       <template #footer>
         <bk-button
           theme="primary"
@@ -342,7 +355,6 @@
     try {
       await formRef.value?.validate();
     } catch {
-      document.querySelector('.rule-dialog .bk-form-item.is-error')?.scrollIntoView();
       return;
     }
     const name = draft.name.trim();
@@ -372,16 +384,24 @@
 
   const removeRule = (id: string) => {
     emit('update:rules', props.rules.filter(item => item.id !== id));
+    return Promise.resolve();
   };
 
-  const toggleRule = (rule: ConvergenceRule) => {
-    const enabled = !rule.enabled;
+  const setRuleEnabled = (rule: ConvergenceRule, enabled: boolean) => {
+    if (enabled === rule.enabled) {
+      return;
+    }
     const conflict = conflictingEnabled(rule.types, enabled, rule.id);
     if (conflict) {
       messageError(t('不能启用，通知类型与「{name}」冲突', { name: conflict }));
       return;
     }
     emit('update:rules', props.rules.map(item => (item.id === rule.id ? { ...item, enabled } : item)));
+  };
+
+  const toggleRuleEnabled = (rule: ConvergenceRule) => {
+    setRuleEnabled(rule, !rule.enabled);
+    return Promise.resolve();
   };
 
   const cloneProxy = () => JSON.parse(JSON.stringify(props.proxy)) as ProxyMap;
@@ -596,10 +616,6 @@
   .rule-dialog .bk-modal-header {
     font-size: var(--bk-theme-page-title-size);
     font-weight: var(--bk-theme-font-weight-regular);
-  }
-
-  .rule-dialog .bk-switcher {
-    width: 36px;
   }
 
   .bk-popper.convergence-tips {

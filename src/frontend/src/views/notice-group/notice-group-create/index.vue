@@ -710,12 +710,14 @@
   fill: currentColor;
 }
 
+.channel-body :deep(.bk-button.is-text),
 .channel-body :deep(.bk-button-text) {
   display: inline-flex;
   gap: var(--bk-theme-space-6);
   align-items: center;
   height: auto;
   font-size: var(--bk-theme-font-size-sm);
+  line-height: var(--bk-theme-line-height-sm);
 }
 
 .bind-steps {

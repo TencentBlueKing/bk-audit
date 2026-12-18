@@ -29,7 +29,7 @@
         <bk-input
           v-model="searchKey"
           class="search-input"
-          :placeholder="t('ID、用户组名称')"
+          :placeholder="t('ID、用户组名称、说明、组内成员、通知方式、被引用、更新人')"
           @change="handleSearch" />
       </div>
       <render-list
@@ -205,7 +205,11 @@
       showOverflowTooltip: true,
       // width: 300,
       // render: ({ data }:{data: NoticeGroupsModel}) => <Tooltips data = {data.description} />,
-      render: ({ data }:{data: NoticeGroupsModel}) => data.description || '--',
+      render: ({ data }:{data: NoticeGroupsModel}) => (
+        data.description
+          ? data.description
+          : <span class="cell-empty">--</span>
+      ),
     },
     {
       label: () => t('通知方式'),
@@ -467,11 +471,20 @@
       bottom: 80px !important;
     }
 
+    .bk-table {
+      font-size: var(--bk-theme-font-size-sm);
+      color: var(--bk-theme-text-default);
+    }
+
+    .cell-empty {
+      color: var(--bk-theme-text-weak);
+    }
+
     .action-header {
       display: flex;
 
       .search-input {
-        width: 480px;
+        width: 560px;
         margin-left: auto;
       }
     }

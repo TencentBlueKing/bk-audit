@@ -103,7 +103,11 @@
             class="field-caption">{{ t('正文') }}</span>
           <div
             class="source-box"
-            :class="{ 'is-editor': mode === 'edit' && usesRichToolbar, 'is-full': editorFull }">
+            :class="{
+              'is-editor': mode === 'edit' && usesRichToolbar,
+              'is-editing': mode === 'edit',
+              'is-full': editorFull,
+            }">
             <div
               v-if="mode === 'edit' && usesRichToolbar"
               class="rich-toolbar">
@@ -289,7 +293,7 @@
                 :key="`field-${index}`"
                 class="message-field">
                 <span class="field-label">{{ piece.label }}</span>
-                <span :class="wecomColorClass(piece.color)">{{ piece.value }}</span>
+                <span :class="fieldValueClass(piece)">{{ piece.value }}</span>
               </div>
               <p
                 v-for="(piece, index) in previewPieces.filter(item => item.type === 'text')"
@@ -519,6 +523,7 @@
     sampleValues,
   } from './catalog';
   import {
+    type PreviewPiece,
     parsePreview,
     renderTemplate,
     smsBilling,
@@ -703,6 +708,14 @@
       return 'wecom-comment';
     }
     return '';
+  };
+
+  /** 风险等级按样例值上色；其余字段沿用模板 font color */
+  const fieldValueClass = (piece: PreviewPiece) => {
+    if (piece.label === '风险等级：') {
+      return levelClass(piece.value);
+    }
+    return wecomColorClass(piece.color);
   };
   const mailLines = computed(() => {
     const sections = new Set(['风险信息', '风险危害', '处理指引']);
@@ -1091,10 +1104,6 @@
     background: var(--bk-theme-surface-subtle);
   }
 
-  .is-channel-tabs .sms-bubble {
-    background: var(--bk-theme-surface-muted);
-  }
-
   .channel-tab-footer {
     display: flex;
     flex-shrink: 0;
@@ -1274,7 +1283,7 @@
     padding: 5px var(--bk-theme-space-12);
     font-size: var(--bk-theme-font-size-sm);
     line-height: var(--bk-theme-line-height-sm);
-    background: var(--bk-theme-surface-default);
+    background: var(--bk-theme-surface-subtle);
     border: 1px solid var(--bk-theme-border-strong);
     border-radius: var(--bk-theme-radius-6);
   }
@@ -1319,18 +1328,33 @@
     border-radius: var(--bk-theme-radius-6);
   }
 
+  .source-box.is-editing,
+  .source-box.is-editor {
+    background: var(--bk-theme-surface-default);
+  }
+
   .source-box.is-editor {
     gap: 0;
     padding: 0;
-    background: var(--bk-theme-surface-default);
     border-color: var(--bk-theme-border-weak);
     border-radius: var(--bk-theme-radius-8);
   }
 
   .source-box.is-full {
     position: fixed;
-    inset: 24px;
-    z-index: 20;
+    top: 0;
+    left: 0;
+    z-index: 2000;
+    width: 100vw;
+    height: 100vh;
+    border-radius: 0;
+  }
+
+  .source-box.is-full .body-input,
+  .source-box.is-full .source-text,
+  .source-box.is-full .mail-source {
+    width: 100%;
+    min-height: calc(100vh - 120px);
   }
 
   .rich-toolbar,
@@ -1422,6 +1446,7 @@
     gap: 4px;
     min-height: 240px;
     padding-right: 64px;
+    font-family: var(--bk-theme-font-family);
     font-size: var(--bk-theme-font-size-sm);
     line-height: var(--bk-theme-line-height-sm);
     color: var(--bk-theme-text-default);
@@ -1450,6 +1475,7 @@
     width: 100%;
     min-height: 280px;
     padding: 12px 16px;
+    font-family: var(--bk-theme-font-family);
     font-size: var(--bk-theme-font-size-sm);
     line-height: 20px;
     color: var(--bk-theme-text-default);
@@ -1463,6 +1489,7 @@
     min-height: 240px;
     padding-right: 64px;
     margin: 0;
+    font-family: var(--bk-theme-font-family);
     font-size: var(--bk-theme-font-size-sm);
     line-height: var(--bk-theme-line-height-sm);
     color: var(--bk-theme-text-default);
@@ -1602,15 +1629,18 @@
     border-radius: var(--bk-theme-radius-4);
   }
 
-  .level-high {
+  .level-high,
+  .message-field span.level-high {
     color: var(--bk-theme-color-danger-2);
   }
 
-  .level-mid {
+  .level-mid,
+  .message-field span.level-mid {
     color: var(--bk-theme-color-warn-2);
   }
 
-  .level-low {
+  .level-low,
+  .message-field span.level-low {
     color: var(--bk-theme-color-success-1);
   }
 
@@ -1639,7 +1669,7 @@
     align-items: flex-start;
     min-height: 280px;
     padding: var(--bk-theme-space-16);
-    background: var(--bk-theme-surface-muted);
+    background: var(--bk-theme-surface-subtle);
     border: 1px solid var(--bk-theme-border-weak);
     border-radius: var(--bk-theme-card-radius);
   }
@@ -1694,6 +1724,19 @@
     color: var(--bk-theme-color-success-2);
   }
 
+  /* 须在 last-child / wecom-* 之后，否则等级色会被盖掉 */
+  .message-field span.level-high {
+    color: var(--bk-theme-color-danger-2);
+  }
+
+  .message-field span.level-mid {
+    color: var(--bk-theme-color-warn-2);
+  }
+
+  .message-field span.level-low {
+    color: var(--bk-theme-color-success-1);
+  }
+
   .message-field,
   .message-text {
     margin: 0;
@@ -1728,7 +1771,7 @@
     gap: var(--bk-theme-space-8);
     min-height: 280px;
     padding: var(--bk-theme-space-16);
-    background: var(--bk-theme-surface-muted);
+    background: var(--bk-theme-surface-subtle);
     border: 1px solid var(--bk-theme-border-weak);
     border-radius: var(--bk-theme-card-radius);
   }
@@ -1791,7 +1834,7 @@
   .sms-bubble {
     padding: var(--bk-theme-space-12);
     color: var(--bk-theme-text-default);
-    background: var(--bk-theme-surface-default);
+    background: var(--bk-theme-surface-muted);
     border-radius: var(--bk-theme-radius-8);
   }
 

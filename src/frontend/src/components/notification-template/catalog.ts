@@ -68,7 +68,7 @@ export const noticeTypes: NoticeTypeMeta[] = [
   {
     id: 'risk_handle',
     label: '风险处理通知',
-    trigger: '风险进入「待处理」时',
+    trigger: '风险单进入「待处理」时',
     receivers: '风险单处理人、关注人',
     variables: commonVariables,
     convergeSelectable: true,
@@ -76,7 +76,7 @@ export const noticeTypes: NoticeTypeMeta[] = [
   {
     id: 'risk_confirm',
     label: '风险确认通知',
-    trigger: '风险进入「待确认」时',
+    trigger: '风险单进入「待确认」时',
     receivers: '确认人',
     variables: commonVariables,
     convergeSelectable: true,

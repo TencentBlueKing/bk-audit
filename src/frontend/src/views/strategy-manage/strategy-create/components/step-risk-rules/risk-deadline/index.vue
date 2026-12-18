@@ -144,9 +144,12 @@
           <div class="deadline-group-select">
             <notice-group-select
               :check-result-map="checkResultMap"
+              :disabled="groupDisabled"
               :group-list="groupList"
               :loading="loading"
               :model-value="modelValue.upgradeGroupIds"
+              :scene-id="sceneId"
+              @refresh="emits('refresh')"
               @update:model-value="update('upgradeGroupIds', $event)" />
           </div>
         </div>
@@ -246,12 +249,16 @@
     checkResultMap?: Record<string, boolean>;
     loading?: boolean;
     upgradeGroupName?: string;
+    sceneId?: string | number | '';
+    /** 分派场景未选时禁用升级通知组 */
+    groupDisabled?: boolean;
     /** 字段引用面板宽度，字段名与表达式同一行 */
     popoverWidth?: number | string;
   }
 
   interface Emits {
     (e: 'update:modelValue', value: DeadlineValue): void;
+    (e: 'refresh'): void;
   }
 
   interface PreviewPart {
@@ -264,6 +271,8 @@
     checkResultMap: () => ({}),
     loading: false,
     upgradeGroupName: '',
+    sceneId: '',
+    groupDisabled: false,
     popoverWidth: 640,
   });
   const emits = defineEmits<Emits>();

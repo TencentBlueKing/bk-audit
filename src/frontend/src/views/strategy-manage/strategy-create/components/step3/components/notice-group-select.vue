@@ -39,7 +39,7 @@
             <audit-icon
               style="font-size: 14px;color: #3a84ff;"
               type="plus-circle" />
-            {{ t('新增通知组') }}
+            {{ t('新增用户组') }}
           </auth-router-link>
         </div>
         <div
@@ -126,7 +126,7 @@
   });
 
   const placeholderText = computed(() => (
-    props.disabled ? t('请先选择分派场景空间') : t('请选择通知组')
+    props.disabled ? t('请先选择分派场景空间') : t('请选择用户组')
   ));
 
   const createNoticeGroupRoute = computed(() => ({

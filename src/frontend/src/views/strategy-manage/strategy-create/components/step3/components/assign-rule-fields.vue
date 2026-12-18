@@ -78,6 +78,20 @@
         :scene-id="selectedSceneId"
         @refresh="refreshGroupList" />
     </div>
+
+    <!-- 全局策略：处理时限挂在分派规则；场景配置仍在发现规则第二步 -->
+    <div class="form-section">
+      <risk-deadline
+        v-model="deadlineValue"
+        :check-result-map="checkResultMap"
+        :group-disabled="!selectedSceneId"
+        :group-list="groupList"
+        :loading="isGroupLoading"
+        :scene-id="selectedSceneId"
+        :upgrade-group-name="upgradeGroupName"
+        :variable-groups="variableGroups"
+        @refresh="refreshGroupList" />
+    </div>
   </div>
 </template>
 <script setup lang="ts">
@@ -89,7 +103,23 @@
 
   import useRequest from '@/hooks/use-request';
 
+  import type { VariableGroup } from '../../step-bksec/variable-groups';
+  import RiskDeadline from '../../step-risk-rules/risk-deadline/index.vue';
   import NoticeGroupSelect from './notice-group-select.vue';
+
+  interface AssignDeadline {
+    deadlineEnabled: boolean;
+    deadlineValue: string | number;
+    deadlineUnit: string;
+    remindInterval: string | number;
+    remindUnit: string;
+    remindCount: string | number;
+    remindUnlimited: boolean;
+    upgradeEnabled: boolean;
+    upgradeDelay: string | number;
+    upgradeUnit: string;
+    upgradeGroupIds: Array<string | number>;
+  }
 
   interface RuleFields {
     scene_ids: Array<string | number>;
@@ -97,24 +127,61 @@
     notice_users: Array<string | number>;
     assign_mode: 'confirm' | 'direct';
     confirmers: Array<string | number>;
+    deadline?: AssignDeadline;
   }
 
   interface Props {
     modelValue: RuleFields;
     sceneOptions: Array<{ id: string | number; name: string }>;
+    variableGroups?: VariableGroup[];
   }
 
   interface Emits {
     (e: 'update:modelValue', value: RuleFields): void;
   }
 
-  const props = defineProps<Props>();
+  const emptyDeadline = (): AssignDeadline => ({
+    deadlineEnabled: false,
+    deadlineValue: 7,
+    deadlineUnit: 'day',
+    remindInterval: 1,
+    remindUnit: 'day',
+    remindCount: 7,
+    remindUnlimited: false,
+    upgradeEnabled: false,
+    upgradeDelay: 14,
+    upgradeUnit: 'day',
+    upgradeGroupIds: [],
+  });
+
+  const props = withDefaults(defineProps<Props>(), {
+    variableGroups: () => [],
+  });
   const emits = defineEmits<Emits>();
   const { t } = useI18n();
 
   const localValue = computed({
     get: () => props.modelValue,
     set: value => emits('update:modelValue', value),
+  });
+
+  const deadlineValue = computed({
+    get: () => props.modelValue.deadline ?? emptyDeadline(),
+    set: (deadline: AssignDeadline) => {
+      emits('update:modelValue', {
+        ...props.modelValue,
+        deadline,
+      });
+    },
+  });
+
+  const upgradeGroupName = computed(() => {
+    const ids = deadlineValue.value.upgradeGroupIds ?? [];
+    if (!ids.length) return '';
+    return ids
+      .map(id => groupList.value.find((item: { id: string | number }) => String(item.id) === String(id))?.name)
+      .filter(Boolean)
+      .join('、');
   });
 
   const selectedSceneId = computed({
@@ -169,6 +236,20 @@
     fetchGroupList({ scene_id: selectedSceneId.value });
   };
 
+  const clearSceneDependentFields = () => {
+    const deadline = {
+      ...(props.modelValue.deadline ?? emptyDeadline()),
+      upgradeGroupIds: [] as Array<string | number>,
+    };
+    emits('update:modelValue', {
+      ...props.modelValue,
+      processors: [],
+      notice_users: [],
+      confirmers: [],
+      deadline,
+    });
+  };
+
   watch(
     () => props.modelValue.scene_ids?.[0],
     (sceneId, prevSceneId) => {
@@ -177,12 +258,7 @@
         checkResultMap.value = {};
         // 用户清空场景时，通知组一并清空；编辑回填（prev 为空）不能清
         if (hasSceneId(prevSceneId)) {
-          emits('update:modelValue', {
-            ...props.modelValue,
-            processors: [],
-            notice_users: [],
-            confirmers: [],
-          });
+          clearSceneDependentFields();
         }
         return;
       }
@@ -192,12 +268,7 @@
         return;
       }
       if (`${sceneId}` !== `${prevSceneId}`) {
-        emits('update:modelValue', {
-          ...props.modelValue,
-          processors: [],
-          notice_users: [],
-          confirmers: [],
-        });
+        clearSceneDependentFields();
       }
     },
     { immediate: true },

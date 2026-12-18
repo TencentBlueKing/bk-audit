@@ -121,6 +121,7 @@
                   <assign-rule-fields
                     :model-value="rule"
                     :scene-options="sceneOptions"
+                    :variable-groups="deadlineVariableGroups"
                     @update:model-value="(val) => { assignRules[index] = { ...assignRules[index], ...val }; }" />
                 </div>
               </div>
@@ -145,7 +146,8 @@
               class="assign-rule-item-content">
               <assign-rule-fields
                 v-model="defaultRule"
-                :scene-options="sceneOptions" />
+                :scene-options="sceneOptions"
+                :variable-groups="deadlineVariableGroups" />
             </div>
           </div>
         </div>
@@ -192,6 +194,7 @@
 
   import AssignRuleFields from './components/assign-rule-fields.vue';
   import RulesComponent from '../step1/components/customize/components/rules/index.vue';
+  import type { VariableGroup, VariableItem } from '../step-bksec/variable-groups';
 
   import {
     getStrategyRouteNames,
@@ -213,6 +216,20 @@
 
   import useMessage from '@/hooks/use-message';
 
+  interface AssignDeadline {
+    deadlineEnabled: boolean;
+    deadlineValue: string | number;
+    deadlineUnit: string;
+    remindInterval: string | number;
+    remindUnit: string;
+    remindCount: string | number;
+    remindUnlimited: boolean;
+    upgradeEnabled: boolean;
+    upgradeDelay: string | number;
+    upgradeUnit: string;
+    upgradeGroupIds: Array<string | number>;
+  }
+
   interface AssignRuleItem {
     id: number;
     rule_id?: number;
@@ -225,7 +242,22 @@
     notice_users: Array<string | number>;
     assign_mode: 'confirm' | 'direct';
     confirmers: Array<string | number>;
+    deadline: AssignDeadline;
   }
+
+  const createEmptyAssignDeadline = (): AssignDeadline => ({
+    deadlineEnabled: false,
+    deadlineValue: 7,
+    deadlineUnit: 'day',
+    remindInterval: 1,
+    remindUnit: 'day',
+    remindCount: 7,
+    remindUnlimited: false,
+    upgradeEnabled: false,
+    upgradeDelay: 14,
+    upgradeUnit: 'day',
+    upgradeGroupIds: [],
+  });
 
   interface IFormData {
     assign_rules: AssignRuleItem[];
@@ -265,9 +297,19 @@
 
   const cloneConditionForm = (form: AssignWhere): AssignWhere => JSON.parse(JSON.stringify(form));
 
+  const normalizeDeadline = (raw?: Partial<AssignDeadline> | null): AssignDeadline => {
+    const upgradeGroupIds = raw?.upgradeGroupIds;
+    return {
+      ...createEmptyAssignDeadline(),
+      ...(raw || {}),
+      upgradeGroupIds: Array.isArray(upgradeGroupIds) ? [...upgradeGroupIds] : [],
+    };
+  };
+
   const createRule = (overrides: Partial<AssignRuleItem> = {}): AssignRuleItem => {
     const id = ruleIdSeq;
     ruleIdSeq += 1;
+    const { deadline: deadlineOverride, ...rest } = overrides;
     return {
       id,
       name: overrides.name ?? `规则${id}`,
@@ -279,7 +321,8 @@
       notice_users: [],
       assign_mode: 'confirm',
       confirmers: [],
-      ...overrides,
+      ...rest,
+      deadline: normalizeDeadline(deadlineOverride),
     };
   };
 
@@ -290,6 +333,7 @@
     notice_users: [] as Array<string | number>,
     assign_mode: 'confirm' as 'confirm' | 'direct',
     confirmers: [] as Array<string | number>,
+    deadline: createEmptyAssignDeadline(),
   });
 
   const normalizeSceneIds = (item: Record<string, any> = {}): Array<string | number> => {
@@ -319,6 +363,24 @@
     if (props.select?.length) return props.select;
     const select = props.formData?.configs?.select;
     return Array.isArray(select) ? select : [];
+  });
+
+  /** 时限变量：事件字段，不含风险字段（与发现规则一致） */
+  const deadlineVariableGroups = computed<VariableGroup[]>(() => {
+    const eventItems = (expectedResult.value || [])
+      .map((item: DatabaseTableFieldModel): VariableItem | null => {
+        const fieldName = item.display_name || item.raw_name;
+        if (!fieldName) return null;
+        return {
+          token: `event_data["${fieldName}"]`,
+          label: fieldName,
+          sample: '',
+          insertText: `{{ event_data["${fieldName}"] }}`,
+        };
+      })
+      .filter((item): item is VariableItem => !!item);
+    if (!eventItems.length) return [];
+    return [{ key: 'event', label: '事件字段', items: eventItems }];
   });
   const assignTableFields = computed(() => (
     tableFields.value.length ? tableFields.value : schemaTableFields.value
@@ -545,6 +607,7 @@
       notice_users: [...source.notice_users],
       assign_mode: source.assign_mode,
       confirmers: [...source.confirmers],
+      deadline: normalizeDeadline(source.deadline),
     });
     assignRules.value.splice(index + 1, 0, cloned);
     nextTick(() => {
@@ -565,6 +628,7 @@
       processors: toNoticeGroupIds(rule.processors),
       notice_users: toNoticeGroupIds(rule.notice_users),
       confirmers: toNoticeGroupIds(rule.confirmers),
+      deadline: normalizeDeadline(rule.deadline),
     })),
     default_assign_rule: {
       ...(defaultRule.value.rule_id ? { rule_id: defaultRule.value.rule_id } : {}),
@@ -574,6 +638,7 @@
       notice_users: toNoticeGroupIds(defaultRule.value.notice_users),
       assign_mode: defaultRule.value.assign_mode,
       confirmers: toNoticeGroupIds(defaultRule.value.confirmers),
+      deadline: normalizeDeadline(defaultRule.value.deadline),
     },
     // 兼容旧接口字段
     processor_groups: props.formData?.processor_groups ?? [],
@@ -653,6 +718,7 @@
           notice_users: toNoticeGroupIds(item.notice_users ?? item.follower),
           assign_mode: item.assign_mode || (item.dispatch_mode === 'direct' ? 'direct' : 'confirm'),
           confirmers: toNoticeGroupIds(item.confirmers ?? item.confirmer),
+          deadline: normalizeDeadline(item.deadline),
         }));
         applyWhereToComponents();
       }
@@ -672,6 +738,7 @@
           notice_users: toNoticeGroupIds(defaultSource.notice_users ?? defaultSource.follower),
           confirmers: toNoticeGroupIds(defaultSource.confirmers ?? defaultSource.confirmer),
           assign_mode: defaultSource.assign_mode || (defaultSource.dispatch_mode === 'direct' ? 'direct' : 'confirm'),
+          deadline: normalizeDeadline(defaultSource.deadline),
         };
       }
     } catch (e) {
