@@ -219,12 +219,18 @@
     });
   });
 
+  const responseModeText = (mode?: string) => {
+    if (mode === 'async') return '异步 · 轮询查询';
+    if (mode === 'sync') return '同步返回';
+    return mode || '--';
+  };
+
   const taskFields = computed(() => {
     const record = props.record;
     if (!record) return [];
     return [
       { label: '任务编号', value: record.taskId || '--' },
-      { label: '响应方式', value: record.responseMode || '--' },
+      { label: '响应方式', value: responseModeText(record.responseMode) },
       { label: '提交时间', value: record.time || '--' },
       { label: '最近更新', value: record.updatedAt || '--' },
       { label: '结束时间', value: record.finishedAt || '--' },
@@ -238,6 +244,7 @@
   const statusTag = computed(() => {
     const status = props.record?.status;
     if (!status) return null;
+    if (status === 'timeout') return { text: '已超时', theme: 'danger' as const };
     if (props.audience === 'debug') {
       if (status === 'success') return { text: '调试成功', theme: 'success' as const };
       if (status === 'running') return { text: '调试中', theme: 'warning' as const };
@@ -253,6 +260,7 @@
       return props.record.reason || '提交结果未知，请确认是否重新提交';
     }
     if (props.record?.reason) return props.record.reason;
+    if (props.record?.status === 'timeout') return '任务超时';
     return props.audience === 'debug' ? '调试失败' : '分析失败';
   });
 
