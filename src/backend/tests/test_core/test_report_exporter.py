@@ -1,16 +1,25 @@
 """实际报告格式、安全清洗与 PDF 内容回归，不依赖业务私有模板。"""
 
 import io
+import socket
+from pathlib import Path
 from unittest import mock
 
 from bs4 import BeautifulSoup
+from django.conf import settings
 from django.test import SimpleTestCase, override_settings
+from PIL import Image
 from pypdf import PdfReader
+from xhtml2pdf.config.resources import ResourceAccessError, current_policy, use_policy
+from xhtml2pdf.files import NetworkFileUri
+from xhtml2pdf.xhtml2pdf_reportlab import PmlBaseDoc
 
+from core.exporter.pdf import render_report_pdf
 from core.exporter.report import (
     ReportContentFormat,
     ReportDocumentExporter,
     ReportExportError,
+    build_report_resource_policy,
     clean_report_html,
     render_report_html,
     resolve_content_format,
@@ -211,7 +220,140 @@ class ReportExporterTest(SimpleTestCase):
         self.assertEqual(
             risk._resolve_pdf_resource('https://example.com/image.png', None), 'https://example.com/image.png'
         )
+        self.assertNotEqual(
+            risk._resolve_pdf_resource('http://example.com/image.png', None), 'http://example.com/image.png'
+        )
         self.assertNotEqual(risk._resolve_pdf_resource('/etc/passwd', None), '/etc/passwd')
+
+    def test_resource_policy_builds_from_settings(self):
+        policy = build_report_resource_policy(allow_remote_images=True)
+        self.assertIsNone(policy.base_dir)
+        self.assertFalse(policy.allow_private_networks)
+        self.assertTrue(policy.allow_remote)
+        self.assertEqual(policy.allowed_hosts, frozenset())
+        self.assertFalse(policy.allow_remote_pdf_backgrounds)
+        self.assertEqual(policy.max_resource_bytes, settings.REPORT_EXPORT_REMOTE_IMAGE_MAX_BYTES)
+        self.assertEqual(policy.max_fetch_seconds, settings.REPORT_EXPORT_REMOTE_IMAGE_MAX_FETCH_SECONDS)
+        self.assertEqual(policy.max_resources, settings.REPORT_EXPORT_REMOTE_IMAGE_MAX_RESOURCES)
+        self.assertEqual(policy.max_total_bytes, settings.REPORT_EXPORT_REMOTE_IMAGE_MAX_TOTAL_BYTES)
+        self.assertEqual(policy.max_image_pixels, settings.REPORT_EXPORT_REMOTE_IMAGE_MAX_IMAGE_PIXELS)
+        self.assertIn(Path(settings.PDF_CJK_FONT_PATH).resolve().parent, policy.extra_roots)
+
+        ai_policy = build_report_resource_policy(allow_remote_images=False)
+        self.assertFalse(ai_policy.allow_remote)
+        self.assertEqual(ai_policy.allowed_hosts, frozenset())
+
+        with override_settings(REPORT_EXPORT_REMOTE_IMAGE_ALLOWED_HOSTS={'CDN.Example.COM.'}):
+            allowed_policy = build_report_resource_policy(allow_remote_images=True)
+            self.assertEqual(allowed_policy.allowed_hosts, frozenset({'cdn.example.com'}))
+        with override_settings(REPORT_EXPORT_REMOTE_IMAGE_ALLOW_REMOTE=False):
+            disabled_policy = build_report_resource_policy(allow_remote_images=True)
+            self.assertFalse(disabled_policy.allow_remote)
+
+    def test_resource_policy_applies_protocol_host_address_and_size_constraints(self):
+        with override_settings(REPORT_EXPORT_REMOTE_IMAGE_ALLOWED_HOSTS={'cdn.example.com'}):
+            policy = build_report_resource_policy(allow_remote_images=True)
+
+        with mock.patch('xhtml2pdf.config.resources.socket.getaddrinfo', side_effect=AssertionError('dns')) as dns:
+            with self.assertRaisesRegex(ResourceAccessError, 'http scheme'):
+                policy.check_url('http://cdn.example.com/image.png')
+            dns.assert_not_called()
+
+        with mock.patch('xhtml2pdf.config.resources.socket.getaddrinfo', side_effect=AssertionError('dns')) as dns:
+            with self.assertRaisesRegex(ResourceAccessError, 'allowed hosts'):
+                policy.check_url('https://other.example.com/image.png')
+            dns.assert_not_called()
+
+        non_public_answers = [
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('192.0.2.1', 443)),
+        ]
+        with mock.patch('xhtml2pdf.config.resources.socket.getaddrinfo', return_value=non_public_answers):
+            with self.assertRaisesRegex(ResourceAccessError, 'internal address'):
+                policy.check_url('https://cdn.example.com/image.png')
+
+        mapped_answers = [
+            (socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('::ffff:192.0.2.1', 443, 0, 0)),
+        ]
+        with mock.patch('xhtml2pdf.config.resources.socket.getaddrinfo', return_value=mapped_answers):
+            with self.assertRaisesRegex(ResourceAccessError, 'internal address'):
+                policy.check_url('https://cdn.example.com/image.png')
+
+        with self.assertRaises(ResourceAccessError):
+            policy.check_size(settings.REPORT_EXPORT_REMOTE_IMAGE_MAX_BYTES + 1, 'https://cdn.example.com/image.png')
+
+    def test_pdf_export_skips_unlisted_remote_images_without_network(self):
+        exporter = ReportDocumentExporter(
+            title='报告',
+            content=(
+                '<p>正文<img src="http://blocked.example.com/image.png">'
+                '<img src="https://not-allowed.example.com/image.png"></p>'
+            ),
+            content_format=ReportContentFormat.HTML,
+            allow_remote_images=True,
+        )
+        with mock.patch(
+            'xhtml2pdf.files.NetworkFileUri._request', side_effect=AssertionError('unexpected fetch')
+        ) as request_mock, mock.patch(
+            'xhtml2pdf.config.resources.socket.getaddrinfo', side_effect=AssertionError('unexpected dns')
+        ) as dns_mock:
+            result = exporter.export('PDF')
+        self.assertTrue(result.content.startswith(b'%PDF-'))
+        request_mock.assert_not_called()
+        dns_mock.assert_not_called()
+
+    def test_pdf_export_allows_whitelisted_https_image_under_policy(self):
+        image_buffer = io.BytesIO()
+        Image.new('RGB', (1, 1), (255, 0, 0)).save(image_buffer, format='PNG')
+        png_bytes = image_buffer.getvalue()
+        public_answers = [
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('93.184.216.34', 443)),
+        ]
+        with override_settings(REPORT_EXPORT_REMOTE_IMAGE_ALLOWED_HOSTS={'cdn.example.com'}):
+            exporter = ReportDocumentExporter(
+                title='报告',
+                content='<p>正文<img src="https://cdn.example.com/image.png"></p>',
+                content_format=ReportContentFormat.HTML,
+                allow_remote_images=True,
+            )
+            with mock.patch('xhtml2pdf.config.resources.socket.getaddrinfo', return_value=public_answers), mock.patch(
+                'xhtml2pdf.files.NetworkFileUri._request', return_value=(png_bytes, False, None)
+            ) as request_mock:
+                result = exporter.export('PDF')
+        self.assertTrue(result.content.startswith(b'%PDF-'))
+        request_mock.assert_called_once()
+        self.assertEqual(request_mock.call_args.args[0], 'https://cdn.example.com/image.png')
+
+    def test_render_report_pdf_keeps_resource_policy_during_build(self):
+        policy = build_report_resource_policy(allow_remote_images=True)
+        seen = {}
+        original_build = PmlBaseDoc.build
+
+        def spy_build(doc, story, *args, **kwargs):
+            seen['policy'] = current_policy()
+            return original_build(doc, story, *args, **kwargs)
+
+        with mock.patch.object(PmlBaseDoc, 'build', spy_build):
+            result = render_report_pdf('<p>策略上下文</p>', lambda uri, rel: uri, resource_policy=policy)
+        self.assertTrue(result.startswith(b'%PDF-'))
+        self.assertIs(seen.get('policy'), policy)
+
+    def test_network_file_uri_policy_checks_redirect_target(self):
+        public_answers = [
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('93.184.216.34', 443)),
+        ]
+        with override_settings(REPORT_EXPORT_REMOTE_IMAGE_ALLOWED_HOSTS={'cdn.example.com'}):
+            policy = build_report_resource_policy(allow_remote_images=True)
+        resource = NetworkFileUri('https://cdn.example.com/start', None, policy=policy)
+        with mock.patch(
+            'xhtml2pdf.config.resources.socket.getaddrinfo', return_value=public_answers
+        ), mock.patch.object(
+            NetworkFileUri, '_request', return_value=(None, False, 'https://blocked.example.com/next')
+        ) as request_mock:
+            with use_policy(policy):
+                data = resource.get_data()
+        self.assertIsNone(data)
+        request_mock.assert_called_once()
+        self.assertEqual(request_mock.call_args.args[0], 'https://cdn.example.com/start')
 
     @override_settings(PDF_CJK_FONT_PATH='/missing/report-font.ttf')
     def test_missing_font_is_a_failure_not_html_fallback(self):
