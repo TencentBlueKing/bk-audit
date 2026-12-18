@@ -32,7 +32,6 @@ from apps.permission.handlers.drf import (
     insert_permission_field,
 )
 from apps.permission.handlers.resource_types import ResourceEnum
-from core.permissions import APIGWPermission
 from core.utils.data import (
     get_request_permission_value,
     get_value_by_request_or_path,
@@ -720,7 +719,7 @@ class RiskApproveCallbackViewSet(APIGWViewSet):
 
 class SopsTaskCallbackView(APIView):
     authentication_classes = []
-    permission_classes = [APIGWPermission]
+    permission_classes = []
 
     def post(self, request, token):
         raw_payload = request.data
