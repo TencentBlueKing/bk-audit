@@ -232,7 +232,9 @@ def _publish(context, plugin, operation, inputs, ref, current, target):
         result = api.bk_base_v4.data_storage_update(
             **resource_params(context, ref), metadata=desired["metadata"], spec=desired["spec"], status=None
         )
-    except APIRequestError:
+    except APIRequestError as error:
+        # 未知结果保留 write claim 不自动重发，但记录明确失败提示便于排障。
+        _save(plugin, claimed, inputs, {"message": f"Storage switch PUT failed: {error}"})
         return
     if (
         isinstance(result, dict)
