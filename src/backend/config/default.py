@@ -235,6 +235,10 @@ BK_ITSM_V4_SYSTEM_TOKEN = os.getenv("BKAPP_BK_ITSM_V4_SYSTEM_TOKEN", os.getenv("
 # 默认保留 V3：现有部署无需任何升级配置即沿用旧契约；
 # 仅明确设置 BKAPP_ENABLE_ITSM_V4=True 的目标环境才升级 ITSM4（单租户、国内/海外多租户均可显式启用）。
 BKAPP_ENABLE_ITSM_V4 = os.getenv("BKAPP_ENABLE_ITSM_V4", "False").strip().lower() in ("true", "1", "yes", "on")
+# 要导入的迁移包文件，或仅含一份 JSON 的目录
+ITSM_V4_MIGRATE_FILE_PATH = os.getenv("ITSM_V4_MIGRATE_FILE_PATH", "/support-files/migrate_files")
+BKAPP_ITSM_V4_PORTAL_ID = os.getenv("BKAPP_ITSM_V4_PORTAL_ID", "DEFAULT")  # itsm 门户id
+ITSM_V4_APPROVER = os.getenv("ITSM_V4_APPROVER", "admin")  # itsm 审批人
 BK_VISION_API_NAME = os.getenv("BKAPP_BK_VISION_API_NAME", "bk-vision")
 BK_VISION_API_URL = os.getenv("BKAPP_BK_VISION_API_URL")
 

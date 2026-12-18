@@ -6,7 +6,12 @@ from unittest import mock
 import requests
 from django.test import SimpleTestCase, override_settings
 
-from api.bk_itsm_v4.default import SystemWorkflowList, TicketCreate, TicketDetail
+from api.bk_itsm_v4.default import (
+    SystemMigrate,
+    SystemWorkflowList,
+    TicketCreate,
+    TicketDetail,
+)
 from core.tenant import get_admin_username
 
 
@@ -153,3 +158,22 @@ class TestBackendTicketWithoutAdminCache(SimpleTestCase):
     def test_ticket_detail_without_login_user_and_admin_cache(self):
         TicketDetail().request({"sn": "SN-REVIEW"})
         self._assert_backend_app_identity("查单")
+
+
+class TestSystemMigrateResponse(SimpleTestCase):
+    def test_success_response_is_unpacked_to_data(self):
+        """框架解包网关响应，只返回 data。"""
+        resource = SystemMigrate()
+        response = mock.MagicMock()
+        response.json.return_value = {
+            "result": True,
+            "code": "20000",
+            "message": "success",
+            "data": {"message": "ok"},
+            "request_id": "request-id",
+        }
+        response.raise_for_status.return_value = None
+        response.request.url = "http://bkitsm.test"
+        resource.session.request = mock.Mock(return_value=response)
+
+        self.assertEqual(resource.request({"file": "placeholder"}), {"message": "ok"})

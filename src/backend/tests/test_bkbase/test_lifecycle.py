@@ -141,13 +141,13 @@ class LifecycleTests(TestCase):
         )
 
     def test_flow_pending_observation_has_a_bound(self):
-        strategy = SimpleNamespace(backend_data={"bkbase_v4": {"poll_count": 60}})
+        strategy = SimpleNamespace(backend_data={"bkbase_v4": {"poll_count": flow.BKBASE_V4_MAX_POLLS - 1}})
         with mock.patch("services.web.bkbase.flow._save_binding"), mock.patch(
             "services.web.bkbase.flow.advance_rule_flow", return_value={"task_state": None}
         ):
             result = flow.strategy_deploy_data(strategy)
         self.assertEqual(result["status"], "failure")
-        self.assertIn("timed out", result["logs"][0]["message"])
+        self.assertIn("观察超时", result["logs"][0]["message"])
 
     def test_log_collector_owner_is_protected_before_stopping_logging(self):
         owner = CollectorConfig.objects.create(
