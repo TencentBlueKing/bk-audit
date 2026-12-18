@@ -56,7 +56,7 @@
 
   import type { DataSourceInfo } from '@model/tool/tool-manage-types';
 
-  import { bindingPending, buildParamBindings, businessParams, paramLabel, personParams, schemaRequiresPerson, timeRangeRawName } from '../selector-link';
+  import { bindingPending, buildParamBindings, businessParams, paramLabel, schemaRequiresPerson, timeRangeRawName } from '../selector-link';
   import type { SelectorBinding } from '../ui-extension';
 
   interface ParamRow {
@@ -129,11 +129,25 @@
     field_category: props.fieldCategory,
     selector_binding: props.binding || {},
   }, props.params));
-  const personOptions = computed(() => personParams(props.params, props.selfKey).map(item => ({
-    key: item.raw_name || item.var_name || '',
-    label: paramLabel(item),
-    single: item.field_category === 'single_person_select',
-  })));
+  const personOptions = computed(() => props.params
+    .map((item, index) => ({ item, index }))
+    .filter(({ item, index }) => (
+      (item.field_category === 'person_select' || item.field_category === 'single_person_select')
+      && (item.raw_name || item.var_name || String(index)) !== props.selfKey
+    ))
+    .map(({ item, index }) => {
+      const displayName = String(item.display_name || '').trim();
+      const paramName = String(item.var_name || '').trim();
+      return {
+        key: item.raw_name || item.var_name || String(index),
+        label: paramLabel(item),
+        displayName,
+        paramName,
+        // 列表里优先显示名，没有显示名再用参数名。参数名为空不影响是否可选。
+        shown: displayName || paramName,
+        single: item.field_category === 'single_person_select',
+      };
+    }));
   const businessOptions = computed(() => businessParams(props.params, props.selfKey).map(item => ({
     key: item.raw_name || item.var_name || '',
     label: paramLabel(item),
@@ -163,7 +177,9 @@
     // 游戏业务只能关联单选人员。多选不出现在可选列表里。
     const persons = personOptions.value.filter(item => item.single).map(item => ({
       id: `person:${item.key}`,
-      name: `按人员筛选-${item.label || item.key}`,
+      name: item.displayName ? `按人员筛选-${item.displayName}` : (item.shown || '人员选择器'),
+      disabled: !item.displayName,
+      tip: item.displayName ? '' : '请先配置显示名',
     }));
     return [allNode, ...persons];
   };
@@ -262,7 +278,8 @@
       }, props.params)) return '待关联人员';
       if (props.binding?.mode === 'by_person') {
         const linked = personOptions.value.find(item => item.key === props.binding?.source_raw_name);
-        return linked ? `按人员筛选-${linked.label || linked.key}` : '待关联人员';
+        if (!linked) return '待关联人员';
+        return linked.displayName ? `按人员筛选-${linked.displayName}` : (linked.shown || '待关联人员');
       }
       if (props.binding?.data_source_uid) return '全部游戏业务';
       return '待选择数据源';
@@ -317,8 +334,11 @@
     }
     if (path[0] === 'game_business' && token.startsWith('person:')) {
       const personRaw = token.slice(7);
-      const person = props.params.find(item => (item.raw_name || item.var_name) === personRaw);
+      const person = props.params.find((item, index) => (
+        (item.raw_name || item.var_name || String(index)) === personRaw
+      ));
       if (person?.field_category !== 'single_person_select') return;
+      if (!String(person.display_name || '').trim()) return;
       const source = businessSources.value.find(item => (
         item.parameter_schema?.some(field => field.source?.field_category === 'person_select' || field.source?.field_category === 'single_person_select')
       )) || businessSources.value[0];

@@ -154,10 +154,13 @@
       page?: number;
       num_pages?: number;
     }>;
+    /** 当前工具实例已有执行在进行。其他记录不能再发起重新分析。 */
+    refillLocked?: boolean;
   }>(), {
     audience: 'plaza',
     loading: false,
     error: '',
+    refillLocked: false,
   });
 
   const emit = defineEmits<Emits>();
@@ -282,10 +285,12 @@
     if (props.audience === 'debug') {
       if (status === 'success') return '调试成功';
       if (status === 'running') return '调试中';
+      if (status === 'timeout') return '已超时';
       return '调试失败';
     }
     if (status === 'success') return '已完成';
     if (status === 'running') return `${usageCopy(props.scene).actionText}中`;
+    if (status === 'timeout') return '已超时';
     return '失败';
   };
 
@@ -353,6 +358,17 @@
     const currentRow = (row: HistoryRecord) => patch[row.id] || row;
     const isDebug = props.audience === 'debug';
     const showRefill = !isDebug;
+    const listedIds = new Set(listedRows.value.map(row => row.id));
+    const hasRunningExecution = props.refillLocked
+      || listedRows.value.some(row => currentRow(row).status === 'running')
+      || Object.values(patch).some(row => row.status === 'running' && !listedIds.has(row.id));
+    const refillTip = (row: HistoryRecord) => {
+      if (row.status === 'running') {
+        return analysis.value ? '任务进行中暂不可重新分析' : '任务进行中暂不可重新查询';
+      }
+      if (hasRunningExecution) return '已有任务正在执行中';
+      return '';
+    };
     return [
       {
         title: analysis.value ? '提交时间' : '查询时间',
@@ -420,9 +436,14 @@
           <span class="history-ops">
             <bk-button text theme="primary" onClick={() => emit('detail', current)}>查看详情</bk-button>
             {showRefill ? (
-              <span v-bk-tooltips={current.status === 'running' ? { content: analysis.value ? '任务进行中暂不可重新分析' : '任务进行中暂不可重新查询' } : { disabled: true }}>
+              <span
+                class="history-refill"
+                v-bk-tooltips={refillTip(current) ? {
+                  content: refillTip(current),
+                  extCls: 'history-refill-tip',
+                } : { disabled: true }}>
                 <bk-button
-                  disabled={current.status === 'running'}
+                  disabled={!!refillTip(current)}
                   text
                   theme="primary"
                   onClick={() => emit('refill', current)}>
@@ -530,6 +551,18 @@
   :deep(.history-ops) {
     display: inline-flex;
     gap: var(--bk-theme-space-8);
+  }
+
+  :deep(.history-refill) {
+    display: inline-flex;
+  }
+
+  :deep(.history-refill button[disabled]) {
+    pointer-events: none;
+  }
+
+  :global(.bk-popper.history-refill-tip) {
+    z-index: 100050 !important;
   }
 
   :deep(.history-tags) {

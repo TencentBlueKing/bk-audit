@@ -228,7 +228,11 @@ export const toPolling = (config: ResponseConfig) => ({
 
 const selectorKey = (item: any) => item?.raw_name || item?.var_name || '';
 
-export const unpackInputVariables = (list: any[] = [], config?: any) => {
+export const unpackInputVariables = (
+  list: any[] = [],
+  config?: any,
+  options?: { restoreBusiness?: boolean },
+) => {
   const selectors = readUi(config).selectors || {};
   const dynamicNames = new Set(list
     .filter(item => item?.field_category === 'dynamic_select' && item?.data_source?.uid)
@@ -261,7 +265,8 @@ export const unpackInputVariables = (list: any[] = [], config?: any) => {
       selector_binding: meta.binding || {},
     };
   });
-  return syncSelectorBindings(restoreBusinessLinks(unpacked));
+  const linked = options?.restoreBusiness === false ? unpacked : restoreBusinessLinks(unpacked);
+  return syncSelectorBindings(linked);
 };
 
 export const stampUsageScene = (config: any) => JSON.parse(JSON.stringify(config || {}));
