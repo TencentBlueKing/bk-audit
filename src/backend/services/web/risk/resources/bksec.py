@@ -18,6 +18,7 @@ to the current version of the project delivered to anyone in the future.
 
 import datetime
 import logging
+import uuid
 
 from bk_resource import api
 from bk_resource.base import Resource
@@ -25,6 +26,7 @@ from django.conf import settings
 from django.db import transaction
 from django.http import Http404
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from django.utils.translation import gettext, gettext_lazy
 from rest_framework import serializers
 from rest_framework.settings import api_settings
@@ -65,9 +67,12 @@ from services.web.risk.serializers import (
 )
 from services.web.risk.utils import (
     build_pa_constants,
+    build_sops_task_callback_url,
     calc_task_duration,
     calc_task_start_timestamp,
     fill_failure_info,
+    flush_pending_callback,
+    mark_callback_pending,
 )
 from services.web.strategy_v2.models import Strategy
 
@@ -207,19 +212,26 @@ class SendTestTicket(TicketResourceMeta):
         # 经预置套餐模板创建并启动测试任务（与正式发送同一通道、同一入参结构）。
         # 注意：插件侧错误（Config 缺失/白名单/参数格式）发生在 SOPS 异步执行阶段，
         # 此处只能捕获 SOPS 调用自身的失败（网络/鉴权），插件错误由 get_task_status 轮询侧转换提示
+        task_name = "【测试】{}_{}".format(pa.name, int(datetime.datetime.now().timestamp() * 1000))
+        create_params = {
+            "name": task_name,
+            "constants": constants,
+            "bk_biz_id": settings.DEFAULT_BK_BIZ_ID,
+            "template_id": pa.sops_template_id,
+        }
+        callback_token = ""
+        if settings.BKAUDIT_CALLBACK_URL_PREFIX:
+            callback_token = uuid.uuid4().hex
+            mark_callback_pending(callback_token)
+            create_params["callback_url"] = build_sops_task_callback_url(callback_token)
+            create_params["callback_version"] = "v2"
         try:
-            result = api.bk_sops.create_task(
-                name="【测试】{}_{}".format(pa.name, int(datetime.datetime.now().timestamp() * 1000)),
-                constants=constants,
-                bk_biz_id=settings.DEFAULT_BK_BIZ_ID,
-                template_id=pa.sops_template_id,
-            )
+            result = api.bk_sops.create_task(**create_params)
             api.bk_sops.start_task(task_id=result["task_id"], bk_biz_id=settings.DEFAULT_BK_BIZ_ID)
         except Exception as err:  # NOCC:broad-except(SOPS 调用失败转友好提示)
             logger.exception("[SendTestTicket] SOPS task create/start failed, risk_id=%s", risk.risk_id)
             raise serializers.ValidationError(gettext_lazy("SOPS 测试任务创建/启动失败：%s") % err)
         # 生成执行记录（is_test=True，与正式单结构一致；风险详情页过滤、处理套餐执行记录可见）
-        task_name = "【测试】{}_{}".format(pa.name, int(datetime.datetime.now().timestamp() * 1000))
         status = api.bk_sops.get_task_status(task_id=result["task_id"], bk_biz_id=settings.DEFAULT_BK_BIZ_ID)
         # 入参快照：与正式派单同口径，供执行记录详情展示（模板取不到时显示名退化为 key）
         pa_constants = build_pa_constants(self._load_template_constants(pa.sops_template_id), constants)
@@ -231,6 +243,9 @@ class SendTestTicket(TicketResourceMeta):
             action="AutoProcess",
             timestamp=datetime.datetime.now().timestamp(),
             sops_start_time=calc_task_start_timestamp(status) or datetime.datetime.now().timestamp(),
+            sops_task_id=str(result.get("task_id") or ""),
+            callback_token=callback_token,
+            last_synced_at=timezone.now(),
             time=datetime.datetime.now().strftime(api_settings.DATETIME_FORMAT),
             process_result={
                 "task": result,
@@ -251,6 +266,8 @@ class SendTestTicket(TicketResourceMeta):
             status=TicketNodeStatus.RUNNING,
             is_test=True,
         )
+        if callback_token:
+            transaction.on_commit(lambda token=callback_token: flush_pending_callback(token, source="sops"))
         logger.info(
             "[SendTestTicket] SOPS task started, task_id=%s risk_id=%s",
             result.get("task_id"),
@@ -344,7 +361,10 @@ class GetTaskStatus(TicketResourceMeta):
                         start_ts if start_ts is not None else (node.sops_start_time or node.timestamp)
                     )
                     node.status = TicketNodeStatus.FINISHED
-                    node.save(update_fields=["process_result", "status", "duration", "sops_start_time"])
+                    node.last_synced_at = timezone.now()
+                    node.save(
+                        update_fields=["process_result", "status", "duration", "sops_start_time", "last_synced_at"]
+                    )
         return result
 
     @staticmethod
