@@ -209,7 +209,7 @@
         const userList = await fetchUserList({ fuzzy_lookups: keyword });
         searchItem.children = userList.results.map((u: any) => ({
           id: u.username,
-          name: `${u.username}(${u.display_name})`,
+          name: u.label,
         }));
       } else {
         searchItem.children = [];
@@ -435,7 +435,7 @@
       colKey: 'updated_by',
       width: 120,
       cell: (_: any, { row }: { row: SceneModel }) => (
-      <span>{row.updated_by || '--'}</span>
+      <audit-user-display user-id={row.updated_by} />
     ),
     },
     {

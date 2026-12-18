@@ -30,6 +30,8 @@ import AuditIcon from '@components/audit-icon';
 import AuditPopconfirm from '@components/audit-popconfirm/index.vue';
 import AuditRouterView from '@components/audit-router-view/index.vue';
 import AuditSideslider from '@components/audit-sideslider/index.vue';
+import AuditUserDisplay from '@components/audit-user-display/index.vue';
+import AuditUserNames from '@components/audit-user-display/names.vue';
 import AuditUserSelectorTenant from '@components/audit-user-selector-tenant/index.vue';
 import AuthButton from '@components/auth/button.vue';
 import AuthComponent from '@components/auth/component';
@@ -52,6 +54,7 @@ import SearchBox from '@components/search-box/index.vue';
 
 import { warmAgents } from '@utils/assist/ping-agent';
 import { installTagOverflowTips } from '@utils/assist/tag-overflow-tips';
+import { configureTenantDisplayName } from '@utils/assist/tenant-display-name';
 import WaterMark from '@utils/assist/water-mark';
 import { configWithoutRumToken, initRum, readRumStartup } from '@utils/rum';
 
@@ -87,6 +90,8 @@ RootManageService.config()
   .then(async (config) => {
     // Establish the login session before starting other requests that also use it.
     const [data] = await Promise.all([EntryManageService.watermark(), RootManageService.getUserPermission()]);
+    // 后台非阻塞初始化多租户用户名组件，避免弱网下动态分包延迟拖慢首屏挂载
+    void configureTenantDisplayName(config.tenant_config);
     const BKApp = createApp(App);
     const rumStartup = readRumStartup(config.rum);
     sessionStorage.setItem('BK_AUDIT_CONFIG', JSON.stringify(configWithoutRumToken(config)));
@@ -102,6 +107,8 @@ RootManageService.config()
     BKApp.component('AuditPopconfirm', AuditPopconfirm);
     BKApp.component('AuditRouterView', AuditRouterView);
     BKApp.component('AuditSideslider', AuditSideslider);
+    BKApp.component('AuditUserDisplay', AuditUserDisplay);
+    BKApp.component('AuditUserNames', AuditUserNames);
     BKApp.component('AuditUserSelectorTenant', AuditUserSelectorTenant);
     BKApp.component('AuthButton', AuthButton);
     BKApp.component('AuthComponent', AuthComponent);
@@ -137,7 +144,7 @@ RootManageService.config()
         });
       }
       // 登录后预热 agents（地址来自 Entry.agent_auth，失败不阻断业务）
-      if (config.agent_auth?.agents?.length) {
+      if (config.feature_toggle?.ai_capability !== false && config.agent_auth?.agents?.length) {
         warmAgents(config.agent_auth.agents);
       }
     });

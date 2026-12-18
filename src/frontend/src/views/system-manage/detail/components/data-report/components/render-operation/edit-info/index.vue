@@ -26,7 +26,7 @@
             {{ detailData.collector_config_name }}
           </render-info-item>
           <render-info-item :label="t('更新人')">
-            {{ detailData.updated_by }}
+            <audit-user-display :user-id="detailData.updated_by" />
           </render-info-item>
         </render-info-block>
         <render-info-block>
@@ -48,7 +48,7 @@
             {{ detailData.bk_data_id }}
           </render-info-item>
           <render-info-item :label="t('创建人')">
-            {{ detailData.created_by }}
+            <audit-user-display :user-id="detailData.created_by" />
           </render-info-item>
         </render-info-block>
         <render-info-block>

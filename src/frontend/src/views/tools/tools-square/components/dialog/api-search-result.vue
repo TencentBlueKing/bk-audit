@@ -218,7 +218,8 @@
             :key="user"
             class="admin-name-item"
             @click="handleOpenUserWx(user)">
-            {{ user }}<template v-if="userIndex !== visibleSceneManagers.length - 1">、</template>
+            <audit-user-display :user-id="user" />
+            <span v-if="userIndex !== visibleSceneManagers.length - 1">、</span>
           </span>
         </span>
         <span

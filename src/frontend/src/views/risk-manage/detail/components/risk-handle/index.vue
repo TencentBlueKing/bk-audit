@@ -101,6 +101,8 @@
   import AccountModel from '@model/account/account';
   import type RiskManageModel from '@model/risk/risk';
 
+  import AuditUserDisplay from '@components/audit-user-display/index.vue';
+
   import dialogueIconUrl from '@images/dialogue.svg';
 
   import useRequest from '@hooks/use-request';
@@ -353,6 +355,7 @@
     experiences.forEach((exp) => {
       const action = 'RiskExperience';
       list.value.unshift({
+        nodeType: 'vnode',
         tag: renderTimelineTag(
           action,
           `exp-${exp.id}`,
@@ -407,26 +410,22 @@
     </span>
   );
 
-  const renderTimelineTag = (action: string, index: number | string, title: string, time: string) => (
-    `<p class="risk-handle-timeline-tag ${action}-${index}">
-      <span class="risk-handle-timeline-tag__title">${title}</span>
-      <span class="risk-handle-timeline-tag__time">${time}</span>
-    </p>`
+  const renderTimelineTag = (action: string, index: number | string, title: string, time: string, user?: string) => (
+    <p class={`risk-handle-timeline-tag ${action}-${index}`}>
+      <span class="risk-handle-timeline-tag__title">
+        {user && <><AuditUserDisplay userId={user} />{' '}</>}{title}
+      </span>
+      <span class="risk-handle-timeline-tag__time">{time}</span>
+    </p>
   );
 
-  const getTimelineTitle = (item: Record<string, any>) => {
-    const meta = getActionMeta(item.action);
-    if (['MisReport', 'ReOpenMisReport', 'ConfirmAsMisreport', 'ConfirmAsMisReport'].includes(item.action)) {
-      return item.operator ? `${item.operator} ${meta.name}` : meta.name;
-    }
-    return meta.name || item.action;
-  };
+  const getTimelineTitle = (item: Record<string, any>) => getActionMeta(item.action).name || item.action;
 
   const getTimelineComponent = (action: string) => (
     comMap[action as keyof typeof comMap] || 'div'
   );
 
-  const getIndexByTag = (tag: string) => {
+  const getIndexByTag = (tag: unknown) => {
     const index = list.value.findIndex(item => item.tag === tag);
     return ticketHistory.value[index];
   };
@@ -493,7 +492,15 @@
       ticketHistory.value = [];
       data.ticket_history.forEach((item, index) => {
         const listParam = {
-          tag: renderTimelineTag(item.action, index, getTimelineTitle(item), item.time),
+          nodeType: 'vnode',
+          tag: renderTimelineTag(
+            item.action,
+            index,
+            getTimelineTitle(item),
+            item.time,
+            ['MisReport', 'ReOpenMisReport', 'ConfirmAsMisreport', 'ConfirmAsMisReport'].includes(item.action)
+              ? item.operator : undefined,
+          ),
           content: '<template/>',
           icon: () => renderTimelineIcon(item.action),
         };
@@ -540,6 +547,7 @@
         const item = Object.assign({}, data.ticket_history[data.ticket_history.length - 1]);
         item.action = 'await_deal'; // 使用await_deal组件来处理两种状态
         list.value.push({
+          nodeType: 'vnode',
           tag: renderTimelineTag(
             item.action,
             data.ticket_history.length,

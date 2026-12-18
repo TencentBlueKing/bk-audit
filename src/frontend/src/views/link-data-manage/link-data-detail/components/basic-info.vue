@@ -36,7 +36,7 @@
     </render-info-block>
     <render-info-block>
       <render-info-item :label="t('最近更新人')">
-        {{ data.updated_by }}
+        <audit-user-display :user-id="data.updated_by" />
       </render-info-item>
     </render-info-block>
     <render-info-block>
@@ -46,7 +46,7 @@
     </render-info-block>
     <render-info-block>
       <render-info-item :label="t('创建人')">
-        {{ data.created_by }}
+        <audit-user-display :user-id="data.created_by" />
       </render-info-item>
     </render-info-block>
     <render-info-block>

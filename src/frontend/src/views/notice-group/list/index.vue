@@ -77,6 +77,7 @@
   import useUrlSearch from '@hooks/use-url-search';
 
   import Tooltips from '@components/show-tooltips-text/index.vue';
+  import AuditUserDisplay from '@components/audit-user-display/index.vue';
 
   import CreateGroup from '../notice-group-create/index.vue';
 
@@ -138,6 +139,7 @@
       // width: 180,
       sort: 'custom',
       field: () => 'updated_by',
+      render: ({ data }: { data: NoticeGroupsModel }) => <AuditUserDisplay userId={data.updated_by} />,
     },
     {
       label: () => t('最近更新时间'),
