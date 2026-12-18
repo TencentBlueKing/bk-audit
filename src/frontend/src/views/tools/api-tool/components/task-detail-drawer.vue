@@ -20,6 +20,7 @@
     :show-footer="false"
     show-header-slot
     title=""
+    :quick-close="false"
     :show-mask="showMask"
     :width="640"
     :z-index="100010"

@@ -17,6 +17,7 @@
     :show-footer="false"
     show-header-slot
     title=""
+    :quick-close="false"
     :show-mask="showMask"
     :width="960"
     :z-index="100020"
@@ -25,11 +26,14 @@
       <div class="report-header">
         <span class="report-title">{{ file?.name || '报告' }}</span>
         <div class="report-actions">
-          <bk-dropdown
-            :is-show="exportMenuOpen"
-            :popover-options="exportPopoverOptions"
-            trigger="manual"
-            @show-change="onExportMenuChange">
+          <div
+            ref="exportMenuRef"
+            class="report-export-menu">
+            <bk-dropdown
+              :is-show="exportMenuOpen"
+              :popover-options="exportPopoverOptions"
+              trigger="manual"
+              @show-change="onExportMenuChange">
             <bk-button
               class="report-export"
               @click.stop="toggleExportMenu">
@@ -57,7 +61,8 @@
                 </bk-dropdown-item>
               </bk-dropdown-menu>
             </template>
-          </bk-dropdown>
+            </bk-dropdown>
+          </div>
           <bk-button
             class="report-icon-btn"
             @click="toggleFullscreen">
@@ -67,6 +72,10 @@
       </div>
     </template>
     <div class="report-body">
+      <div
+        v-if="exportMenuOpen"
+        class="report-preview-mask"
+        @pointerdown.stop="closeExportMenu" />
       <div
         v-if="loading"
         class="report-state">
@@ -135,10 +144,10 @@
   const stageRef = ref<HTMLElement | null>(null);
   const exportMenuOpen = ref(false);
   const exportingPdf = ref(false);
+  const exportMenuRef = ref<HTMLElement | null>(null);
   const exportPopoverOptions = computed(() => ({
     boundary: 'body',
     clickContentAutoHide: false,
-    disableOutsideClick: exportingPdf.value,
     extCls: 'report-export-popover',
     zIndex: 100050,
   }));
@@ -221,31 +230,45 @@
   onMounted(() => {
     document.addEventListener('fullscreenchange', syncFullscreen);
     document.addEventListener('keydown', onEscape, true);
+    document.addEventListener('pointerdown', onExportPointerDown, true);
   });
 
   onBeforeUnmount(() => {
     document.removeEventListener('fullscreenchange', syncFullscreen);
     document.removeEventListener('keydown', onEscape, true);
+    document.removeEventListener('pointerdown', onExportPointerDown, true);
+    closeExportMenu();
     if (document.fullscreenElement === stageRef.value) {
       document.exitFullscreen();
     }
   });
 
+  const closeExportMenu = () => {
+    exportMenuOpen.value = false;
+  };
+
+  const isExportMenuTarget = (target: EventTarget | null) => {
+    if (!(target instanceof Node)) return false;
+    if (exportMenuRef.value?.contains(target)) return true;
+    return target instanceof Element && !!target.closest('.report-export-popover');
+  };
+
+  const onExportPointerDown = (event: Event) => {
+    if (!exportMenuOpen.value || isExportMenuTarget(event.target)) return;
+    closeExportMenu();
+  };
+
   const toggleExportMenu = () => {
-    if (exportingPdf.value) {
-      exportMenuOpen.value = true;
-      return;
-    }
     exportMenuOpen.value = !exportMenuOpen.value;
   };
 
   const onExportMenuChange = (show: boolean) => {
-    if (!show && exportingPdf.value) {
-      exportMenuOpen.value = true;
-      return;
-    }
     exportMenuOpen.value = show;
   };
+
+  watch(() => props.isShow, (show) => {
+    if (!show) closeExportMenu();
+  });
 
   const downloadOriginal = async () => {
     if (exportingPdf.value || !props.file) return;
@@ -304,6 +327,10 @@
     color: var(--bk-theme-text-strong);
   }
 
+  .report-export-menu {
+    display: inline-flex;
+  }
+
   .report-actions {
     display: flex;
     flex: none;
@@ -343,6 +370,7 @@
   }
 
   .report-body {
+    position: relative;
     display: flex;
     flex: 1 1 auto;
     flex-direction: column;
@@ -351,6 +379,12 @@
     padding: var(--bk-theme-space-24);
     overflow: hidden;
     background: var(--bk-theme-color-neutral-10);
+  }
+
+  .report-preview-mask {
+    position: absolute;
+    z-index: 2;
+    inset: 0;
   }
 
   .report-paper {
