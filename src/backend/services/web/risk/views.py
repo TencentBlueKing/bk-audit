@@ -19,7 +19,10 @@ from typing import List
 
 from bk_resource import resource
 from bk_resource.viewsets import ResourceRoute, ResourceViewSet
+from blueapps.utils.logger import logger
 from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from apps.permission.handlers.actions import ActionEnum
 from apps.permission.handlers.drf import (
@@ -35,7 +38,8 @@ from core.utils.data import (
     validate_request_permission_targets,
 )
 from core.view_sets import APIGWViewSet
-from services.web.query.utils.es_search import reject_es_target_query_params
+from services.web.risk.handlers.ticket import AutoProcess
+from services.web.risk.models import TicketNode
 from services.web.risk.permissions import (
     BatchRiskTicketPermission,
     BkSecTestTaskStatusPermission,
@@ -43,6 +47,11 @@ from services.web.risk.permissions import (
     RiskTicketPermission,
     RiskViewPermission,
     strategy_id_of_risk,
+)
+from services.web.risk.utils import (
+    dispatch_node_sync,
+    is_callback_pending,
+    store_callback_retry,
 )
 from services.web.scene.constants import ResourceVisibilityType
 from services.web.scene.models import ResourceBindingScene
@@ -69,7 +78,7 @@ class EventsViewSet(ResourceViewSet):
 
     resource_routes = [
         ResourceRoute("POST", resource.risk.create_event),
-        ResourceRoute("GET", resource.risk.list_event, decorators=[reject_es_target_query_params]),
+        ResourceRoute("GET", resource.risk.list_event),
     ]
 
 
@@ -95,7 +104,7 @@ class EventAPIGWViewSet(APIGWViewSet):
     """
 
     resource_routes = [
-        ResourceRoute("GET", resource.risk.list_event_apigw, decorators=[reject_es_target_query_params]),
+        ResourceRoute("GET", resource.risk.list_event_apigw),
     ]
 
 
@@ -694,3 +703,37 @@ class RiskWhitelistCallbackViewSet(APIGWViewSet):
     resource_routes = [
         ResourceRoute("POST", resource.risk.risk_whitelist_callback, endpoint="callback"),
     ]
+
+
+class RiskApproveCallbackViewSet(APIGWViewSet):
+    """
+    ITSM 审批回调
+        POST /api/v1/risk_approve_callback/callback/
+    """
+
+    resource_routes = [
+        ResourceRoute("POST", resource.risk.risk_approve_callback, endpoint="callback"),
+    ]
+
+
+class SopsTaskCallbackView(APIView):
+    authentication_classes = []
+    permission_classes = []
+
+    def post(self, request, token):
+        payload = request.data or {}
+        task_id = str(payload.get("task_id") or "")
+        callback_token = str(token or "")
+        node = None
+        if callback_token:
+            node = TicketNode.objects.filter(action=AutoProcess.__name__, callback_token=callback_token).first()
+            if node is not None and task_id and node.sops_task_id and node.sops_task_id != task_id:
+                node = None
+        if node is None:
+            if is_callback_pending(callback_token):
+                store_callback_retry(callback_token, {"task_id": task_id})
+                logger.info("[TicketCallback] node not persisted yet, source=sops, task_id=%s", task_id)
+            else:
+                logger.warning("[TicketCallback] node not found, source=sops, task_id=%s", task_id)
+            return Response({"result": True, "handled": False})
+        return Response(dispatch_node_sync(node, source="sops"))
