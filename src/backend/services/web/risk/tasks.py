@@ -56,6 +56,7 @@ from core.observability import (
     set_span_attributes,
     start_observation_span,
 )
+from core.tenant import get_platform_operator
 from core.utils.data import data_chunks
 from services.web.bkbase import query as bkbase_query
 from services.web.common.ai import (
@@ -771,7 +772,7 @@ def process_one_risk(*, risk_id: str, chain_depth: int = 0):
             process_name = process_class.__name__
             logger_celery.info("[ProcessRiskTicket] %s Start %s", process_name, risk.risk_id)
             # 每个任务只推进一个 handler，避免长事务和 handler 内嵌套调用。
-            handler = process_class(risk_id=risk.risk_id, operator=bk_resource_settings.PLATFORM_AUTH_ACCESS_USERNAME)
+            handler = process_class(risk_id=risk.risk_id, operator=get_platform_operator())
             handler.run()
         except Exception as err:  # NOCC:broad-except(需要处理所有错误)
             # 没有匹配到 handler 时，异常来自查询/代码本身，交给上层处理
@@ -802,6 +803,7 @@ def process_one_risk(*, risk_id: str, chain_depth: int = 0):
                 logger_celery.exception("[ProcessRiskTicket] Notify failed %s", risk.risk_id)
             # 失败达到最大次数转人工
             if retry_times >= settings.PROCESS_RISK_MAX_RETRY:
+                # 转人工不能再次依赖可能已失败的租户管理员查询。
                 TransOperator(risk_id=risk.risk_id, operator=bk_resource_settings.PLATFORM_AUTH_ACCESS_USERNAME).run(
                     new_operators=TransOperator.load_security_person(),
                     description=gettext("风险自动流转失败，转为安全接口人处理"),
