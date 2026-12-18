@@ -38,6 +38,7 @@ from apps.meta.models import (
     Namespace,
     ResourceType,
     ResourceTypeMissingAncestor,
+    ResourceTypeTreeLock,
     System,
     SystemRole,
 )
@@ -255,11 +256,20 @@ class IamSystemSyncer(abc.ABC):
 
         return group_by(System.objects.filter(source_type=self.source_type), operator.attrgetter("instance_id"))
 
-    @transaction.atomic
     def sync_systems(self):
         """
         同步IAM系统列表
         """
+        iam_systems = self.get_iam_systems()
+        return self._sync_systems(iam_systems)
+
+    @transaction.atomic
+    def _sync_systems(self, iam_systems: Dict[str, List[dict]]):
+        """
+        使用已获取的 IAM 系统列表同步本地系统
+        """
+        # 删除系统涉及资源类型树，在首次读取本地数据前获取锁以避免使用旧快照
+        ResourceTypeTreeLock.acquire()
         logger.info(f"[{self.cls_name}] start")
 
         # step 1：判断默认空间是否存在，如果不存在则直接创建
@@ -276,9 +286,8 @@ class IamSystemSyncer(abc.ABC):
                 logger.exception(f"[{self.cls_name}] 创建默认NS异常 NamespaceInfo => %s", namespace_info)
                 return
 
-        # step 2：获取所有系统，并比较IAM系统列表进行增删改
+        # step 2：获取所有本地系统，并比较IAM系统列表进行增删改
         db_systems = self.get_db_systems()
-        iam_systems = self.get_iam_systems()
 
         # step 3: 确认需要处理的系统信息
         to_insert = []
@@ -339,7 +348,6 @@ class IamSystemSyncer(abc.ABC):
         """
         pass
 
-    @transaction.atomic
     def sync_resources_actions(self):
         """
         同步资源与操作
@@ -347,9 +355,19 @@ class IamSystemSyncer(abc.ABC):
 
         logger.info(f"[{self.cls_name}] started")
 
-        # 获取系统信息
+        # 在写入事务外获取 IAM 数据，避免请求期间建立用于同步的数据库快照
         systems = self.get_db_systems()
         system_infos = self.get_resources_actions(list(systems.keys()))
+        self._sync_resources_actions(system_infos)
+
+    @transaction.atomic
+    def _sync_resources_actions(self, system_infos: Dict[str, dict]):
+        """
+        使用已获取的 IAM 数据同步本地资源与操作
+        """
+        # 先加锁再读取本地数据，确保 REPEATABLE READ 下使用锁后的快照
+        ResourceTypeTreeLock.acquire()
+        systems = self.get_db_systems()
 
         # 构造 IAM 所有资源与操作信息，按系统分开，便于缺父节点时只回滚该系统
         resources = defaultdict(list)
@@ -359,6 +377,9 @@ class IamSystemSyncer(abc.ABC):
         system_map: Dict[str, dict] = {}
         system_changes: Dict[str, dict] = {}
         for instance_id, system_info in system_infos.items():
+            if instance_id not in systems:
+                # 请求 IAM 期间系统可能已被删除，此时跳过该系统的资源及操作同步
+                continue
             system_id = System.build_system_id(source_type=self.source_type, instance_id=instance_id)
             system_map[system_id] = system_info
             # 资源
@@ -457,11 +478,17 @@ class IAMV3SystemSyncer(IamSystemSyncer):
     def get_iam_systems(self) -> Dict[str, List[dict]]:
         return group_by(api.bk_iam.get_systems(), operator.itemgetter("id"))
 
-    @transaction.atomic
     def sync_systems(self):
-        iam_systems = super().sync_systems()
-        # 串行同步IAM V3系统角色信息
-        sync_iam_v3_system_roles(iam_systems)
+        iam_systems = self.get_iam_systems()
+        iam_roles = {}
+        if iam_systems:
+            iam_requests = [{"system_id": system_id} for system_id in set(iam_systems)]
+            iam_roles = group_by(api.bk_iam.get_system_roles.bulk_request(iam_requests), operator.itemgetter("id"))
+
+        # 远程数据获取完成后，在同一事务内同步本地系统和角色
+        with transaction.atomic():
+            iam_systems = self._sync_systems(iam_systems)
+            sync_iam_v3_system_roles(iam_systems, iam_roles)
 
     def get_system_info_map(self, instance_ids: List[str]) -> Dict[str, dict]:
         system_info_requests = [{"system_id": system_id} for system_id in instance_ids]
@@ -615,22 +642,19 @@ class IAMV4SystemSyncer(IamSystemSyncer):
                 )
 
 
-def sync_iam_v3_system_roles(iam_systems):
+def sync_iam_v3_system_roles(iam_systems: Dict[str, List[dict]], iam_roles: Dict[str, List[dict]]):
     """
-    同步IAM系统角色
+    使用已获取的 IAM 角色数据同步本地系统角色
     """
     if not iam_systems:
         return
     logger.info("[sync_iam_system_roles] start")
-    # step 1: 获取 IAM 系统角色
+    # step 1: 获取本地系统角色
     db_roles = group_by(SystemRole.objects.filter(role=IAM_MANAGER_ROLE), operator.attrgetter("system_id"))
-    iam_requests = [{"system_id": system_id} for system_id in set(iam_systems)]
-    iam_roles = group_by(api.bk_iam.get_system_roles.bulk_request(iam_requests), operator.itemgetter("id"))
 
     # step 2: 确认需要处理的系统信息
     bk_username = bk_resource_settings.PLATFORM_AUTH_ACCESS_USERNAME
-    for _, item in enumerate(iam_requests):
-        system_id = item["system_id"]
+    for system_id in set(iam_systems):
         iam_system_info = iam_roles.get(system_id, [{}])[0]
         # 兼容IAM的同步信息
         system_iam_roles = iam_system_info.get(IAM_MANAGER_ROLE) or []
