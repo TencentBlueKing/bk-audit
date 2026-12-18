@@ -132,12 +132,12 @@
                         label-width="0">
                         <div class="field-value-div">
                           <span
-                            :class="element?.enum_mappings?.mappings.length === 0 ? `field-span` : `field-span-black`"
+                            :class="mappingCount(element) === 0 ? `field-span` : `field-span-black`"
                             @click="handleAddEnumMapping(element)">
-                            {{ t(element?.enum_mappings?.mappings.length === 0 ? '请点击配置' : '已配置') }}
+                            {{ t(mappingCount(element) === 0 ? '请点击配置' : '已配置') }}
                           </span>
                           <audit-popconfirm
-                            v-if="element?.enum_mappings?.mappings.length"
+                            v-if="mappingCount(element)"
                             :ref="(el: any) => mappingsPopconfirmRefs[index] = el"
                             :confirm-handler="() => handleRemoveMappings(index)"
                             :content="t('删除操作无法撤回，请谨慎操作！')"
@@ -440,6 +440,8 @@
     emits('close', props.data);
   };
 
+  const mappingCount = (element: any) => element?.enum_mappings?.mappings?.length || 0;
+
   // 点击字段映射
   const handleAddEnumMapping = (element: any) => {
     enumMappingsId.value = element.json_path;
@@ -452,6 +454,7 @@
     list.value = list.value.map((item: any) => {
       if (item.json_path === enumMappingsId.value) {
         // eslint-disable-next-line no-param-reassign
+        if (!item.enum_mappings) item.enum_mappings = { mappings: [] };
         item.enum_mappings.mappings = data;
       }
       return item;
@@ -620,26 +623,36 @@
   const handleListInfoChange = () => {
     emits('listConfigChange', list.value, props.data.json_path, listInfo.value);
   };
+  // 列的完整来源。同步当前展示列时会改写树上的 list，必须先记下原始列，删除后才能加回来。
+  const sourceColumns = ref<any[]>([]);
+  const rememberSourceColumns = () => {
+    const node = findNode(props.treeData, props.data?.json_path);
+    const source = (node?.list?.length ? node.list : props.data?.list) || [];
+    const known = new Set(sourceColumns.value.map(item => item.json_path));
+    source.forEach((item: any) => {
+      if (!item?.json_path || known.has(item.json_path)) return;
+      sourceColumns.value.push({ ...item });
+      known.add(item.json_path);
+    });
+  };
+  const buildAddList = (current: any[]) => {
+    const currentPaths = (current || []).map((item: any) => item.json_path);
+    return sourceColumns.value
+      .filter((item: any) => item?.json_path && !currentPaths.includes(item.json_path))
+      .map((item: any) => ({
+        ...item,
+        display_name: '',
+        description: '',
+        drill_config: [],
+        enum_mappings: {
+          mappings: [],
+        },
+      }));
+  };
   watch(() => list.value, (val) => {
-    addList.value = [];
+    rememberSourceColumns();
+    addList.value = buildAddList(val);
     emits('listConfigChange', val, props.data.json_path, listInfo.value);
-    const node = findNode(props.treeData, props.data.json_path);
-    // 过滤出node.list中不在当前val中的项目，并保持数据结构一致
-    const valJsonPaths = val.map((item: any) => item.json_path);
-    addList.value = node.list.filter((item: any) => !valJsonPaths.includes(item.json_path))
-      .map((item: any) => {
-        // 查找val中对应的项目，如果有则使用val中的完整结构，否则使用基础结构
-        const existingItem = val.find((valItem: any) => valItem.json_path === item.json_path);
-        return existingItem ? { ...existingItem } : {
-          ...item,
-          display_name: '',
-          description: '',
-          drill_config: [],
-          enum_mappings: {
-            mappings: [],
-          },
-        };
-      });
   }, {
     deep: true,
   });
@@ -945,43 +958,6 @@
   color: var(--bk-theme-text-default);
   border-right: 1px solid var(--bk-theme-border-default);
   border-bottom: 1px solid var(--bk-theme-border-default);
-  transition: background-color .2s;
-
-  &:hover {
-    color: var(--bk-theme-text-strong);background: var(--bk-theme-fill-selected);
-  }
-}
-
-/* 行 hover 时，整行所有单元格一起高亮 */
-:deep(.field-row:hover .field-value) {background: var(--bk-theme-fill-selected) !important;
-}
-
-/* 行 hover 时，输入类组件也跟随高亮，边框仍走控件自己的悬停和聚焦 */
-:deep(.field-row:hover .bk-form-item .bk-input),
-:deep(.field-row:hover .bk-form-item .bk-date-picker-editor),
-:deep(.field-row:hover .bk-form-item .bk-select-trigger),
-:deep(.field-row:hover .bk-form-item .bk-select-tag),
-:deep(.field-row:hover .bk-form-item .date-picker) {
-  color: var(--bk-theme-text-strong) !important;
-  background: var(--bk-theme-fill-selected) !important;
-  transition: none !important;
-}
-
-:deep(.field-row:hover .bk-form-item .bk-input .bk-input--text),
-:deep(.field-row:hover .bk-form-item .bk-input input),
-:deep(.field-row:hover .bk-form-item .bk-input .bk-input--text input),
-:deep(.field-row:hover .bk-form-item .bk-input-wrapper),
-:deep(.field-row:hover .bk-form-item .bk-input-wrapper .bk-input--text) {
-  color: var(--bk-theme-text-strong) !important;
-  background: var(--bk-theme-fill-selected) !important;
-  transition: none !important;
-}
-
-/* placeholder 颜色稍微变浅一点 */
-:deep(.field-row:hover .bk-form-item .bk-input .bk-input--text::placeholder),
-:deep(.field-row:hover .bk-form-item .bk-input input::placeholder) {
-  /* 使用略深的灰色，让“请输入”在浅蓝背景上仍然可见 */
-  color: var(--bk-theme-border-strong) !important;
 }
 
 .field-icon {
@@ -1000,8 +976,7 @@
 
 .reduce-fill {
   &:hover {
-    /* 删除 icon hover 变红色 */
-    color: var(--bk-theme-color-danger-2);
+    color: var(--bk-theme-text-weak);
   }
 }
 
