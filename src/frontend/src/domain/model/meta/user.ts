@@ -14,13 +14,27 @@
   We undertake not to change the open source license (MIT license) applicable
   to the current version of the project delivered to anyone in the future.
 */
+export interface TenantUser {
+  bk_username: string;
+  login_name: string;
+  display_name: string;
+  organization_paths?: string[];
+}
+
 export default class User {
   display_name: string;
-  id: number;
+  id: number | string;
   username: string;
-  constructor(payload: User) {
+  label: string;
+  constructor(payload: Pick<User, 'display_name' | 'id' | 'username'>, label?: string) {
     this.display_name = payload.display_name;
     this.id = payload.id;
     this.username = payload.username;
+    this.label = label ?? `${payload.username}(${payload.display_name})`;
+  }
+
+  static fromTenantUser(user: TenantUser) {
+    const label = user.display_name || user.login_name || user.bk_username;
+    return new User({ id: user.bk_username, username: user.bk_username, display_name: label }, label);
   }
 }
