@@ -198,6 +198,7 @@ from services.web.risk.serializers import (
     RetrieveRiskStrategyInfoAPIGWResponseSerializer,
     RetrieveRiskStrategyInfoResponseSerializer,
     RetryAutoProcessReqSerializer,
+    RiskApproveCallbackReqSerializer,
     RiskExportAsyncRespSerializer,
     RiskExportReqSerializer,
     RiskInfoSerializer,
@@ -213,9 +214,13 @@ from services.web.risk.tasks import (
     sync_auto_result,
 )
 from services.web.risk.utils import (
+    dispatch_node_sync,
     extract_attempt_records,
     fill_failure_info,
+    flush_pending_callback,
+    is_callback_pending,
     iter_status_nodes,
+    store_callback_retry,
 )
 from services.web.scene.constants import ResourceVisibilityType
 from services.web.scene.models import Scene
@@ -228,6 +233,56 @@ logger = logging.getLogger(__name__)
 class RiskMeta(AuditMixinResource, abc.ABC):
     tags = ["Risk"]
     audit_resource_type = ResourceEnum.RISK
+
+
+class RiskApproveCallback(RiskMeta):
+    """ITSM 审批完成后回调。工单详情在请求体 ticket 里。"""
+
+    name = gettext_lazy("风险审批 ITSM 回调")
+    RequestSerializer = RiskApproveCallbackReqSerializer
+
+    def perform_request(self, validated_request_data):
+        callback_token = validated_request_data.get("callback_token") or ""
+        ticket = validated_request_data.get("ticket") or {}
+        ticket_id = str(ticket.get("id") or "")
+        logger.info(
+            "[TicketCallback] received, source=itsm, token=%s, ticket_id=%s",
+            str(callback_token)[:8],
+            ticket_id,
+        )
+        node = None
+        if ticket_id:
+            node = TicketNode.objects.filter(action=ForApprove.__name__, itsm_ticket_id=ticket_id).first()
+        if node is None and callback_token:
+            node = TicketNode.objects.filter(action=ForApprove.__name__, callback_token=callback_token).first()
+        if node is not None and ticket_id and node.itsm_ticket_id and node.itsm_ticket_id != ticket_id:
+            node = None
+        if node is None:
+            if is_callback_pending(callback_token):
+                store_callback_retry(callback_token, {"ticket": ticket})
+                # 回调可能早于节点提交：落 retry 后再查一次；节点已可见则立即消费，否则保留给 on_commit flush。
+                node = TicketNode.objects.filter(action=ForApprove.__name__, callback_token=callback_token).first()
+                if node is not None and ticket_id and node.itsm_ticket_id and node.itsm_ticket_id != ticket_id:
+                    node = None
+                if node is None:
+                    return {"result": True, "message": "success"}
+                if flush_pending_callback(callback_token, source="itsm") is None:
+                    dispatch_node_sync(node, source="itsm")
+                return {"result": True, "message": "success"}
+            logger.warning("[TicketCallback] node not found, source=itsm, ticket_id=%s", ticket_id)
+            return {"result": False, "message": "invalid callback"}
+        if not callback_token or node.callback_token != callback_token:
+            logger.warning("[TicketCallback] token mismatch, source=itsm, node_id=%s", node.id)
+            return {"result": False, "message": "invalid callback"}
+        result = dispatch_node_sync(node, source="itsm")
+        logger.info(
+            "[TicketCallback] handled, source=itsm, node_id=%s, risk_id=%s, node_status=%s, handled=%s",
+            node.id,
+            node.risk_id,
+            node.status,
+            result.get("handled"),
+        )
+        return {"result": True, "message": "success"}
 
 
 class RetrieveRisk(RiskMeta):
@@ -1463,16 +1518,19 @@ class RetryAutoProcess(RiskMeta):
             node.status = TicketNodeStatus.RUNNING
             # 顶层 operator 更新为最新操作人（本次重试的人）；各轮现场的执行人已固化在对应快照中
             node.operator = get_request_username()
+            node.last_synced_at = timezone.now()
             # 落库回源到的最新状态（含失败原因），仅将任务级 state 置为执行中
             process_result["status"] = status
             process_result["status"]["state"] = SOPSTaskStatus.RUNNING
             node.process_result = process_result
-            node.save(update_fields=["status", "process_result", "operator"])
+            node.save(update_fields=["status", "process_result", "operator", "last_synced_at"])
             # 若最后一个节点为处理套餐节点，则更新状态为自动处理中，并清理处理人
             if risk.last_history.id == node.id:
                 risk.status = RiskStatus.AUTO_PROCESS
                 risk.current_operator = []
                 risk.save(update_fields=["status", "current_operator"])
+        # 手动重试会再次收到 SOPS 回调：清掉上次失败回调的 30s 分发去重锁，避免新回调被误判重复。
+        cache.delete(f"risk:callback:dispatch:{node.id}")
         # 回源一次最新状态：让 sops_state/attempts 反映本次重试（重试时刻 = 被重试节点的最新 start_time）。
         # SOPS 尚未翻转时（仍为失败态）保留"已发起重试"的执行中标记，由兜底同步修正
         try:
@@ -1489,7 +1547,8 @@ class RetryAutoProcess(RiskMeta):
             process_result = node.process_result or {}
             process_result["status"] = latest_status
             node.process_result = process_result
-            node.save(update_fields=["process_result"])
+            node.last_synced_at = timezone.now()
+            node.save(update_fields=["process_result", "last_synced_at"])
         # 兜底同步：SOPS 状态翻转有延迟，稍后再校准一次
         sync_auto_result.apply_async(countdown=10, kwargs={"node_id": node.id})
 

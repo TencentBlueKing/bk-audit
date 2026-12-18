@@ -19,7 +19,10 @@ from typing import List
 
 from bk_resource import resource
 from bk_resource.viewsets import ResourceRoute, ResourceViewSet
+from blueapps.utils.logger import logger
 from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from apps.permission.handlers.actions import ActionEnum
 from apps.permission.handlers.drf import (
@@ -36,6 +39,8 @@ from core.utils.data import (
 )
 from core.view_sets import APIGWViewSet
 from services.web.query.utils.es_search import reject_es_target_query_params
+from services.web.risk.handlers.ticket import AutoProcess
+from services.web.risk.models import TicketNode
 from services.web.risk.permissions import (
     BatchRiskTicketPermission,
     BkSecTestTaskStatusPermission,
@@ -43,6 +48,12 @@ from services.web.risk.permissions import (
     RiskTicketPermission,
     RiskViewPermission,
     strategy_id_of_risk,
+)
+from services.web.risk.utils import (
+    dispatch_node_sync,
+    flush_pending_callback,
+    is_callback_pending,
+    store_callback_retry,
 )
 from services.web.scene.constants import ResourceVisibilityType
 from services.web.scene.models import ResourceBindingScene
@@ -694,3 +705,64 @@ class RiskWhitelistCallbackViewSet(APIGWViewSet):
     resource_routes = [
         ResourceRoute("POST", resource.risk.risk_whitelist_callback, endpoint="callback"),
     ]
+
+
+class RiskApproveCallbackViewSet(APIGWViewSet):
+    """
+    ITSM 审批回调
+        POST /api/v1/risk_approve_callback/callback/
+    """
+
+    resource_routes = [
+        ResourceRoute("POST", resource.risk.risk_approve_callback, endpoint="callback"),
+    ]
+
+
+class SopsTaskCallbackView(APIView):
+    authentication_classes = []
+    permission_classes = []
+
+    def post(self, request, token):
+        raw_payload = request.data
+        payload = raw_payload if isinstance(raw_payload, dict) else {}
+        task_id = str(payload.get("task_id") or "")
+        raw_task_success = payload.get("task_success")
+        task_success = raw_task_success if isinstance(raw_task_success, bool) else None
+        callback_token = str(token or "")
+        logger.info(
+            "[TicketCallback] received, source=sops, token=%s, task_id=%s, payload_type=%s",
+            callback_token[:8],
+            task_id,
+            type(raw_payload).__name__,
+        )
+        node = None
+        if callback_token:
+            node = TicketNode.objects.filter(action=AutoProcess.__name__, callback_token=callback_token).first()
+            if node is not None and task_id and node.sops_task_id and node.sops_task_id != task_id:
+                node = None
+        if node is None:
+            if is_callback_pending(callback_token):
+                store_callback_retry(callback_token, {"task_id": task_id, "task_success": task_success})
+                # 回调可能早于节点提交：落 retry 后再查一次；节点已可见则立即消费，否则保留给 on_commit flush。
+                node = TicketNode.objects.filter(action=AutoProcess.__name__, callback_token=callback_token).first()
+                if node is not None and task_id and node.sops_task_id and node.sops_task_id != task_id:
+                    node = None
+                if node is None:
+                    logger.info("[TicketCallback] node not persisted yet, source=sops, task_id=%s", task_id)
+                    return Response({"result": True, "handled": False})
+                result = flush_pending_callback(callback_token, source="sops")
+                if result is None:
+                    result = dispatch_node_sync(node, source="sops", task_success=task_success)
+                logger.info("[TicketCallback] node persisted before callback retry, source=sops, task_id=%s", task_id)
+                return Response(result)
+            logger.warning("[TicketCallback] node not found, source=sops, task_id=%s", task_id)
+            return Response({"result": True, "handled": False})
+        result = dispatch_node_sync(node, source="sops", task_success=task_success)
+        logger.info(
+            "[TicketCallback] handled, source=sops, node_id=%s, risk_id=%s, node_status=%s, handled=%s",
+            node.id,
+            node.risk_id,
+            node.status,
+            result.get("handled"),
+        )
+        return Response(result)

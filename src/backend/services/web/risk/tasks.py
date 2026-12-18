@@ -22,7 +22,7 @@ import math
 import os
 import random
 import time
-from typing import Any
+from typing import Any, Optional
 
 from bk_resource import api
 from bk_resource.settings import bk_resource_settings
@@ -34,7 +34,7 @@ from celery.schedules import crontab
 from django.conf import settings
 from django.core.cache import cache as _cache
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
 from django.utils.translation import gettext
 from django_redis.client import DefaultClient
@@ -47,7 +47,7 @@ from apps.itsm.constants import TicketStatus
 from apps.meta.constants import ConfigLevelChoices
 from apps.meta.models import GlobalMetaConfig
 from apps.notice.handlers import ErrorMsgHandler
-from apps.sops.constants import SOPSTaskStatus
+from apps.sops.constants import SOPSTaskOperation, SOPSTaskStatus
 from core.lock import CacheLock, lock
 from core.observability import (
     OBSERVATION_METRIC_STATUS_ERROR,
@@ -93,6 +93,7 @@ from services.web.risk.handlers.risk_export_service import RiskExportService
 from services.web.risk.handlers.ticket import (
     AUTO_FLOW_HANDLERS,
     AutoProcess,
+    CloseRisk,
     ForApprove,
     TransOperator,
     get_itsm_ticket_status,
@@ -696,6 +697,56 @@ def generate_risk_from_event():
         ErrorMsgHandler(gettext("Generate Risk Failed"), str(err)).send()
 
 
+def _resolve_fanout_rate(total: int) -> int:
+    """按候选数和排空窗口计算扇出速率，避免一个 tick 内集中打满下游配额。"""
+
+    if total:
+        window = max(int(settings.SOPS_SYNC_FANOUT_WINDOW_SECONDS or 0), 1)
+        safety = min(max(float(settings.SOPS_SYNC_FANOUT_SAFETY or 0), 0.1), 1.0)
+        rate = math.ceil(total / (window * safety))
+    else:
+        rate = settings.SOPS_SYNC_FANOUT_RATE_MIN
+    rate = min(max(rate, settings.SOPS_SYNC_FANOUT_RATE_MIN), settings.SOPS_SYNC_FANOUT_RATE_MAX)
+    return max(rate, 1)
+
+
+# 回调超时对账宽限期（秒）：有回调 token 的节点超过该时长未同步才进入兜底。
+_CALLBACK_RECONCILE_STALE_SECONDS = 1800
+# process_one_risk 撞锁延迟重投间隔与上限。
+_PROCESS_LOCK_RETRY_DELAY_SECONDS = 30
+_PROCESS_LOCK_RETRY_MAX = 3
+
+
+def _build_process_risk_candidates():
+    """构造 process_risk_ticket 候选：只兜底本地状态推进异常，不轮询正常等待中的单。"""
+
+    pending_approve = Exists(
+        TicketNode.objects.filter(
+            risk_id=OuterRef("risk_id"),
+            action=ForApprove.__name__,
+            status=TicketNodeStatus.RUNNING,
+            is_test=False,
+        )
+    )
+    pending_auto = Exists(
+        TicketNode.objects.filter(
+            risk_id=OuterRef("risk_id"),
+            action=AutoProcess.__name__,
+            status=TicketNodeStatus.RUNNING,
+            is_test=False,
+        )
+    )
+    return (
+        Risk.objects.filter(strategy__is_formal=True)
+        .filter(
+            Q(status=RiskStatus.NEW)
+            | (Q(status=RiskStatus.FOR_APPROVE) & ~pending_approve)
+            | (Q(status=RiskStatus.AUTO_PROCESS) & ~pending_auto)
+        )
+        .only("risk_id", "strategy")
+    )
+
+
 @periodic_task(
     run_every=crontab(minute=settings.PROCESS_ONE_RISK_PERIODIC_TASK_MINUTE),
     queue="risk",
@@ -712,15 +763,24 @@ def process_risk_ticket(*, risk_id: str = None, manual: bool = False):
     if not settings.ENABLE_PROCESS_RISK_TASK:
         return
 
-    # 获取风险
-    risks = Risk.objects.filter(status__in=[RiskStatus.NEW, RiskStatus.FOR_APPROVE, RiskStatus.AUTO_PROCESS]).only(
-        "risk_id", "strategy"
-    )
+    # 获取风险：正常等待外部回调/同步的单不在此推进，只保留本地状态兜底候选。
+    risks = _build_process_risk_candidates()
     if risk_id:
         risks = risks.filter(risk_id=risk_id)
 
-    # 仅处理正式发单的策略对应的风险
-    risks = risks.filter(strategy__is_formal=True)
+    # 周期全量扫描的 fan-out 按速率 + 抖动铺开，避免瞬时打满 SOPS 网关配额；
+    # 手动/指定单 risk 的路径保持立即执行。
+    if risk_id is None and not manual and settings.ENABLE_MULTI_PROCESS_RISK:
+        total = risks.count()
+        rate = _resolve_fanout_rate(total)
+        jitter = max(float(settings.SOPS_SYNC_FANOUT_JITTER or 0), 0.0)
+        for index, risk in enumerate(risks.iterator()):
+            process_one_risk.apply_async(
+                kwargs={"risk_id": risk.risk_id},
+                countdown=index / rate + random.uniform(0, jitter),
+            )
+            logger_celery.info("[ProcessRiskTicket] Scheduled %s", risk.risk_id)
+        return
 
     # 逐个处理
     for risk in risks:
@@ -750,12 +810,28 @@ def process_one_risk(*, risk_id: str, chain_depth: int = 0):
     """
 
     lock_name = f"celery:process_one_risk:{risk_id}"
+    lock_retry_key = f"process_one_risk:lock_retry:{risk_id}"
     next_task_kwargs = None
     process_name = ""
     with CacheLock(lock_name=lock_name, timeout=settings.DEFAULT_CACHE_LOCK_TIMEOUT) as acquired:
         if not acquired:
             logger_celery.warning("[CacheLockCheckFailed] MultiProcessRunning %s", lock_name)
+            retry_times = cache.get(lock_retry_key, default=0)
+            if retry_times < _PROCESS_LOCK_RETRY_MAX:
+                cache.set(
+                    lock_retry_key,
+                    retry_times + 1,
+                    timeout=(_PROCESS_LOCK_RETRY_MAX + 1) * _PROCESS_LOCK_RETRY_DELAY_SECONDS,
+                )
+                try:
+                    process_one_risk.apply_async(
+                        kwargs={"risk_id": risk_id, "chain_depth": chain_depth},
+                        countdown=_PROCESS_LOCK_RETRY_DELAY_SECONDS,
+                    )
+                except Exception as err:  # NOCC:broad-except(投递失败仍由周期兜底)
+                    logger_celery.exception("[ProcessRiskTicket] Schedule lock retry failed %s %s", risk_id, err)
             return
+        cache.delete(lock_retry_key)
 
         risk = None
         cache_key = ""
@@ -854,12 +930,251 @@ def _sync_approve_node_status(node: TicketNode, ticket: dict) -> None:
         node.status = TicketNodeStatus.FINISHED
         return
 
+    existing_status = (node.process_result or {}).get("status") or {}
+    if (
+        existing_status.get("current_status") in TicketStatus.get_finished_status()
+        and status.get("current_status") not in TicketStatus.get_finished_status()
+    ):
+        # 终态单调保护：已结束审批不因随后一次 RUNNING 响应被降级。
+        node.status = TicketNodeStatus.FINISHED
+        return
+
     node.process_result["status"] = status
     node.status = (
         TicketNodeStatus.FINISHED
         if status["current_status"] in TicketStatus.get_finished_status()
         else TicketNodeStatus.RUNNING
     )
+
+
+def _apply_auto_process_status(node: TicketNode, status: dict, task_id: str) -> None:
+    """回填 AutoProcess 节点任务状态及派生展示字段，不修改节点终态/流转状态。"""
+    node.process_result["status"] = status
+    if status.get("state") in SOPSTaskStatus.get_failed_status():
+        node.process_result["failure_hint"] = fill_failure_info(status, task_id=task_id)
+    # 耗时（秒）：冗余到独立整数字段，保证列表按数值排序（JSON 数值排序会按字符串比较出错）
+    node.process_result["duration"] = calc_task_duration(status)
+    node.duration = node.process_result["duration"]
+    # 实际开始时间物化到独立字段，供执行记录筛选/排序；缺失时回退记录创建时间
+    start_ts = calc_task_start_timestamp(status)
+    node.sops_start_time = start_ts if start_ts is not None else (node.sops_start_time or node.timestamp)
+
+
+_SYNC_ONE_FAIL_PREFIX = "risk:sync_one_fail:"
+_SYNC_ONE_FAIL_TTL = 24 * 60 * 60
+_RISK_LONG_TERM_CLOSE_DAYS = 365
+_LONG_TERM_REVOKE_COOLDOWN_SECONDS = 60 * 60
+_LONG_TERM_REVOKE_COOLDOWN_PREFIX = "risk:long_term_revoke_cooldown:"
+_LONG_TERM_REVOKED_TTL = 24 * 60 * 60
+_LONG_TERM_REVOKED_PREFIX = "risk:long_term_revoked:"
+
+
+def _sync_one_fail_key(node_id: str) -> str:
+    return f"{_SYNC_ONE_FAIL_PREFIX}{node_id}"
+
+
+def _long_term_revoke_cooldown_key(risk_id: str) -> str:
+    return f"{_LONG_TERM_REVOKE_COOLDOWN_PREFIX}{risk_id}"
+
+
+def _long_term_revoked_key(risk_id: str) -> str:
+    return f"{_LONG_TERM_REVOKED_PREFIX}{risk_id}"
+
+
+def _revoke_long_term_auto_process_nodes(risk_id: str) -> tuple[bool, dict[str, str]]:
+    """自动关单前先撤销风险下仍在执行的 SOPS 套餐任务；任一失败则放弃关单。
+
+    返回 (是否全部处理成功, 各节点对应的终态 state)，用于回写执行记录，避免节点已结束但
+    process_result.status.state 仍显示执行中。
+    """
+
+    nodes = list(
+        TicketNode.objects.filter(
+            risk_id=risk_id,
+            action=AutoProcess.__name__,
+            status=TicketNodeStatus.RUNNING,
+            is_test=False,
+        ).only("id", "process_result")
+    )
+    terminal_states: dict[str, str] = {}
+    for node in nodes:
+        node_key = str(node.id)
+        task_id = str((node.process_result or {}).get("task", {}).get("task_id", "") or "")
+        if not task_id:
+            logger_celery.warning(
+                "[SyncAutoResult] long-term failure revoke skipped: missing task_id risk_id=%s node_id=%s",
+                risk_id,
+                node.id,
+            )
+            terminal_states[node_key] = SOPSTaskStatus.EXPIRED.value
+            continue
+        try:
+            status = api.bk_sops.get_task_status(task_id=task_id, bk_biz_id=settings.DEFAULT_BK_BIZ_ID)
+        except Exception:
+            # 前置查询失败时保持原策略继续尝试撤销；撤销本身失败再转人工。
+            status = None
+        if isinstance(status, dict) and _is_sops_terminal_state(status.get("state")):
+            # 任务实际已结束（已结束任务调用撤销可能报错），无需撤销，按已结束继续关单。
+            terminal_states[node_key] = str(status.get("state") or "")
+            continue
+        try:
+            api.bk_sops.operate_task(
+                bk_biz_id=settings.DEFAULT_BK_BIZ_ID,
+                task_id=task_id,
+                action=SOPSTaskOperation.REVOKE,
+            )
+        except Exception as err:  # NOCC:broad-except(撤销失败不自动关单，留待后续重试/人工)
+            logger_celery.warning(
+                "[SyncAutoResult] long-term failure revoke failed risk_id=%s node_id=%s task_id=%s err=%s",
+                risk_id,
+                node.id,
+                task_id,
+                err,
+            )
+            return False, {}
+        terminal_states[node_key] = SOPSTaskStatus.REVOKED.value
+    return True, terminal_states
+
+
+def _transfer_long_term_failure_to_manual(risk_id: str, node_id: str) -> bool:
+    """长期失败且套餐撤销失败时转安全接口人处理，并结束节点停止继续轮询。"""
+
+    failure_hint = str(gettext("外部状态查询长期失败且任务撤销失败，已转人工处理"))
+    with transaction.atomic():
+        current = Risk.objects.select_for_update().filter(risk_id=risk_id).only("risk_id", "status").first()
+        if current is None or current.status in (RiskStatus.CLOSED, RiskStatus.PENDING_CONFIRM):
+            return False
+        TransOperator(risk_id=risk_id, operator=bk_resource_settings.PLATFORM_AUTH_ACCESS_USERNAME).run(
+            new_operators=TransOperator.load_security_person(),
+            description=gettext("外部状态查询长期失败且任务撤销失败，转为安全接口人处理"),
+        )
+        locked_nodes = list(
+            TicketNode.objects.select_for_update().filter(
+                risk_id=risk_id,
+                action=AutoProcess.__name__,
+                status=TicketNodeStatus.RUNNING,
+                is_test=False,
+            )
+        )
+        now = timezone.now()
+        for locked_node in locked_nodes:
+            result = dict(locked_node.process_result or {})
+            result.setdefault("failure_hint", failure_hint)
+            locked_node.process_result = result
+            locked_node.status = TicketNodeStatus.FINISHED
+            locked_node.last_synced_at = now
+        if locked_nodes:
+            TicketNode.objects.bulk_update(locked_nodes, ["process_result", "status", "last_synced_at"])
+    logger_celery.warning(
+        "[SyncAutoResult] long-term failure transfer to operator risk_id=%s node_id=%s", risk_id, node_id
+    )
+    return True
+
+
+def _handle_sync_one_failure(node_id: str) -> None:
+    """外部状态查询多次失败时，对超过一年的存量风险执行撤销并自动关单。"""
+
+    if not node_id:
+        return
+    retry_key = _sync_one_fail_key(node_id)
+    try:
+        retry_times = (cache.get(retry_key, default=0) or 0) + 1
+        cache.set(retry_key, retry_times, timeout=_SYNC_ONE_FAIL_TTL)
+        max_retry = max(int(settings.PROCESS_RISK_MAX_RETRY or 0), 1)
+        if retry_times < max_retry:
+            return
+        node = (
+            TicketNode.objects.filter(id=node_id)
+            .only("id", "risk_id", "action", "status", "is_test", "timestamp")
+            .first()
+        )
+        if (
+            node is None
+            or node.is_test
+            or node.status != TicketNodeStatus.RUNNING
+            or node.action not in (ForApprove.__name__, AutoProcess.__name__)
+        ):
+            return
+        risk = Risk.objects.filter(risk_id=node.risk_id).only("risk_id", "status", "created_at").first()
+        if risk is None or risk.status not in (RiskStatus.FOR_APPROVE, RiskStatus.AUTO_PROCESS):
+            return
+        one_year_ago = timezone.now() - datetime.timedelta(days=_RISK_LONG_TERM_CLOSE_DAYS)
+        if risk.created_at > one_year_ago or node.timestamp > one_year_ago.timestamp():
+            return
+        if node.action == ForApprove.__name__:
+            # 审批节点无本链路可用的撤销动作，保留给人工/后续处理，避免风险已关审批单仍在途。
+            logger_celery.warning(
+                "[SyncAutoResult] long-term failure skip auto close for approval node risk_id=%s node_id=%s",
+                risk.risk_id,
+                node.id,
+            )
+            return
+        revoked_key = _long_term_revoked_key(risk.risk_id)
+        revoked_marker = cache.get(revoked_key)
+        terminal_states: dict[str, str] = revoked_marker.get("nodes", {}) if isinstance(revoked_marker, dict) else {}
+        if revoked_marker is None:
+            revoke_cooldown_key = _long_term_revoke_cooldown_key(risk.risk_id)
+            if cache.get(revoke_cooldown_key):
+                logger_celery.info(
+                    "[SyncAutoResult] long-term failure revoke cooldown risk_id=%s node_id=%s",
+                    risk.risk_id,
+                    node.id,
+                )
+                # 冷却只跳过 SOPS 撤销写调用，不阻止转人工重试，避免转人工失败后被冷却卡死。
+                if _transfer_long_term_failure_to_manual(risk.risk_id, node.id):
+                    cache.delete(retry_key)
+                    cache.delete(revoke_cooldown_key)
+                return
+            revoke_ok, terminal_states = _revoke_long_term_auto_process_nodes(risk.risk_id)
+            if not revoke_ok:
+                cache.set(revoke_cooldown_key, 1, timeout=_LONG_TERM_REVOKE_COOLDOWN_SECONDS)
+                if _transfer_long_term_failure_to_manual(risk.risk_id, node.id):
+                    cache.delete(retry_key)
+                    cache.delete(revoke_cooldown_key)
+                return
+            cache.set(revoked_key, {"nodes": terminal_states}, timeout=_LONG_TERM_REVOKED_TTL)
+        with transaction.atomic():
+            # 统一锁顺序：先锁风险单，再锁套餐节点，与人工关单/重试链路一致，避免 AB-BA 死锁。
+            current_risk = (
+                Risk.objects.select_for_update().filter(risk_id=risk.risk_id).only("risk_id", "status").first()
+            )
+            if current_risk is None:
+                return
+            locked_nodes = list(
+                TicketNode.objects.select_for_update().filter(
+                    risk_id=risk.risk_id,
+                    action=AutoProcess.__name__,
+                    status=TicketNodeStatus.RUNNING,
+                    is_test=False,
+                )
+            )
+            now = timezone.now()
+            for locked_node_item in locked_nodes:
+                result = dict(locked_node_item.process_result or {})
+                status_info = dict(result.get("status") or {})
+                terminal_state = terminal_states.get(str(locked_node_item.id))
+                if terminal_state and not _is_sops_terminal_state(status_info.get("state")):
+                    status_info["state"] = terminal_state
+                    result["status"] = status_info
+                    locked_node_item.process_result = result
+                locked_node_item.status = TicketNodeStatus.FINISHED
+                locked_node_item.last_synced_at = now
+            if locked_nodes:
+                TicketNode.objects.bulk_update(locked_nodes, ["process_result", "status", "last_synced_at"])
+            if current_risk.status != RiskStatus.CLOSED:
+                CloseRisk(
+                    risk_id=risk.risk_id,
+                    operator=bk_resource_settings.PLATFORM_AUTH_ACCESS_USERNAME,
+                ).run(description=gettext("外部状态查询长期失败且风险/任务超过一年，系统自动关单"))
+        cache.delete(retry_key)
+        cache.delete(revoked_key)
+        if current_risk.status == RiskStatus.CLOSED:
+            return
+        logger_celery.warning(
+            "[SyncAutoResult] long-term failure auto closed risk_id=%s node_id=%s", risk.risk_id, node.id
+        )
+    except Exception:  # NOCC:broad-except(失败兜底不能反过来阻断任务)
+        logger_celery.exception("[SyncAutoResult] Handle failure error %s", node_id)
 
 
 @celery_app.task(queue="risk", time_limit=settings.DEFAULT_CACHE_LOCK_TIMEOUT)
@@ -883,30 +1198,26 @@ def sync_one_auto_result(node_id: str):
             elif node.action == AutoProcess.__name__:
                 task_id = node.process_result.get("task", {}).get("task_id", "")
                 if task_id:
+                    existing_status = (node.process_result or {}).get("status") or {}
                     status = api.bk_sops.get_task_status(task_id=task_id, bk_biz_id=settings.DEFAULT_BK_BIZ_ID)
-                    # 失败时补全错误信息 error_message 和 failure_hint
-                    if status.get("state") in SOPSTaskStatus.get_failed_status():
-                        node.process_result["failure_hint"] = fill_failure_info(status, task_id=task_id)
-                    node.process_result["status"] = status
-                    # 耗时（秒）：冗余到独立整数字段，保证列表按数值排序（JSON 数值排序会按字符串比较出错）
-                    node.process_result["duration"] = calc_task_duration(status)
-                    node.duration = node.process_result["duration"]
-                    # 实际开始时间物化到独立字段，供执行记录筛选/排序；缺失时回退记录创建时间
-                    start_ts = calc_task_start_timestamp(status)
-                    node.sops_start_time = (
-                        start_ts if start_ts is not None else (node.sops_start_time or node.timestamp)
-                    )
-                    node.status = (
-                        TicketNodeStatus.FINISHED
-                        if node.process_result["status"]["state"]
-                        in [
-                            SOPSTaskStatus.EXPIRED,
-                            SOPSTaskStatus.FINISHED,
-                            SOPSTaskStatus.FAILED,
-                            SOPSTaskStatus.REVOKED,
-                        ]
-                        else TicketNodeStatus.RUNNING
-                    )
+                    if _is_sops_terminal_state(existing_status.get("state")) and not _is_sops_terminal_state(
+                        status.get("state")
+                    ):
+                        # 终态单调保护：回调已落终态后，随后一次查询返回 RUNNING 不能把节点拉回处理中。
+                        node.status = TicketNodeStatus.FINISHED
+                    else:
+                        _apply_auto_process_status(node, status, task_id=task_id)
+                        node.status = (
+                            TicketNodeStatus.FINISHED
+                            if node.process_result["status"]["state"]
+                            in [
+                                SOPSTaskStatus.EXPIRED,
+                                SOPSTaskStatus.FINISHED,
+                                SOPSTaskStatus.FAILED,
+                                SOPSTaskStatus.REVOKED,
+                            ]
+                            else TicketNodeStatus.RUNNING
+                        )
                 else:
                     node.status = TicketNodeStatus.FINISHED
             # 其他节点只需要判断不为最后一个，则关闭
@@ -918,9 +1229,12 @@ def sync_one_auto_result(node_id: str):
                 risk = Risk.objects.filter(risk_id=node.risk_id).first()
                 if (last_node and last_node.timestamp > node.timestamp) or (risk and risk.status == RiskStatus.CLOSED):
                     node.status = TicketNodeStatus.FINISHED
-            node.save(update_fields=["process_result", "status", "duration", "sops_start_time"])
+            node.last_synced_at = timezone.now()
+            node.save(update_fields=["process_result", "status", "duration", "sops_start_time", "last_synced_at"])
+            cache.delete(_sync_one_fail_key(node_id))
     except Exception as err:  # NOCC:broad-except(需要处理所有错误)
         logger_celery.exception("[SyncAutoResult] Error %s %s", node_id, err)
+        _handle_sync_one_failure(node_id)
         return
     # 回写后 delay 链式 process_one_risk：审批通过→同链建任务、套餐结束→同链关单或转人工。
     # 测试单只回写执行记录，不驱动真实风险流转。
@@ -930,6 +1244,89 @@ def sync_one_auto_result(node_id: str):
         and node.status == TicketNodeStatus.FINISHED
     ):
         process_one_risk.delay(risk_id=node.risk_id)
+
+
+_CALLBACK_DETAIL_RETRY_DELAYS = (5, 15, 30)
+
+
+def _is_sops_terminal_state(state: Optional[str]) -> bool:
+    return state in SOPSTaskStatus.get_finished_status()
+
+
+def _schedule_callback_detail_refresh(node_id: str, retry: int) -> None:
+    """回调已推进流转后，延迟补一次任务详情；短重试，不阻塞关单/转人工。"""
+
+    if retry >= len(_CALLBACK_DETAIL_RETRY_DELAYS):
+        return
+    try:
+        refresh_auto_process_detail.apply_async(
+            kwargs={"node_id": str(node_id), "retry": retry},
+            countdown=_CALLBACK_DETAIL_RETRY_DELAYS[retry],
+        )
+    except Exception:  # NOCC:broad-except(补详情投递失败不影响已完成的关单/转人工)
+        logger_celery.exception("[SopsTaskCallback] Schedule detail refresh failed node_id=%s", node_id)
+
+
+@celery_app.task(queue="risk", time_limit=settings.DEFAULT_CACHE_LOCK_TIMEOUT)
+def apply_sops_task_callback(node_id: str, callback_success: bool):
+    """应用 SOPS 回调结果：直接落终态并推进流转，不依赖即时 get_task_status。"""
+
+    try:
+        with transaction.atomic():
+            node = TicketNode.objects.select_for_update().get(id=node_id)
+            if node.action != AutoProcess.__name__:
+                return
+            existing_status = (node.process_result or {}).get("status") or {}
+            if node.status == TicketNodeStatus.FINISHED and _is_sops_terminal_state(existing_status.get("state")):
+                return
+            status = dict(existing_status) if isinstance(existing_status, dict) else {}
+            if not _is_sops_terminal_state(status.get("state")):
+                status["state"] = SOPSTaskStatus.FINISHED.value if callback_success else SOPSTaskStatus.FAILED.value
+            node.process_result["status"] = status
+            node.status = TicketNodeStatus.FINISHED
+            node.last_synced_at = timezone.now()
+            node.save(update_fields=["process_result", "status", "last_synced_at"])
+    except Exception as err:  # NOCC:broad-except(回调落库失败交由周期补偿)
+        logger_celery.exception("[SopsTaskCallback] Apply callback result error %s %s", node_id, err)
+        return
+    # 详情异步补全，不阻塞关单/转人工。
+    _schedule_callback_detail_refresh(node_id, 0)
+    if not node.is_test:
+        process_one_risk.delay(risk_id=node.risk_id)
+
+
+@celery_app.task(queue="risk", time_limit=settings.DEFAULT_CACHE_LOCK_TIMEOUT)
+def refresh_auto_process_detail(node_id: str, retry: int = 0):
+    """回调后的详情补偿：只回填 status 详情/耗时/开始时间/failure_hint，不推进流转。"""
+
+    next_retry = None
+    try:
+        with transaction.atomic():
+            node = TicketNode.objects.select_for_update().get(id=node_id)
+            if node.action != AutoProcess.__name__:
+                return
+            if node.status != TicketNodeStatus.FINISHED or not _is_sops_terminal_state(
+                ((node.process_result or {}).get("status") or {}).get("state")
+            ):
+                # 节点已被手动重试重置为 RUNNING 时，旧回调遗留的详情刷新不能覆盖新状态。
+                return
+            task_id = str((node.process_result or {}).get("task", {}).get("task_id", "") or "")
+            if not task_id:
+                return
+            status = api.bk_sops.get_task_status(task_id=task_id, bk_biz_id=settings.DEFAULT_BK_BIZ_ID)
+            if status.get("state") in SOPSTaskStatus.get_finished_status():
+                _apply_auto_process_status(node, status, task_id=task_id)
+                node.last_synced_at = timezone.now()
+                node.save(update_fields=["process_result", "duration", "sops_start_time", "last_synced_at"])
+            elif retry + 1 < len(_CALLBACK_DETAIL_RETRY_DELAYS):
+                next_retry = retry + 1
+    except Exception as err:  # NOCC:broad-except(补详情失败不影响已关单/转人工)
+        logger_celery.exception("[SopsTaskCallback] Refresh detail error %s %s", node_id, err)
+        if retry + 1 < len(_CALLBACK_DETAIL_RETRY_DELAYS):
+            _schedule_callback_detail_refresh(node_id, retry + 1)
+        return
+    if next_retry is not None:
+        _schedule_callback_detail_refresh(node_id, next_retry)
 
 
 @periodic_task(
@@ -960,26 +1357,28 @@ def sync_auto_result(node_id: str = None):
 
     # 无 node_id 时收窄候选集：只有审批/套餐节点需要跟外部系统（ITSM/SOPS）同步状态，
     # 其余节点（NewRisk/转单/记经验等）按设计长期保持 running，进补偿只会拖垮本任务。
+    # 回调已成为正常路径：无回调 token 的存量/V3 节点继续轮询；有回调 token 的节点只在超过宽限期未同步时对账。
     # 不设每轮派发上限，避免长期 running 节点重复占名额导致其他候选漏轮；
     # 清掉默认排序并按 id 流式读取，避免全量排序和一次性加载。
+    now = timezone.now()
+    stale_dt = now - datetime.timedelta(seconds=_CALLBACK_RECONCILE_STALE_SECONDS)
+    stale_ts = stale_dt.timestamp()
     node_ids = (
         TicketNode.objects.filter(
             status=TicketNodeStatus.RUNNING,
             action__in=[ForApprove.__name__, AutoProcess.__name__],
+        )
+        .filter(
+            Q(callback_token="")
+            | Q(last_synced_at__lte=stale_dt)
+            | Q(last_synced_at__isnull=True, timestamp__lte=stale_ts)
         )
         .order_by()
         .values_list("id", flat=True)
     )
     # 自适应速率：按候选数在排空窗口内铺开，避免固定速率在候选多时排不完、候选少时空转。
     total = node_ids.count()
-    if total:
-        window = max(int(settings.SOPS_SYNC_FANOUT_WINDOW_SECONDS or 0), 1)
-        safety = min(max(float(settings.SOPS_SYNC_FANOUT_SAFETY or 0), 0.1), 1.0)
-        rate = math.ceil(total / (window * safety))
-    else:
-        rate = settings.SOPS_SYNC_FANOUT_RATE_MIN
-    rate = min(max(rate, settings.SOPS_SYNC_FANOUT_RATE_MIN), settings.SOPS_SYNC_FANOUT_RATE_MAX)
-    rate = max(rate, 1)
+    rate = _resolve_fanout_rate(total)
     jitter = max(float(settings.SOPS_SYNC_FANOUT_JITTER or 0), 0.0)
     for index, current_node_id in enumerate(node_ids.iterator()):
         sync_one_auto_result.apply_async(
