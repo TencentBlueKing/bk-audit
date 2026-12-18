@@ -102,6 +102,8 @@ class ESStorageNode(BaseStorageNode):
             raise ClusterNotExists()
 
         bkbase_cluster_id = cluster_info["cluster_config"].get("custom_option", {}).get("bkbase_cluster_id")
+        if bkbase_cluster_id is None or (isinstance(bkbase_cluster_id, str) and not bkbase_cluster_id.strip()):
+            raise ClusterNotExists()
         return bkbase_cluster_id
 
     def build_node_config(self, bk_biz_id: int, raw_table_name: str, from_result_table_ids: List[str]) -> dict:
