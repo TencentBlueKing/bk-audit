@@ -128,3 +128,21 @@ class SystemWorkflowCreate(BKITSMV4):
     name = gettext_lazy("创建系统流程)")
     method = "POST"
     action = "/api/v1/system_workflow/create/"
+
+
+class WorkflowImport(BKITSMV4):
+    name = gettext_lazy("V4-导入系统流程")
+    method = "POST"
+    action = "/api/v1/workflow/import/"
+
+
+class WorkflowExport(BKITSMV4):
+    name = gettext_lazy("V4-导出系统流程")
+    method = "GET"
+    action = "/api/v1/workflow/export/"
+
+
+class SystemMigrate(BKITSMV4):
+    name = gettext_lazy("V4-迁移文档")
+    method = "POST"
+    action = "/api/v1/system/migrate/"

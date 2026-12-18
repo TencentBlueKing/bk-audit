@@ -16,8 +16,14 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
+import json
+import os
+import tempfile
+from pathlib import Path
 from typing import Callable, Dict, List, Union
 
+from bk_resource import api
+from bk_resource.exceptions import APIRequestError
 from django.conf import settings
 
 from apps.itsm.constants import ITSM_V4_MIGRATION_MAP_KEY
@@ -35,7 +41,6 @@ from services.web.databus.collector.snapshot.system.v4 import (
     SYSTEM_SNAPSHOT_KEYS,
     save_v3_config,
 )
-from services.web.risk.models import ProcessApplication
 
 
 def _save_itsm_v4_migration_map(config_key: str, config_value: Union[Dict[str, str], List]) -> None:
@@ -63,32 +68,82 @@ def _load_itsm_v4_migration_map() -> Dict[str, str]:
     return migration_map if isinstance(migration_map, dict) else {}
 
 
-def init_itsm_v4() -> bool:
-    """
-    从 GlobalMetaConfig 获取 service_id 与 workflow_key 的映射 migration_map
-    再替换 ProcessApplication.approve_service_id
-    migration_map 由人工在 itsm_4 上线前手动创建并保存到 GlobalMetaConfig，以确保万无一失
-    """
-    save_error = {}
-    migration_map = _load_itsm_v4_migration_map()
-    # migration_map 为空，表示是新环境或没有要迁移的内容，没有要创建的系统流程，返回True，使初始化成功
-    if not migration_map:
-        return True
+def get_processors(approver: Union[str, list]) -> Union[str, list]:
+    """审批人兼容列表和字符串"""
+    if isinstance(approver, str):
+        return approver.split(",")
+    else:
+        return approver
 
-    objs = ProcessApplication.objects.all()
-    for obj in objs:
-        try:
-            workflow_key = migration_map.get(obj.approve_service_id, None)
-            if workflow_key and workflow_key != obj.approve_service_id:
-                obj.approve_service_id = workflow_key
-                obj.save()
-        except Exception as e:
-            save_error[str(obj.approve_service_id)] = migration_map.get(obj.approve_service_id, None)
-            print(str(e))
-            continue
-    if save_error:
+
+def patch_migrate_data(file_path: Path, dest_path: Path) -> dict:
+    """改写迁移 JSON，不改原文件。"""
+    data = json.loads(file_path.read_text(encoding="utf-8"))
+    processors_list = get_processors(settings.ITSM_V4_APPROVER)
+
+    def replace_portal(node):
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key == "portal_id":
+                    node[key] = settings.BKAPP_ITSM_V4_PORTAL_ID
+                else:
+                    replace_portal(value)
+        elif isinstance(node, list):
+            for item in node:
+                replace_portal(item)
+
+    # 递归修改 portal_id
+    replace_portal(data)
+    # 修改 processors
+    for workflow in data.get("workflows", []):
+        for activity in workflow.get("version", {}).get("activities", {}).values():
+            meta = activity.get("meta", {})
+            if "processors" in meta:
+                meta["processors"] = processors_list
+
+    dest_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    return data
+
+
+def get_file_path(base_dir: str, base_path: str) -> Path:
+    """获取迁移包路径：可指定单个 JSON 文件，或仅含一份 JSON 的目录"""
+    configured = Path(base_path)
+    file_path = Path(os.path.join(base_dir, base_path.lstrip("/")))
+    if file_path.is_file():
+        return file_path
+    if configured.is_file():
+        return configured
+    json_names = sorted(p.name for p in file_path.glob("*.json"))
+    if len(json_names) != 1:
+        raise ValueError(f"迁移目录下 JSON 文件数量不为 1: {file_path} => {json_names}")
+    return file_path / json_names[0]
+
+
+def init_itsm_v4() -> bool:
+    """导入 itsm_v4 的迁移文件"""
+    try:
+        file_path = get_file_path(settings.BASE_DIR, settings.ITSM_V4_MIGRATE_FILE_PATH)
+    except ValueError as err:
+        print(f"找不到唯一的导入文件: {err}")
         return False
-    return True
+    if not file_path.is_file():
+        print(f"找不到导入文件: {file_path}")
+        return False
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        patched_path = Path(tmp_dir) / file_path.name
+        patch_migrate_data(file_path, patched_path)
+        with patched_path.open("rb") as file_obj:
+            try:
+                result = api.bk_itsm_v4.system_migrate(file=file_obj)
+                # 成功时 message 为 ok
+                if isinstance(result, dict) and result.get("message") == "ok":
+                    return True
+                else:
+                    return False
+            except APIRequestError as err:
+                print(f"导入失败: {err}")
+                print(getattr(err, "data", None))
+                return False
 
 
 def create_iam_data_link(

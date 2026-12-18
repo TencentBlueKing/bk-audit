@@ -70,7 +70,7 @@ class DatasetAndPullConfirmedTests(SimpleTestCase):
         ) as detail, mock.patch.object(
             metadata.api.bk_base_v4, "dataset_list", side_effect=self.pages
         ) as listing, mock.patch.object(
-            metadata.api.bk_base_v4, "result_table", side_effect=AssertionError("mcp called")
+            metadata.api.bk_base_v4, "result_table_info", side_effect=AssertionError("mcp called")
         ):
             result = metadata.get_result_table("11_test", related=["fields", "storages"], context=self.context)
         self.assertEqual(result["result_table_id"], "11_test")
