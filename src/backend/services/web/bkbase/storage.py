@@ -6,6 +6,7 @@
 
 import hashlib
 import json
+import time
 from copy import deepcopy
 
 from bk_resource import api
@@ -14,12 +15,20 @@ from bk_resource.settings import bk_resource_settings
 from blueapps.utils.logger import logger
 from django.db import IntegrityError, connection, transaction
 
+from api.bk_base_v4.default import (
+    InitDeadlineBeforeSend,
+    init_deadline_remaining,
+    is_init_deadline_before_send,
+)
 from api.bk_base_v4.serializers import RedisAssetCreateRequestSerializer
+from api.bk_base_v4.tenant import get_bkbase_v4_platform_username
 from apps.meta.constants import ConfigLevelChoices
 from apps.meta.models import GlobalMetaConfig, System
+from core.tenant import use_multi_tenant_mode
 from services.web.bkbase.common import (
     get_bkbase_context,
     get_bkbase_version,
+    get_native_resource_or_none,
     get_resource_or_none,
     legacy_call,
     operation_result,
@@ -29,6 +38,7 @@ from services.web.bkbase.common import (
     update_owner_binding,
 )
 from services.web.bkbase.constants import (
+    BKBASE_V4_FLOW_CONFIG,
     BKBASE_V4_REDIS_BINDING,
     BKBASE_V4_STORAGE_CLUSTER_KINDS,
     BKBASE_V4_STORAGE_CLUSTER_MAP,
@@ -37,9 +47,53 @@ from services.web.bkbase.constants import (
     RedisRegistrationState,
     TaskState,
 )
-from services.web.bkbase.exceptions import BKBaseResourceMappingError
+from services.web.bkbase.exceptions import (
+    BKBaseResourceMappingError,
+    RedisRegistrationPending,
+)
 from services.web.databus.constants import PluginSceneChoices
 from services.web.databus.models import CollectorPlugin, RedisConfig
+from services.web.entry.init.deploy_diagnostics import (
+    in_deploy_init,
+    log_deploy_result,
+    log_identifier,
+    set_deploy_failure,
+)
+
+# 网关找不到接口时不会转发 POST；普通 404、超时或 BKBase 业务报错都不能证明这一点。
+_GATEWAY_ROUTE_NOT_FOUND = (404, "1640401")
+_EVENT_STORAGE_CREATE_INTENT = "event_storage_create_intent"
+
+
+def request_was_not_dispatched(error):
+    """只信任初始化 deadline 和已知网关“路由不存在”这两类明确未转发证据。"""
+    if is_init_deadline_before_send(error):
+        return True
+    if not isinstance(error, APIRequestError):
+        return False
+    detail = getattr(error, "data", {})
+    code = getattr(error, "gateway_error_code", "")
+    if not code and isinstance(detail, dict):
+        code = str(detail.get("code", ""))
+    return (getattr(error, "http_status", None), code) == _GATEWAY_ROUTE_NOT_FOUND
+
+
+def clear_plugin_retry_marker_if_not_dispatched(owner, step, ref, error):
+    """仅确凿未发送时撤销该插件步骤的重试认领。"""
+    if not request_was_not_dispatched(error):
+        return False
+    marker_key = f"plugin_deploy_retry_{step}"
+    marker = (owner.bkbase_v4_resources or {}).get(marker_key)
+    if not isinstance(marker, dict) or marker.get("ref") != ref:
+        return False
+    update_owner_binding(owner, {}, remove=[marker_key])
+    return True
+
+
+def plugin_retry_is_still_failed(owner, step, ref, phase):
+    """保留旧Failed作为未确认状态，等待正式状态推进而不重发。"""
+    marker = (owner.bkbase_v4_resources or {}).get(f"plugin_deploy_retry_{step}")
+    return isinstance(marker, dict) and marker.get("ref") == ref and phase == "Failed"
 
 
 def resolve_storage_cluster(context, *, audit_namespace, storage_type, legacy_cluster_id):
@@ -93,6 +147,20 @@ def storage_ref(context, owner, *, rt_ref, cluster_ref, purpose):
     binding = deepcopy(owner.bkbase_v4_resources or {})
     ref = binding.get("storages", {}).get(purpose)
     if ref is None:
+        operation = binding.get("source_provision") or {}
+        if not isinstance(operation, dict):
+            raise BKBaseResourceMappingError(message="Invalid Snapshot provision operation")
+        if operation.get("stage") == "clean_ready" and not operation.get("completed"):
+            # 已有存储认领时沿用原引用；格式异常交给单快照的失败处理。
+            steps = operation.get("storage_steps", {})
+            if not isinstance(steps, dict):
+                raise BKBaseResourceMappingError(message="Invalid Snapshot storage claims")
+            step = steps.get(purpose)
+            if step is not None:
+                if not isinstance(step, dict):
+                    raise BKBaseResourceMappingError(message="Invalid Snapshot storage claim")
+                ref = step.get("ref")
+    if ref is None:
         ref = {
             "kind": "DataStorage",
             "tenant": context["tenant"],
@@ -117,6 +185,195 @@ def normalize_physical_table_name(storage_type, value):
     return value
 
 
+def _refresh_plugin_storage_owner(context, owner, ref, rt_ref, cluster_ref, purpose, *, event_main):
+    """资源锁内刷新登记，避免旧插件对象认领新绑定。"""
+    fields = ["bkbase_v4_resources", "has_storage"] if event_main else ["bkbase_v4_resources"]
+    owner.refresh_from_db(fields=fields)
+    if storage_ref(context, owner, rt_ref=rt_ref, cluster_ref=cluster_ref, purpose=purpose) != ref:
+        raise BKBaseResourceMappingError(message="DataStorage binding changed while acquiring its resource lock")
+    current_rt_ref = (owner.bkbase_v4_resources or {}).get("result_table")
+    if current_rt_ref is not None and current_rt_ref != rt_ref:
+        raise BKBaseResourceMappingError(message="DataStorage ResultTable binding changed during initialization")
+
+
+def _storage_create_intent(owner, ref, key):
+    """既有写意图只能确认原引用和原目标，不能重新生成。"""
+    intent = (owner.bkbase_v4_resources or {}).get(key) if key else None
+    if intent is None:
+        return None
+    if not isinstance(intent, dict) or intent.get("ref") != ref:
+        raise BKBaseResourceMappingError(message="DataStorage creation intent identity mismatch")
+    target = intent.get("physical_table_name")
+    if key == _EVENT_STORAGE_CREATE_INTENT and not target:
+        raise BKBaseResourceMappingError(message="Event DataStorage creation intent has no physical target")
+    return intent
+
+
+def _check_missing_storage(owner, purpose, event_main):
+    """已建立的入库消失时阻断，不能当作新建。"""
+    if (owner.bkbase_v4_resources or {}).get("storages", {}).get(purpose) is not None:
+        raise BKBaseResourceMappingError(message="The established V4 DataStorage is missing; cannot recreate it")
+    if event_main and owner.has_storage:
+        raise BKBaseResourceMappingError(message="The established V4 event DataStorage is missing; cannot recreate it")
+
+
+def _new_event_doris_destination(context, owner, cluster_ref, table_name):
+    """仅为新建事件入库从既有 Flow 配置解析正式 Doris Ref 的库名。"""
+    flow_config = (
+        GlobalMetaConfig.get(
+            config_key=BKBASE_V4_FLOW_CONFIG,
+            config_level=ConfigLevelChoices.NAMESPACE.value,
+            instance_key=getattr(owner, "namespace", None) or context["namespace"],
+            default={},
+        )
+        or {}
+    )
+    databases = flow_config.get("doris_databases") if isinstance(flow_config, dict) else None
+    database = databases.get(cluster_ref["name"]) if isinstance(databases, dict) else None
+    if not isinstance(database, str) or not database:
+        raise BKBaseResourceMappingError(
+            message=(
+                f"Missing Doris database mapping for Ref {cluster_ref.get('name')} "
+                f"in {BKBASE_V4_FLOW_CONFIG}.doris_databases"
+            )
+        )
+    return normalize_physical_table_name("doris", f"{database}.{table_name}")
+
+
+def _storage_destination(
+    context, owner, *, cluster_ref, purpose, old, desired, event_main, intent_target, new_doris_table_name
+):
+    """优先确认已有物理表，只有明确新建事件入库才生成完整表名。"""
+    storage_type = {"Doris": "doris", "ElasticSearch": "es"}.get(cluster_ref["kind"])
+    if storage_type:
+        saved = (owner.bkbase_v4_resources or {}).get("physical_targets", {}).get(purpose)
+        existing = (old or {}).get("spec", {}).get("tableInfo", {}).get("physical_table_name")
+        requested = desired["tableInfo"].get("physical_table_name")
+        targets = [
+            normalize_physical_table_name(storage_type, value)
+            for value in (saved, existing, requested, intent_target)
+            if value is not None
+        ]
+        if targets:
+            if any(value != targets[0] for value in targets):
+                raise BKBaseResourceMappingError(message="V4 storage destination conflicts with its saved target")
+            return targets[0]
+    if old is None and intent_target is not None:
+        return None
+    if old is None and new_doris_table_name is not None:
+        if storage_type != "doris":
+            raise BKBaseResourceMappingError(message="A new Doris table name requires a Doris storage Ref")
+        return _new_event_doris_destination(context, owner, cluster_ref, new_doris_table_name)
+    if old is None and event_main:
+        raise BKBaseResourceMappingError(message="Event DataStorage creation requires a confirmed Doris destination")
+    return None
+
+
+def _update_existing_storage(
+    context,
+    owner,
+    *,
+    purpose,
+    ref,
+    params,
+    old,
+    desired,
+    rt_ref,
+    cluster_ref,
+    preserve_existing_retention,
+    retry_failed,
+    retry_existing,
+    observe_create=False,
+):
+    """仅更新已验证归属的 DataStorage，并返回是否写入及是否已重试。"""
+    table = old["spec"].get("tableInfo", {})
+    if table.get("source") != rt_ref or table.get("storage") != cluster_ref:
+        raise BKBaseResourceMappingError(message="DataStorage ownership mismatch")
+    if observe_create:
+        _assert_storage_identity(old, params)
+        return old, False, False
+    if preserve_existing_retention:
+        desired["tableInfo"].pop("expire", None)
+    merged = _merge_spec(old["spec"], desired)
+    phase = (old.get("status") or {}).get("phase")
+    changed = merged != old["spec"]
+    retry_decision = None
+    if retry_existing is not None:
+        retry_decision = retry_existing(old)
+        if retry_decision is not None:
+            _assert_storage_identity(old, params)
+        if retry_decision is True:
+            retry_failed = True
+        elif retry_decision is False and phase == "Ok" and changed:
+            raise BKBaseResourceMappingError(message="Existing DataStorage configuration differs during plugin retry")
+    retrying_failed = retry_failed and phase == "Failed"
+    if not (retrying_failed or (retry_decision is None and changed)):
+        return old, False, False
+    retried_plugin = retry_existing is not None and retrying_failed
+    try:
+        result = api.bk_base_v4.data_storage_update(
+            **params, metadata=deepcopy(old["metadata"]), spec=merged, status=None
+        )
+    except Exception as error:
+        if retried_plugin:
+            clear_plugin_retry_marker_if_not_dispatched(owner, purpose, ref, error)
+        raise
+    return result, True, retried_plugin
+
+
+def _assert_storage_identity(resource, params):
+    metadata = resource.get("metadata") or {}
+    if resource.get("kind") != "DataStorage" or any(metadata.get(key) != value for key, value in params.items()):
+        raise BKBaseResourceMappingError(message="Existing DataStorage resource identity mismatch")
+
+
+def _create_storage(
+    context,
+    owner,
+    *,
+    purpose,
+    ref,
+    params,
+    desired,
+    cluster_ref,
+    preserve_existing_retention,
+    intent_key,
+    physical,
+    retry_existing,
+):
+    """插件首建入库先持久化写入意图，周期任务也可据此只读续跑。"""
+    storage_managed_retention = (
+        isinstance(owner, CollectorPlugin)
+        and owner.plugin_scene == PluginSceneChoices.COLLECTOR
+        and purpose == "replica"
+        and cluster_ref["kind"] == "Doris"
+        and "expire" not in desired["tableInfo"]
+    )
+    if preserve_existing_retention and not storage_managed_retention:
+        expire = desired["tableInfo"].get("expire")
+        if not isinstance(expire, int) or isinstance(expire, bool) or (expire <= 0 and expire != -1):
+            raise BKBaseResourceMappingError(message="V4 plugin storage creation requires an explicit valid retention")
+    if retry_existing is not None and retry_existing(None) is False:
+        raise BKBaseResourceMappingError(message="Previous DataStorage creation is still unconfirmed")
+    if intent_key:
+        update_owner_binding(
+            owner,
+            {intent_key: {"ref": deepcopy(ref), "physical_table_name": physical}},
+        )
+    try:
+        return api.bk_base_v4.data_storage_create(
+            tenant=params["tenant"],
+            namespace=params["namespace"],
+            metadata={key: ref[key] for key in ("tenant", "namespace", "name")},
+            spec=desired,
+            status=None,
+        )
+    except Exception as error:
+        if intent_key and request_was_not_dispatched(error):
+            update_owner_binding(owner, {}, remove=[intent_key])
+        raise
+
+
 def ensure_storage(
     context,
     owner,
@@ -125,6 +382,7 @@ def ensure_storage(
     cluster_ref,
     purpose,
     config,
+    new_doris_table_name: str | None = None,
     preserve_existing_retention=False,
     _before_write=None,
     _bind_owner=True,
@@ -132,100 +390,116 @@ def ensure_storage(
     _retry_existing=None,
 ):
     """复用共享入库；初始编排可先认领写意图，再独立确认绑定。"""
+    event_main = (
+        isinstance(owner, CollectorPlugin) and owner.plugin_scene == PluginSceneChoices.EVENT and purpose == "main"
+    )
+    intent_key = _plugin_storage_intent_key(owner, purpose, event_main)
+    if new_doris_table_name is not None and not event_main:
+        raise BKBaseResourceMappingError(message="A new Doris table name is supported only for event main storage")
+    if event_main:
+        owner.refresh_from_db(fields=["bkbase_v4_resources", "has_storage"])
     ref = storage_ref(context, owner, rt_ref=rt_ref, cluster_ref=cluster_ref, purpose=purpose)
     params = resource_params(context, ref, kind="DataStorage")
     wrote = False
     retried_plugin = False
     with resource_lock(context, ref):
+        if intent_key:
+            _refresh_plugin_storage_owner(context, owner, ref, rt_ref, cluster_ref, purpose, event_main=event_main)
         old = get_resource_or_none(api.bk_base_v4.data_storage_get, **params)
-        bound = (owner.bkbase_v4_resources or {}).get("storages", {}).get(purpose)
-        if old is None and bound is not None:
-            raise BKBaseResourceMappingError(message="The established V4 DataStorage is missing; cannot recreate it")
+        if old is None:
+            _check_missing_storage(owner, purpose, event_main)
         desired = deepcopy(config)
         desired.setdefault("tableInfo", {}).update(source=rt_ref, storage=cluster_ref)
-        physical = None
-        storage_type = {"Doris": "doris", "ElasticSearch": "es"}.get(cluster_ref["kind"])
-        if storage_type:
-            saved = (owner.bkbase_v4_resources or {}).get("physical_targets", {}).get(purpose)
-            existing = (old or {}).get("spec", {}).get("tableInfo", {}).get("physical_table_name")
-            requested = desired["tableInfo"].get("physical_table_name")
-            targets = [
-                normalize_physical_table_name(storage_type, value)
-                for value in (saved, existing, requested)
-                if value is not None
-            ]
-            if targets:
-                physical = targets[0]
-                if any(value != physical for value in targets):
-                    raise BKBaseResourceMappingError(message="V4 storage destination conflicts with its saved target")
-                desired["tableInfo"]["physical_table_name"] = physical
+        intent = _storage_create_intent(owner, ref, intent_key)
+        physical = _storage_destination(
+            context,
+            owner,
+            cluster_ref=cluster_ref,
+            purpose=purpose,
+            old=old,
+            desired=desired,
+            event_main=event_main,
+            intent_target=(intent or {}).get("physical_table_name"),
+            new_doris_table_name=new_doris_table_name,
+        )
+        if physical is not None:
+            desired["tableInfo"]["physical_table_name"] = physical
+        if old is None and intent is not None:
+            # 仅当平台明确原生不存在（HTTP 200 resource_not_found）时清除遗留意图，按同一 Ref 重发。
+            try:
+                old = get_native_resource_or_none(api.bk_base_v4.data_storage_get, **params)
+            except APIRequestError:
+                old = None
+                native_missing = False
+            else:
+                native_missing = old is None
+            if native_missing:
+                update_owner_binding(owner, {}, remove=[intent_key])
+            elif old is None:
+                return {
+                    "task_state": None,
+                    "message": "DataStorage creation is unconfirmed; observing without resending",
+                }
         if _before_write is not None:
             _before_write(ref, desired, old)
         if old is not None:
-            table = old["spec"].get("tableInfo", {})
-            if table.get("source") != rt_ref or table.get("storage") != cluster_ref:
-                raise BKBaseResourceMappingError(message="DataStorage ownership mismatch")
-            if preserve_existing_retention:
-                desired["tableInfo"].pop("expire", None)
-            merged = _merge_spec(old["spec"], desired)
-            phase = (old.get("status") or {}).get("phase")
-            changed = merged != old["spec"]
-            if _retry_existing is not None:
-                if old.get("kind") != "DataStorage" or any(
-                    old.get("metadata", {}).get(k) != v for k, v in params.items()
-                ):
-                    raise BKBaseResourceMappingError(message="Existing DataStorage resource identity mismatch")
-                _retry_failed = _retry_existing(old)
-                if not _retry_failed and phase == "Ok" and changed:
-                    raise BKBaseResourceMappingError(
-                        message="Existing DataStorage configuration differs during plugin retry"
-                    )
-            retrying_failed = _retry_failed and phase == "Failed"
-            if not (retrying_failed or (_retry_existing is None and changed)):
-                result = old
-            else:
-                wrote = True
-                retried_plugin = _retry_existing is not None and retrying_failed
-                result = api.bk_base_v4.data_storage_update(
-                    **params, metadata=deepcopy(old["metadata"]), spec=merged, status=None
-                )
-        else:
-            # 普通插件副Doris不声明新建周期，由存储侧维护；其他来源仍需有效周期。
-            storage_managed_retention = (
-                isinstance(owner, CollectorPlugin)
-                and owner.plugin_scene == PluginSceneChoices.COLLECTOR
-                and purpose == "replica"
-                and cluster_ref["kind"] == "Doris"
-                and "expire" not in desired["tableInfo"]
+            result, wrote, retried_plugin = _update_existing_storage(
+                context,
+                owner,
+                purpose=purpose,
+                ref=ref,
+                params=params,
+                old=old,
+                desired=desired,
+                rt_ref=rt_ref,
+                cluster_ref=cluster_ref,
+                preserve_existing_retention=preserve_existing_retention,
+                retry_failed=_retry_failed,
+                retry_existing=_retry_existing,
+                observe_create=intent is not None,
             )
-            if preserve_existing_retention and not storage_managed_retention:
-                expire = desired["tableInfo"].get("expire")
-                if not isinstance(expire, int) or isinstance(expire, bool) or (expire <= 0 and expire != -1):
-                    raise BKBaseResourceMappingError(
-                        message="V4 plugin storage creation requires an explicit valid retention"
-                    )
-            if _retry_existing is not None and not _retry_existing(None):
-                raise BKBaseResourceMappingError(message="Previous DataStorage creation is still unconfirmed")
+        else:
             wrote = True
-            result = api.bk_base_v4.data_storage_create(
-                tenant=params["tenant"],
-                namespace=params["namespace"],
-                metadata={k: ref[k] for k in ("tenant", "namespace", "name")},
-                spec=desired,
-                status=None,
+            result = _create_storage(
+                context,
+                owner,
+                purpose=purpose,
+                ref=ref,
+                params=params,
+                desired=desired,
+                cluster_ref=cluster_ref,
+                preserve_existing_retention=preserve_existing_retention,
+                intent_key=intent_key,
+                physical=physical,
+                retry_existing=_retry_existing,
             )
         if _bind_owner:
             binding = {"storages": {purpose: ref}}
             if physical is not None:
                 binding["physical_targets"] = {purpose: physical}
-            update_owner_binding(owner, binding)
+            if intent_key and (intent or old is None):
+                update_owner_binding(owner, binding, remove=[intent_key])
+            else:
+                update_owner_binding(owner, binding)
     observed = operation_result(result, ref, "configure")
     if physical is not None:
         observed["physical_table_name"] = physical
     # 插件显式重试以之后的正式 GET 为准，PUT 回执可能仍携带旧失败。
-    if retried_plugin or (wrote and observed["task_state"] != TaskState.FAILED):
+    if (
+        retried_plugin
+        or plugin_retry_is_still_failed(owner, purpose, ref, observed["resource_phase"])
+        or (wrote and observed["task_state"] != TaskState.FAILED)
+    ):
         observed["task_state"] = None
     return observed
+
+
+def _plugin_storage_intent_key(owner, purpose, event_main):
+    if event_main:
+        return _EVENT_STORAGE_CREATE_INTENT
+    if isinstance(owner, CollectorPlugin):
+        return f"plugin_storage_create_{purpose}"
+    return None
 
 
 def set_storage_state(context, storage_ref, *, running):
@@ -319,6 +593,7 @@ def configure_storage(
     *,
     purpose="main",
     update=False,
+    new_doris_table_name: str | None = None,
     preserve_existing_retention=False,
     _before_write=None,
     _bind_owner=True,
@@ -356,6 +631,8 @@ def configure_storage(
     if "auto_offset_reset" not in params:
         config.pop("autoOffsetReset", None)
     intent = {}
+    if new_doris_table_name is not None:
+        intent["new_doris_table_name"] = new_doris_table_name
     if _before_write is not None:
         intent.update(_before_write=_before_write, _bind_owner=_bind_owner, _retry_failed=_retry_failed)
     if _retry_existing is not None:
@@ -376,8 +653,9 @@ def _redis_registration_params(params):
     """仅映射已明确的直连Redis；项目、租户和IAM管理员来自可信平台上下文。"""
     context = get_bkbase_context()
     resource_params(context)
-    actor = bk_resource_settings.PLATFORM_AUTH_ACCESS_USERNAME
-    if not bk_resource_settings.PLATFORM_AUTH_ENABLED or not isinstance(actor, str) or not actor:
+    actor = get_bkbase_v4_platform_username()
+    legacy_auth_disabled = not use_multi_tenant_mode() and not bk_resource_settings.PLATFORM_AUTH_ENABLED
+    if legacy_auth_disabled or not isinstance(actor, str) or not actor:
         raise BKBaseResourceMappingError(message="Redis registration requires the configured platform user identity")
     info = params.get("connection_info")
     if not isinstance(info, dict):
@@ -447,11 +725,40 @@ def list_registered_redis_assets(*, page=1, page_size=100, asset_name=None):
     return api.bk_base_v4.storage_asset_list(**params)
 
 
-def _redis_asset_ref(context, asset_name):
-    """只读取正式详情的resource_ns；不读取、回写或连接遮罩密码。"""
+def _verify_redis_recovery(detail, resource_ns, payload):
+    """回执丢失时不能只凭同名绑定，还要核对明确的归属和可见连接配置。"""
+    identity_fields = ("asset_name", "project_name", "sub_type", "belong_type")
+    if resource_ns.get("tenant") != payload["tenant"] or any(
+        detail.get(key) != payload[key] for key in identity_fields
+    ):
+        raise BKBaseResourceMappingError(message="Unknown Redis registration asset identity or ownership conflicts")
+
+    properties = detail.get("ext_properties")
+    remote_connection = properties.get("connection") if isinstance(properties, dict) else None
+    remote = remote_connection.get("config") if isinstance(remote_connection, dict) else None
+    desired = payload["connection"]["config"]
+    # 远端口令可能是遮罩，只比较可见的地址、端口和库编号，不改写本地凭据。
+    if (
+        not isinstance(remote, dict)
+        or remote_connection.get("kind") != "Redis"
+        or remote.get("host") != desired["host"]
+        or type(remote.get("port")) is not int
+        or remote["port"] != desired["port"]
+        or type(remote.get("db", 0)) is not int
+        or remote.get("db", 0) != desired.get("db", 0)
+    ):
+        raise BKBaseResourceMappingError(
+            message="Unknown Redis registration has missing or conflicting non-secret connection configuration"
+        )
+
+
+def _redis_asset_ref(context, asset_name, *, recovery_payload=None):
+    """读取 BKBase 正式资产引用；能引用不代表 Redis 已连通。"""
     detail = api.bk_base_v4.storage_asset_get(
         tenant=context["tenant"], project_name=context["namespace"], sub_type="Redis", asset_name=asset_name
     )
+    if not isinstance(detail, dict):
+        raise BKBaseResourceMappingError(message="Redis asset detail is not a resource object")
     ns = detail.get("resource_ns")
     if not isinstance(ns, dict) or ns.get("kind") != "Redis":
         raise BKBaseResourceMappingError(message="Redis asset detail has no authoritative resource_ns")
@@ -462,108 +769,327 @@ def _redis_asset_ref(context, asset_name):
         "name": ns.get("name"),
     }
     resource_params(context, ref, kind="Redis")
-    if ref["namespace"] != context["namespace"] or ref["name"] != asset_name:
+    if ref["name"] != asset_name:
         raise BKBaseResourceMappingError(
             message="Registered Redis resource does not match the trusted project and asset"
         )
     if detail.get("belong_type", "project_private") != "project_private":
         raise BKBaseResourceMappingError(message="New Redis registration cannot adopt a shared or public asset")
+    if recovery_payload is not None:
+        _verify_redis_recovery(detail, ns, recovery_payload)
     return ref
 
 
-def _save_redis_registration(config, patch):
-    """短事务仅合并登记字段，保留既有extra的使用计数、系统和其它数据。"""
+def _save_redis_registration(config, patch, *, expected=None):
+    """在锁内合并登记状态，保留 extra 内的使用计数等其他字段。"""
     with transaction.atomic():
         current = RedisConfig.objects.select_for_update().get(pk=config.pk)
         extra = deepcopy(current.extra or {})
         saved = extra.setdefault(BKBASE_V4_REDIS_BINDING, {})
+        # GET 在事务外执行，落库前必须确认查询期间没有其他进程更新这次登记。
+        if expected is not None and (current.is_deleted or saved != expected):
+            raise BKBaseResourceMappingError(message="Redis registration changed concurrently; do not resend creation")
         saved.update(deepcopy(patch))
         current.extra = extra
         current.save(update_fields=["extra"])
     config.extra = extra
 
 
-def register_redis_config(data, params):
-    """由真实RedisHandler登记并绑定；extra保留最小部分结果，未知写不重POST。
-
-    已受理但未读到Ref时，同一创建请求只重读详情。BOUND仅表示引用已核实，
-    不证明Redis连通、集群调和、清洗入库或数据验收。
-    """
-    context, actor, payload = _redis_registration_params(params)
-    if connection.in_atomic_block:
-        raise BKBaseResourceMappingError(message="Redis registration must run outside an outer database transaction")
+def _get_or_create_redis_registration(namespace, actor, payload, params):
+    """读取同一份登记；新请求先落本地意图，再到事务外调用 BKBase。"""
     fingerprint = hashlib.sha256(
         json.dumps(
-            {"payload": payload, "audit_namespace": data["namespace"], "actor": actor, "version": params["version"]},
+            {"payload": payload, "audit_namespace": namespace, "actor": actor, "version": params["version"]},
             sort_keys=True,
         ).encode()
     ).hexdigest()
-    created = False
     try:
         with transaction.atomic():
             config = RedisConfig.objects.select_for_update().filter(redis_name_en=payload["asset_name"]).first()
-            if config is None:
-                config = RedisConfig.objects.create(
-                    namespace=data["namespace"],
-                    redis_name_en=payload["asset_name"],
-                    redis_name=payload["asset_alias"],
-                    admin=[actor],
-                    connection_info=deepcopy(params["connection_info"]),
-                    version=params["version"],
-                    extra={
-                        BKBASE_V4_REDIS_BINDING: {
-                            "registration_state": RedisRegistrationState.REGISTERING,
-                            "request_digest": fingerprint,
-                            "tenant": context["tenant"],
-                            "project_name": context["namespace"],
-                            "asset_name": payload["asset_name"],
-                        }
-                    },
-                )
-                created = True
-            else:
+            if config is not None:
                 saved = (config.extra or {}).get(BKBASE_V4_REDIS_BINDING, {})
-                if saved.get("request_digest") != fingerprint or config.is_deleted:
+                if config.is_deleted or not isinstance(saved, dict):
                     raise BKBaseResourceMappingError(
                         message="Redis name already exists locally; explicit binding or update is required"
                     )
-                state = saved.get("registration_state")
-                if state == RedisRegistrationState.BOUND:
-                    resource_params(context, saved.get("resource_ref") or {}, kind="Redis")
-                    return config
-                if state != RedisRegistrationState.ACCEPTED:
+                # 已 BOUND 禁止静默更改已确认连接参数；在途 REGISTERING 保持原样等待。
+                if saved.get("registration_state") == RedisRegistrationState.BOUND:
+                    if saved.get("request_digest") != fingerprint:
+                        raise BKBaseResourceMappingError(
+                            message="Redis name already exists locally; explicit binding or update is required"
+                        )
+                    return config, saved
+                if (
+                    saved.get("registration_state") == RedisRegistrationState.REGISTERING
+                    and (saved.get("inflight_until") or 0) > time.time()
+                ):
+                    return config, saved
+                # 未完成/失败登记只允许同 tenant/project_name/asset_name/namespace 修正连接参数续跑，禁止跨项目迁移。
+                same_identity = (
+                    config.namespace == namespace
+                    and saved.get("tenant") == payload["tenant"]
+                    and saved.get("project_name") == payload["project_name"]
+                    and saved.get("asset_name") == payload["asset_name"]
+                )
+                if same_identity:
+                    if saved.get("request_digest") != fingerprint:
+                        extra = deepcopy(config.extra or {})
+                        updated_saved = {**saved, "request_digest": fingerprint}
+                        extra[BKBASE_V4_REDIS_BINDING] = updated_saved
+                        config.redis_name = payload["asset_alias"]
+                        config.admin = [actor]
+                        config.connection_info = deepcopy(params["connection_info"])
+                        config.version = params["version"]
+                        config.extra = extra
+                        config.save(update_fields=["redis_name", "admin", "connection_info", "version", "extra"])
+                        saved = updated_saved
+                else:
                     raise BKBaseResourceMappingError(
-                        message=f"Redis registration {config.pk} is {state}; automatic creation retry is disabled"
+                        message="Redis name already exists locally; explicit binding or update is required"
                     )
+                return config, saved
+            config = RedisConfig.objects.create(
+                namespace=namespace,
+                redis_name_en=payload["asset_name"],
+                redis_name=payload["asset_alias"],
+                admin=[actor],
+                connection_info=deepcopy(params["connection_info"]),
+                version=params["version"],
+                extra={
+                    BKBASE_V4_REDIS_BINDING: {
+                        "registration_state": RedisRegistrationState.REGISTERING,
+                        "request_digest": fingerprint,
+                        "tenant": payload["tenant"],
+                        "project_name": payload["project_name"],
+                        "asset_name": payload["asset_name"],
+                        "inflight_until": int(time.time()) + 60,
+                    }
+                },
+            )
+            return config, None
     except IntegrityError:
         raise BKBaseResourceMappingError(
             message="Concurrent Redis registration exists; do not resend creation"
         ) from None
-    if created:
-        try:
-            receipt = create_resource_set(**params)
-            if not isinstance(receipt, dict) or receipt.get("asset_name") != payload["asset_name"]:
-                raise BKBaseResourceMappingError(message="Redis registration receipt does not match requested asset")
-        except (APIRequestError, BKBaseResourceMappingError) as error:
-            code = (
-                str(getattr(error, "data", {}).get("code", "")) if isinstance(getattr(error, "data", {}), dict) else ""
+
+
+def _report_redis_deploy(config, message, *, failure=False):
+    """只汇报部署链已确认的判断，不记录连接参数或平台响应正文。"""
+    if not in_deploy_init():
+        return
+    detail = f"Redis 配置 ID={config.pk}，资产={log_identifier(config.redis_name_en)}｜{message}"
+    log_deploy_result("InitRedis", config.namespace, "%s", detail)
+    if failure:
+        set_deploy_failure(detail)
+
+
+def _report_redis_ref(config, ref, action):
+    if in_deploy_init():
+        identity = "/".join(log_identifier(ref.get(key)) for key in ("kind", "tenant", "namespace", "name"))
+        _report_redis_deploy(config, f"{action}：{identity}；未验证 Redis 连通性。")
+
+
+def _redis_error_evidence(error):
+    """仅从接口保留的 HTTP 状态和数字错误码取证，不解读错误正文。"""
+    if not isinstance(error, APIRequestError):
+        return "未记录可展示的上游错误"
+    status = getattr(error, "http_status", None)
+    code = getattr(error, "gateway_error_code", "")
+    if not code and isinstance(data := getattr(error, "data", None), dict):
+        code = data.get("code")
+    evidence = []
+    if type(status) is int and 100 <= status <= 599:
+        evidence.append(f"HTTP {status}")
+    if type(code) is int:
+        code = str(code)
+    if isinstance(code, str) and len(code) <= 12 and code.isascii() and code.isdecimal():
+        evidence.append(f"错误码 {log_identifier(code)}")
+    if not evidence:
+        return "未记录上游响应或可展示的错误码"
+    return "，".join(evidence)
+
+
+def _bind_redis_or_claim_retry(config, context, payload, saved):
+    """查到匹配资产则绑定并返回 True；否则仅在安全认领重试后返回 False。"""
+    try:
+        ref = _redis_asset_ref(context, payload["asset_name"], recovery_payload=payload)
+    except APIRequestError as error:
+        if is_init_deadline_before_send(error):
+            raise
+        if not getattr(error, "asset_not_found", False):
+            if in_deploy_init():
+                _report_redis_deploy(
+                    config,
+                    f"原资产未能核实（{_redis_error_evidence(error)}）；登记未完成，本次不会重发。请按原资产标识核对。",
+                    failure=True,
+                )
+                message = f"Redis 配置 ID={config.pk} 登记未完成；请查看部署诊断。"
+            else:
+                message = f"Redis registration {config.pk} is unknown; asset lookup failed, creation retry disabled"
+            raise BKBaseResourceMappingError(message=message) from None
+        # 明确原生不存在（HTTP 200 + 1553002）时允许按原资产名 CAS 认领重试，并写入在途租约防并发重发。
+        _save_redis_registration(
+            config,
+            {
+                "registration_state": RedisRegistrationState.REGISTERING,
+                "error_code": "",
+                "error_http_status": None,
+                "init_not_dispatched": False,
+                # 另一个进程重试后即使收到相同结果，旧的查询结果也不能再用来认领。
+                "retry_attempt": saved.get("retry_attempt", 0) + 1,
+                "inflight_until": int(time.time()) + 60,
+            },
+            expected=saved,
+        )
+        _report_redis_deploy(config, "已确认原资产不存在；已取得同一资产的重试认领。")
+        return False
+    except BKBaseResourceMappingError:
+        _report_redis_deploy(
+            config,
+            "原资产的正式引用、归属或配置未通过核对；不绑定、不重发。请核对已有资产及原登记。",
+            failure=True,
+        )
+        raise
+
+    _save_redis_registration(
+        config,
+        {"registration_state": RedisRegistrationState.BOUND, "resource_ref": ref, "inflight_until": 0},
+        expected=saved,
+    )
+    _report_redis_ref(config, ref, "已回读原资产，正式 Ref 已保存")
+    return True
+
+
+def _submit_redis_registration(config, params):
+    """提交已认领的登记，只保存受理结果，所有回写均按本次认领快照做 CAS，防止过期结果覆盖新代次。"""
+    claimed_saved = deepcopy(config.extra[BKBASE_V4_REDIS_BINDING])
+    try:
+        receipt = create_resource_set(**params)
+        if not isinstance(receipt, dict) or receipt.get("asset_name") != config.redis_name_en:
+            raise BKBaseResourceMappingError(message="Redis registration receipt does not match requested asset")
+    except (APIRequestError, BKBaseResourceMappingError, InitDeadlineBeforeSend) as error:
+        if is_init_deadline_before_send(error):
+            _save_redis_registration(
+                config,
+                {
+                    "registration_state": RedisRegistrationState.UNKNOWN,
+                    "init_not_dispatched": True,
+                    "inflight_until": 0,
+                },
+                expected=claimed_saved,
             )
-            state = RedisRegistrationState.REJECTED if code == "1553003" else RedisRegistrationState.UNKNOWN
-            _save_redis_registration(config, {"registration_state": state, "error_code": code})
-            raise BKBaseResourceMappingError(
-                message=f"Redis registration {config.pk} is {state}; automatic creation retry is disabled"
-            ) from None
-        _save_redis_registration(config, {"registration_state": RedisRegistrationState.ACCEPTED})
+            _report_redis_deploy(config, "等待预算在提交发送前耗尽；同一部署配置续跑会先回读原资产。", failure=True)
+            raise
+        detail = getattr(error, "data", {})
+        code = getattr(error, "gateway_error_code", "")
+        if not code and isinstance(detail, dict):
+            code = str(detail.get("code", ""))
+        http_status = getattr(error, "http_status", None)
+        # 1553003 是明确的同名冲突，不进行自动接管。
+        state = RedisRegistrationState.REJECTED if code == "1553003" else RedisRegistrationState.UNKNOWN
+        _save_redis_registration(
+            config,
+            {
+                "registration_state": state,
+                "error_code": code,
+                "error_http_status": http_status,
+                "inflight_until": 0,
+            },
+            expected=claimed_saved,
+        )
+        if in_deploy_init():
+            evidence = _redis_error_evidence(error)
+            if (http_status, code) == _GATEWAY_ROUTE_NOT_FOUND:
+                outcome = "网关拒绝登记请求：路由不存在，未转发至 BKBase；本地登记仍为 unknown。"
+                action = "请确认 BKBase 网关已开通该路由，再用同一部署配置续跑；原流程先回读。"
+            elif state == RedisRegistrationState.REJECTED:
+                outcome = "平台返回同名资产冲突；本地登记标记为 rejected。"
+                action = "请核对原资产归属和登记，暂不自动重试。"
+            else:
+                outcome = "提交结果未知，未确认受理。"
+                action = "请按原资产标识核对登记；没有明确未下发证据时不会重发。"
+            _report_redis_deploy(config, f"{outcome} {evidence}。{action}", failure=True)
+            message = f"Redis 配置 ID={config.pk} 登记未完成；请查看部署诊断。"
+        else:
+            retry_hint = (
+                "repeat the same create request to verify asset absence before retrying"
+                if (http_status, code) == _GATEWAY_ROUTE_NOT_FOUND
+                else "automatic creation retry is disabled"
+            )
+            message = f"Redis registration {config.pk} is {state}; {retry_hint}"
+        raise BKBaseResourceMappingError(message=message) from None
+    _save_redis_registration(
+        config,
+        {"registration_state": RedisRegistrationState.ACCEPTED, "inflight_until": 0},
+        expected=claimed_saved,
+    )
+    _report_redis_deploy(config, "平台已受理登记，准备回读正式 Ref。")
+
+
+def register_redis_config(data, params):
+    """创建或续跑 V4 Redis 登记；只有查到正式资产引用才标记为 BOUND。"""
+    context, actor, payload = _redis_registration_params(params)
+    if connection.in_atomic_block:
+        raise BKBaseResourceMappingError(message="Redis registration must run outside an outer database transaction")
+
+    init_deadline_remaining()
+    config, saved = _get_or_create_redis_registration(data["namespace"], actor, payload, params)
+    state = saved.get("registration_state") if saved is not None else None
+    if saved is None:
+        _report_redis_deploy(config, "本地登记已保存，准备提交存储资产登记。")
+        _submit_redis_registration(config, params)
+    elif state == RedisRegistrationState.BOUND:
+        ref = saved.get("resource_ref") or {}
+        resource_params(context, ref, kind="Redis")
+        _report_redis_ref(config, ref, "复用已登记的正式 Ref")
+        return config
+    elif state == RedisRegistrationState.REGISTERING and (saved.get("inflight_until") or 0) > time.time():
+        _report_redis_deploy(config, "另一初始化进程正在提交同一 Redis 资产登记，等待完成。")
+        raise RedisRegistrationPending(
+            payload["asset_name"],
+            message=f"Redis registration {config.pk} is currently in flight; waiting for completion",
+        )
+    elif state in (RedisRegistrationState.UNKNOWN, RedisRegistrationState.REGISTERING):
+        if _bind_redis_or_claim_retry(config, context, payload, saved):
+            return config
+        _submit_redis_registration(config, params)
+    elif state != RedisRegistrationState.ACCEPTED:
+        if in_deploy_init():
+            phase = state if state in RedisRegistrationState.values else "未识别"
+            _report_redis_deploy(config, f"原登记状态={phase}，不会重发。请核对原登记。", failure=True)
+        raise BKBaseResourceMappingError(
+            message=f"Redis registration {config.pk} is {state}; automatic creation retry is disabled"
+        )
+
+    # 已受理或本轮写入成功，只查正式引用，不再发起创建。
     try:
         ref = _redis_asset_ref(context, payload["asset_name"])
-    except (APIRequestError, BKBaseResourceMappingError):
-        raise BKBaseResourceMappingError(
-            message=(
+    except (APIRequestError, BKBaseResourceMappingError) as error:
+        if is_init_deadline_before_send(error):
+            raise
+        if in_deploy_init():
+            message = f"Redis 配置 ID={config.pk} 已受理，正式 Ref 未核对。"
+        else:
+            message = (
                 f"Redis registration {config.pk} accepted but Ref unverified; "
                 "repeat the same create request to read detail only"
             )
-        ) from None
+        if getattr(error, "asset_not_found", False):
+            if in_deploy_init():
+                _report_redis_deploy(
+                    config,
+                    f"已受理，详情暂不可见（{_redis_error_evidence(error)}），等待正式 Ref；" "按同一部署配置续跑只回读。",
+                )
+            raise RedisRegistrationPending(payload["asset_name"], message=message) from None
+        if in_deploy_init():
+            _report_redis_deploy(
+                config,
+                f"已受理，但未核对到正式 Ref（{_redis_error_evidence(error)}）；请先核对详情权限和原资产，续跑只回读。",
+                failure=True,
+            )
+        raise BKBaseResourceMappingError(message=message) from None
     _save_redis_registration(config, {"registration_state": RedisRegistrationState.BOUND, "resource_ref": ref})
+    _report_redis_ref(config, ref, "正式 Ref 已保存")
     return config
 
 

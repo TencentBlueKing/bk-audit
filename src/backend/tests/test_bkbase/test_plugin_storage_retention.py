@@ -254,6 +254,7 @@ class PluginStorageRetentionTests(TestCase):
         self.assertEqual(submitted["body"]["spec"], expected)
         self.assertEqual(submitted["body"]["metadata"], original["metadata"])
 
+    @override_settings(LOG_DORIS_EXPIRES="365d")
     def test_new_main_uses_current_metadata_instead_of_legacy_plugin_default(self):
         self.config[DEFAULT_REPLICA_WRITE_STORAGE_CONFIG_KEY] = {}
         self.unbind("main")
@@ -262,6 +263,7 @@ class PluginStorageRetentionTests(TestCase):
         self.assertEqual(self.sent[0]["method"], "POST")
         self.assertEqual(self.sent[0]["body"]["spec"]["tableInfo"]["expire"], 3)
 
+    @override_settings(LOG_DORIS_EXPIRES="")
     def test_new_replica_omits_retention_through_the_real_plugin_storage_chain(self):
         self.unbind("replica")
         result = self.handler.create_or_update()
@@ -290,6 +292,15 @@ class PluginStorageRetentionTests(TestCase):
         self.assertTrue(self.plugin.has_replica_storage)
         self.assertTrue(self.plugin.bkbase_v4_resources["ready"])
 
+    @override_settings(LOG_DORIS_EXPIRES="365d")
+    def test_new_replica_uses_configured_retention_through_the_real_plugin_storage_chain(self):
+        self.unbind("replica")
+        self.handler.create_or_update()
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.sent[0]["method"], "POST")
+        self.assertEqual(self.sent[0]["body"]["spec"]["tableInfo"]["expire"], 365)
+
+    @override_settings(LOG_DORIS_EXPIRES="365d")
     def test_replica_field_updates_preserve_the_storage_managed_retention(self):
         for expire in (1, 14, None, -1, "missing"):
             with self.subTest(expire=expire):
@@ -456,7 +467,7 @@ class PluginStorageRetentionTests(TestCase):
         with mock.patch.object(api.bk_log, "get_storages", return_value=[row]), self.assertRaises(ValidateException):
             StorageListResource().request(namespace="audit")
 
-    @override_settings(EVENT_DORIS_EXPIRES="2d")
+    @override_settings(EVENT_DORIS_EXPIRES="2d", LOG_DORIS_EXPIRES="365d")
     def test_event_plugin_explicit_retention_updates_existing_storage_through_its_handler(self):
         self.plugin.plugin_scene = PluginSceneChoices.EVENT
         self.plugin.save(update_fields=["plugin_scene"])
@@ -521,7 +532,7 @@ class PluginStorageRetentionTests(TestCase):
         self.assertEqual(self.sent[0]["body"]["metadata"]["name"], self.refs["main"]["name"])
         self.assertEqual(self.sent[0]["body"]["spec"]["tableInfo"]["expire"], 2)
 
-    @override_settings(BKBASE_API_VERSION="v3")
+    @override_settings(BKBASE_API_VERSION="v3", LOG_DORIS_EXPIRES="90d")
     def test_v3_retains_legacy_plugin_parameters(self):
         main, replica = self.handler.build_storage_config()
         self.assertEqual(main["expires"], "7d")
