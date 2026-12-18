@@ -361,7 +361,8 @@ def attachment_response(attachment, disposition, export_format=None):
                 "X-Content-Type-Options": "nosniff",
             },
         )
-        if content_type == "text/html" and not export_format:
+        # 允许内联展示不代表信任上游内容，环境新增的预览类型也需隔离。
+        if not as_attachment:
             response.headers["Content-Security-Policy"] = "sandbox"
         return response
     except Exception:

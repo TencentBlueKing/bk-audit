@@ -399,7 +399,7 @@ sequenceDiagram
 
 ### 试调轮询
 
-`params.poll_params` 是对象数组。每项必填 `position`、`name` 和非 `null` 的 `value`。`position` 可取 `path`、`query` 或 `body`。保存配置时的固定路径值与试调路径值均须是非空字符串或整数，且不能为 `.` 或 `..`。Query 和 Body 值仍按各自位置接收 JSON 值。按 `poll_request.parameters` 的位置和名称组合各填一项。不同位置的同名参数可填不同值。轮询 Query 参数、提交时的动态选值 Query 参数都不能与各自 URL 中已有的查询参数重名，即使 URL 中的值为空。缺项、多项、重复组合或非法值均返回 400。没有轮询参数时传空数组。可先省略任务 ID 提取、状态和结果映射。
+`params.poll_params` 是对象数组。每项必填 `position`、`name` 和非 `null` 的 `value`。`position` 可取 `path`、`query` 或 `body`。保存配置时的固定路径值与试调路径值均须是非空字符串或整数，且不能为 `.` 或 `..`。Query 和 Body 值仍按各自位置接收 JSON 值。按 `poll_request.parameters` 的位置和名称组合各填一项。不同位置的同名参数可填不同值。轮询 Query 参数、提交时的动态选值及其依赖的 Query 参数都不能与各自 URL 中已有的查询参数重名，即使 URL 中的值为空。使用 IEOP 认证时，轮询的 GET Query 或 POST Body 中不能映射 `app_code`、`app_secret`、`operator`，这些参数由认证组件写入。缺项、多项、重复组合或非法值均返回 400。没有轮询参数时传空数组。可先省略任务 ID 提取、状态和结果映射。
 
 ```json
 {
@@ -501,7 +501,7 @@ sequenceDiagram
 
 工具的动态单选定义使用 `field_category: "dynamic_select"`。`data_source.uid` 引用数据源 UID，`data_source.param_bindings` 的键为 `parameter_schema[].name`，值为工具配置内对应字段的 `raw_name`。候选请求的 `params` 使用依赖名作键，取绑定字段的当前表单值。正式执行和完整调试提交 `params.tool_variables`，由后端按绑定再次查询并校验所选值。
 
-动态单选提交到上游的参数由 `position` 和 `var_name` 共同确定。同一位置内，动态字段不能与其他输入、时间拆分字段、启用的分页参数或 IEOP 自动写入的认证参数同名。不同位置可同名。执行时每个 `tool_variables` 元素都需要 `raw_name` 和 `value`，缺失时返回 400 并标出字段路径。
+动态单选提交到上游的参数由 `position` 和 `var_name` 共同确定。同一位置内，动态字段及其绑定的前置条件均不能与其他输入、时间拆分字段、启用的分页参数或 IEOP 自动写入的认证参数同名。时间范围按拆分后的起止参数名分别检查。不同位置可同名。执行时每个 `tool_variables` 元素都需要 `raw_name` 和 `value`，缺失时返回 400 并标出字段路径。
 
 共享数据源使用场景授权。正式候选仅支持 `scene` 和 `cross_scene`。通过工具权限校验后，数据源在当前范围不可见时返回 404，系统或跨系统范围没有可用的场景数据源。没有动态字段的存量工具仍可沿用已授权的系统范围。平台管理员可以在管理草稿省略范围，候选仍须关联有效场景。
 
@@ -597,7 +597,7 @@ Content-Disposition: inline; filename="report.md"
 # 示例报告
 ```
 
-未登录的请求会被拦截。权限变化、父记录软删除及未知文件均按归属校验。请求的 `Accept` 可以使用 `application/octet-stream` 或文件媒体类型。读取成功时 `Content-Type` 为实际文件类型。文件读取异常返回 HTTP 500 和平台 JSON 错误信封。使用文件响应前先判断 HTTP 状态。附件存放于已确认私有的 BKRepo，审计鉴权并校验长度后按块返回文件。HTML 预览受浏览器沙箱限制，ZIP 只提供下载。
+未登录的请求会被拦截。权限变化、父记录软删除及未知文件均按归属校验。请求的 `Accept` 可以使用 `application/octet-stream` 或文件媒体类型。读取成功时 `Content-Type` 为实际文件类型。文件读取异常返回 HTTP 500 和平台 JSON 错误信封。使用文件响应前先判断 HTTP 状态。附件存放于已确认私有的 BKRepo，审计鉴权并校验长度后按块返回文件。所有内联附件响应均带有 `Content-Security-Policy: sandbox`，ZIP 只提供下载。
 
 ```json
 {

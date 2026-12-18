@@ -22,6 +22,7 @@ from services.web.tool.constants import (
     ApiToolRequestConfig,
     FieldCategory,
     api_input_is_empty,
+    dynamic_input_names,
     normalize_person_list,
     normalize_single_person,
 )
@@ -229,9 +230,7 @@ class ToolDataSources:
         if not dynamic_fields:
             return
         values = {}
-        declared_names = {
-            name for field in dynamic_fields for name in (field.raw_name, *field.data_source.param_bindings.values())
-        }
+        declared_names = dynamic_input_names(dynamic_fields)
         for variable in variables:
             name = variable.raw_name
             if name in declared_names and name in values:

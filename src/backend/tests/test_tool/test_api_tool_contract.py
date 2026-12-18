@@ -320,6 +320,32 @@ def test_poll_query_collision_rejected_on_save_and_trial(async_config, query):
     assert "task_id" in str(serializer.errors["config"]["output_config.polling.poll_request"])
 
 
+@pytest.mark.parametrize("method, position", [("GET", "query"), ("POST", "body")])
+@pytest.mark.parametrize("name", ["app_code", "app_secret", "operator"])
+def test_ieop_poll_uses_poll_method_to_reserve_auth_parameters(async_config, method, position, name):
+    async_config["api_config"]["method"] = "POST" if method == "GET" else "GET"
+    async_config["api_config"]["auth_config"] = {
+        "method": "ieop_auth",
+        "config": {"app_code": "sample", "app_secret": "test", "secret_id": "sample", "secret_key": "test"},
+    }
+    poll = async_config["output_config"]["polling"]["poll_request"]
+    poll.update(method=method, url="https://sample.example/v1/tasks")
+    mapping = poll["parameters"][0]
+    mapping.update(position=position, name=name)
+    with pytest.raises(SerializerValidationError, match=rf"{position}\.{name}"):
+        serializers.validate_api_tool_config(async_config)
+
+    params = {"debug_stage": "poll", "poll_params": [{"position": position, "name": name, "value": "sample-id"}]}
+    trial = serializers.ToolExecuteDebugSerializer(data={"tool_type": "api", "config": async_config, "params": params})
+    assert not trial.is_valid()
+    assert f"{position}.{name}" in str(trial.errors["config"])
+
+    # 同名路径参数不参与认证写入，仍可用作任务 ID。
+    mapping["position"] = "path"
+    poll["url"] += "/{" + name + "}"
+    serializers.validate_api_tool_config(async_config)
+
+
 def test_poll_url_preserves_unrelated_query_and_same_name_in_other_positions(async_config):
     poll = async_config["output_config"]["polling"]["poll_request"]
     poll["url"] += "?task_id=static&lang=zh"
