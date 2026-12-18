@@ -1147,6 +1147,26 @@ class TestExportAnalyseReport(AnalyseReportTestBase):
                 self.report.refresh_from_db()
                 self.assertEqual(self.report.content, body)
 
+    @mock.patch('xhtml2pdf.files.NetworkFileUri._request', side_effect=AssertionError('unexpected fetch'))
+    @override_settings(REPORT_EXPORT_REMOTE_IMAGE_ALLOWED_HOSTS=frozenset())
+    def test_pdf_export_skips_unlisted_remote_image_without_request(self, request_mock):
+        self.report.content = (
+            '<p>正文保留'
+            '<img src="http://blocked.example.com/image.png">'
+            '<img src="https://not-allowed.example.com/image.png"></p>'
+        )
+        self.report.extra_info = {"content_format": "HTML"}
+        self.report.save(update_fields=["content", "extra_info"])
+        with mock.patch('xhtml2pdf.config.resources.socket.getaddrinfo', side_effect=AssertionError('unexpected dns')):
+            response = self.resource.risk.export_analyse_report.request(
+                {"report_id": self.report.report_id, "export_format": "pdf"}
+            )
+        self.assertEqual(response["Content-Type"], "application/pdf")
+        self.assertTrue(response.content.startswith(b"%PDF-"))
+        text = ''.join(page.extract_text() for page in PdfReader(io.BytesIO(response.content)).pages)
+        self.assertIn("正文保留", text)
+        request_mock.assert_not_called()
+
     """测试导出AI报告"""
 
     @staticmethod
