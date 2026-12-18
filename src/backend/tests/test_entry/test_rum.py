@@ -134,6 +134,7 @@ class RumInitTests(SimpleTestCase):
         self.assertIn("BuildFailed", printed)
 
 
+@mock.patch("services.web.entry.handler.entry.get_entry_feature_toggle", new=dict)
 class RumEntryTests(SimpleTestCase):
     @staticmethod
     def _request():
