@@ -119,7 +119,7 @@ class SceneDataTable(OperateRecordModel):
 
 
 class ResourceBinding(OperateRecordModel):
-    """资源绑定关系（报表/工具与场景/平台的绑定）
+    """资源与场景或平台的绑定关系。
 
     每个 resource_type + resource_id 组合唯一（一对一关系）。
     binding_type 决定绑定类型：

@@ -28,11 +28,11 @@ class TestExecuteToolAPIGWResource(TestCase):
         mock_executor.execute.return_value = mock.Mock(model_dump=mock.Mock(return_value={"ok": True}))
         with (
             mock.patch(
-                "tool.resources.ToolExecutorFactory.create_from_tool",
+                "tool.resource_execution.ToolExecutorFactory.create_from_tool",
                 return_value=mock_executor,
             ) as mock_create_executor,
             mock.patch("tool.resources.recent_tool_usage_manager.record_usage") as mock_record_usage,
-            mock.patch("tool.resources.assert_caller_context_permission") as mock_caller_check,
+            mock.patch("tool.resource_execution.assert_caller_context_permission") as mock_caller_check,
         ):
             result = self.resource.tool.execute_tool_apigw({"uid": "tool_uid", "params": {}})
         self.assertEqual(result["tool_type"], ToolTypeEnum.BK_VISION.value)
@@ -58,7 +58,7 @@ class TestExecuteToolAPIGWResource(TestCase):
         mock_executor.execute.return_value = mock.Mock(model_dump=mock.Mock(return_value={"ok": True}))
 
         with (
-            mock.patch("tool.resources.ToolExecutorFactory.create_from_tool", return_value=mock_executor),
+            mock.patch("tool.resource_execution.ToolExecutorFactory.create_from_tool", return_value=mock_executor),
             mock.patch("tool.resources.recent_tool_usage_manager.record_usage"),
         ):
             result = self.resource.tool.execute_tool_apigw({"uid": "draft_tool_uid", "params": {}})

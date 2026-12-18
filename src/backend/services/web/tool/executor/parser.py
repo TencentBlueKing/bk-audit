@@ -16,8 +16,9 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 import abc
+import math
 import numbers
-from typing import Any, Callable
+from typing import Any, Callable, Union
 
 from arrow import ParserError
 from blueapps.utils.logger import logger
@@ -28,6 +29,8 @@ from services.web.tool.constants import (
     ApiInputVariableUnion,
     FieldCategory,
     SQLDataSearchInputVariable,
+    normalize_person_list,
+    normalize_single_person,
 )
 from services.web.tool.exceptions import (
     InputVariableValueError,
@@ -88,6 +91,12 @@ class BaseVariableParser(abc.ABC):
         except (ValueError, TypeError):
             raise InvalidVariableFormatError(var_type=self.field_type, value=value)
 
+    def _format_single_person_select(self, value: Any) -> str:
+        try:
+            return normalize_single_person(value)
+        except ValueError:
+            raise InvalidVariableFormatError(var_type=self.field_type, value=value) from None
+
     def _format_person_select(self, value: Any) -> list:
         """
         格式化人员选择器 (默认保持列表)
@@ -140,14 +149,23 @@ class ApiVariableParser(BaseVariableParser):
     def __init__(self, variable: ApiInputVariableUnion):
         super().__init__(variable.field_category)
 
+    def _format_number_input(self, value: Any) -> Union[int, float]:
+        # 与候选 SQL 所用的数字一致，避免上游收到截断后的小数。存量字符串仍按原规则解析。
+        if isinstance(value, float):
+            if not math.isfinite(value):
+                raise InvalidVariableFormatError(var_type=self.field_type, value=value)
+            return value
+        return super()._format_number_input(value)
+
+    def _format_dynamic_select(self, value: Any) -> Any:
+        """选值已按当前范围和依赖查验，保留原类型以便写入上游 JSON。"""
+        return value
+
     def _format_person_select(self, value: Any) -> str:
-        """
-        格式化人员选择器 (API 工具中转为逗号拼接的字符串)
-        如果输入是字符串，则用逗号拆分后再重新拼接（去除空白）
-        """
-        if isinstance(value, str):
-            # 用逗号拆分，去除空白后重新拼接
-            return ",".join(v.strip() for v in value.split(",") if v.strip())
-        if not isinstance(value, list):
+        """按候选查询使用的人员值拼接，保留存量标量及逗号串的兼容行为。"""
+        if not isinstance(value, (str, list)):
             return str(value)
-        return ",".join(str(v) for v in value)
+        people = normalize_person_list(value)
+        if isinstance(value, str):
+            return ",".join(person for person in people if person)
+        return ",".join(str(person) for person in people)
