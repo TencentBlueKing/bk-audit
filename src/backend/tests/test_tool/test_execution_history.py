@@ -272,6 +272,52 @@ def test_attachment_access_rejects_soft_deleted_execution(history_scope):
     opener.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "media, filename, allowed",
+    [
+        ("text/markdown", "report.md", True),
+        ("Text/HTML; charset=utf-8", "report.html", True),
+        ("text/plain", "report.txt", True),
+        ("application/json", "report.json", True),
+        ("image/png", "report.png", True),
+        ("image/jpeg", "report.jpg", True),
+        ("image/gif", "report.gif", True),
+        ("image/webp", "report.webp", True),
+        ("text/csv; charset=utf-8", "report.csv", False),
+        ("application/pdf", "report.pdf", False),
+        ("application/zip", "report.zip", False),
+    ],
+)
+def test_attachment_default_preview_matches_inline_response(media, filename, allowed):
+    attachment = SimpleNamespace(uid=uuid4(), filename=filename, content_type=media, size_bytes=4, storage_key="file")
+    assert execution_history.attachment_metadata(attachment)["previewable"] is allowed
+    with patch.object(execution_history, "open_attachment", return_value=BytesIO(b"data")):
+        response = execution_history.attachment_response(attachment, "inline")
+    expected = "inline" if allowed else "attachment"
+    assert response["Content-Disposition"] == f'{expected}; filename="{filename}"'
+    assert b"".join(response.streaming_content) == b"data"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("types, expected", [(set(), "attachment"), ({"application/pdf"}, "inline")])
+def test_preview_override_applies_to_existing_attachment_without_affecting_export(
+    history_scope, settings, types, expected
+):
+    tool, scene, _, _ = history_scope
+    record = _execution(tool, scene)
+    attachment = ToolExecutionAttachment.objects.create(
+        execution=record, filename="report.pdf", content_type="application/pdf", size_bytes=4, storage_key="file"
+    )
+    settings.API_TOOL_PREVIEW_CONTENT_TYPES = types
+    metadata = _get(f"executions/{record.uid}/").data["attachments"][0]
+    assert metadata["previewable"] == (expected == "inline")
+    assert metadata["export_formats"] == ["pdf"]
+    with patch.object(execution_history, "open_attachment", return_value=BytesIO(b"data")):
+        response = _get(f"execution_attachments/{attachment.uid}/", {"disposition": "inline"})
+    assert response["Content-Disposition"] == f'{expected}; filename="report.pdf"'
+    assert b"".join(response.streaming_content) == b"data"
+
+
 def test_attachment_stream_closes_on_response_close_even_before_first_chunk():
     from services.web.tool.executions import attachment_response
 
