@@ -825,7 +825,7 @@
       if (!ref) return;
       if (detail.tool_type === 'bk_vision') {
         ref.executeBkVision();
-      } else {
+      } else if (detail.tool_type !== 'api') {
         ref.submit();
       }
     });
@@ -921,7 +921,9 @@
     // 检查是否有下钻参数
     const drillParams = getDrillDownParams(uid);
     const inputRawNames = getToolInputRawNames(data);
-    const inputVariables = unpackInputVariables(data.config?.input_variable || [], data.config);
+    const inputVariables = unpackInputVariables(data.config?.input_variable || [], data.config, {
+      restoreBusiness: false,
+    });
 
     if (data.tool_type !== 'bk_vision') {
       const createSearchItem = (item: any) => ({
@@ -1000,7 +1002,7 @@
         const ref = toolContentRefs.value[uid];
         if (ref) {
           ref.setFormItemData(searchListMap.value[uid]);
-          if (shouldAutoExecute) {
+          if (shouldAutoExecute && data.tool_type !== 'api') {
             nextTick(() => {
               ref.submit();
             });

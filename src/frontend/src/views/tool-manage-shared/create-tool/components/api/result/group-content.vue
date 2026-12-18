@@ -29,23 +29,28 @@
       <div
         class="draggable-element"
         :data-group-key="element.key">
-        <div class="draggable-heard">
+        <div
+          class="draggable-heard"
+          @click="handelOpenUp(element)">
           <audit-icon
             class="move"
-            type="move" />
+            type="move"
+            @click.stop />
           <span v-if="!element.isInput">
             <audit-icon
               class="angle-fill-down"
               :style="element.isOpen ? '' : 'transform: rotate(270deg);' "
-              type="angle-fill-down"
-              @click.stop="handelOpenUp(element)" />
+              type="angle-fill-down" />
             <span class="heard-title"> {{ element.name }}</span>
             <audit-icon
               class="edit-fill"
               type="edit-fill"
               @click.stop="handleEdit(element.key)" />
           </span>
-          <span v-else>
+          <span
+            v-else
+            class="group-name-editor"
+            @click.stop>
             <bk-input
               :model-value="element.name"
               @blur="handleBlur(element.key)"
@@ -61,7 +66,8 @@
             <audit-icon
               class="delete"
               :style="localValue.length === 1 ? 'color: #979ba5;cursor: not-allowed;' : ''"
-              type="delete" />
+              type="delete"
+              @click.stop />
             <template #content>
               <div class="popover-delete-title">
                 {{ t('确认删除该分组？') }}
@@ -284,6 +290,7 @@
       height: 32px;
       padding: 0 var(--bk-theme-space-16) 0 var(--bk-theme-space-8);
       vertical-align: middle;
+      cursor: pointer;
       background: var(--bk-theme-surface-soft);
       border-radius: var(--bk-theme-control-radius);
       align-items: center;
@@ -313,6 +320,19 @@
         line-height: 20px;
         letter-spacing: 0;
         color: var(--bk-theme-text-strong);
+      }
+
+      .group-name-editor {
+        height: 28px;
+
+        :deep(.bk-input) {
+          height: 28px;
+        }
+
+        :deep(.bk-input--text) {
+          height: 26px;
+          line-height: 26px;
+        }
       }
 
       .edit-fill {

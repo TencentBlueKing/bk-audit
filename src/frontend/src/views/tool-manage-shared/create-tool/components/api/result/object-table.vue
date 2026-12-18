@@ -80,12 +80,12 @@
                 label-width="0">
                 <div class="field-value-div">
                   <span
-                    :class="formData.mappings.length === 0 ? `field-span` : `field-span-black`"
+                    :class="(formData.mappings || []).length === 0 ? `field-span` : `field-span-black`"
                     @click="handleAddDict">
-                    {{ t(formData.mappings.length === 0 ? '请点击配置' : '已配置') }}
+                    {{ t((formData.mappings || []).length === 0 ? '请点击配置' : '已配置') }}
                   </span>
                   <audit-popconfirm
-                    v-if="formData.mappings.length"
+                    v-if="(formData.mappings || []).length"
                     ref="mappingsPopconfirmRefs"
                     :confirm-handler="() => handleRemoveMappings()"
                     :content="t('删除操作无法撤回，请谨慎操作！')"
@@ -445,7 +445,7 @@
           formData.value.display_name = el.display_name;
           formData.value.description = el.description;
           formData.value.drill_config = el.drill_config;
-          formData.value.mappings = el.enum_mappings.mappings;
+          formData.value.mappings = el.enum_mappings?.mappings || [];
         }
       });
     }

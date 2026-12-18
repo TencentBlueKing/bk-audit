@@ -338,6 +338,7 @@
   const containsTable = (nodes: any[]): boolean => {
     if (!nodes || nodes.length === 0) return false;
     return nodes.some((node) => {
+      if (!node) return false;
       if (node.type === 'table') return true;
       if ((node.type === 'object' || node.type === 'kv') && node.children && node.children.length > 0) {
         return containsTable(node.children);
@@ -356,9 +357,10 @@
     if (!nodes || nodes.length === 0) return result;
 
     // 当前层级是否与分页相关：当前兄弟节点中存在 table 节点
-    const currentLevelHasTable = siblingsHaveTable || nodes.some(n => n.type === 'table');
+    const currentLevelHasTable = siblingsHaveTable || nodes.some(n => n?.type === 'table');
 
     nodes.forEach((node) => {
+      if (!node) return;
       // 表格节点（数组项为对象的数组） —— 即"数组型字段"
       if (node.type === 'table') {
         if (type === 'array') {

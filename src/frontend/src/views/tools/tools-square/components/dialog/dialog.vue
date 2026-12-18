@@ -107,6 +107,7 @@
           <tool-content
             v-if="toolDetails?.tool_type === 'api'"
             ref="toolContentRef"
+            auto-execute-on-enter
             :content-style="{ height: 'auto' }"
             :drill-down-item-config="drillDownItemConfig"
             :drill-down-item-row-data="drillDownItemRowData"
@@ -155,6 +156,7 @@
                       <tool-form-item
                         ref="formItemRef"
                         :data-config="item"
+                        input-placeholder="请输入"
                         @change="(val:any) => handleFormItemChange(val, item)" />
                     </bk-form-item>
                   </div>
@@ -634,6 +636,7 @@
     const inputVariables = unpackInputVariables(
       currentToolDetail.config.input_variable || [],
       currentToolDetail.config,
+      { restoreBusiness: false },
     );
     // 非下钻
     if (!isDrillDownOpen.value) {

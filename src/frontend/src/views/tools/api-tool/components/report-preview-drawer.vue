@@ -18,15 +18,21 @@
     show-header-slot
     title=""
     :show-mask="showMask"
-    :width="fullscreen ? '100%' : 960"
+    :width="960"
     :z-index="100020"
     @update:is-show="emit('update:isShow', $event)">
     <template #header>
       <div class="report-header">
         <span class="report-title">{{ file?.name || '报告' }}</span>
         <div class="report-actions">
-          <bk-dropdown trigger="click">
-            <bk-button class="report-export">
+          <bk-dropdown
+            :is-show="exportMenuOpen"
+            :popover-options="exportPopoverOptions"
+            trigger="manual"
+            @show-change="onExportMenuChange">
+            <bk-button
+              class="report-export"
+              @click.stop="toggleExportMenu">
               <span class="report-export-inner">
                 <audit-icon type="download" />
                 <span>导出</span>
@@ -36,8 +42,15 @@
               <bk-dropdown-menu>
                 <bk-dropdown-item
                   v-if="canExportPdf"
+                  :ext-cls="exportingPdf ? 'report-export-pdf-item is-busy' : 'report-export-pdf-item'"
                   @click="exportPdf">
-                  导出 PDF
+                  <span class="report-export-pdf">
+                    <audit-icon
+                      v-if="exportingPdf"
+                      class="rotate-loading"
+                      type="loading" />
+                    <span>{{ exportingPdf ? '导出中' : '导出 PDF' }}</span>
+                  </span>
                 </bk-dropdown-item>
                 <bk-dropdown-item @click="downloadOriginal">
                   导出源文件
@@ -47,7 +60,7 @@
           </bk-dropdown>
           <bk-button
             class="report-icon-btn"
-            @click="fullscreen = !fullscreen">
+            @click="toggleFullscreen">
             <audit-icon :type="fullscreen ? 'un-full-screen-2' : 'full-screen'" />
           </bk-button>
         </div>
@@ -73,6 +86,7 @@
       </div>
       <div
         v-else
+        ref="stageRef"
         class="report-paper"
         :class="{ 'is-html': file?.kind === 'html' }">
         <iframe
@@ -93,14 +107,13 @@
           v-html="markdownHtml" />
         <!-- eslint-enable vue/no-v-html -->
         <pre
-          v-else
-          ref="paperRef">{{ textContent }}</pre>
+          v-else>{{ textContent }}</pre>
       </div>
     </div>
   </audit-sideslider>
 </template>
 <script setup lang="ts">
-  import { computed, ref, watch } from 'vue';
+  import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
   import useMessage from '@hooks/use-message';
 
@@ -119,7 +132,16 @@
   const emit = defineEmits<{(e: 'update:isShow', value: boolean): void }>();
 
   const fullscreen = ref(false);
-  const paperRef = ref<HTMLElement | null>(null);
+  const stageRef = ref<HTMLElement | null>(null);
+  const exportMenuOpen = ref(false);
+  const exportingPdf = ref(false);
+  const exportPopoverOptions = computed(() => ({
+    boundary: 'body',
+    clickContentAutoHide: false,
+    disableOutsideClick: exportingPdf.value,
+    extCls: 'report-export-popover',
+    zIndex: 100050,
+  }));
   const loadedText = ref('');
   const tooLarge = ref(false);
   const loading = ref(false);
@@ -176,8 +198,58 @@
     }
   }, { immediate: true });
 
+  const syncFullscreen = () => {
+    fullscreen.value = document.fullscreenElement === stageRef.value;
+  };
+
+  const toggleFullscreen = async () => {
+    const stage = stageRef.value;
+    if (!stage) return;
+    if (document.fullscreenElement === stage) {
+      await document.exitFullscreen();
+      return;
+    }
+    await stage.requestFullscreen();
+  };
+
+  const onEscape = (event: KeyboardEvent) => {
+    if (event.key !== 'Escape' || document.fullscreenElement !== stageRef.value) return;
+    event.stopPropagation();
+    document.exitFullscreen();
+  };
+
+  onMounted(() => {
+    document.addEventListener('fullscreenchange', syncFullscreen);
+    document.addEventListener('keydown', onEscape, true);
+  });
+
+  onBeforeUnmount(() => {
+    document.removeEventListener('fullscreenchange', syncFullscreen);
+    document.removeEventListener('keydown', onEscape, true);
+    if (document.fullscreenElement === stageRef.value) {
+      document.exitFullscreen();
+    }
+  });
+
+  const toggleExportMenu = () => {
+    if (exportingPdf.value) {
+      exportMenuOpen.value = true;
+      return;
+    }
+    exportMenuOpen.value = !exportMenuOpen.value;
+  };
+
+  const onExportMenuChange = (show: boolean) => {
+    if (!show && exportingPdf.value) {
+      exportMenuOpen.value = true;
+      return;
+    }
+    exportMenuOpen.value = show;
+  };
+
   const downloadOriginal = async () => {
-    if (!props.file) return;
+    if (exportingPdf.value || !props.file) return;
+    exportMenuOpen.value = false;
     if (sourceUrl.value) {
       try {
         await saveAttachment(sourceUrl.value, props.file.name);
@@ -196,17 +268,24 @@
     }
   };
 
-  const exportPdf = async () => {
+  const exportPdf = async (event?: Event) => {
+    event?.stopPropagation();
+    if (exportingPdf.value) return;
     const url = pdfAttachmentUrl(props.file?.downloadUrl || props.file?.url);
     if (!url) {
       messageError('当前内容无法导出 PDF');
       return;
     }
+    exportingPdf.value = true;
+    exportMenuOpen.value = true;
     try {
       const fallback = props.file?.name.replace(/\.[^.]+$/, '') || '导出';
       await saveAttachment(url, `${fallback}.pdf`);
     } catch (error) {
       messageError(error instanceof Error ? error.message : '导出 PDF 失败');
+    } finally {
+      exportingPdf.value = false;
+      exportMenuOpen.value = false;
     }
   };
 </script>
@@ -310,6 +389,23 @@
     border: 0;
   }
 
+  .report-paper:fullscreen {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    padding: 24px;
+    overflow: auto;
+    background: #f5f7fa;
+    border-radius: 0;
+  }
+
+  .report-paper.is-html:fullscreen {
+    padding: 0;
+    overflow: hidden;
+    background: #fff;
+  }
+
   .report-image {
     display: block;
     max-width: 100%;
@@ -401,5 +497,20 @@
     flex: 1 1 auto;
     height: 100%;
     min-height: 0;
+  }
+
+  .bk-popover.bk-pop2-content.report-export-popover {
+    z-index: 100050 !important;
+  }
+
+  .bk-popover.bk-pop2-content.report-export-popover .report-export-pdf {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .bk-popover.bk-pop2-content.report-export-popover .report-export-pdf-item.is-busy {
+    pointer-events: none;
+    cursor: default;
   }
 </style>

@@ -22,24 +22,24 @@
         dataConfig.field_category === 'variable'"
       v-model="inputData"
       v-bk-tooltips="{
-        disabled: !dataConfig.disabled,
-        content: t('下钻场景中，为确保数据安全，禁止更改查询输入参数'),
+        disabled: !fieldDisabled,
+        content: disabledTip,
         placement: 'top',
       }"
-      :disabled="dataConfig.disabled"
-      :placeholder="t('请输入默认值')"
+      :disabled="fieldDisabled"
+      :placeholder="t(inputPlaceholder)"
       @update:model-value="handleInputDataChange" />
 
     <bk-input
       v-else-if="dataConfig.field_category === 'number_input'"
       v-model="numberInputData"
       v-bk-tooltips="{
-        disabled: !dataConfig.disabled,
-        content: t('下钻场景中，为确保数据安全，禁止更改查询输入参数'),
+        disabled: !fieldDisabled,
+        content: disabledTip,
         placement: 'top',
       }"
-      :disabled="dataConfig.disabled"
-      :placeholder="t('请输入默认值')"
+      :disabled="fieldDisabled"
+      :placeholder="t(inputPlaceholder)"
       type="number"
       @update:model-value="handleNumberInputDataChange" />
 
@@ -47,12 +47,12 @@
       v-else-if="dataConfig.field_category === 'person_select' || dataConfig.field_category === 'single_person_select'"
       v-model="user"
       v-bk-tooltips="{
-        disabled: !dataConfig.disabled,
-        content: t('下钻场景中，为确保数据安全，禁止更改查询输入参数'),
+        disabled: !fieldDisabled,
+        content: disabledTip,
         placement: 'top',
       }"
       allow-create
-      :disabled="dataConfig.disabled"
+      :disabled="fieldDisabled"
       :multiple="dataConfig.field_category !== 'single_person_select'"
       @change="handleUserChange" />
 
@@ -60,12 +60,12 @@
       v-else-if="dataConfig.field_category === 'time_range_select' || dataConfig.field_category === 'time-ranger'"
       v-model="pickerRangeValue"
       v-bk-tooltips="{
-        disabled: !dataConfig.disabled,
-        content: t('下钻场景中，为确保数据安全，禁止更改查询输入参数'),
+        disabled: !fieldDisabled,
+        content: disabledTip,
         placement: 'top',
       }"
       class="date-picker"
-      :disabled="dataConfig.disabled"
+      :disabled="fieldDisabled"
       style="width: 100%"
       @update:model-value="handleRangeChange" />
 
@@ -73,13 +73,13 @@
       v-else-if="dataConfig.field_category === 'time_select' || dataConfig.field_category === 'time-picker'"
       v-model="pickerValue"
       v-bk-tooltips="{
-        disabled: !dataConfig.disabled,
-        content: t('下钻场景中，为确保数据安全，禁止更改查询输入参数'),
+        disabled: !fieldDisabled,
+        content: disabledTip,
         placement: 'top',
       }"
       append-to-body
       clearable
-      :disabled="dataConfig.disabled"
+      :disabled="fieldDisabled"
       style="width: 100%"
       type="datetime"
       @change="handleTimeChange" />
@@ -88,12 +88,12 @@
       v-else-if="dataConfig.field_category === 'multiselect'"
       v-model="enumValue"
       v-bk-tooltips="{
-        disabled: !dataConfig.disabled,
-        content: t('下钻场景中，为确保数据安全，禁止更改查询输入参数'),
+        disabled: !fieldDisabled,
+        content: disabledTip,
         placement: 'top',
       }"
       class="bk-select"
-      :disabled="dataConfig.disabled"
+      :disabled="fieldDisabled"
       filterable
       :input-search="false"
       multiple
@@ -108,7 +108,13 @@
 
     <game-linked-select
       v-else-if="dataConfig.field_category === 'game_business' || dataConfig.field_category === 'game_account' || dataConfig.field_category === 'dynamic_select'"
+      v-bk-tooltips="{
+        disabled: !fieldDisabled,
+        content: disabledTip,
+        placement: 'top',
+      }"
       :binding="dataConfig.selector_binding"
+      :disabled="fieldDisabled"
       :field-category="dataConfig.field_category"
       locate="tool"
       :model-value="gameValue"
@@ -121,13 +127,13 @@
       v-else
       v-model="selectorValue"
       v-bk-tooltips="{
-        disabled: !dataConfig.disabled,
-        content: t('下钻场景中，为确保数据安全，禁止更改查询输入参数'),
+        disabled: !fieldDisabled,
+        content: disabledTip,
         placement: 'top',
       }"
       allow-create
       collapse-tags
-      :disabled="dataConfig.disabled"
+      :disabled="fieldDisabled"
       has-delete-icon
       :list="[]"
       @change="handleSelectorChange" />
@@ -135,7 +141,7 @@
 </template>
 
 <script setup lang="ts">
-  import { onMounted, ref, watch } from 'vue';
+  import { computed, onMounted, ref, watch } from 'vue';
   import { useI18n } from 'vue-i18n';
 
   import MetaManageService from '@service/meta-manage';
@@ -177,6 +183,8 @@
     targetValue?: any,
     peers?: SearchItem[],
     toolUid?: string,
+    locked?: boolean,
+    inputPlaceholder?: string,
   }
   interface Emits {
     (e: 'change', value: any): void
@@ -191,9 +199,17 @@
     targetValue: undefined,
     peers: () => [],
     toolUid: '',
+    locked: false,
+    inputPlaceholder: '请输入默认值',
   });
   const emits = defineEmits<Emits>();
   const { t } = useI18n();
+  const fieldDisabled = computed(() => Boolean(props.dataConfig.disabled) || props.locked);
+  const disabledTip = computed(() => (
+    props.dataConfig.disabled
+      ? t('下钻场景中，为确保数据安全，禁止更改查询输入参数')
+      : '任务进行中暂不可修改条件'
+  ));
 
   const inputData = ref<string>('');
   const numberInputData = ref<number>(NaN);

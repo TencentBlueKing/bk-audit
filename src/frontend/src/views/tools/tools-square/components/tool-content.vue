@@ -58,6 +58,8 @@
                 <tool-form-item
                   ref="formItemRef"
                   :data-config="item"
+                  input-placeholder="请输入"
+                  :locked="analysisLocked"
                   :peers="localSearchList"
                   :tool-uid="uid"
                   @change="(val:any) => handleFormItemChange(val, item)" />
@@ -117,6 +119,7 @@
             <template #title>
               <span>已完成{{ usage.actionText }}，耗时 {{ elapsedText }}</span>
               <bk-button
+                v-if="activeExecutionId"
                 class="phase-link"
                 text
                 theme="primary"
@@ -154,10 +157,9 @@
               <div class="phase-title">{{ usage.actionText }}中...</div>
               <div class="phase-desc">任务完成后自动显示结果</div>
               <div class="phase-meta">
-                <span
-                  v-if="elapsedText"
-                  class="phase-time">已用时 <b>{{ elapsedText }}</b></span>
+                <span class="phase-time">已耗时 <b>{{ elapsedText || '--' }}</b></span>
                 <bk-button
+                  v-if="activeExecutionId"
                   class="phase-link"
                   text
                   theme="primary"
@@ -276,6 +278,7 @@
     :loading="historyLoading"
     :fetch-page="fetchHistoryPage"
     :records="historyRecords"
+    :refill-locked="analysisLocked || entryQuerying"
     :scene="usageScene || 'data_query'"
     @detail="openHistoryDetail"
     @refill="refillHistory"
@@ -365,6 +368,8 @@
     isDrillDownOpen?: boolean;
     drillDownItemConfig?: DrillDownItemConfig[];
     drillDownItemRowData?: Record<string, any>;
+    /** 弹窗打开且参数已齐时自动执行。工具广场进入不自动执行。 */
+    autoExecuteOnEnter?: boolean;
     maxHeight?: string;
     contentStyle?: Record<string, string>;
     getToolNameAndType: (uid: string) => { name: string; type: string };
@@ -392,6 +397,7 @@
     isDrillDownOpen: false,
     drillDownItemConfig: () => [],
     drillDownItemRowData: () => ({}),
+    autoExecuteOnEnter: false,
     maxHeight: '600px',
     contentStyle: () => ({}),
     riskToolParams: undefined,
@@ -457,7 +463,9 @@
   const resultLocked = computed(() => isApiTool.value && analysisPhase.value === 'processing');
   const showResultArea = computed(() => !resultLocked.value
     && (!isApiTool.value || analysisPhase.value === 'success'));
-  const failureTitle = computed(() => `${usage.value.actionText}失败`);
+  const failureTitle = computed(() => (
+    analysisPhase.value === 'timeout' ? '任务超时' : `${usage.value.actionText}失败`
+  ));
   const analysisReason = ref('');
   const resultHasFields = ref(false);
   const showSettledEmpty = computed(() => analysisPhase.value === 'success'
@@ -700,7 +708,9 @@
       const latest = applyRows(data);
       if (latest?.execution_id) {
         const restoredStatus = mapStatus(latest.status);
-        // 同步工具打开就会再查一次。上一条已结束的记录先画出来，查询中会变成完成再变回查询中。
+        // 广场进入不自动执行。只有上一条还在执行时才接回来。
+        if (!props.autoExecuteOnEnter && restoredStatus !== 'running') return;
+        // 弹窗会再查一次。上一条已结束的记录先画出来，查询中会变成完成再变回查询中。
         if (entryQuerying.value && restoredStatus !== 'running') {
           const snapshot = latest;
           setTimeout(() => {
@@ -721,7 +731,7 @@
   };
 
   const beginLocalElapsed = () => {
-    submittedAtRaw.value = '';
+    submittedAtRaw.value = new Date().toISOString();
     finishedAtRaw.value = '';
     durationMsRaw.value = null;
     startTick();
@@ -795,7 +805,13 @@
     emit('query');
   };
 
+  let submitting = false;
   const submit = () => {
+    if (submitting || analysisLocked.value) return;
+    submitting = true;
+    const finish = () => {
+      submitting = false;
+    };
     const run = () => {
       const missingRequired = localSearchList.value.some(item => (
         isParamRequired(item.required) && !isSearchFieldValueFilled(item)
@@ -803,54 +819,40 @@
       if (missingRequired) {
         formRef.value?.validate();
         entryQuerying.value = false;
+        finish();
         return;
       }
       // 查询输入隐藏时无表单，直接执行查询
       if (!formRef.value) {
         executeQuery();
+        finish();
         return;
       }
       formRef.value.validate().then(() => {
         executeQuery();
+        finish();
       }).catch(() => {
         entryQuerying.value = false;
+        finish();
       });
     };
     // 刷新后先用接口里已有的执行计时。进行中的任务不再另起一次，避免耗时从 0 重计。
     if (bootHistory) {
       const pending = bootHistory;
       pending.then(() => {
-        if (bootHistory && bootHistory !== pending) return;
-        if (analysisLocked.value) return;
-        // 异步任务刷新后恢复原执行，提交未知也不自动重发
-        if (isAsyncTool.value && activeExecutionId.value) return;
+        if (bootHistory && bootHistory !== pending) {
+          finish();
+          return;
+        }
+        if (analysisLocked.value) {
+          finish();
+          return;
+        }
         run();
-      });
+      }).catch(finish);
       return;
     }
     run();
-  };
-
-  const buildRecord = (status: HistoryRecord['status'], reason = ''): HistoryRecord => {
-    const finished = new Date();
-    return {
-      id: `${finished.getTime()}`,
-      time: finished.toLocaleString(),
-      conditions: localSearchList.value.map(item => ({
-        label: item.display_name || item.raw_name,
-        value: Array.isArray(item.value) ? item.value.join(',') : String(item.value ?? ''),
-        hidden: item.is_show === false,
-      })),
-      durationText: elapsedText.value,
-      status,
-      reason,
-      refill: Object.fromEntries(localSearchList.value
-        .filter(item => item.is_show !== false)
-        .map(item => [item.raw_name, item.value])),
-      finishedAt: finished.toLocaleString(),
-      updatedAt: finished.toLocaleString(),
-      files: resultFiles.value,
-    };
   };
 
   const onToolExecuted = (payload: { ok: boolean; data: unknown; errorMessage: string }) => {
@@ -878,7 +880,9 @@
     if (!isApiTool.value) return;
     const timeout = /超时|timeout/i.test(payload.errorMessage || '');
     if (body.submitted_at) submittedAtRaw.value = String(body.submitted_at);
+    else if (!submittedAtRaw.value) submittedAtRaw.value = new Date().toISOString();
     if (body.finished_at) finishedAtRaw.value = String(body.finished_at);
+    else finishedAtRaw.value = new Date().toISOString();
     if (body.duration_ms != null && body.duration_ms !== '' && Number.isFinite(Number(body.duration_ms))) {
       durationMsRaw.value = Number(body.duration_ms);
     }
@@ -947,22 +951,8 @@
   });
 
   const openCurrentDetail = () => {
-    if (activeExecutionId.value) {
-      loadOpenedDetail(activeExecutionId.value);
-      return;
-    }
-    if (!activeRecord.value) {
-      const detailStatus = analysisPhase.value === 'processing'
-        ? 'running'
-        : analysisPhase.value === 'failed' || analysisPhase.value === 'timeout'
-          ? analysisPhase.value
-          : 'success';
-      activeRecord.value = buildRecord(detailStatus, analysisReason.value);
-    }
-    openedDetailId.value = activeRecord.value?.id || '';
-    detailError.value = '';
-    detailLoading.value = false;
-    detailShow.value = true;
+    if (!activeExecutionId.value) return;
+    loadOpenedDetail(activeExecutionId.value);
   };
 
   const openHistoryDetail = (record: HistoryRecord) => {
@@ -971,7 +961,7 @@
   };
 
   const refillHistory = (record: HistoryRecord) => {
-    if (record.status === 'running') return;
+    if (record.status === 'running' || analysisLocked.value || entryQuerying.value) return;
     historyShow.value = false;
     const next = localSearchList.value.map((item) => {
       if (item.is_show === false || !(item.raw_name in record.refill)) return item;
@@ -979,7 +969,6 @@
     });
     emit('update:searchList', next);
     setFormItemData(next);
-    nextTick(() => nextTick(() => submit()));
   };
 
   const handleReset = () => {
@@ -1058,7 +1047,7 @@
     bootHistory = loading;
   };
 
-  const willAutoExecuteOnEnter = () => isApiTool.value && shouldAutoExecuteToolOnLoad(
+  const willAutoExecuteOnEnter = () => props.autoExecuteOnEnter && isApiTool.value && shouldAutoExecuteToolOnLoad(
     props.toolDetails?.tool_type,
     {
       searchList: props.searchList,
