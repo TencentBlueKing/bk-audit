@@ -191,12 +191,14 @@ type FlatToolSearchItem = {
   raw_name: string;
   value: unknown;
   field_category?: string;
+  is_show?: boolean;
 };
 
 /** 将 searchList 序列化为 raw_name=value */
 export const buildFlatToolRouteQuery = (searchList: Array<FlatToolSearchItem>): Record<string, string> => {
   const query: Record<string, string> = {};
   searchList.forEach((item) => {
+    if (item.is_show === false) return;
     const value = serializeSearchItemValue(item);
     if (value !== '') {
       query[item.raw_name] = value;
@@ -240,7 +242,7 @@ export const buildSmartPageRouteQuery = (
 export const buildToolExecutionRouteQuery = (
   toolType: string,
   options: {
-    searchList?: Array<{ raw_name: string; value: unknown; field_category?: string }>;
+    searchList?: FlatToolSearchItem[];
     accountType?: string;
     accountId?: string;
     gameId?: string;
@@ -259,7 +261,7 @@ export const mergeToolRouteQuery = (
   routeQuery: Record<string, unknown>,
   toolType: string,
   options: {
-    searchList?: Array<{ raw_name: string; value: unknown; field_category?: string }>;
+    searchList?: FlatToolSearchItem[];
     accountType?: string;
     accountId?: string;
     gameId?: string;

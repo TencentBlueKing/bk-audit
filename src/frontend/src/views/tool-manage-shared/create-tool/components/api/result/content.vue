@@ -122,7 +122,7 @@
   const emits = defineEmits<Emits>();
 
   const { t } = useI18n();
-  const modelComMap = (item: Record<string, any>) => (item.type === 'table' ?  listModel : objectModel);
+  const modelComMap = (item: Record<string, any>) => (item?.type === 'table' ?  listModel : objectModel);
   const selectValue = ref<string[]>([]);
   const selectedId = ref<string[]>([]);
   const selectedItems = ref<any[]>([]);

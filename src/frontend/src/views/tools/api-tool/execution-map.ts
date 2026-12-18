@@ -17,7 +17,7 @@ const readDurationMs = (value: unknown) => {
   return Number.isFinite(ms) ? ms : null;
 };
 
-/** 进行中满 1 秒才显示，之前留空，不用 0 秒、1 秒占位或 --；已结束：结束时间减提交时间，没有结束时间再用 duration_ms。 */
+/** 进行中未满 1 秒显示 --，满 1 秒直接换成耗时，不出现 0秒。已结束：结束时间减提交时间，没有结束时间再用 duration_ms。 */
 export const resolveToolElapsed = (input: {
   status: HistoryRecord['status'];
   submittedAt?: string | null;
@@ -27,9 +27,9 @@ export const resolveToolElapsed = (input: {
 }) => {
   const start = parseAt(input.submittedAt);
   if (input.status === 'running') {
-    if (Number.isNaN(start)) return '';
+    if (Number.isNaN(start)) return '--';
     const elapsed = Math.floor(((input.now ?? Date.now()) - start) / 1000);
-    if (elapsed < 1) return '';
+    if (elapsed < 1) return '--';
     return formatDurationClock(elapsed);
   }
   const end = parseAt(input.finishedAt);
