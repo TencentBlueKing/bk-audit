@@ -696,6 +696,19 @@ def generate_risk_from_event():
         ErrorMsgHandler(gettext("Generate Risk Failed"), str(err)).send()
 
 
+def _resolve_fanout_rate(total: int) -> int:
+    """按候选数和排空窗口计算扇出速率，避免一个 tick 内集中打满下游配额。"""
+
+    if total:
+        window = max(int(settings.SOPS_SYNC_FANOUT_WINDOW_SECONDS or 0), 1)
+        safety = min(max(float(settings.SOPS_SYNC_FANOUT_SAFETY or 0), 0.1), 1.0)
+        rate = math.ceil(total / (window * safety))
+    else:
+        rate = settings.SOPS_SYNC_FANOUT_RATE_MIN
+    rate = min(max(rate, settings.SOPS_SYNC_FANOUT_RATE_MIN), settings.SOPS_SYNC_FANOUT_RATE_MAX)
+    return max(rate, 1)
+
+
 @periodic_task(
     run_every=crontab(minute=settings.PROCESS_ONE_RISK_PERIODIC_TASK_MINUTE),
     queue="risk",
@@ -721,6 +734,20 @@ def process_risk_ticket(*, risk_id: str = None, manual: bool = False):
 
     # 仅处理正式发单的策略对应的风险
     risks = risks.filter(strategy__is_formal=True)
+
+    # 周期全量扫描的 fan-out 按速率 + 抖动铺开，避免瞬时打满 SOPS 网关配额；
+    # 手动/指定单 risk 的路径保持立即执行。
+    if risk_id is None and not manual and settings.ENABLE_MULTI_PROCESS_RISK:
+        total = risks.count()
+        rate = _resolve_fanout_rate(total)
+        jitter = max(float(settings.SOPS_SYNC_FANOUT_JITTER or 0), 0.0)
+        for index, risk in enumerate(risks.iterator()):
+            process_one_risk.apply_async(
+                kwargs={"risk_id": risk.risk_id},
+                countdown=index / rate + random.uniform(0, jitter),
+            )
+            logger_celery.info("[ProcessRiskTicket] Scheduled %s", risk.risk_id)
+        return
 
     # 逐个处理
     for risk in risks:
@@ -972,14 +999,7 @@ def sync_auto_result(node_id: str = None):
     )
     # 自适应速率：按候选数在排空窗口内铺开，避免固定速率在候选多时排不完、候选少时空转。
     total = node_ids.count()
-    if total:
-        window = max(int(settings.SOPS_SYNC_FANOUT_WINDOW_SECONDS or 0), 1)
-        safety = min(max(float(settings.SOPS_SYNC_FANOUT_SAFETY or 0), 0.1), 1.0)
-        rate = math.ceil(total / (window * safety))
-    else:
-        rate = settings.SOPS_SYNC_FANOUT_RATE_MIN
-    rate = min(max(rate, settings.SOPS_SYNC_FANOUT_RATE_MIN), settings.SOPS_SYNC_FANOUT_RATE_MAX)
-    rate = max(rate, 1)
+    rate = _resolve_fanout_rate(total)
     jitter = max(float(settings.SOPS_SYNC_FANOUT_JITTER or 0), 0.0)
     for index, current_node_id in enumerate(node_ids.iterator()):
         sync_one_auto_result.apply_async(
