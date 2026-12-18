@@ -214,9 +214,19 @@ class ManualEventAdmin(admin.ModelAdmin):
 
 @admin.register(TicketNode)
 class TicketNodeAdmin(admin.ModelAdmin):
-    list_display = ["id", "risk_id", "action", "operator", "current_operator", "time", "status"]
+    list_display = [
+        "id",
+        "risk_id",
+        "action",
+        "operator",
+        "current_operator",
+        "time",
+        "status",
+        "sops_task_id",
+        "itsm_ticket_id",
+    ]
     list_filter = ["action", "status"]
-    search_fields = ["risk_id"]
+    search_fields = ["risk_id", "sops_task_id", "itsm_ticket_id"]
 
 
 @admin.register(TicketPermission)

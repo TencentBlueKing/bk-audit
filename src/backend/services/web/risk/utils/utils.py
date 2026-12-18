@@ -18,10 +18,12 @@ to the current version of the project delivered to anyone in the future.
 
 import datetime
 import logging
+import random
 from typing import List, Optional, Set
 
 from bk_resource import api
 from django.conf import settings
+from django.core.cache import cache
 from django.utils import timezone
 from django.utils.translation import gettext_lazy
 from rest_framework.settings import api_settings
@@ -300,3 +302,86 @@ def fill_failure_info(status: dict, task_id: str = "", generic=DEFAULT_FAILURE_H
         if error_message and not hint:
             hint = error_message
     return hint[:FAILURE_HINT_MAX_LEN] if hint else str(generic)
+
+
+_CALLBACK_PENDING_PREFIX = "risk:callback:pending:"
+_CALLBACK_RETRY_PREFIX = "risk:callback:retry:"
+_CALLBACK_PENDING_TIMEOUT = 300
+
+
+def mark_callback_pending(token: str) -> None:
+    """建单前登记 token，用于处理回调早于 TicketNode 落库的竞态。"""
+
+    if token:
+        cache.set(f"{_CALLBACK_PENDING_PREFIX}{token}", 1, timeout=_CALLBACK_PENDING_TIMEOUT)
+
+
+def is_callback_pending(token: str) -> bool:
+    return bool(token and cache.get(f"{_CALLBACK_PENDING_PREFIX}{token}"))
+
+
+def store_callback_retry(token: str, payload: dict) -> None:
+    if token:
+        cache.set(f"{_CALLBACK_RETRY_PREFIX}{token}", payload, timeout=_CALLBACK_PENDING_TIMEOUT)
+
+
+def flush_pending_callback(token: str, *, source: str) -> None:
+    """节点落库提交后，若此前已有回调到达则补投一次同步。"""
+
+    if not token:
+        return
+    payload = cache.get(f"{_CALLBACK_RETRY_PREFIX}{token}")
+    cache.delete(f"{_CALLBACK_PENDING_PREFIX}{token}")
+    if payload is None:
+        payload = cache.get(f"{_CALLBACK_RETRY_PREFIX}{token}")
+    if payload is None:
+        return
+    cache.delete(f"{_CALLBACK_RETRY_PREFIX}{token}")
+    from services.web.risk.models import TicketNode
+
+    node = TicketNode.objects.filter(callback_token=token).order_by("-timestamp").first()
+    if node is None:
+        return
+    if source == "sops":
+        task_id = str((payload or {}).get("task_id") or "")
+        if task_id and node.sops_task_id and node.sops_task_id != task_id:
+            logger.warning(
+                "[TicketCallback] pending payload task_id mismatch, token=%s task_id=%s node_task_id=%s",
+                token,
+                task_id,
+                node.sops_task_id,
+            )
+            return
+    elif source == "itsm":
+        ticket_id = str(((payload or {}).get("ticket") or {}).get("id") or "")
+        if ticket_id and node.itsm_ticket_id and node.itsm_ticket_id != ticket_id:
+            logger.warning(
+                "[TicketCallback] pending payload ticket_id mismatch, token=%s ticket_id=%s node_ticket_id=%s",
+                token,
+                ticket_id,
+                node.itsm_ticket_id,
+            )
+            return
+    dispatch_node_sync(node, source=source)
+
+
+def dispatch_node_sync(node, *, source: str) -> dict:
+    """回调只做触发器：定位到节点后异步复用 sync_one_auto_result 拉取最新状态。"""
+
+    from services.web.risk.constants import TicketNodeStatus
+
+    if node is None:
+        logger.warning("[TicketCallback] node not found, source=%s", source)
+        return {"result": True, "handled": False}
+    if node.status == TicketNodeStatus.FINISHED:
+        return {"result": True, "handled": False}
+    if not cache.add(f"risk:callback:dispatch:{node.id}", 1, timeout=30):
+        logger.info("[TicketCallback] duplicate callback ignored, source=%s node_id=%s", source, node.id)
+        return {"result": True, "handled": False}
+    from services.web.risk.tasks import sync_one_auto_result
+
+    sync_one_auto_result.apply_async(
+        kwargs={"node_id": str(node.id)},
+        countdown=random.uniform(0, 2),
+    )
+    return {"result": True, "handled": True}

@@ -198,6 +198,7 @@ from services.web.risk.serializers import (
     RetrieveRiskStrategyInfoAPIGWResponseSerializer,
     RetrieveRiskStrategyInfoResponseSerializer,
     RetryAutoProcessReqSerializer,
+    RiskApproveCallbackReqSerializer,
     RiskExportAsyncRespSerializer,
     RiskExportReqSerializer,
     RiskInfoSerializer,
@@ -213,9 +214,12 @@ from services.web.risk.tasks import (
     sync_auto_result,
 )
 from services.web.risk.utils import (
+    dispatch_node_sync,
     extract_attempt_records,
     fill_failure_info,
+    is_callback_pending,
     iter_status_nodes,
+    store_callback_retry,
 )
 from services.web.scene.constants import ResourceVisibilityType
 from services.web.scene.models import Scene
@@ -228,6 +232,34 @@ logger = logging.getLogger(__name__)
 class RiskMeta(AuditMixinResource, abc.ABC):
     tags = ["Risk"]
     audit_resource_type = ResourceEnum.RISK
+
+
+class RiskApproveCallback(RiskMeta):
+    """ITSM 审批完成后回调。工单详情在请求体 ticket 里。"""
+
+    name = gettext_lazy("风险审批 ITSM 回调")
+    RequestSerializer = RiskApproveCallbackReqSerializer
+
+    def perform_request(self, validated_request_data):
+        callback_token = validated_request_data.get("callback_token") or ""
+        ticket = validated_request_data.get("ticket") or {}
+        ticket_id = str(ticket.get("id") or "")
+        node = None
+        if ticket_id:
+            node = TicketNode.objects.filter(action=ForApprove.__name__, itsm_ticket_id=ticket_id).first()
+        if node is None and callback_token:
+            node = TicketNode.objects.filter(action=ForApprove.__name__, callback_token=callback_token).first()
+        if node is not None and ticket_id and node.itsm_ticket_id and node.itsm_ticket_id != ticket_id:
+            node = None
+        if node is None:
+            if is_callback_pending(callback_token):
+                store_callback_retry(callback_token, {"ticket": ticket})
+                return {"result": True, "message": "success"}
+            return {"result": False, "message": "invalid callback"}
+        if not callback_token or node.callback_token != callback_token:
+            return {"result": False, "message": "invalid callback"}
+        dispatch_node_sync(node, source="itsm")
+        return {"result": True, "message": "success"}
 
 
 class RetrieveRisk(RiskMeta):

@@ -19,6 +19,7 @@ to the current version of the project delivered to anyone in the future.
 import abc
 import datetime
 import json
+import uuid
 from typing import Any, List, Optional
 
 from bk_resource import api, resource
@@ -62,10 +63,14 @@ from services.web.risk.models import (
 )
 from services.web.risk.parser import RiskNoticeParser
 from services.web.risk.utils import (
+    build_itsm_approve_callback_url,
     build_pa_constants,
+    build_sops_task_callback_url,
     calc_task_duration,
     calc_task_start_timestamp,
+    flush_pending_callback,
     is_user_input_constant,
+    mark_callback_pending,
 )
 from services.web.strategy_v2.constants import StrategyType
 from services.web.strategy_v2.models import Strategy
@@ -182,6 +187,9 @@ class RiskFlowBaseHandler:
         self.operator = operator
         self.rule: RiskRule = None
         self.process_application: ProcessApplication = None
+        self._sops_task_id = ""
+        self._itsm_ticket_id = ""
+        self._callback_token = ""
         self.init_rule()
         self.init_process_application()
         self.strategy: Strategy = Strategy.objects.filter(strategy_id=self.risk.strategy_id).first()
@@ -383,6 +391,12 @@ class RiskFlowBaseHandler:
         fields = {}
         if self.itsm_version:
             fields["itsm_version"] = self.itsm_version
+        if self._sops_task_id:
+            fields["sops_task_id"] = self._sops_task_id
+        if self._itsm_ticket_id:
+            fields["itsm_ticket_id"] = self._itsm_ticket_id
+        if self._callback_token:
+            fields["callback_token"] = self._callback_token
         self._create_history_node(
             process_result, self.build_history(process_result=process_result, *args, **kwargs), **fields
         )
@@ -420,7 +434,12 @@ class RiskFlowBaseHandler:
                 calc_task_start_timestamp(process_result.get("status") or {}) or create_params["timestamp"]
             )
         create_params.update(fields)
-        return TicketNode.objects.create(**create_params)
+        node = TicketNode.objects.create(**create_params)
+        token = create_params.get("callback_token") or ""
+        if token:
+            source = "sops" if action == AutoProcess.__name__ else "itsm"
+            transaction.on_commit(lambda token=token, source=source: flush_pending_callback(token, source=source))
+        return node
 
     def _has_same_history(self, process_result: dict, extra: dict) -> bool:
         """窗口期内是否已存在内容完全相同的流转节点"""
@@ -754,13 +773,21 @@ class ForApprove(RiskFlowBaseHandler):
         form_data = self._build_approve_form_data(ticket_info)
         options = self._build_approve_options(ticket_info)
 
-        ticket = api.bk_itsm_v4.ticket_create(
-            operator=bk_resource_settings.PLATFORM_AUTH_ACCESS_USERNAME,
-            workflow_key=self.process_application.approve_service_id,
-            form_data=form_data,
-            options=options,
-            is_submit=True,
-        )
+        create_kwargs = {
+            "operator": bk_resource_settings.PLATFORM_AUTH_ACCESS_USERNAME,
+            "workflow_key": self.process_application.approve_service_id,
+            "form_data": form_data,
+            "options": options,
+            "is_submit": True,
+        }
+        if settings.BKAUDIT_CALLBACK_URL_PREFIX:
+            callback_token = uuid.uuid4().hex
+            mark_callback_pending(callback_token)
+            create_kwargs["callback_url"] = build_itsm_approve_callback_url()
+            create_kwargs["callback_token"] = callback_token
+            self._callback_token = callback_token
+        ticket = api.bk_itsm_v4.ticket_create(**create_kwargs)
+        self._itsm_ticket_id = str(ticket.get("id") or "")
         status = get_itsm_ticket_status(ticket["id"])
         return {"ticket": ticket, "status": status}
 
@@ -1034,8 +1061,15 @@ class AutoProcess(RiskFlowBaseHandler):
             "bk_biz_id": settings.DEFAULT_BK_BIZ_ID,
             "template_id": self.process_application.sops_template_id,
         }
+        if settings.BKAUDIT_CALLBACK_URL_PREFIX:
+            callback_token = uuid.uuid4().hex
+            mark_callback_pending(callback_token)
+            params["callback_url"] = build_sops_task_callback_url(callback_token)
+            params["callback_version"] = "v2"
+            self._callback_token = callback_token
         # 没有任务创建任务
         result = api.bk_sops.create_task(**params)
+        self._sops_task_id = str(result.get("task_id") or "")
         api.bk_sops.start_task(task_id=result["task_id"], bk_biz_id=settings.DEFAULT_BK_BIZ_ID)
         try:
             task_status = api.bk_sops.get_task_status(task_id=result["task_id"], bk_biz_id=settings.DEFAULT_BK_BIZ_ID)

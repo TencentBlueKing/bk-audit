@@ -766,6 +766,30 @@ class TicketNode(models.Model):
         db_index=True,
         help_text=gettext_lazy("执行时套餐快照，用于执行记录按套餐筛选；历史记录由迁移回填"),
     )
+    sops_task_id = models.CharField(
+        gettext_lazy("SOps Task ID"),
+        max_length=255,
+        blank=True,
+        default="",
+        db_index=True,
+        help_text=gettext_lazy("SOPS 任务实例ID，用于 SOPS 回调定位节点"),
+    )
+    itsm_ticket_id = models.CharField(
+        gettext_lazy("ITSM Ticket ID"),
+        max_length=128,
+        blank=True,
+        default="",
+        db_index=True,
+        help_text=gettext_lazy("ITSM V4 工单ID，用于审批回调定位节点"),
+    )
+    callback_token = models.CharField(
+        gettext_lazy("回调鉴权Token"),
+        max_length=128,
+        blank=True,
+        default="",
+        db_index=True,
+        help_text=gettext_lazy("任务/工单级回调鉴权 token（SOPS 回调在 URL 中携带，ITSM 回调在报文体携带）"),
+    )
 
     class Meta:
         verbose_name = gettext_lazy("Ticket History")

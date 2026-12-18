@@ -2839,3 +2839,8 @@ class BatchActionsPreviewRespSerializer(serializers.Serializer):
         allow_null=True,
     )
     selected_count = serializers.IntegerField(label=gettext_lazy("选中数量"), default=0)
+
+
+class RiskApproveCallbackReqSerializer(serializers.Serializer):
+    callback_token = serializers.CharField(label=gettext_lazy("回调鉴权Token"))
+    ticket = serializers.DictField(label=gettext_lazy("工单详情"))
