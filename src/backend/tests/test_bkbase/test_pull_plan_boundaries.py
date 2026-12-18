@@ -29,7 +29,7 @@ class PullPlanBoundaryTests(SimpleTestCase):
         for cls, path in ((v4_api.DataConnCreate, "dataconns"), (v4_api.DataSourceCreate, "datasources")):
             with self.subTest(path=path):
                 resource = cls()
-                response = mock.Mock(status_code=200)
+                response = mock.Mock(status_code=200, history=[])
                 response.json.return_value = {"result": True, "code": "00", "data": {"metadata": {}, "spec": {}}}
                 resource.session.request = mock.Mock(return_value=response)
                 resource.build_header = mock.Mock(return_value={})
