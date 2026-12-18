@@ -304,6 +304,18 @@ def fill_failure_info(status: dict, task_id: str = "", generic=DEFAULT_FAILURE_H
     return hint[:FAILURE_HINT_MAX_LEN] if hint else str(generic)
 
 
+def _callback_prefix() -> str:
+    return (settings.BKAUDIT_CALLBACK_URL_PREFIX or "").rstrip("/")
+
+
+def build_sops_task_callback_url(token: str) -> str:
+    return f"{_callback_prefix()}/risk/sops_task_callback/{token}/"
+
+
+def build_itsm_approve_callback_url() -> str:
+    return f"{_callback_prefix()}/risk_approve_callback/callback/"
+
+
 _CALLBACK_PENDING_PREFIX = "risk:callback:pending:"
 _CALLBACK_RETRY_PREFIX = "risk:callback:retry:"
 _CALLBACK_PENDING_TIMEOUT = 300
