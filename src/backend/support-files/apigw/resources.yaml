@@ -1824,7 +1824,7 @@ paths:
           upstreams: {}
           transformHeaders: {}
         authConfig:
-          appVerifiedRequired: true
+          appVerifiedRequired: false
           userVerifiedRequired: false
         disabledStages: []
         descriptionEn: SOPS task completion callback API. SOPS calls this API after a task finishes to trigger node state sync.
