@@ -295,6 +295,7 @@ def test_attachment_default_preview_matches_inline_response(media, filename, all
         response = execution_history.attachment_response(attachment, "inline")
     expected = "inline" if allowed else "attachment"
     assert response["Content-Disposition"] == f'{expected}; filename="{filename}"'
+    assert response.get("Content-Security-Policy") == ("sandbox" if expected == "inline" else None)
     assert b"".join(response.streaming_content) == b"data"
 
 
@@ -315,6 +316,7 @@ def test_preview_override_applies_to_existing_attachment_without_affecting_expor
     with patch.object(execution_history, "open_attachment", return_value=BytesIO(b"data")):
         response = _get(f"execution_attachments/{attachment.uid}/", {"disposition": "inline"})
     assert response["Content-Disposition"] == f'{expected}; filename="report.pdf"'
+    assert response.get("Content-Security-Policy") == ("sandbox" if expected == "inline" else None)
     assert b"".join(response.streaming_content) == b"data"
 
 
@@ -617,6 +619,7 @@ def test_authorized_attachment_pdf_download(history_scope, attachment_repository
     response = _get(url, {"export_format": "pdf", "disposition": "inline"})
     assert response.status_code == 200
     assert response["Content-Type"] == "application/pdf"
+    assert "Content-Security-Policy" not in response
     assert response["Content-Disposition"].startswith("attachment;")
     assert ".pdf" in response["Content-Disposition"]
     assert response["Cache-Control"] == "private, no-store"

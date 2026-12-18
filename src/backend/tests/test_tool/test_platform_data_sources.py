@@ -987,6 +987,36 @@ def test_submit_url_reserves_query_name_only_for_dynamic_query_targets():
     ApiToolConfig.model_validate(config)
 
 
+@pytest.mark.parametrize("target", ["employee", "start", "end"])
+@pytest.mark.parametrize("before", [True, False])
+def test_dynamic_dependencies_reserve_each_request_target(target, before):
+    source = SimpleNamespace(uid="c28fa9de-af1f-4a27-8d1e-aa0ef7e82f91")
+    account = _dynamic_field("account", source, {"rtx": "owner", "window": "period"})
+    employee = _field("owner", "single_person_select", var_name="employee")
+    period = _field("period", "time_range_select", split_config={"start_field": "start", "end_field": "end"})
+    other = _field("other", "input", var_name=target)
+    config = _config(account, employee, period)
+    config["input_variable"].insert(0 if before else 3, other)
+    with pytest.raises(ValueError, match=rf"body\.{target}"):
+        ApiToolConfig.model_validate(config)
+    other["position"] = "query"
+    ApiToolConfig.model_validate(config)
+
+
+def test_dynamic_dependency_rejects_static_url_and_duplicate_split_names():
+    source = SimpleNamespace(uid="c28fa9de-af1f-4a27-8d1e-aa0ef7e82f91")
+    period = _field(
+        "period", "time_range_select", position="query", split_config={"start_field": "a", "end_field": "b"}
+    )
+    config = _config(_dynamic_field("account", source, {"window": "period"}), period)
+    config["api_config"]["url"] += "?b=old"
+    with pytest.raises(ValueError, match="Query"):
+        ApiToolConfig.model_validate(config)
+    period["split_config"]["end_field"] = "a"
+    with pytest.raises(ValueError, match=r"query\.a"):
+        ApiToolConfig.model_validate(config)
+
+
 @pytest.mark.parametrize("target", ["before", "after", "dynamic", "time", "page", "page_size", "auth"])
 def test_dynamic_field_reserves_its_final_request_target(target):
     source = SimpleNamespace(uid="c28fa9de-af1f-4a27-8d1e-aa0ef7e82f91")

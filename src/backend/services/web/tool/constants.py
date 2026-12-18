@@ -493,6 +493,15 @@ class ApiConfig(BaseModel):
     )
     headers: List[ParamField] = PydanticField(title=gettext_lazy("请求头"))
 
+    def validate_auth_targets(self, method, targets):
+        """提交与轮询共用认证配置，但 IEOP 写入的位置取决于各自的请求方法。"""
+        if not isinstance(self.auth_config, IEOPAuthItem):
+            return
+        position = ApiVariablePosition.QUERY if method == ApiRequestMethod.GET else ApiVariablePosition.BODY
+        for name in ("app_code", "app_secret", "operator"):
+            if (position, name) in targets:
+                raise ValueError(gettext("请求参数 %s.%s 与 IEOP 认证参数冲突") % (position, name))
+
     @field_validator('headers')
     @classmethod
     def validate_unique_headers(cls, v):
@@ -873,6 +882,9 @@ class ApiPollRequest(BaseModel):
     url: str
     parameters: List[ApiPollingParameter] = PydanticField(default_factory=list)
 
+    def validate_auth(self, api_config):
+        api_config.validate_auth_targets(self.method, {(param.position, param.name) for param in self.parameters})
+
     @model_validator(mode="after")
     def validate_request(self):
         api_request_origin(self.url)
@@ -965,6 +977,16 @@ class ApiDynamicSelectInputVariable(ApiInputVariableBase):
     data_source: ApiDynamicDataSourceBinding
 
 
+def dynamic_input_names(fields):
+    """候选校验和请求组装必须保护同一组值，包括前置条件。"""
+    return {
+        name
+        for field in fields
+        if isinstance(field, ApiDynamicSelectInputVariable)
+        for name in (field.raw_name, *field.data_source.param_bindings.values())
+    }
+
+
 class ApiOutputConfiguration(BaseModel):
     """
     API 输出整体配置
@@ -1009,15 +1031,6 @@ class ApiToolRequestConfig(BaseModel):
     )
 
     def _request_targets(self):
-        if isinstance(self.api_config.auth_config, IEOPAuthItem):
-            # IEOP 签名后还会写入业务请求，不能覆盖动态选值。
-            position = (
-                ApiVariablePosition.QUERY
-                if self.api_config.method == ApiRequestMethod.GET
-                else ApiVariablePosition.BODY
-            )
-            for name in ("app_code", "app_secret", "operator"):
-                yield position, name, None
         for field in self.input_variable:
             if isinstance(field, TimeRangeInputVariable):
                 yield field.position, field.split_config.start_field, field.raw_name
@@ -1027,29 +1040,28 @@ class ApiToolRequestConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_dynamic_targets(self):
-        # 候选按 raw_name 鉴权，HTTP 请求按位置和参数名组装。不能让其他值覆盖已校验的选项。
-        dynamic = {
-            (field.position, field.var_name): field.raw_name
-            for field in self.input_variable
-            if isinstance(field, ApiDynamicSelectInputVariable)
-        }
-        if dynamic:
-            validate_url_query_names(
-                urlsplit(self.api_config.url).query,
-                {name for position, name in dynamic if position == ApiVariablePosition.QUERY},
-            )
-            for position, name, raw_name in self._request_targets():
-                owner = dynamic.get((position, name))
-                if owner is not None and owner != raw_name:
-                    raise ValueError(
-                        gettext("动态字段 %(owner)s 与 %(field)s 的请求参数 %(position)s.%(name)s 冲突")
-                        % {
-                            "owner": owner,
-                            "field": raw_name if raw_name is not None else "IEOP",
-                            "position": position,
-                            "name": name,
-                        }
-                    )
+        protected = dynamic_input_names(self.input_variable)
+        if not protected:
+            return self
+
+        # 按实际发出的参数检查，时间范围的起止值分别占用一个位置。普通字段间沿用原有规则。
+        owners = {}
+        for position, name, raw_name in self._request_targets():
+            target = (position, name)
+            previous = owners.get(target)
+            if previous is not None and (previous in protected or raw_name in protected):
+                raise ValueError(
+                    gettext("输入字段 %(first)s 与 %(second)s 的请求参数 %(position)s.%(name)s 冲突")
+                    % {"first": previous, "second": raw_name, "position": position, "name": name}
+                )
+            owners[target] = raw_name
+
+        targets = {target for target, owner in owners.items() if owner in protected}
+        self.api_config.validate_auth_targets(self.api_config.method, targets)
+        validate_url_query_names(
+            urlsplit(self.api_config.url).query,
+            {name for position, name in targets if position == ApiVariablePosition.QUERY},
+        )
         return self
 
     @field_validator("input_variable")
@@ -1071,6 +1083,13 @@ class ApiToolTrialConfig(ApiToolRequestConfig):
     """单步骤调试可以从未填完整的草稿开始。"""
 
     output_config: Optional[ApiTrialOutputConfig] = None
+
+    @model_validator(mode="after")
+    def validate_poll_auth(self):
+        polling = self.output_config.polling if self.output_config else None
+        if polling and polling.poll_request:
+            polling.poll_request.validate_auth(self.api_config)
+        return self
 
 
 class ApiToolConfig(ApiToolRequestConfig):
@@ -1125,6 +1144,7 @@ class ApiToolConfig(ApiToolRequestConfig):
             raise ValueError(gettext("异步工具必须配置轮询"))
         if output.enable_pagination or output.pagination_config:
             raise ValueError(gettext("异步工具不支持同步分页"))
+        output.polling.poll_request.validate_auth(self.api_config)
         if api_request_origin(self.api_config.url) != api_request_origin(output.polling.poll_request.url):
             raise ValueError(gettext("轮询 URL 必须与提交 URL 同源"))
         return self
