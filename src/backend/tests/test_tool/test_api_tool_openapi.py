@@ -218,6 +218,9 @@ def test_candidate_and_attachment_have_distinct_content_contracts(schema):
     assert {"result", "code", "data", "message", "request_id", "trace_id"} <= set(errors["required"])
     disposition = next(param for param in attachment["parameters"] if param["name"] == "disposition")
     assert disposition["schema"]["default"] == "attachment"
+    assert "previewable" in disposition["description"]
+    metadata = schema["components"]["schemas"]["ToolAttachmentMetadata"]["properties"]
+    assert "CSV" in metadata["previewable"]["description"] and "PDF" in metadata["previewable"]["description"]
 
 
 def test_web_and_mcp_share_platform_error_schema_with_specific_descriptions(schema):

@@ -36,19 +36,6 @@ from services.web.tool.constants import (
 from services.web.tool.execution_context import upstream_response
 from services.web.tool.models import Tool, ToolExecution, ToolExecutionAttachment
 
-PREVIEW_CONTENT_TYPES = {
-    "application/json",
-    "application/pdf",
-    "image/gif",
-    "image/jpeg",
-    "image/png",
-    "image/webp",
-    "text/csv",
-    "text/html",
-    "text/markdown",
-    "text/plain",
-}
-
 
 def latest_tools(tool_uids, *, include_config=True):
     # 先查当前版本，再检查命名空间，避免工具迁出后重新匹配到旧版本。
@@ -315,6 +302,11 @@ def _content_type(attachment):
 _PDF_SOURCES = {"text/markdown": ReportContentFormat.MARKDOWN, "text/html": ReportContentFormat.HTML}
 
 
+def _can_preview(content_type):
+    # 详情和文件响应共用同一规则，避免客户端直接传 inline 绕过当前环境的限制。
+    return content_type in settings.API_TOOL_PREVIEW_CONTENT_TYPES
+
+
 def _supports_pdf(attachment):
     media = _content_type(attachment)
     return media == "application/pdf" or (
@@ -329,7 +321,7 @@ def attachment_metadata(attachment):
         "content_type": attachment.content_type,
         "size_bytes": attachment.size_bytes,
         "export_formats": ["pdf"] if _supports_pdf(attachment) else [],
-        "previewable": _content_type(attachment) in PREVIEW_CONTENT_TYPES,
+        "previewable": _can_preview(_content_type(attachment)),
     }
 
 
@@ -357,7 +349,7 @@ def attachment_response(attachment, disposition, export_format=None):
     if export_format and content_type != "application/pdf":
         pdf = _export_pdf(file, attachment)
         file, filename, media = BytesIO(pdf.content), pdf.filename, pdf.content_type
-    as_attachment = bool(export_format) or disposition != "inline" or content_type not in PREVIEW_CONTENT_TYPES
+    as_attachment = bool(export_format) or disposition != "inline" or not _can_preview(content_type)
     try:
         response = FileResponse(
             file,

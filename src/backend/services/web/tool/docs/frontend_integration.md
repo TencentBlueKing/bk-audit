@@ -585,7 +585,9 @@ flowchart TD
 
 ## 文件与错误
 
-`GET /execution_attachments/90b2a746-a5cf-4cb0-8750-e801abdb0416/?disposition=inline` 读取可预览文件。默认 `disposition=attachment`。成功时直接返回文件字节及实际 `Content-Type` 和 `Content-Disposition`。
+`GET /execution_attachments/90b2a746-a5cf-4cb0-8750-e801abdb0416/?disposition=inline` 读取可预览文件。默认 `disposition=attachment`。预览和下载返回同一份源文件，响应头 `Content-Disposition` 决定内联展示或下载。
+
+默认允许预览 Markdown、HTML、纯文本、JSON 及 PNG、JPEG、GIF、WebP 图片。CSV、原生 PDF 和 ZIP 默认仅下载。环境配置可以调整，前端以附件的 `previewable` 和自身渲染能力决定是否显示预览入口。`previewable=false` 时，即使请求 `inline`，响应仍为 `attachment`。是否提供 PDF 导出单独看 `export_formats`。
 
 ```http
 HTTP/1.1 200 OK

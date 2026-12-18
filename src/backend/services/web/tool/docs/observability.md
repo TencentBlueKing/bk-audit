@@ -6,6 +6,7 @@ MySQL 保存执行状态和下一次到期时间。Celery Beat 定期派发扫�
 
 | 配置 | 默认值 | 作用 |
 | --- | --- | --- |
+| `BKAPP_API_TOOL_PREVIEW_CONTENT_TYPES` | `text/markdown,text/html,text/plain,application/json,image/png,image/jpeg,image/gif,image/webp` | 逗号分隔的 MIME 类型列表，覆盖默认值，忽略大小写和首尾空格。显式留空关闭全部预览。仅配置前端可渲染且允许浏览器内联打开的类型。 |
 | `BKAPP_API_TOOL_HTTP_MAX_JSON_BYTES` | 16 MiB | 普通 JSON 和 Multipart 内联 JSON 的读取上限。超限时不解析部分结果。 |
 | `BKAPP_API_TOOL_EXCHANGE_MAX_BYTES` | 1 MiB | 每次调用排查副本的请求与响应正文合计预算。优先保留响应，超限省略正文，业务结果独立处理。 |
 | `BKAPP_API_TOOL_EXECUTE_DEFAULT_TIMEOUT` | 120 秒 | 同步执行和完整同步调试的上游 HTTP 请求与读体预算。 |

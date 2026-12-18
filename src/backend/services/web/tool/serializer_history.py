@@ -21,7 +21,7 @@ class ToolFileMetadataSerializer(serializers.Serializer):
 
 class ToolAttachmentMetadataSerializer(ToolFileMetadataSerializer):
     attachment_id = serializers.UUIDField()
-    previewable = serializers.BooleanField()
+    previewable = serializers.BooleanField(help_text="当前环境是否允许内联预览。CSV 和 PDF 默认仅下载，PDF 导出能力另见 export_formats。")
     export_formats = serializers.ListField(
         child=serializers.ChoiceField(choices=["pdf"]), help_text="可用的导出格式，空列表表示只支持源文件下载。"
     )
@@ -121,4 +121,8 @@ class ToolExecutionAttachmentRequestSerializer(serializers.Serializer):
     export_format = serializers.ChoiceField(
         choices=["pdf"], required=False, help_text="指定 pdf 时强制下载，不传则按 disposition 返回源文件。"
     )
-    disposition = serializers.ChoiceField(choices=["inline", "attachment"], default="attachment")
+    disposition = serializers.ChoiceField(
+        choices=["inline", "attachment"],
+        default="attachment",
+        help_text="默认下载源文件。仅 previewable=true 时 inline 生效，否则仍按 attachment 下载。",
+    )

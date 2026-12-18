@@ -29,7 +29,6 @@ from services.web.tool.execution_context import (
 
 # 兼容历史模块拆分前从这里导入鉴权和附件响应的调用方。
 from services.web.tool.execution_history import (  # noqa: F401
-    PREVIEW_CONTENT_TYPES,
     ToolExecutionAccess,
     attachment_metadata,
     attachment_response,
