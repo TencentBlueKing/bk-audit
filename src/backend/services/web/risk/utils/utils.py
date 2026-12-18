@@ -354,6 +354,7 @@ def flush_pending_callback(token: str, *, source: str) -> None:
     node = TicketNode.objects.filter(callback_token=token).order_by("-timestamp").first()
     if node is None:
         return
+    task_success = None
     if source == "sops":
         task_id = str((payload or {}).get("task_id") or "")
         if task_id and node.sops_task_id and node.sops_task_id != task_id:
@@ -364,6 +365,9 @@ def flush_pending_callback(token: str, *, source: str) -> None:
                 node.sops_task_id,
             )
             return
+        raw_task_success = (payload or {}).get("task_success")
+        if isinstance(raw_task_success, bool):
+            task_success = raw_task_success
     elif source == "itsm":
         ticket_id = str(((payload or {}).get("ticket") or {}).get("id") or "")
         if ticket_id and node.itsm_ticket_id and node.itsm_ticket_id != ticket_id:
@@ -374,10 +378,10 @@ def flush_pending_callback(token: str, *, source: str) -> None:
                 node.itsm_ticket_id,
             )
             return
-    dispatch_node_sync(node, source=source)
+    dispatch_node_sync(node, source=source, task_success=task_success)
 
 
-def dispatch_node_sync(node, *, source: str) -> dict:
+def dispatch_node_sync(node, *, source: str, task_success: Optional[bool] = None) -> dict:
     """回调只做触发器：定位到节点后异步复用 sync_one_auto_result 拉取最新状态。"""
 
     from services.web.risk.constants import TicketNodeStatus
@@ -390,6 +394,14 @@ def dispatch_node_sync(node, *, source: str) -> dict:
     if not cache.add(f"risk:callback:dispatch:{node.id}", 1, timeout=30):
         logger.info("[TicketCallback] duplicate callback ignored, source=%s node_id=%s", source, node.id)
         return {"result": True, "handled": False}
+    if source == "sops" and task_success is not None:
+        from services.web.risk.tasks import apply_sops_task_callback
+
+        apply_sops_task_callback.apply_async(
+            kwargs={"node_id": str(node.id), "callback_success": task_success},
+            countdown=random.uniform(0, 2),
+        )
+        return {"result": True, "handled": True}
     from services.web.risk.tasks import sync_one_auto_result
 
     sync_one_auto_result.apply_async(

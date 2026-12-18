@@ -32,6 +32,7 @@ from apps.permission.handlers.drf import (
     insert_permission_field,
 )
 from apps.permission.handlers.resource_types import ResourceEnum
+from core.permissions import APIGWPermission
 from core.utils.data import (
     get_request_permission_value,
     get_value_by_request_or_path,
@@ -718,12 +719,21 @@ class RiskApproveCallbackViewSet(APIGWViewSet):
 
 class SopsTaskCallbackView(APIView):
     authentication_classes = []
-    permission_classes = []
+    permission_classes = [APIGWPermission]
 
     def post(self, request, token):
-        payload = request.data or {}
+        raw_payload = request.data
+        payload = raw_payload if isinstance(raw_payload, dict) else {}
         task_id = str(payload.get("task_id") or "")
+        raw_task_success = payload.get("task_success")
+        task_success = raw_task_success if isinstance(raw_task_success, bool) else None
         callback_token = str(token or "")
+        logger.info(
+            "[TicketCallback] received, source=sops, token=%s, task_id=%s, payload_type=%s",
+            callback_token[:8],
+            task_id,
+            type(raw_payload).__name__,
+        )
         node = None
         if callback_token:
             node = TicketNode.objects.filter(action=AutoProcess.__name__, callback_token=callback_token).first()
@@ -731,9 +741,17 @@ class SopsTaskCallbackView(APIView):
                 node = None
         if node is None:
             if is_callback_pending(callback_token):
-                store_callback_retry(callback_token, {"task_id": task_id})
+                store_callback_retry(callback_token, {"task_id": task_id, "task_success": task_success})
                 logger.info("[TicketCallback] node not persisted yet, source=sops, task_id=%s", task_id)
             else:
                 logger.warning("[TicketCallback] node not found, source=sops, task_id=%s", task_id)
             return Response({"result": True, "handled": False})
-        return Response(dispatch_node_sync(node, source="sops"))
+        result = dispatch_node_sync(node, source="sops", task_success=task_success)
+        logger.info(
+            "[TicketCallback] handled, source=sops, node_id=%s, risk_id=%s, node_status=%s, handled=%s",
+            node.id,
+            node.risk_id,
+            node.status,
+            result.get("handled"),
+        )
+        return Response(result)

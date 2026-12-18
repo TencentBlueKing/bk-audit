@@ -22,7 +22,7 @@ import math
 import os
 import random
 import time
-from typing import Any
+from typing import Any, Optional
 
 from bk_resource import api
 from bk_resource.settings import bk_resource_settings
@@ -889,6 +889,19 @@ def _sync_approve_node_status(node: TicketNode, ticket: dict) -> None:
     )
 
 
+def _apply_auto_process_status(node: TicketNode, status: dict, task_id: str) -> None:
+    """回填 AutoProcess 节点任务状态及派生展示字段，不修改节点终态/流转状态。"""
+    node.process_result["status"] = status
+    if status.get("state") in SOPSTaskStatus.get_failed_status():
+        node.process_result["failure_hint"] = fill_failure_info(status, task_id=task_id)
+    # 耗时（秒）：冗余到独立整数字段，保证列表按数值排序（JSON 数值排序会按字符串比较出错）
+    node.process_result["duration"] = calc_task_duration(status)
+    node.duration = node.process_result["duration"]
+    # 实际开始时间物化到独立字段，供执行记录筛选/排序；缺失时回退记录创建时间
+    start_ts = calc_task_start_timestamp(status)
+    node.sops_start_time = start_ts if start_ts is not None else (node.sops_start_time or node.timestamp)
+
+
 @celery_app.task(queue="risk", time_limit=settings.DEFAULT_CACHE_LOCK_TIMEOUT)
 def sync_one_auto_result(node_id: str):
     """单节点状态同步：拉外部状态回写 TicketNode，节点已结束则推进风险流转。
@@ -911,18 +924,7 @@ def sync_one_auto_result(node_id: str):
                 task_id = node.process_result.get("task", {}).get("task_id", "")
                 if task_id:
                     status = api.bk_sops.get_task_status(task_id=task_id, bk_biz_id=settings.DEFAULT_BK_BIZ_ID)
-                    # 失败时补全错误信息 error_message 和 failure_hint
-                    if status.get("state") in SOPSTaskStatus.get_failed_status():
-                        node.process_result["failure_hint"] = fill_failure_info(status, task_id=task_id)
-                    node.process_result["status"] = status
-                    # 耗时（秒）：冗余到独立整数字段，保证列表按数值排序（JSON 数值排序会按字符串比较出错）
-                    node.process_result["duration"] = calc_task_duration(status)
-                    node.duration = node.process_result["duration"]
-                    # 实际开始时间物化到独立字段，供执行记录筛选/排序；缺失时回退记录创建时间
-                    start_ts = calc_task_start_timestamp(status)
-                    node.sops_start_time = (
-                        start_ts if start_ts is not None else (node.sops_start_time or node.timestamp)
-                    )
+                    _apply_auto_process_status(node, status, task_id=task_id)
                     node.status = (
                         TicketNodeStatus.FINISHED
                         if node.process_result["status"]["state"]
@@ -957,6 +959,80 @@ def sync_one_auto_result(node_id: str):
         and node.status == TicketNodeStatus.FINISHED
     ):
         process_one_risk.delay(risk_id=node.risk_id)
+
+
+_CALLBACK_DETAIL_RETRY_DELAYS = (5, 15, 30)
+
+
+def _is_sops_terminal_state(state: Optional[str]) -> bool:
+    return state in SOPSTaskStatus.get_finished_status()
+
+
+def _schedule_callback_detail_refresh(node_id: str, retry: int) -> None:
+    """回调已推进流转后，延迟补一次任务详情；短重试，不阻塞关单/转人工。"""
+
+    if retry >= len(_CALLBACK_DETAIL_RETRY_DELAYS):
+        return
+    try:
+        refresh_auto_process_detail.apply_async(
+            kwargs={"node_id": str(node_id), "retry": retry},
+            countdown=_CALLBACK_DETAIL_RETRY_DELAYS[retry],
+        )
+    except Exception:  # NOCC:broad-except(补详情投递失败不影响已完成的关单/转人工)
+        logger_celery.exception("[SopsTaskCallback] Schedule detail refresh failed node_id=%s", node_id)
+
+
+@celery_app.task(queue="risk", time_limit=settings.DEFAULT_CACHE_LOCK_TIMEOUT)
+def apply_sops_task_callback(node_id: str, callback_success: bool):
+    """应用 SOPS 回调结果：直接落终态并推进流转，不依赖即时 get_task_status。"""
+
+    try:
+        with transaction.atomic():
+            node = TicketNode.objects.select_for_update().get(id=node_id)
+            if node.action != AutoProcess.__name__:
+                return
+            existing_status = (node.process_result or {}).get("status") or {}
+            status = dict(existing_status) if isinstance(existing_status, dict) else {}
+            if not _is_sops_terminal_state(status.get("state")):
+                status["state"] = SOPSTaskStatus.FINISHED.value if callback_success else SOPSTaskStatus.FAILED.value
+            node.process_result["status"] = status
+            node.status = TicketNodeStatus.FINISHED
+            node.save(update_fields=["process_result", "status"])
+    except Exception as err:  # NOCC:broad-except(回调落库失败交由周期补偿)
+        logger_celery.exception("[SopsTaskCallback] Apply callback result error %s %s", node_id, err)
+        return
+    # 详情异步补全，不阻塞关单/转人工。
+    _schedule_callback_detail_refresh(node_id, 0)
+    if not node.is_test:
+        process_one_risk.delay(risk_id=node.risk_id)
+
+
+@celery_app.task(queue="risk", time_limit=settings.DEFAULT_CACHE_LOCK_TIMEOUT)
+def refresh_auto_process_detail(node_id: str, retry: int = 0):
+    """回调后的详情补偿：只回填 status 详情/耗时/开始时间/failure_hint，不推进流转。"""
+
+    next_retry = None
+    try:
+        with transaction.atomic():
+            node = TicketNode.objects.select_for_update().get(id=node_id)
+            if node.action != AutoProcess.__name__:
+                return
+            task_id = str((node.process_result or {}).get("task", {}).get("task_id", "") or "")
+            if not task_id:
+                return
+            status = api.bk_sops.get_task_status(task_id=task_id, bk_biz_id=settings.DEFAULT_BK_BIZ_ID)
+            if status.get("state") in SOPSTaskStatus.get_finished_status():
+                _apply_auto_process_status(node, status, task_id=task_id)
+                node.save(update_fields=["process_result", "duration", "sops_start_time"])
+            elif retry + 1 < len(_CALLBACK_DETAIL_RETRY_DELAYS):
+                next_retry = retry + 1
+    except Exception as err:  # NOCC:broad-except(补详情失败不影响已关单/转人工)
+        logger_celery.exception("[SopsTaskCallback] Refresh detail error %s %s", node_id, err)
+        if retry + 1 < len(_CALLBACK_DETAIL_RETRY_DELAYS):
+            _schedule_callback_detail_refresh(node_id, retry + 1)
+        return
+    if next_retry is not None:
+        _schedule_callback_detail_refresh(node_id, next_retry)
 
 
 @periodic_task(
