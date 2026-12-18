@@ -465,7 +465,7 @@ class AssetEtlCommandFlowTests(TestCase):
         reader, writer, storage_writer = CleanGet(), CleanUpdate(), DataStorageUpdate()
 
         def respond(value):
-            response = mock.Mock(status_code=200)
+            response = mock.Mock(status_code=200, history=[])
             response.raise_for_status.return_value = None
             response.json.return_value = {"result": True, "code": "00", "data": deepcopy(value)}
             return response

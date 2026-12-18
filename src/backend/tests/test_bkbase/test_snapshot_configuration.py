@@ -509,7 +509,10 @@ class SnapshotConfigurationTests(TestCase):
         self.assertFalse(any(request[0] != "GET" for request in self.requests))
 
     @override_settings(BKBASE_V4_TENANT="other_tenant")
-    def test_other_tenant_is_rejected_before_discovery(self):
+    def test_other_tenant_can_enter_discovery_while_cross_tenant_binding_is_rejected(self):
+        # 已有绑定属于 default 租户时，other_tenant 上下文必须拒绝跨租户访问
+        self.snapshot.bkbase_v4_resources = deepcopy(self.expected)
+        self.snapshot.save(update_fields=["bkbase_v4_resources"])
         self.configure()
         self.assertEqual(self.snapshot.status, SnapshotRunningStatus.RUNNING)
         self.assertEqual(self.requests, [])
