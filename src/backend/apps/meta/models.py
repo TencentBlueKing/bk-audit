@@ -23,7 +23,7 @@ from bk_audit.constants.log import DEFAULT_EMPTY_VALUE
 from bk_audit.log.models import AuditInstance
 from blueapps.utils.logger import logger
 from django.conf import settings
-from django.db import IntegrityError, models, transaction
+from django.db import models, transaction
 from django.db.models import IntegerField, OuterRef, Q, QuerySet, Subquery, Value
 from django.db.models.aggregates import Count
 from django.db.models.functions import Coalesce
@@ -316,6 +316,7 @@ class System(OperateRecordModel):
         删除系统及其资源
         """
 
+        ResourceTypeTreeLock.acquire()
         self.delete_related_resources()
         SystemRole.objects.filter(system_id=self.system_id).delete()
         SystemDiagnosisConfig.objects.filter(system_id=self.system_id).delete()
@@ -434,6 +435,30 @@ class ResourceTypeTreeNode(NS_Node):
         return f"<ResourceTypeTreeNode {self.pk}→{self.related_id}>"
 
 
+class ResourceTypeTreeLock(models.Model):
+    """
+    资源类型树写入互斥锁
+
+    建根和升根共用全表的 tree_id，移动节点还会修改源树和目标树的区间
+    资源类型保存和删除时先锁定同一条记录，再读取及修改树结构
+    """
+
+    class Meta:
+        verbose_name = gettext_lazy("资源类型树互斥锁")
+        verbose_name_plural = verbose_name
+
+    @classmethod
+    def acquire(cls):
+        """
+        获取资源类型树写入锁
+
+        固定锁记录由迁移初始化，缺失时按唯一主键创建
+        调用方必须处于数据库事务内，锁随最外层事务结束释放
+        REPEATABLE READ 隔离级别下需在事务首次普通查询之前加锁，避免树操作读取旧快照
+        """
+        cls.objects.select_for_update().get_or_create(pk=1)
+
+
 class ResourceTypeMissingAncestor(Exception):
     """缺失祖先资源类型：携带系统与缺失父节点，供同步时回滚并跳过该系统。"""
 
@@ -491,7 +516,12 @@ class ResourceType(OperateRecordModel):
         super().clean()
 
     def save(self, *args, **kwargs):
+        """
+        保存资源类型，并在同一事务内同步树结构
+        """
         with transaction.atomic():
+            ResourceTypeTreeLock.acquire()
+
             self.clean()
             super().save(*args, **kwargs)
             # 同步树
@@ -501,35 +531,39 @@ class ResourceType(OperateRecordModel):
     def delete(self, *args, **kwargs):
         """
         删除节点时：
-        1. 将直接子节点全部提为“森林”根节点；
-        2. 清空子节点的 ancestor 字段；
-        3. 删除自身 tree node；
-        4. 删除自身 ResourceType —— 全程同一事务。
+        1. 获取资源类型写入锁；
+        2. 将直接子节点全部提为“森林”根节点；
+        3. 清空子节点的 ancestor 字段；
+        4. 删除自身 TreeNode 和 ResourceType —— 全程同一事务
         """
 
-        # ① 行级锁自己，防并发
-        self.__class__.objects.select_for_update().filter(pk=self.pk)
+        # ① 获取树写入锁，并读取最新的资源类型
+        ResourceTypeTreeLock.acquire()
+        rt: Optional["ResourceType"] = self.__class__.objects.select_for_update().filter(pk=self.pk).first()
 
-        node: Optional[ResourceTypeTreeNode] = getattr(self, "tree_node", None)
+        if rt is not None:
+            node: Optional[ResourceTypeTreeNode] = getattr(rt, "tree_node", None)
 
-        if node:
-            children: List[ResourceTypeTreeNode] = list(node.get_children())
+            if node:
+                children: List[ResourceTypeTreeNode] = list(node.get_children())
 
-            # ② 移动子节点到根，并锁根节点
-            for child in children:
-                ResourceTypeTreeNode.objects.select_for_update().filter(pk__in=[child.pk, child.get_root().pk])
-                child.move(child.get_root(), pos="last-sibling")
+                # ② 移动子节点到根，每次移动前读取最新区间
+                for child in children:
+                    child = ResourceTypeTreeNode.objects.get(pk=child.pk)
+                    child.move(child.get_root(), pos="last-sibling")
 
-            # ③ 批量清空孩子的 ancestor
-            self.__class__.objects.filter(pk__in=[c.related_id for c in children]).update(ancestor=[])
+                # ③ 批量清空孩子的 ancestor
+                self.__class__.objects.filter(pk__in=[child.related_id for child in children]).update(ancestor=[])
 
-            # ④ 删除自己的 TreeNode
-            node.delete()
+                # ④ 删除自己的 TreeNode
+                node.delete()
 
             # 删除资源类型关联
             ResourceTypeActionRelation.objects.filter(
-                system_id=self.system_id, resource_type_id=self.resource_type_id
+                system_id=rt.system_id,
+                resource_type_id=rt.resource_type_id,
             ).delete()
+
         # ⑤ 同一事务内删除 ResourceType 本身
         super().delete(*args, **kwargs)
 
@@ -554,6 +588,8 @@ class ResourceType(OperateRecordModel):
     @staticmethod
     def _sync_tree(rt: "ResourceType"):
         """
+        调用方必须已在当前事务内获取资源类型树写入锁
+
         确保：
           • 每个 ResourceType 恰有一个 TreeNode
           • TreeNode 的父节点 == rt.ancestor（空则为根）
@@ -561,14 +597,11 @@ class ResourceType(OperateRecordModel):
         # 1. 锁定自身，防并发修改
         rt = ResourceType.objects.select_for_update().select_related(None).get(pk=rt.pk)
 
-        # 2. 获取 / 创建 TreeNode（处理并发）
+        # 2. 获取 / 创建 TreeNode
         try:
             node = rt.tree_node
         except ResourceTypeTreeNode.DoesNotExist:
-            try:
-                node = ResourceTypeTreeNode.add_root(related=rt)
-            except IntegrityError:
-                node = rt.tree_node  # 并发事务已创建
+            node = ResourceTypeTreeNode.add_root(related=rt)
 
         # 3. 解析并锁定目标父节点
         desired_parent: Optional[ResourceTypeTreeNode] = None
@@ -592,12 +625,6 @@ class ResourceType(OperateRecordModel):
         # 环检测
         if desired_parent and (desired_parent == node or desired_parent.is_descendant_of(node)):
             raise ValueError(f"循环依赖：不能把 {node} 移到自身或其后代 {desired_parent} 下")
-
-        # 锁定即将写入的节点
-        lock_ids = [node.pk]
-        if desired_parent:
-            lock_ids.append(desired_parent.pk)
-        ResourceTypeTreeNode.objects.select_for_update().filter(pk__in=lock_ids)
 
         try:
             if desired_parent:

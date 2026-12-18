@@ -93,6 +93,7 @@ from apps.meta.models import (
     GlobalMetaConfig,
     ResourceType,
     ResourceTypeActionRelation,
+    ResourceTypeTreeLock,
     ResourceTypeTreeNode,
     SensitiveObject,
     System,
@@ -672,6 +673,14 @@ class UpdateResourceType(Meta, ModelResource):
     serializer_class = ResourceTypeSerializer
     RequestSerializer = UpdateResourceTypeSerializer
     lookup_field = "unique_id"
+
+    @transaction.atomic
+    def perform_request(self, validated_request_data: dict):
+        """
+        在读取待更新资源类型前获取树写入锁，避免覆盖并发更新的父节点
+        """
+        ResourceTypeTreeLock.acquire()
+        return super().perform_request(validated_request_data)
 
 
 class DeleteResourceType(Meta, ModelResource):
