@@ -16,7 +16,7 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 import abc
-from string import Formatter
+import re
 from typing import Annotated, Any, Dict, List, Literal, Optional, Union
 from urllib.parse import parse_qsl, quote, urlsplit
 from uuid import UUID
@@ -501,6 +501,9 @@ class ApiConfig(BaseModel):
         for name in ("app_code", "app_secret", "operator"):
             if (position, name) in targets:
                 raise ValueError(gettext("请求参数 %s.%s 与 IEOP 认证参数冲突") % (position, name))
+        # IEOP POST 会尝试将 data 字符串解包为 JSON，受保护的参数必须保持原值。
+        if position == ApiVariablePosition.BODY and (position, "data") in targets:
+            raise ValueError(gettext("请求参数 body.data 会被 IEOP 解包，不能用于动态依赖或轮询映射"))
 
     @field_validator('headers')
     @classmethod
@@ -891,13 +894,12 @@ class ApiPollRequest(BaseModel):
         url = urlsplit(self.url)
         if "{" in url.query or "}" in url.query:
             raise ValueError(gettext("请在 parameters 中配置轮询 Query 参数"))
-        fields = set()
-        for _, field_name, format_spec, conversion in Formatter().parse(url.path):
-            if field_name is None:
-                continue
-            if not field_name or format_spec or conversion:
-                raise ValueError(gettext("轮询路径只能使用命名占位符"))
-            fields.add(field_name)
+        # 运行时按字面量替换 {name}，拒绝转义和格式说明符，避免提交后无法轮询。
+        placeholder = re.compile(r"\{([^{}:!]+)\}")
+        fields = set(placeholder.findall(url.path))
+        remainder = placeholder.sub("", url.path)
+        if "{" in remainder or "}" in remainder:
+            raise ValueError(gettext("轮询路径只能使用命名占位符"))
 
         positions = [(param.position, param.name) for param in self.parameters]
         if len(positions) != len(set(positions)):

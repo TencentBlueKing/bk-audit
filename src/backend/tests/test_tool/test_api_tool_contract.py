@@ -354,6 +354,44 @@ def test_poll_url_preserves_unrelated_query_and_same_name_in_other_positions(asy
     assert saved["output_config"]["polling"]["poll_request"]["url"] == poll["url"]
 
 
+@pytest.mark.parametrize("path", ["/{{v1}}/{task_id}", "/{task_id:}", "/{task_id!s}", "/{task_id"])
+def test_poll_path_rejects_unsupported_syntax_on_save_and_trial(async_config, path):
+    poll = async_config["output_config"]["polling"]["poll_request"]
+    poll["url"] = "https://sample.example" + path
+    with pytest.raises(SerializerValidationError, match="命名占位符"):
+        serializers.validate_api_tool_config(async_config)
+    trial = serializers.ToolExecuteDebugSerializer(
+        data={
+            "tool_type": "api",
+            "config": async_config,
+            "params": {"debug_stage": "poll", "poll_params": [{"position": "path", "name": "task_id", "value": "123"}]},
+        }
+    )
+    assert not trial.is_valid()
+    assert "命名占位符" in str(trial.errors["config"])
+
+
+def test_ieop_poll_rejects_data_body_on_save_and_trial(async_config):
+    async_config["api_config"]["auth_config"] = {
+        "method": "ieop_auth",
+        "config": {"app_code": "sample", "app_secret": "test", "secret_id": "sample", "secret_key": "test"},
+    }
+    poll = async_config["output_config"]["polling"]["poll_request"]
+    poll.update(method="POST", url="https://sample.example/v1/tasks")
+    poll["parameters"][0].update(position="body", name="data")
+    with pytest.raises(SerializerValidationError, match=r"body\.data"):
+        serializers.validate_api_tool_config(async_config)
+    trial = serializers.ToolExecuteDebugSerializer(
+        data={
+            "tool_type": "api",
+            "config": async_config,
+            "params": {"debug_stage": "poll", "poll_params": [{"position": "body", "name": "data", "value": "123"}]},
+        }
+    )
+    assert not trial.is_valid()
+    assert "body.data" in str(trial.errors["config"])
+
+
 def test_async_configuration_accepts_polling_and_defaults_to_ten_seconds(async_config):
     config = ApiToolConfig.model_validate(async_config).model_dump(mode="json")
     assert config["output_config"]["polling"]["poll_interval_seconds"] == 10

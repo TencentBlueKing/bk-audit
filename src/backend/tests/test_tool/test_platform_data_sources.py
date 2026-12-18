@@ -1017,6 +1017,24 @@ def test_dynamic_dependency_rejects_static_url_and_duplicate_split_names():
         ApiToolConfig.model_validate(config)
 
 
+@pytest.mark.parametrize("target", ["selected", "dependency"])
+def test_ieop_rejects_dynamic_data_body_without_changing_legacy_inputs(target):
+    source = SimpleNamespace(uid="c28fa9de-af1f-4a27-8d1e-aa0ef7e82f91")
+    selected = _dynamic_field("selected", source, {"owner": "owner"})
+    owner = _field("owner", "single_person_select")
+    config = _config(selected, owner)
+    config["api_config"]["auth_config"] = {
+        "method": "ieop_auth",
+        "config": {"app_code": "sample", "app_secret": "test", "secret_id": "sample", "secret_key": "test"},
+    }
+    (selected if target == "selected" else owner)["var_name"] = "data"
+    with pytest.raises(ValueError, match=r"body\.data"):
+        ApiToolConfig.model_validate(config)
+    # 普通输入仍保留 IEOP 对 data 字符串的历史解包行为。
+    config["input_variable"] = [_field("data", "input")]
+    ApiToolConfig.model_validate(config)
+
+
 @pytest.mark.parametrize("target", ["before", "after", "dynamic", "time", "page", "page_size", "auth"])
 def test_dynamic_field_reserves_its_final_request_target(target):
     source = SimpleNamespace(uid="c28fa9de-af1f-4a27-8d1e-aa0ef7e82f91")

@@ -399,6 +399,8 @@ sequenceDiagram
 
 ### 试调轮询
 
+轮询 URL 路径仅支持已声明的 `{参数名}` 占位符，不支持转义花括号、格式说明符或转换标记。IEOP POST 的 `body.data` 会尝试按 JSON 解包，因此不能绑定轮询映射、动态选值及其依赖；普通输入仍沿用原有解包行为。
+
 `params.poll_params` 是对象数组。每项必填 `position`、`name` 和非 `null` 的 `value`。`position` 可取 `path`、`query` 或 `body`。保存配置时的固定路径值与试调路径值均须是非空字符串或整数，且不能为 `.` 或 `..`。Query 和 Body 值仍按各自位置接收 JSON 值。按 `poll_request.parameters` 的位置和名称组合各填一项。不同位置的同名参数可填不同值。轮询 Query 参数、提交时的动态选值及其依赖的 Query 参数都不能与各自 URL 中已有的查询参数重名，即使 URL 中的值为空。使用 IEOP 认证时，轮询的 GET Query 或 POST Body 中不能映射 `app_code`、`app_secret`、`operator`，这些参数由认证组件写入。缺项、多项、重复组合或非法值均返回 400。没有轮询参数时传空数组。可先省略任务 ID 提取、状态和结果映射。
 
 ```json
