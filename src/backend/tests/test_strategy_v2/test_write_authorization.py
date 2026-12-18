@@ -422,7 +422,7 @@ class TestWriteAuthorization(TestCase):
             patch.object(flow_operation, "assert_detached"),
             patch.object(RuleAuditController, "storage_nodes", [DorisStorageNode]),
             patch.object(RuleAuditController, "check_flow_status"),
-            patch.object(flow, "bk_resource_settings", SimpleNamespace(PLATFORM_AUTH_ACCESS_USERNAME="operator")),
+            patch.object(flow, "get_bkbase_v4_platform_username", return_value="operator"),
             patch.object(flow, "resource_lock"),
         ):
             from services.web.analyze.constants import FlowDataSourceNodeType
