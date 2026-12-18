@@ -484,12 +484,12 @@ class TestIAMV4ApplyResource(SimpleTestCase):
 
 
 class TestIAMV4SystemResources(SimpleTestCase):
-    def test_retrieve_system_uses_rabc_path(self):
+    def test_retrieve_system_uses_rbac_path(self):
         resource = RetrieveSystemResource()
 
         url = resource.build_url({"system_id": "bk-audit"})
 
-        self.assertTrue(url.endswith("/api/v1/open/rabc/share/model/systems/bk-audit/"))
+        self.assertTrue(url.endswith("/api/v1/open/rbac/share/model/systems/bk-audit/"))
 
     def test_retrieve_system_accepts_fields_query(self):
         resource = RetrieveSystemResource()
