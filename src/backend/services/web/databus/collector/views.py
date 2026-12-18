@@ -33,6 +33,7 @@ from apps.permission.handlers.drf import (
     insert_permission_field,
 )
 from core.exceptions import PermissionException, ValidationError
+from services.web.databus.collector.serializers import GetApiPushRequestSerializer
 from services.web.databus.models import CollectorConfig
 
 
@@ -85,16 +86,16 @@ class CollectorsViewSet(ResourceViewSet):
             "get_bcs_yaml_template",
         ]:
             return []
-        if self.action in ["create", "bcs_collector", "create_api_push"]:
+        if self.action in ["create", "bcs_collector"]:
             return [
                 SystemPermissionHandler.generate_permission(
                     [ActionEnum.EDIT_SYSTEM], get_instance_id=self.get_create_system_id
                 )
             ]
-        if self.action in ["api_push", "api_push_tail_log"]:
+        if self.action in ["api_push", "create_api_push", "api_push_tail_log"]:
             return [
                 SystemPermissionHandler.generate_permission(
-                    [ActionEnum.EDIT_SYSTEM], get_instance_id=self.get_query_system_id
+                    [ActionEnum.EDIT_SYSTEM], get_instance_id=self.get_api_push_system_id
                 )
             ]
         if self.action == "join_data":
@@ -142,6 +143,13 @@ class CollectorsViewSet(ResourceViewSet):
 
     def get_query_system_id(self):
         return CharField().run_validation(self.request.query_params.get("system_id", empty))
+
+    def get_api_push_system_id(self):
+        # 与 ResourceRoute 读取同一份输入；采集项只按已鉴权的系统查本地绑定。
+        data = self.request.data if self.action == "create_api_push" else self.request.query_params
+        serializer = GetApiPushRequestSerializer(data=data)
+        serializer.is_valid(raise_exception=True)
+        return serializer.validated_data["system_id"]
 
     resource_routes = [
         ResourceRoute(
@@ -278,7 +286,7 @@ class DataIdEtlViewSet(DataIdBase, ResourceViewSet):
         return []
 
     resource_routes = [
-        ResourceRoute("POST", resource.databus.collector.data_id_etl_storage),
+        ResourceRoute("POST", resource.databus.collector.data_id_etl_storage, decorators=[_mark_collector_etl_save]),
         ResourceRoute("POST", resource.databus.collector.data_id_etl_preview, endpoint="preview"),
         ResourceRoute(
             "GET", resource.databus.collector.data_id_etl_field_history, pk_field="bk_data_id", endpoint="field_history"

@@ -20,12 +20,13 @@ import datetime
 import json
 
 from bk_resource import api
-from bk_resource.exceptions import APIRequestError
+from bk_resource.exceptions import APIRequestError, IAMNoPermission
 from blueapps.utils.logger import logger
 from django.utils import timezone
 from django.utils.timezone import get_default_timezone
 from rest_framework.settings import api_settings
 
+from core.tenant import use_multi_tenant_mode
 from services.web.bkbase import source as bkbase_source
 from services.web.bkbase.exceptions import BKBaseResourceMappingError
 from services.web.databus.constants import SourcePlatformChoices
@@ -36,6 +37,8 @@ class TailLogHandler:
     """
     最近日志处理
     """
+
+    use_tenant_admin = False
 
     @classmethod
     def get_instance(cls, collector: CollectorConfig) -> "TailLogHandler":
@@ -63,7 +66,9 @@ class TailLogHandler:
     def sync(self):
         try:
             self.load_tail_log()
-        except (APIRequestError, BKBaseResourceMappingError) as err:
+        except (APIRequestError, IAMNoPermission, BKBaseResourceMappingError) as err:
+            if isinstance(err, IAMNoPermission) and not self.use_tenant_admin:
+                raise
             logger.warning(
                 "[GetCollectorTailLogError] CollectorConfigID => %s; ErrorType => %s",
                 self.collector.collector_config_id,
@@ -78,6 +83,9 @@ class TailLogHandler:
                     self.collector.collector_config_id,
                     type(err).__name__,
                 )
+        # BKLog 也会将分区错误转为空列表；没有有效时间时不能据此清空历史记录。
+        if self.use_tenant_admin and self.tail_log_time is None:
+            return
         self.collector.tail_log_time = self.tail_log_time
         self.collector.save(update_fields=["tail_log_time"])
 
@@ -87,8 +95,14 @@ class BkLogTailLogHandler(TailLogHandler):
     日志平台最近日志获取
     """
 
+    @property
+    def use_tenant_admin(self):
+        return use_multi_tenant_mode()
+
     def load_tail_log(self):
-        self.tail_logs = api.bk_log.get_collector_tail_log(collector_config_id=self.collector.collector_config_id)
+        # 后台定时任务无个人登录态；复用同一 tail 接口的平台鉴权资源。
+        resource = api.bk_log.get_api_push_tail_log if self.use_tenant_admin else api.bk_log.get_collector_tail_log
+        self.tail_logs = resource(collector_config_id=self.collector.collector_config_id)
 
     def parse_log_time(self):
         self.tail_log_time = datetime.datetime.strptime(
