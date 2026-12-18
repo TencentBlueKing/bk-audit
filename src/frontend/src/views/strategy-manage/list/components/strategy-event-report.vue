@@ -38,7 +38,7 @@
             {{ strategyData.report_auto_render ? t('已开启') : t('已关闭') }}
           </render-info-item>
           <render-info-item :label="t('更新人')">
-            {{ strategyData.updated_by || '--' }}
+            <audit-user-display :user-id="strategyData.updated_by" />
           </render-info-item>
           <render-info-item :label="t('更新时间')">
             {{ strategyData.updated_at || '--' }}

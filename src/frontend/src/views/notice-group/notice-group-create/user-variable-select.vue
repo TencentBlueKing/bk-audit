@@ -41,7 +41,7 @@
       <bk-option
         v-for="(item) in filterData"
         :key="item.id"
-        :label="`${item.username}(${item.display_name})`"
+        :label="item.label || `${item.username}(${item.display_name})`"
         :value="item.username" />
     </template>
   </bk-select>
@@ -70,7 +70,8 @@
   interface Option{
     display_name: string,
     username: string,
-    id:number
+    id: number | string,
+    label?: string
   }
   interface Emits {
     (e: 'update:modelValue', value:Array<string>): void
