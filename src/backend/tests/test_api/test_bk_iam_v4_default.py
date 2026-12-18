@@ -1,11 +1,13 @@
 # -*- coding: utf-8 -*-
 import importlib
+import json
 from unittest import mock
 
 from bk_resource.exceptions import APIRequestError, ValidateException
+from blueapps.utils.local import request_local
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
-from django.test import SimpleTestCase
+from django.test import RequestFactory, SimpleTestCase, override_settings
 from requests.exceptions import HTTPError
 
 from api.bk_iam_v4.default import (
@@ -17,6 +19,7 @@ from api.bk_iam_v4.default import (
     GeneratePermApplyUrlResource,
     ListAuthorizationSubjectResource,
     ListAuthorizedResourceResource,
+    ListSystemResource,
     RetrieveSystemResource,
     RevokeAuthorizationResource,
 )
@@ -30,9 +33,50 @@ def _mock_response(data):
     return response
 
 
+@override_settings(
+    APP_CODE="audit",
+    SECRET_KEY="test-secret",
+    BK_TENANT_ID="tenant-a",
+    BK_RESOURCE={
+        "PLATFORM_AUTH_ENABLED": True,
+        "PLATFORM_AUTH_ACCESS_USERNAME": "platform",
+        "PLATFORM_AUTH_ACCESS_TOKEN": "test-token",
+    },
+)
+class TestIAMV4GatewayIdentity(SimpleTestCase):
+    @mock.patch("sys.argv", ["manage.py", "deploy_check"])
+    def test_list_systems_background_identity(self):
+        for multi_tenant in (True, False):
+            with self.subTest(multi_tenant=multi_tenant), self.settings(BKPAAS_MULTI_TENANT_MODE=multi_tenant):
+                resource = ListSystemResource()
+                resource.session.request = mock.Mock(return_value=_mock_response({"count": 0, "results": []}))
+                self.assertEqual(resource.fetch_all(), [])
+                headers = resource.session.request.call_args.kwargs["headers"]
+                expected = {"bk_app_code": "audit", "bk_app_secret": "test-secret"}
+                if multi_tenant:
+                    self.assertEqual(headers["X-Bk-Tenant-Id"], "tenant-a")
+                    self.assertNotIn("cookie", headers)
+                else:
+                    expected.update(bk_username="platform", access_token="test-token")
+                    self.assertNotIn("X-Bk-Tenant-Id", headers)
+                self.assertEqual(json.loads(headers["x-bkapi-authorization"]), expected)
+
+    @override_settings(BKPAAS_MULTI_TENANT_MODE=True)
+    def test_operator_is_not_gateway_identity(self):
+        headers = ListAuthorizationSubjectResource().build_header({"operator": "operator_user", "_is_backend": True})
+        self.assertEqual(headers["X-Bkiam-Operator"], "operator_user")
+        self.assertEqual(
+            json.loads(headers["x-bkapi-authorization"]), {"bk_app_code": "audit", "bk_app_secret": "test-secret"}
+        )
+
+
 class TestIAMV4AuthResources(SimpleTestCase):
-    @mock.patch("api.bk_iam_v4.default.IAMV4BaseResource.build_header", return_value={})
-    def test_direct_auth_uses_system_path_and_body(self, _mock_build_header):
+    @override_settings(BKPAAS_MULTI_TENANT_MODE=True, APP_CODE="audit", SECRET_KEY="test-secret")
+    @mock.patch("bk_resource.contrib.bk_api.is_backend", return_value=False)
+    def test_direct_auth_uses_system_path_and_body(self, _mock_backend):
+        request = RequestFactory().get("/")
+        request.COOKIES = {"bk_token": "user-token"}
+        self.enterContext(mock.patch.object(request_local, "request", request, create=True))
         resource = DirectAuthResource()
         resource.session.request = mock.Mock(return_value=_mock_response({"allowed": True}))
 
@@ -48,6 +92,11 @@ class TestIAMV4AuthResources(SimpleTestCase):
         self.assertEqual(result, {"allowed": True})
         kwargs = resource.session.request.call_args.kwargs
         self.assertEqual(kwargs["method"], "POST")
+        self.assertNotIn("cookie", kwargs["headers"])
+        self.assertEqual(
+            json.loads(kwargs["headers"]["x-bkapi-authorization"]),
+            {"bk_app_code": "audit", "bk_app_secret": "test-secret"},
+        )
         self.assertTrue(kwargs["url"].endswith("/api/v1/open/rbac/authorization/systems/bk-audit/auth/"))
         self.assertNotIn("system_id", kwargs["json"])
         self.assertEqual(kwargs["json"]["subject"], {"type": "user", "id": "admin"})
@@ -248,7 +297,7 @@ class TestIAMV4RoleResources(SimpleTestCase):
         kwargs = resource.session.request.call_args.kwargs
         self.assertEqual(kwargs["json"][0]["resources"], [{"type": "notice_group", "id": "notice-1"}])
 
-    @mock.patch("api.bk_iam_v4.default.bk_resource_settings.PLATFORM_AUTH_ACCESS_USERNAME", "system_operator")
+    @mock.patch("core.tenant.bk_resource_settings.PLATFORM_AUTH_ACCESS_USERNAME", "system_operator")
     def test_add_authorization_uses_default_operator_header(self):
         resource = AddAuthorizationResource()
 
@@ -332,7 +381,7 @@ class TestIAMV4RoleResources(SimpleTestCase):
         with self.assertRaises(ValidateException):
             resource.request({"system_id": "bk-audit", "role_id": "scene_admin"})
 
-    @mock.patch("api.bk_iam_v4.default.bk_resource_settings.PLATFORM_AUTH_ACCESS_USERNAME", "system_operator")
+    @mock.patch("core.tenant.bk_resource_settings.PLATFORM_AUTH_ACCESS_USERNAME", "system_operator")
     def test_revoke_authorization_uses_default_operator_header(self):
         resource = RevokeAuthorizationResource()
 
@@ -412,7 +461,7 @@ class TestIAMV4RoleResources(SimpleTestCase):
         self.assertEqual(kwargs["headers"]["X-Bkiam-Operator"], "operator_user")
         self.assertNotIn("operator", kwargs["json"])
 
-    @mock.patch("api.bk_iam_v4.default.bk_resource_settings.PLATFORM_AUTH_ACCESS_USERNAME", "system_operator")
+    @mock.patch("core.tenant.bk_resource_settings.PLATFORM_AUTH_ACCESS_USERNAME", "system_operator")
     def test_list_authorization_subject_uses_default_operator_header(self):
         resource = ListAuthorizationSubjectResource()
 
