@@ -244,6 +244,11 @@ class RiskApproveCallback(RiskMeta):
         callback_token = validated_request_data.get("callback_token") or ""
         ticket = validated_request_data.get("ticket") or {}
         ticket_id = str(ticket.get("id") or "")
+        logger.info(
+            "[TicketCallback] received, source=itsm, token=%s, ticket_id=%s",
+            str(callback_token)[:8],
+            ticket_id,
+        )
         node = None
         if ticket_id:
             node = TicketNode.objects.filter(action=ForApprove.__name__, itsm_ticket_id=ticket_id).first()
@@ -255,10 +260,19 @@ class RiskApproveCallback(RiskMeta):
             if is_callback_pending(callback_token):
                 store_callback_retry(callback_token, {"ticket": ticket})
                 return {"result": True, "message": "success"}
+            logger.warning("[TicketCallback] node not found, source=itsm, ticket_id=%s", ticket_id)
             return {"result": False, "message": "invalid callback"}
         if not callback_token or node.callback_token != callback_token:
+            logger.warning("[TicketCallback] token mismatch, source=itsm, node_id=%s", node.id)
             return {"result": False, "message": "invalid callback"}
-        dispatch_node_sync(node, source="itsm")
+        result = dispatch_node_sync(node, source="itsm")
+        logger.info(
+            "[TicketCallback] handled, source=itsm, node_id=%s, risk_id=%s, node_status=%s, handled=%s",
+            node.id,
+            node.risk_id,
+            node.status,
+            result.get("handled"),
+        )
         return {"result": True, "message": "success"}
 
 

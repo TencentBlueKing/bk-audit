@@ -1185,7 +1185,14 @@ class AutoProcess(RiskFlowBaseHandler):
             return None
         # 查询状态是幂等操作。异常统一抛出，由 process_one_risk 计数并封顶转人工，
         # 避免依赖不稳定的错误码/HTTP 状态码分类。
+        existing_status = ((node.process_result or {}).get("status") or {}) if node is not None else {}
         status = api.bk_sops.get_task_status(task_id=task_id, bk_biz_id=settings.DEFAULT_BK_BIZ_ID)
+        if (
+            existing_status.get("state") in SOPSTaskStatus.get_finished_status()
+            and status.get("state") not in SOPSTaskStatus.get_finished_status()
+        ):
+            # 终态单调保护：回调已落终态后，随后一次查询返回 RUNNING 不能把任务拉回处理中。
+            status = existing_status
         process_result = {"status": status}
         process_result = self._attach_failure_hint(process_result, task_id=task_id)
         # 状态写回任务所属节点，避免落到后来插入的人工处理节点上。
