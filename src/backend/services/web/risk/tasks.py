@@ -47,7 +47,7 @@ from apps.itsm.constants import TicketStatus
 from apps.meta.constants import ConfigLevelChoices
 from apps.meta.models import GlobalMetaConfig
 from apps.notice.handlers import ErrorMsgHandler
-from apps.sops.constants import SOPSTaskStatus
+from apps.sops.constants import SOPSTaskOperation, SOPSTaskStatus
 from core.lock import CacheLock, lock
 from core.observability import (
     OBSERVATION_METRIC_STATUS_ERROR,
@@ -930,6 +930,15 @@ def _sync_approve_node_status(node: TicketNode, ticket: dict) -> None:
         node.status = TicketNodeStatus.FINISHED
         return
 
+    existing_status = (node.process_result or {}).get("status") or {}
+    if (
+        existing_status.get("current_status") in TicketStatus.get_finished_status()
+        and status.get("current_status") not in TicketStatus.get_finished_status()
+    ):
+        # 终态单调保护：已结束审批不因随后一次 RUNNING 响应被降级。
+        node.status = TicketNodeStatus.FINISHED
+        return
+
     node.process_result["status"] = status
     node.status = (
         TicketNodeStatus.FINISHED
@@ -960,8 +969,46 @@ def _sync_one_fail_key(node_id: str) -> str:
     return f"{_SYNC_ONE_FAIL_PREFIX}{node_id}"
 
 
+def _revoke_long_term_auto_process_nodes(risk_id: str) -> bool:
+    """自动关单前先撤销风险下仍在执行的 SOPS 套餐任务；任一失败则放弃关单。"""
+
+    nodes = list(
+        TicketNode.objects.filter(
+            risk_id=risk_id,
+            action=AutoProcess.__name__,
+            status=TicketNodeStatus.RUNNING,
+            is_test=False,
+        ).only("id", "process_result")
+    )
+    for node in nodes:
+        task_id = str((node.process_result or {}).get("task", {}).get("task_id", "") or "")
+        if not task_id:
+            logger_celery.warning(
+                "[SyncAutoResult] long-term failure revoke skipped: missing task_id risk_id=%s node_id=%s",
+                risk_id,
+                node.id,
+            )
+            return False
+        try:
+            api.bk_sops.operate_task(
+                bk_biz_id=settings.DEFAULT_BK_BIZ_ID,
+                task_id=task_id,
+                action=SOPSTaskOperation.REVOKE,
+            )
+        except Exception as err:  # NOCC:broad-except(撤销失败不自动关单，留待后续重试/人工处理)
+            logger_celery.warning(
+                "[SyncAutoResult] long-term failure revoke failed risk_id=%s node_id=%s task_id=%s err=%s",
+                risk_id,
+                node.id,
+                task_id,
+                err,
+            )
+            return False
+    return True
+
+
 def _handle_sync_one_failure(node_id: str) -> None:
-    """外部状态查询多次失败时，对超过一年的存量风险自动关单并结束节点。"""
+    """外部状态查询多次失败时，对超过一年的存量风险执行撤销并自动关单。"""
 
     if not node_id:
         return
@@ -990,13 +1037,34 @@ def _handle_sync_one_failure(node_id: str) -> None:
         one_year_ago = timezone.now() - datetime.timedelta(days=_RISK_LONG_TERM_CLOSE_DAYS)
         if risk.created_at > one_year_ago or node.timestamp > one_year_ago.timestamp():
             return
+        if node.action == ForApprove.__name__:
+            # 审批节点无本链路可用的撤销动作，保留给人工/后续处理，避免风险已关审批单仍在途。
+            logger_celery.warning(
+                "[SyncAutoResult] long-term failure skip auto close for approval node risk_id=%s node_id=%s",
+                risk.risk_id,
+                node.id,
+            )
+            return
+        if not _revoke_long_term_auto_process_nodes(risk.risk_id):
+            return
         with transaction.atomic():
             locked_node = TicketNode.objects.select_for_update().filter(id=node.id).first()
             if locked_node is None or locked_node.status != TicketNodeStatus.RUNNING:
                 return
-            locked_node.status = TicketNodeStatus.FINISHED
-            locked_node.last_synced_at = timezone.now()
-            locked_node.save(update_fields=["status", "last_synced_at"])
+            locked_nodes = list(
+                TicketNode.objects.select_for_update().filter(
+                    risk_id=risk.risk_id,
+                    action=AutoProcess.__name__,
+                    status=TicketNodeStatus.RUNNING,
+                    is_test=False,
+                )
+            )
+            now = timezone.now()
+            for locked_node_item in locked_nodes:
+                locked_node_item.status = TicketNodeStatus.FINISHED
+                locked_node_item.last_synced_at = now
+            if locked_nodes:
+                TicketNode.objects.bulk_update(locked_nodes, ["status", "last_synced_at"])
         CloseRisk(
             risk_id=risk.risk_id,
             operator=bk_resource_settings.PLATFORM_AUTH_ACCESS_USERNAME,
@@ -1030,19 +1098,26 @@ def sync_one_auto_result(node_id: str):
             elif node.action == AutoProcess.__name__:
                 task_id = node.process_result.get("task", {}).get("task_id", "")
                 if task_id:
+                    existing_status = (node.process_result or {}).get("status") or {}
                     status = api.bk_sops.get_task_status(task_id=task_id, bk_biz_id=settings.DEFAULT_BK_BIZ_ID)
-                    _apply_auto_process_status(node, status, task_id=task_id)
-                    node.status = (
-                        TicketNodeStatus.FINISHED
-                        if node.process_result["status"]["state"]
-                        in [
-                            SOPSTaskStatus.EXPIRED,
-                            SOPSTaskStatus.FINISHED,
-                            SOPSTaskStatus.FAILED,
-                            SOPSTaskStatus.REVOKED,
-                        ]
-                        else TicketNodeStatus.RUNNING
-                    )
+                    if _is_sops_terminal_state(existing_status.get("state")) and not _is_sops_terminal_state(
+                        status.get("state")
+                    ):
+                        # 终态单调保护：回调已落终态后，随后一次查询返回 RUNNING 不能把节点拉回处理中。
+                        node.status = TicketNodeStatus.FINISHED
+                    else:
+                        _apply_auto_process_status(node, status, task_id=task_id)
+                        node.status = (
+                            TicketNodeStatus.FINISHED
+                            if node.process_result["status"]["state"]
+                            in [
+                                SOPSTaskStatus.EXPIRED,
+                                SOPSTaskStatus.FINISHED,
+                                SOPSTaskStatus.FAILED,
+                                SOPSTaskStatus.REVOKED,
+                            ]
+                            else TicketNodeStatus.RUNNING
+                        )
                 else:
                     node.status = TicketNodeStatus.FINISHED
             # 其他节点只需要判断不为最后一个，则关闭
@@ -1129,6 +1204,11 @@ def refresh_auto_process_detail(node_id: str, retry: int = 0):
         with transaction.atomic():
             node = TicketNode.objects.select_for_update().get(id=node_id)
             if node.action != AutoProcess.__name__:
+                return
+            if node.status != TicketNodeStatus.FINISHED or not _is_sops_terminal_state(
+                ((node.process_result or {}).get("status") or {}).get("state")
+            ):
+                # 节点已被手动重试重置为 RUNNING 时，旧回调遗留的详情刷新不能覆盖新状态。
                 return
             task_id = str((node.process_result or {}).get("task", {}).get("task_id", "") or "")
             if not task_id:

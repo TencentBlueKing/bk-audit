@@ -1529,6 +1529,8 @@ class RetryAutoProcess(RiskMeta):
                 risk.status = RiskStatus.AUTO_PROCESS
                 risk.current_operator = []
                 risk.save(update_fields=["status", "current_operator"])
+        # 手动重试会再次收到 SOPS 回调：清掉上次失败回调的 30s 分发去重锁，避免新回调被误判重复。
+        cache.delete(f"risk:callback:dispatch:{node.id}")
         # 回源一次最新状态：让 sops_state/attempts 反映本次重试（重试时刻 = 被重试节点的最新 start_time）。
         # SOPS 尚未翻转时（仍为失败态）保留"已发起重试"的执行中标记，由兜底同步修正
         try:

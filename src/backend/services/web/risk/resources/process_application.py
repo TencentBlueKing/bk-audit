@@ -148,9 +148,7 @@ class ListAllProcessApplications(ProcessApplicationMeta):
                 risk_id__in=Risk.load_authed_risks(action=ActionEnum.LIST_RISK).values("risk_id")
             )
             # 清理掉默认排序，避免 DISTINCT 把 timestamp 带入去重维度；有效 pa_id 走索引去重
-            pa_ids = set(
-                nodes.exclude(pa_id__isnull=True).order_by().values_list("pa_id", flat=True).distinct()
-            )
+            pa_ids = set(nodes.exclude(pa_id__isnull=True).order_by().values_list("pa_id", flat=True).distinct())
             # 历史遗留的 NULL 脏数据只对自身走规则链路兜底，避免拖累正常记录使用 pa_id 索引
             if nodes.filter(pa_id__isnull=True).exists():
                 null_nodes = nodes.filter(pa_id__isnull=True)

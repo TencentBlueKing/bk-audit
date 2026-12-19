@@ -249,13 +249,70 @@ class CallbackReconcileTest(TestCase):
                 "services.web.risk.tasks.api.bk_sops.get_task_status",
                 side_effect=RuntimeError("gateway timeout"),
             ),
+            mock.patch("services.web.risk.tasks.api.bk_sops.operate_task") as mock_revoke,
             mock.patch("services.web.risk.tasks.CloseRisk") as mock_close,
         ):
             for _ in range(settings.PROCESS_RISK_MAX_RETRY):
                 sync_one_auto_result(str(node.id))
 
+        mock_revoke.assert_called_once()
+        self.assertEqual(mock_revoke.call_args.kwargs["task_id"], "old-task")
         mock_close.assert_called_once()
         self.assertEqual(mock_close.call_args.kwargs["risk_id"], risk.risk_id)
         node.refresh_from_db()
         self.assertEqual(node.status, TicketNodeStatus.FINISHED)
         self.assertIsNotNone(node.last_synced_at)
+
+    def test_long_term_sync_failure_does_not_close_when_revoke_failed(self):
+        risk = self._create_risk(RiskStatus.AUTO_PROCESS, "long-term-revoke-fail")
+        old_dt = timezone.now() - datetime.timedelta(days=400)
+        Risk.objects.filter(pk=risk.pk).update(created_at=old_dt)
+        node = self._create_node(
+            risk,
+            "AutoProcess",
+            callback_token="",
+            timestamp=old_dt.timestamp(),
+        )
+        node.process_result = {"task": {"task_id": "old-task"}, "status": {"state": "RUNNING"}}
+        node.save(update_fields=["process_result"])
+
+        cache = CursorCache()
+        with (
+            mock.patch("services.web.risk.tasks.cache", cache),
+            mock.patch(
+                "services.web.risk.tasks.api.bk_sops.get_task_status",
+                side_effect=RuntimeError("gateway timeout"),
+            ),
+            mock.patch(
+                "services.web.risk.tasks.api.bk_sops.operate_task",
+                side_effect=RuntimeError("revoke failed"),
+            ),
+            mock.patch("services.web.risk.tasks.CloseRisk") as mock_close,
+        ):
+            for _ in range(settings.PROCESS_RISK_MAX_RETRY):
+                sync_one_auto_result(str(node.id))
+
+        mock_close.assert_not_called()
+        node.refresh_from_db()
+        self.assertEqual(node.status, TicketNodeStatus.RUNNING)
+
+    def test_sync_keeps_terminal_against_stale_running(self):
+        risk = self._create_risk(RiskStatus.AUTO_PROCESS, "sync-terminal")
+        node = self._create_node(risk, "AutoProcess", callback_token="token")
+        node.process_result = {"task": {"task_id": "task-1"}, "status": {"state": "FINISHED"}}
+        node.status = TicketNodeStatus.FINISHED
+        node.save(update_fields=["process_result", "status"])
+
+        with (
+            mock.patch(
+                "services.web.risk.tasks.api.bk_sops.get_task_status",
+                mock.Mock(return_value={"state": "RUNNING"}),
+            ),
+            mock.patch("services.web.risk.tasks.process_one_risk.delay") as mock_process,
+        ):
+            sync_one_auto_result(str(node.id))
+
+        node.refresh_from_db()
+        self.assertEqual(node.status, TicketNodeStatus.FINISHED)
+        self.assertEqual(node.process_result["status"]["state"], "FINISHED")
+        mock_process.assert_called_once_with(risk_id=risk.risk_id)
