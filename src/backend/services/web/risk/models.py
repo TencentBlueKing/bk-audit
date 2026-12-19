@@ -790,6 +790,13 @@ class TicketNode(models.Model):
         db_index=True,
         help_text=gettext_lazy("任务/工单级回调鉴权 token（SOPS 回调在 URL 中携带，ITSM 回调在报文体携带）"),
     )
+    last_synced_at = models.DateTimeField(
+        gettext_lazy("Last Synced At"),
+        null=True,
+        blank=True,
+        db_index=True,
+        help_text=gettext_lazy("最近一次回调落库或外部状态同步时间，用于回调超时对账"),
+    )
 
     class Meta:
         verbose_name = gettext_lazy("Ticket History")
@@ -800,6 +807,7 @@ class TicketNode(models.Model):
             models.Index(fields=["action", "sops_start_time"], name="risk_tn_act_start_idx"),
             models.Index(fields=["action", "pa_id", "sops_start_time"], name="risk_tn_act_pa_start_idx"),
             models.Index(fields=["action", "risk_id", "sops_start_time"], name="risk_tn_act_risk_start_idx"),
+            models.Index(fields=["risk_id", "action", "status", "is_test"], name="risk_tn_risk_act_st_test_idx"),
         ]
 
 

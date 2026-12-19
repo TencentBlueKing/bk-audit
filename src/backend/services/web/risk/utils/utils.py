@@ -337,23 +337,22 @@ def store_callback_retry(token: str, payload: dict) -> None:
         cache.set(f"{_CALLBACK_RETRY_PREFIX}{token}", payload, timeout=_CALLBACK_PENDING_TIMEOUT)
 
 
-def flush_pending_callback(token: str, *, source: str) -> None:
+def flush_pending_callback(token: str, *, source: str) -> Optional[dict]:
     """节点落库提交后，若此前已有回调到达则补投一次同步。"""
 
     if not token:
-        return
+        return None
     payload = cache.get(f"{_CALLBACK_RETRY_PREFIX}{token}")
-    cache.delete(f"{_CALLBACK_PENDING_PREFIX}{token}")
     if payload is None:
-        payload = cache.get(f"{_CALLBACK_RETRY_PREFIX}{token}")
-    if payload is None:
-        return
-    cache.delete(f"{_CALLBACK_RETRY_PREFIX}{token}")
+        # 回调尚未写入 retry 时保留 pending，交给后续回调或 on_commit flush 消费。
+        return None
     from services.web.risk.models import TicketNode
 
     node = TicketNode.objects.filter(callback_token=token).order_by("-timestamp").first()
     if node is None:
-        return
+        return None
+    cache.delete(f"{_CALLBACK_RETRY_PREFIX}{token}")
+    cache.delete(f"{_CALLBACK_PENDING_PREFIX}{token}")
     task_success = None
     if source == "sops":
         task_id = str((payload or {}).get("task_id") or "")
@@ -364,7 +363,7 @@ def flush_pending_callback(token: str, *, source: str) -> None:
                 task_id,
                 node.sops_task_id,
             )
-            return
+            return {"result": True, "handled": False}
         raw_task_success = (payload or {}).get("task_success")
         if isinstance(raw_task_success, bool):
             task_success = raw_task_success
@@ -377,8 +376,8 @@ def flush_pending_callback(token: str, *, source: str) -> None:
                 ticket_id,
                 node.itsm_ticket_id,
             )
-            return
-    dispatch_node_sync(node, source=source, task_success=task_success)
+            return {"result": True, "handled": False}
+    return dispatch_node_sync(node, source=source, task_success=task_success)
 
 
 def dispatch_node_sync(node, *, source: str, task_success: Optional[bool] = None) -> dict:

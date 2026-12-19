@@ -51,6 +51,7 @@ from services.web.risk.permissions import (
 )
 from services.web.risk.utils import (
     dispatch_node_sync,
+    flush_pending_callback,
     is_callback_pending,
     store_callback_retry,
 )
@@ -742,9 +743,19 @@ class SopsTaskCallbackView(APIView):
         if node is None:
             if is_callback_pending(callback_token):
                 store_callback_retry(callback_token, {"task_id": task_id, "task_success": task_success})
-                logger.info("[TicketCallback] node not persisted yet, source=sops, task_id=%s", task_id)
-            else:
-                logger.warning("[TicketCallback] node not found, source=sops, task_id=%s", task_id)
+                # 回调可能早于节点提交：落 retry 后再查一次；节点已可见则立即消费，否则保留给 on_commit flush。
+                node = TicketNode.objects.filter(action=AutoProcess.__name__, callback_token=callback_token).first()
+                if node is not None and task_id and node.sops_task_id and node.sops_task_id != task_id:
+                    node = None
+                if node is None:
+                    logger.info("[TicketCallback] node not persisted yet, source=sops, task_id=%s", task_id)
+                    return Response({"result": True, "handled": False})
+                result = flush_pending_callback(callback_token, source="sops")
+                if result is None:
+                    result = dispatch_node_sync(node, source="sops", task_success=task_success)
+                logger.info("[TicketCallback] node persisted before callback retry, source=sops, task_id=%s", task_id)
+                return Response(result)
+            logger.warning("[TicketCallback] node not found, source=sops, task_id=%s", task_id)
             return Response({"result": True, "handled": False})
         result = dispatch_node_sync(node, source="sops", task_success=task_success)
         logger.info(

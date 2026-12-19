@@ -428,6 +428,7 @@ class RiskFlowBaseHandler:
             "duration": process_result.get("duration"),
             "pa_id": process_result.get("pa_id"),
             "extra": extra,
+            "last_synced_at": timezone.now(),
         }
         if action == AutoProcess.__name__:
             create_params["sops_start_time"] = (
@@ -746,10 +747,16 @@ class ForApprove(RiskFlowBaseHandler):
         if itsm_version == ItsmVersion.V4:
             ticket_id = self.load_approve_ticket_id()
             if ticket_id:
+                stored_status = self._load_stored_terminal_status()
+                if stored_status is not None:
+                    return {"status": stored_status}
                 return {"status": get_itsm_ticket_status(ticket_id)}
         elif itsm_version == ItsmVersion.V3:
             sn = self.load_approve_sn()
             if sn:
+                stored_status = self._load_stored_terminal_status()
+                if stored_status is not None:
+                    return {"status": stored_status}
                 return {"status": api.bk_itsm.ticket_approve_result(sn=[sn])[0]}
 
         # 手动传入处理套餐需要重新初始化处理套餐
@@ -863,6 +870,17 @@ class ForApprove(RiskFlowBaseHandler):
 
         return self.risk.last_history.process_result.get("ticket", {}).get("sn", "") or ""
 
+    def _load_stored_terminal_status(self) -> Optional[dict]:
+        """节点已由回调/同步写入终态时直接复用，避免链式推进再次回源 ITSM。"""
+
+        node = self.risk.last_history
+        if node is None or node.action != ForApprove.__name__ or node.status != TicketNodeStatus.FINISHED:
+            return None
+        status = (node.process_result or {}).get("status") or {}
+        if status.get("current_status") in TicketStatus.get_finished_status():
+            return status
+        return None
+
     def update_status(self, process_result: dict, **kwargs) -> None:
         # 审批状态回写前复查：期间被人工关闭则跳过（BKSEC 1578946 并发一致性）
         if _skip_status_update_if_closed(self.risk.risk_id, self.__class__.__name__):
@@ -893,7 +911,8 @@ class ForApprove(RiskFlowBaseHandler):
             current_status = process_result.get("status") or {}
             if current_status.get("current_status") != history_status.get("current_status"):
                 self.risk.last_history.process_result.update(process_result)
-                self.risk.last_history.save(update_fields=["process_result"])
+                self.risk.last_history.last_synced_at = timezone.now()
+                self.risk.last_history.save(update_fields=["process_result", "last_synced_at"])
 
     def build_history(self, process_result: dict, *args, **kwargs) -> dict:
         return kwargs
@@ -1186,13 +1205,11 @@ class AutoProcess(RiskFlowBaseHandler):
         # 查询状态是幂等操作。异常统一抛出，由 process_one_risk 计数并封顶转人工，
         # 避免依赖不稳定的错误码/HTTP 状态码分类。
         existing_status = ((node.process_result or {}).get("status") or {}) if node is not None else {}
-        status = api.bk_sops.get_task_status(task_id=task_id, bk_biz_id=settings.DEFAULT_BK_BIZ_ID)
-        if (
-            existing_status.get("state") in SOPSTaskStatus.get_finished_status()
-            and status.get("state") not in SOPSTaskStatus.get_finished_status()
-        ):
-            # 终态单调保护：回调已落终态后，随后一次查询返回 RUNNING 不能把任务拉回处理中。
+        if existing_status.get("state") in SOPSTaskStatus.get_finished_status():
+            # 回调/同步已写入终态时直接复用，避免链式推进再次回源 SOPS。
             status = existing_status
+        else:
+            status = api.bk_sops.get_task_status(task_id=task_id, bk_biz_id=settings.DEFAULT_BK_BIZ_ID)
         process_result = {"status": status}
         process_result = self._attach_failure_hint(process_result, task_id=task_id)
         # 状态写回任务所属节点，避免落到后来插入的人工处理节点上。
@@ -1238,7 +1255,8 @@ class AutoProcess(RiskFlowBaseHandler):
         merged.update(process_result)
         node.process_result = merged
         node.status = TicketNodeStatus.FINISHED
-        update_fields = ["process_result", "status"]
+        node.last_synced_at = timezone.now()
+        update_fields = ["process_result", "status", "last_synced_at"]
         if "duration" in process_result:
             node.duration = process_result["duration"]
             update_fields.append("duration")
@@ -1260,7 +1278,9 @@ class AutoProcess(RiskFlowBaseHandler):
                 merged = dict(node.process_result or {})
                 merged.update(process_result)
                 node.process_result = merged
+                node.last_synced_at = timezone.now()
                 update_fields.append("process_result")
+                update_fields.append("last_synced_at")
                 # duration 任务耗时写入执行记录
                 if "duration" in process_result:
                     node.duration = process_result["duration"]
