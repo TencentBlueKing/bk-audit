@@ -69,6 +69,26 @@ export const schemaRequiresPerson = (schema?: DataSourceParameter[]) => (schema 
   item.required === true && isPersonCategory(item.source?.field_category)
 ));
 
+/** schema 未返回或为空时，不能把人员参数当成已经配好。 */
+export const accountNeedsPersonLink = (schema?: DataSourceParameter[]) => (
+  !schema?.length || schemaRequiresPerson(schema)
+);
+
+/** 账号要挂在按人员业务上。人员是否已挂上由业务自己的待关联人员拦住。 */
+export const accountPersonBindingReady = (
+  item: LinkParam,
+  list: LinkParam[],
+  schema?: DataSourceParameter[],
+) => {
+  if (!accountNeedsPersonLink(schema)) return true;
+  const business = findParam(list, item.selector_binding?.source_raw_name);
+  return Boolean(
+    business
+    && business.field_category === 'game_business'
+    && business.selector_binding?.mode === 'by_person',
+  );
+};
+
 export const isSinglePerson = (category?: string) => category === 'single_person_select';
 
 export const personParams = (list: LinkParam[], exceptKey?: string) => list.filter(item => (
@@ -223,7 +243,7 @@ export const unlinkDependents = <T extends LinkParam>(list: T[], sourceKey: stri
 
 /**
  * 关联关系变化后重写已保存的 param_bindings。
- * 业务改成全部游戏业务、或人员被换掉/删掉时，账号上旧的 rtx 不能留着。
+ * 业务改成全部游戏业务时，带人员绑定的账号断开。人员被换掉或删掉时，账号仍挂在该业务上。
  */
 export const syncSelectorBindings = <T extends LinkParam>(list: T[], clearValues = false): T[] => list.map((item) => {
   const binding = item.selector_binding;
@@ -274,51 +294,33 @@ export const syncSelectorBindings = <T extends LinkParam>(list: T[], clearValues
       selector_binding: { ...binding, mode: personRaw ? 'by_person' : 'all', param_bindings: next },
     };
   }
-  // 业务行保存后是「全部」，人员绑定只写在账号上。账号自己指向单选人员时要留下，否则候选查询会丢掉 rtx。
-  const savedPerson = Object.values(current).find((rawName) => {
+  // 账号不能直接绑人员。业务已是全部时，带人员绑定的账号断开，显示待关联业务。
+  const hadPerson = binding.mode === 'by_person' || Object.values(current).some((rawName) => {
     const peer = findParam(list, rawName);
-    return Boolean(peer && isSinglePerson(peer.field_category));
-  }) || '';
-  const next = dropPersonBindings(current, list, savedPerson);
-  if (binding.mode === (savedPerson ? 'by_person' : 'all') && bindingsEqual(current, next)) return item;
-  return {
-    ...item,
-    default_value: clearValues ? null : item.default_value,
-    selector_binding: {
-      ...binding,
-      mode: savedPerson ? 'by_person' : 'all',
-      param_bindings: next,
-    },
-  };
-});
-
-/**
- * 业务数据源没有参数，提交后的 param_bindings 是空的，「按人员」只留在账号的 rtx 上。
- * 再进编辑时按账号把业务还原成按人员筛选，避免两条业务都变成全部游戏业务。
- */
-export const restoreBusinessLinks = <T extends LinkParam>(list: T[]): T[] => list.map((item) => {
-  if (item.field_category !== 'game_business') return item;
-  const binding = item.selector_binding;
-  if (!binding || (binding.mode === 'by_person' && binding.source_raw_name)) return item;
-  const persons = new Set<string>();
-  list.forEach((account) => {
-    if (account.field_category !== 'game_account' || !account.selector_binding) return;
-    const values = Object.values(account.selector_binding.param_bindings || {});
-    const pointsHere = values.some(rawName => findParam(list, rawName) === item)
-      || findParam(list, account.selector_binding.source_raw_name) === item;
-    if (!pointsHere) return;
-    values.forEach((rawName) => {
-      const peer = findParam(list, rawName);
-      if (peer && isSinglePerson(peer.field_category)) persons.add(keyOf(peer));
-    });
+    return Boolean(peer && isPersonCategory(peer.field_category));
   });
-  if (persons.size !== 1) return item;
+  if (hadPerson) {
+    if (!binding.source_raw_name && binding.mode === 'all' && !Object.keys(current).length) return item;
+    return {
+      ...item,
+      default_value: clearValues ? null : item.default_value,
+      selector_binding: {
+        ...binding,
+        mode: 'all',
+        source_raw_name: '',
+        param_bindings: {},
+      },
+    };
+  }
+  const next = dropPersonBindings(current, list);
+  if (binding.mode === 'all' && bindingsEqual(current, next)) return item;
   return {
     ...item,
+    default_value: clearValues && !bindingsEqual(current, next) ? null : item.default_value,
     selector_binding: {
       ...binding,
-      mode: 'by_person',
-      source_raw_name: [...persons][0],
+      mode: 'all',
+      param_bindings: next,
     },
   };
 });
@@ -367,13 +369,12 @@ export const refillParamBindings = <T extends LinkParam>(
   };
 });
 
-/** 账号挂在「全部游戏业务」上时，不把人员当成前置，只按所选业务拉账号。 */
+/** 账号只在所挂业务是按人员时，才把人员当成查询前置。 */
 export const accountQueryBindings = (item: LinkParam, list: LinkParam[]) => {
   const bindings = { ...(item.selector_binding?.param_bindings || {}) };
   if (item.field_category !== 'game_account') return bindings;
   const source = findParam(list, item.selector_binding?.source_raw_name);
-  // 保存后业务自己的绑定是空的，「按人员」记在账号上。账号已是 by_person 时人员参数要留下。
-  if (source?.selector_binding?.mode === 'by_person' || item.selector_binding?.mode === 'by_person') return bindings;
+  if (source?.selector_binding?.mode === 'by_person') return bindings;
   Object.entries(bindings).forEach(([name, rawName]) => {
     const peer = findParam(list, rawName);
     if (isPersonCategory(peer?.field_category)) delete bindings[name];

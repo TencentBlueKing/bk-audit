@@ -18,7 +18,7 @@
  * 游戏业务和游戏账号保存为 dynamic_select。
  */
 
-import { restoreBusinessLinks, syncSelectorBindings } from './selector-link';
+import { syncSelectorBindings } from './selector-link';
 
 export type UsageScene = '' | 'data_query' | 'data_analysis';
 
@@ -231,7 +231,6 @@ const selectorKey = (item: any) => item?.raw_name || item?.var_name || '';
 export const unpackInputVariables = (
   list: any[] = [],
   config?: any,
-  options?: { restoreBusiness?: boolean },
 ) => {
   const selectors = readUi(config).selectors || {};
   const dynamicNames = new Set(list
@@ -265,8 +264,7 @@ export const unpackInputVariables = (
       selector_binding: meta.binding || {},
     };
   });
-  const linked = options?.restoreBusiness === false ? unpacked : restoreBusinessLinks(unpacked);
-  return syncSelectorBindings(linked);
+  return syncSelectorBindings(unpacked);
 };
 
 export const stampUsageScene = (config: any) => JSON.parse(JSON.stringify(config || {}));

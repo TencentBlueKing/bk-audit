@@ -26,6 +26,46 @@ export const formatTimeRangeSelectValue = (value: unknown): unknown => {
   return value;
 };
 
+/** 选择器展示用：相对时间展开成绝对起止，避免控件只显示「今天」这类快捷名。 */
+export const toTimeRangePickerDisplayValue = (value: unknown): unknown => {
+  if (!Array.isArray(value) || value.length === 0) return [];
+  return formatTimeRangeSelectValue(value);
+};
+
+const trimText = (value: unknown) => String(value ?? '').trim();
+
+export const isTimeRangeCategory = (category?: string) => (
+  category === 'time_range_select' || category === 'time-ranger'
+);
+
+/**
+ * 时间范围字段 label：显示名(开始参数名-结束参数名)。
+ * 没有显示名时只展示开始参数名-结束参数名。
+ */
+export const formatTimeRangeFieldLabel = (item?: Record<string, any> | null): string => {
+  const split = item?.split_config || {};
+  const start = trimText(split.start_field);
+  const end = trimText(split.end_field);
+  const names = start && end ? `${start}-${end}` : (start || end);
+  const displayName = trimText(item?.display_name);
+  if (displayName && names) return `${displayName}(${names})`;
+  return displayName || names;
+};
+
+/** 工具时间范围控件上的起止文案：开始时间 - 结束时间。 */
+export const formatTimeRangeLabel = (value: unknown): string => {
+  const range = formatTimeRangeSelectValue(value);
+  if (
+    !Array.isArray(range)
+    || range.length !== 2
+    || !range[0]
+    || !range[1]
+  ) {
+    return '';
+  }
+  return `${range[0]} - ${range[1]}`;
+};
+
 /** API 工具和时间范围依赖提交两个毫秒整数。相对表达式按当前时区展开。 */
 export const toEpochRange = (value: unknown): [number, number] | null => {
   if (!Array.isArray(value) || value.length !== 2) return null;

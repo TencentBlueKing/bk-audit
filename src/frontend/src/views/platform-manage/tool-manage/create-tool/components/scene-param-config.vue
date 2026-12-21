@@ -268,7 +268,7 @@
                 @mouseenter="hoveredTimeRangeKey = getFieldErrorKey(item.key, row.raw_name)"
                 @mouseleave="hoveredTimeRangeKey = ''">
                 <div class="time-range-inner">
-                  <date-picker
+                  <tool-time-range-picker
                     :id="TIME_RANGE_PICKER_ID"
                     class="override-time-range-picker"
                     :model-value="getOverrideValue(item, row.raw_name)"
@@ -400,6 +400,8 @@
     type UsageRestrictionRow,
     type UsageRestrictions,
   } from '@utils/tool/portrait-account-restriction';
+
+  import ToolTimeRangePicker from '@views/tools/api-tool/components/tool-time-range-picker.vue';
 
   import type { SceneParamOverride, FormData } from '../types';
 
@@ -2028,7 +2030,7 @@
 
   /* 时间范围：占满列宽 + 固定行高，避免继承 field-row 的 42px line-height 把长值撑破 */
   .scene-param-config .time-range-select-wrapper .__bk_date_picker__,
-  .scene-param-config .override-time-range-picker.__bk_date_picker__ {
+  .scene-param-config .override-time-range-picker .__bk_date_picker__ {
     display: inline-flex !important;
     width: 100% !important;
     max-width: 100%;
@@ -2043,7 +2045,7 @@
     align-items: center;
   }
 
-  .scene-param-config .override-time-range-picker.__bk_date_picker__ .date-content {
+  .scene-param-config .override-time-range-picker .__bk_date_picker__ .date-content {
     flex: 1 1 auto;
     min-width: 0;
     max-width: 100%;
@@ -2052,12 +2054,12 @@
   }
 
   /* date-content: svg + 文案 span，ellipsis 打在文案上 */
-  .scene-param-config .override-time-range-picker.__bk_date_picker__ .date-content > svg,
-  .scene-param-config .override-time-range-picker.__bk_date_picker__ .date-content-icon {
+  .scene-param-config .override-time-range-picker .__bk_date_picker__ .date-content > svg,
+  .scene-param-config .override-time-range-picker .__bk_date_picker__ .date-content-icon {
     flex-shrink: 0;
   }
 
-  .scene-param-config .override-time-range-picker.__bk_date_picker__ .date-content > span:not(.date-content-utc) {
+  .scene-param-config .override-time-range-picker .__bk_date_picker__ .date-content > span:not(.date-content-utc) {
     flex: 1 1 auto;
     min-width: 0;
     overflow: hidden;
@@ -2065,12 +2067,12 @@
     white-space: nowrap;
   }
 
-  .scene-param-config .override-time-range-picker.__bk_date_picker__ .date-content-utc {
+  .scene-param-config .override-time-range-picker .__bk_date_picker__ .date-content-utc {
     flex-shrink: 0;
   }
 
-  .scene-param-config .override-time-range-picker.__bk_date_picker__ .date-icon-left,
-  .scene-param-config .override-time-range-picker.__bk_date_picker__ .date-icon-right {
+  .scene-param-config .override-time-range-picker .__bk_date_picker__ .date-icon-left,
+  .scene-param-config .override-time-range-picker .__bk_date_picker__ .date-icon-right {
     flex-shrink: 0;
   }
 

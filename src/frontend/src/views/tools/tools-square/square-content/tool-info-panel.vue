@@ -921,9 +921,7 @@
     // 检查是否有下钻参数
     const drillParams = getDrillDownParams(uid);
     const inputRawNames = getToolInputRawNames(data);
-    const inputVariables = unpackInputVariables(data.config?.input_variable || [], data.config, {
-      restoreBusiness: false,
-    });
+    const inputVariables = unpackInputVariables(data.config?.input_variable || [], data.config);
 
     if (data.tool_type !== 'bk_vision') {
       const createSearchItem = (item: any) => ({

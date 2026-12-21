@@ -376,13 +376,21 @@
             接口调试
           </bk-button>
           <span
-            v-if="redebugHint"
+            v-if="redebugHint && !debugState.processing"
             class="response-debug-result is-warning">
             <audit-icon type="alert" />
             配置已修改，请重新调试
           </span>
           <span
-            v-if="debugState.done && debugState.success"
+            v-if="debugState.processing"
+            class="response-debug-result is-processing">
+            <audit-icon
+              class="rotate-loading"
+              type="loading" />
+            调试中
+          </span>
+          <span
+            v-else-if="debugState.done && debugState.success"
             class="response-debug-result is-success">
             <audit-icon type="corret-fill" />
             调试成功
@@ -445,7 +453,7 @@
     submitMethod: string;
     redebugHint: boolean;
     formError?: string;
-    debugState: { done: boolean; success: boolean };
+    debugState: { done: boolean; success: boolean; processing?: boolean };
     isEditMode?: boolean;
     getParams?: () => Array<Record<string, unknown>>;
   }>(), {
@@ -988,6 +996,10 @@
 
   .response-debug-result.is-warning {
     color: var(--bk-theme-status-warn-text);
+  }
+
+  .response-debug-result.is-processing {
+    color: var(--bk-theme-status-info-text);
   }
 
   .response-debug {

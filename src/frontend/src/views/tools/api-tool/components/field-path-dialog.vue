@@ -107,7 +107,7 @@
                   :peers="peerParams"
                   :placeholder="item.placeholder"
                   :self-key="item.key" />
-                <date-picker
+                <tool-time-range-picker
                   v-else-if="isTimeRange(item.fieldCategory)"
                   v-model="callValues[item.key]"
                   class="field-path-control"
@@ -197,12 +197,15 @@
   import { computed, ref, watch } from 'vue';
 
   import GameLinkedSelect from '@views/tools/api-tool/components/game-linked-select.vue';
+  import ToolTimeRangePicker from '@views/tools/api-tool/components/tool-time-range-picker.vue';
+  import { formatTimeRangeFieldLabel } from '@views/tools/tools-square/utils/time-range-value';
 
   import type { LinkParam } from '../selector-link';
   import { collectJsonPaths, type SelectorBinding } from '../ui-extension';
 
   interface CallParam {
     key: string;
+    varName: string;
     label: string;
     required: boolean;
     placeholder: string;
@@ -272,6 +275,7 @@
 
   const peerParams = computed<LinkParam[]>(() => callParams.value.map(item => ({
     raw_name: item.key,
+    var_name: item.varName,
     field_category: item.fieldCategory,
     selector_binding: item.binding,
     value: callValues.value[item.key],
@@ -319,13 +323,18 @@
       const displayName = item.display_name == null || item.display_name === ''
         ? (varName || '未命名参数')
         : String(item.display_name);
-      const key = varName || `param-${index}`;
+      const rawName = item.raw_name == null ? '' : String(item.raw_name);
+      // 绑定里记的是 raw_name（参数名加传参位置），不能改成短参数名。
+      const key = rawName || varName || `param-${index}`;
       const fieldCategory = String(item.field_category || 'input');
       const preset = isTimeRange(fieldCategory) ? (item.time_range ?? item.default_value) : item.default_value;
       nextValues[key] = preset ?? '';
       return {
         key,
-        label: varName ? `${displayName}(${varName})` : displayName,
+        varName,
+        label: isTimeRange(fieldCategory)
+          ? (formatTimeRangeFieldLabel(item) || displayName)
+          : (varName ? `${displayName}(${varName})` : displayName),
         required: item.required === true || item.required === 'true',
         placeholder: placeholderOf(fieldCategory),
         fieldCategory,
