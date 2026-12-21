@@ -70,6 +70,26 @@ class SessionCsrfTests(SimpleTestCase):
         response = self.client.post("/session-post/", secure=True, HTTP_ORIGIN=WEB_ORIGIN, HTTP_X_CSRFTOKEN=token)
         self.assertEqual(response.status_code, 200)
 
+    def test_staging_and_production_keep_independent_sessions(self):
+        prod = runpy.run_module("config.prod")
+        stag = runpy.run_module("config.stag")
+        self.assertEqual(prod["SESSION_COOKIE_NAME"], f"{prod['APP_CODE']}_sessionid")
+        self.assertEqual(stag["SESSION_COOKIE_NAME"], f"{stag['APP_CODE']}_stag_sessionid")
+
+        # 同一浏览器交叉访问两个环境，两个页面原有的 Token 都应继续有效。
+        tokens = {}
+        for config in (stag, prod):
+            name = config["SESSION_COOKIE_NAME"]
+            with self.settings(SESSION_COOKIE_NAME=name):
+                tokens[name] = self.get_token()
+                self.assertIn(name, self.client.cookies)
+        for name, token in tokens.items():
+            with self.settings(SESSION_COOKIE_NAME=name):
+                response = self.client.post(
+                    "/session-post/", secure=True, HTTP_ORIGIN=WEB_ORIGIN, HTTP_X_CSRFTOKEN=token
+                )
+                self.assertEqual(response.status_code, 200)
+
     def test_session_post_requires_a_token(self):
         self.assertEqual(self.client.post("/session-post/", secure=True, HTTP_ORIGIN=WEB_ORIGIN).status_code, 403)
 
