@@ -266,18 +266,20 @@
 
 /*
  * 全局浮层约定（项目覆盖，非 bkui 默认）：
- *   侧滑常见 ≤9999 < audit-confirm 10060 < Message 10100
- * InfoBox 默认约 2000，低于侧滑；抬到 10060 才能盖住抽屉。
- * Message 默认约 6000，抬确认框后会被遮罩盖住；同步抬到 10100，弹窗内反馈仍可见。
+ *   侧滑常见 ≤9999
+ *   工具记录 / 调试详情 / 报告预览 100000–100020，侧滑内提示最高 100050
+ *   < audit-confirm 100070 < Message 100100
+ * InfoBox 默认约 2000，低于侧滑；确认框必须盖住调试详情，否则离开和取消点不到。
+ * Message 默认约 6000，抬确认框后会被遮罩盖住；同步抬到 100100，弹窗内反馈仍可见。
  */
 .bk-infobox.audit-confirm,
 .bk-infobox.audit-confirm .bk-modal-wrapper,
 .bk-infobox.audit-confirm .bk-modal-mask {
-  z-index: 10060 !important;
+  z-index: 100070 !important;
 }
 
 .bk-message {
-  z-index: 10100 !important;
+  z-index: 100100 !important;
 }
 
 .audit-confirm .bk-infobox-header {
