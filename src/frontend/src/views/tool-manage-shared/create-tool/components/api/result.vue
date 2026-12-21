@@ -121,14 +121,12 @@
                 v-if="item.description !== ''"
                 placement="top"
                 theme="dark">
-                <span class="dashed-underline">{{ item.display_name === '' ? item.var_name
-                  : `${item.display_name}(${item.var_name})` }}</span>
+                <span class="dashed-underline">{{ fieldLabel(item) }}</span>
                 <template #content>
                   <div>{{ t(item.description) }}</div>
                 </template>
               </bk-popover>
-              <span v-if="item.description ===''">{{ item.display_name === '' ? item.var_name
-                : `${item.display_name}(${item.var_name})` }}</span>
+              <span v-if="item.description ===''">{{ fieldLabel(item) }}</span>
             </template>
             <span>
               <bk-input
@@ -151,7 +149,7 @@
                 @mouseenter.stop="handleMouseEnterTimeRange(item.raw_name)"
                 @mouseleave.stop="handleMouseLeaveTimeRange">
 
-                <date-picker
+                <tool-time-range-picker
                   v-model="formModel[item.raw_name]"
                   :disabled="processing"
                   style="width: 100%" />
@@ -366,6 +364,8 @@
 
   import GameLinkedSelect from '@views/tools/api-tool/components/game-linked-select.vue';
   import ReportPreviewDrawer from '@views/tools/api-tool/components/report-preview-drawer.vue';
+  import ToolTimeRangePicker from '@views/tools/api-tool/components/tool-time-range-picker.vue';
+  import { formatTimeRangeFieldLabel, isTimeRangeCategory } from '@views/tools/tools-square/utils/time-range-value';
   import { attachmentsToFiles, isRunningStatus, saveAttachment } from '@views/tools/api-tool/execution-map';
   import { executionListOrigin, publishExecutionDetail, subscribeExecutionDetail } from '@views/tools/api-tool/execution-sync';
   import { clearDownstream } from '@views/tools/api-tool/selector-link';
@@ -382,8 +382,23 @@
     raw_name: string;
     is_show: boolean | string;
     position: string;
+    split_config?: {
+      start_field?: string;
+      end_field?: string;
+      start_display_name?: string;
+      end_display_name?: string;
+    };
+    start_display_name?: string;
+    end_display_name?: string;
     selector_binding?: { mode?: 'all' | 'by_person'; source_raw_name?: string };
   }
+
+  const fieldLabel = (item: FormItem) => {
+    if (isTimeRangeCategory(item.field_category)) {
+      return formatTimeRangeFieldLabel(item) || item.display_name || item.var_name || item.raw_name;
+    }
+    return item.display_name === '' ? item.var_name : `${item.display_name}(${item.var_name})`;
+  };
   interface Props {
     apiConfig: Record<string, any>,
     isParams: boolean,
@@ -408,6 +423,7 @@
 
   interface Emits {
     (e: 'deBugDone', id: string, is: boolean, executionId?: string, resultKind?: 'json' | 'files' | 'mixed', conditions?: Array<{ label: string; value: string; hidden: boolean }>): void;
+    (e: 'debugStart'): void;
     (e: 'sample', payload: unknown): void;
   }
 
@@ -541,7 +557,7 @@
       ? ''
       : Array.isArray(raw) ? raw.join(',') : String(raw);
     return {
-      label: field.display_name || field.var_name || field.raw_name,
+      label: fieldLabel(field),
       value: hidden ? '' : value,
       hidden,
     };
@@ -829,6 +845,7 @@
     isDebug.value = isFullDebug;
     processing.value = isFullDebug;
     responsePhase.value = isFullDebug ? 'processing' : 'empty';
+    if (isFullDebug) emits('debugStart');
     result.value = null;
     failureMessage.value = '';
     resultFiles.value = [];
@@ -901,7 +918,7 @@
         errors[item.raw_name] = '不能为空';
         return;
       }
-      hiddenMissing.push(item.display_name || item.var_name || item.raw_name);
+      hiddenMissing.push(fieldLabel(item));
     });
     debugErrors.value = errors;
     hiddenDefaultError.value = hiddenMissing.length ? `${hiddenMissing.join('、')}的默认值不能为空` : '';
@@ -1087,6 +1104,7 @@
     restoreFromLatestExecution(data);
     if (!resumeId) return;
     responseOpen.value = true;
+    emits('debugStart');
     if (processing.value && runningExecutionId.value === resumeId) return;
     window.clearTimeout(pollTimer);
     runningExecutionId.value = resumeId;
