@@ -197,7 +197,11 @@ class CallbackReconcileTest(TestCase):
             callback_token="callback-token",
             last_synced_at=None,
         )
-        node.process_result = {"task": {"task_id": "task-1"}, "status": {"state": "RUNNING"}}
+        node.process_result = {
+            "task": {"task_id": "task-1"},
+            "status": {"state": "RUNNING"},
+            "failure_hint": "old failure",
+        }
         node.save(update_fields=["process_result"])
 
         with (
@@ -210,6 +214,7 @@ class CallbackReconcileTest(TestCase):
         node.refresh_from_db()
         self.assertEqual(node.status, TicketNodeStatus.FINISHED)
         self.assertEqual(node.process_result["status"]["state"], "FINISHED")
+        self.assertNotIn("failure_hint", node.process_result)
         self.assertIsNotNone(node.last_synced_at)
         mock_refresh.assert_called_once_with(str(node.id), 0)
         mock_process.assert_called_once_with(risk_id=risk.risk_id)

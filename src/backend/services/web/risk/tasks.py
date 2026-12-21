@@ -952,6 +952,9 @@ def _apply_auto_process_status(node: TicketNode, status: dict, task_id: str) -> 
     node.process_result["status"] = status
     if status.get("state") in SOPSTaskStatus.get_failed_status():
         node.process_result["failure_hint"] = fill_failure_info(status, task_id=task_id)
+    else:
+        # 重试成功等非失败终态需清理上一次尝试遗留的失败提示。
+        node.process_result.pop("failure_hint", None)
     # 耗时（秒）：冗余到独立整数字段，保证列表按数值排序（JSON 数值排序会按字符串比较出错）
     node.process_result["duration"] = calc_task_duration(status)
     node.duration = node.process_result["duration"]
@@ -1283,6 +1286,8 @@ def apply_sops_task_callback(node_id: str, callback_success: bool):
             if not _is_sops_terminal_state(status.get("state")):
                 status["state"] = SOPSTaskStatus.FINISHED.value if callback_success else SOPSTaskStatus.FAILED.value
             node.process_result["status"] = status
+            # 新一次回调落终态时先清理旧失败提示，失败详情由后续详情补查回填。
+            node.process_result.pop("failure_hint", None)
             node.status = TicketNodeStatus.FINISHED
             node.last_synced_at = timezone.now()
             node.save(update_fields=["process_result", "status", "last_synced_at"])

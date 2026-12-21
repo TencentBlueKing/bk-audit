@@ -294,7 +294,11 @@ class RefreshAutoProcessDetailTest(CallbackEntrypointTestBase):
             callback_token="detail-token",
             sops_task_id="task-1",
         )
-        node.process_result = {"task": {"task_id": "task-1"}, "status": {"state": "FINISHED"}}
+        node.process_result = {
+            "task": {"task_id": "task-1"},
+            "status": {"state": "FINISHED"},
+            "failure_hint": "old failure",
+        }
         node.save(update_fields=["process_result"])
         status = {
             "state": "FINISHED",
@@ -309,6 +313,7 @@ class RefreshAutoProcessDetailTest(CallbackEntrypointTestBase):
 
         node.refresh_from_db()
         self.assertEqual(node.process_result["status"]["state"], "FINISHED")
+        self.assertNotIn("failure_hint", node.process_result)
         self.assertEqual(node.duration, 60)
         self.assertIsNotNone(node.sops_start_time)
         self.assertIsNotNone(node.last_synced_at)
