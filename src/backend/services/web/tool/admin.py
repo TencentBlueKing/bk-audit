@@ -7,8 +7,16 @@ from django.contrib import admin
 from django.utils.translation import gettext, gettext_lazy
 
 from core.exceptions import ValidationError
-from services.web.tool.constants import ToolDisplayPurpose, ToolTypeEnum
+from services.web.tool.constants import (
+    ToolDisplayPurpose,
+    ToolExecutionMode,
+    ToolExecutionStatus,
+    ToolTypeEnum,
+)
 from services.web.tool.data_sources import ToolDataSources
+from services.web.tool.execution_context import upstream_response
+from services.web.tool.execution_state import finish_execution
+from services.web.tool.executor.http_response import normalize_filename
 from services.web.tool.models import (
     Tool,
     ToolDataSource,
@@ -39,20 +47,47 @@ class ToolFavoriteAdmin(admin.ModelAdmin):
 
 
 class ExecutionRecordAdmin(admin.ModelAdmin):
-    """只查看运行时记录，避免后台改写执行或产物状态。"""
+    """执行和附件只能由执行链路创建，后台维护时保留原始记录。"""
 
     def has_add_permission(self, request):
-        return False
-
-    def has_change_permission(self, request, obj=None):
         return False
 
     def has_delete_permission(self, request, obj=None):
         return False
 
 
+class ToolExecutionAdminForm(forms.ModelForm):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if "status" in self.fields:
+            allowed = {ToolExecutionStatus.PROCESSING, ToolExecutionStatus.FAILED, ToolExecutionStatus.TIMED_OUT}
+            self.fields["status"].choices = [
+                (item.value, item.label) for item in ToolExecutionStatus if item in allowed
+            ]
+            self.fields["status"].help_text = gettext("人工结束仅停止本地轮询，不会取消上游任务。")
+            # 下次轮询时间也用作派发租约，保存其他字段时不能写回打开页面时的旧值。
+            self.fields["next_poll_at"].show_hidden_initial = True
+            self.fields["next_poll_at"].required = True
+            self.fields["deadline_at"].required = True
+        if "finished_at" in self.fields:
+            self.fields["finished_at"].required = True
+
+    def clean(self):
+        data = super().clean()
+        if "status" in self.data and "status" not in self.fields:
+            raise forms.ValidationError(gettext("任务状态已变化，请刷新后重试。"))
+        if data.get("status") == ToolExecutionStatus.PROCESSING:
+            due = data.get("next_poll_at") if "next_poll_at" in self.changed_data else self.instance.next_poll_at
+            if due and data.get("deadline_at") and due > data["deadline_at"]:
+                self.add_error("next_poll_at", gettext("下次轮询时间不能晚于截止时间。"))
+        if data.get("finished_at") and data["finished_at"] < self.instance.created_at.replace(microsecond=0):
+            self.add_error("finished_at", gettext("结束时间不能早于提交时间。"))
+        return data
+
+
 @admin.register(ToolExecution)
 class ToolExecutionAdmin(ExecutionRecordAdmin):
+    form = ToolExecutionAdminForm
     list_display = ["uid", "tool_uid", "namespace", "source", "execution_mode", "status", "created_by", "created_at"]
     list_filter = ["namespace", "source", "execution_mode", "status", "is_deleted"]
     search_fields = ["=uid", "tool_uid", "created_by"]
@@ -66,6 +101,7 @@ class ToolExecutionAdmin(ExecutionRecordAdmin):
         "scope_id",
         "execution_mode",
         "status",
+        "message",
         "is_deleted",
         "created_by",
         "created_at",
@@ -74,9 +110,38 @@ class ToolExecutionAdmin(ExecutionRecordAdmin):
         "finished_at",
         "next_poll_at",
         "deadline_at",
+        "input_data",
+        "output_data",
         "upstream_requests",
+        "upstream_responses",
     ]
-    readonly_fields = fields
+    readonly_fields = [
+        field
+        for field in fields
+        if field not in {"status", "message", "is_deleted", "finished_at", "next_poll_at", "deadline_at"}
+    ]
+
+    def get_readonly_fields(self, request, obj=None):
+        if (
+            obj
+            and not obj.is_deleted
+            and obj.execution_mode == ToolExecutionMode.ASYNC
+            and obj.status == ToolExecutionStatus.PROCESSING
+        ):
+            return [*self.readonly_fields, "finished_at", "is_deleted"]
+        if obj and obj.status not in (ToolExecutionStatus.SUBMITTING, ToolExecutionStatus.PROCESSING):
+            return [*self.readonly_fields, "status", "next_poll_at", "deadline_at"]
+        return self.fields
+
+    def save_model(self, request, obj, form, change):
+        if "status" in form.changed_data:
+            finish_execution(obj, obj.status, message=obj.message)
+        elif form.changed_data:
+            obj.save(update_fields=form.changed_data)
+
+    @admin.display(description=gettext_lazy("上游响应"))
+    def upstream_responses(self, obj):
+        return json.dumps(upstream_response(obj.context_data), ensure_ascii=False, indent=2)
 
     @admin.display(description=gettext_lazy("上游请求参数（不含认证头）"))
     def upstream_requests(self, obj):
@@ -91,7 +156,17 @@ class ToolExecutionAdmin(ExecutionRecordAdmin):
         )
 
     def get_queryset(self, request):
-        return ToolExecution._objects.all()
+        # Admin 的修改请求在事务内执行，锁定最新记录后再校验状态，避免和 Worker 同时结束。
+        records = ToolExecution._objects.all()
+        return records.select_for_update() if request.method == "POST" else records
+
+
+class ToolExecutionAttachmentAdminForm(forms.ModelForm):
+    def clean_filename(self):
+        name = self.cleaned_data["filename"]
+        if name in {".", ".."} or normalize_filename(name, self.instance.content_type) != name:
+            raise forms.ValidationError(gettext("请输入不含路径和控制字符的文件名。"))
+        return name
 
 
 @admin.register(ToolExecutionAttachment)
@@ -99,8 +174,9 @@ class ToolExecutionAttachmentAdmin(ExecutionRecordAdmin):
     list_display = ["uid", "execution", "filename", "content_type", "size_bytes"]
     list_filter = ["content_type"]
     search_fields = ["=uid", "=execution__uid", "filename"]
+    form = ToolExecutionAttachmentAdminForm
     fields = list_display
-    readonly_fields = fields
+    readonly_fields = ["uid", "execution", "content_type", "size_bytes"]
     list_select_related = ["execution"]
 
 
