@@ -15,25 +15,29 @@
   to the current version of the project delivered to anyone in the future.
 -->
 <template>
-  <bk-user-selector
-    v-bind="$attrs"
-    ref="userSelectorRef"
-    v-model="localValue"
-    :allow-create="allowCreate"
-    :api-base-url="apiBaseUrl"
-    :auto-focus="autoFocus"
-    :disabled="isDisabled"
-    empty-text=""
-    :free-paste="freePasteEnabled"
-    :multiple="multiple"
-    :placeholder="resolvedPlaceholder"
-    :render-list-item="renderListItem"
-    :render-tag="renderTag"
-    :tenant-id="tenantId"
-    :user-group="userGroup"
-    :user-group-name="userGroupName"
-    @blur="handleBlur"
-    @update:model-value="handleValueChange" />
+  <div
+    class="audit-user-selector-tenant"
+    :class="{ 'is-disabled': isDisabled }">
+    <bk-user-selector
+      v-bind="$attrs"
+      ref="userSelectorRef"
+      v-model="localValue"
+      :allow-create="allowCreate"
+      :api-base-url="apiBaseUrl"
+      :auto-focus="autoFocus"
+      :disabled="isDisabled"
+      empty-text=""
+      :free-paste="freePasteEnabled"
+      :multiple="multiple"
+      :placeholder="resolvedPlaceholder"
+      :render-list-item="renderListItem"
+      :render-tag="renderTag"
+      :tenant-id="tenantId"
+      :user-group="userGroup"
+      :user-group-name="userGroupName"
+      @blur="handleBlur"
+      @update:model-value="handleValueChange" />
+  </div>
 </template>
 
 <script setup lang="ts">
@@ -52,6 +56,10 @@
   import ShowTooltipsText from '@components/show-tooltips-text/index.vue';
 
   import '@blueking/bk-user-selector/vue3/vue3.css';
+
+  defineOptions({
+    inheritAttrs: false,
+  });
 
   interface Props {
     modelValue: Array<string> | string;
@@ -482,6 +490,17 @@
 </script>
 
 <style lang="postcss">
+  /* 库在禁用根节点上写了 pointer-events: none，禁止手势落不到鼠标上。
+     外层接收悬停，内层继续不接收点击。 */
+  .audit-user-selector-tenant {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .audit-user-selector-tenant.is-disabled {
+    cursor: not-allowed;
+  }
+
   .bk-user-selector {
     width: 100%;
 

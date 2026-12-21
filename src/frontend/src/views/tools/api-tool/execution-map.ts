@@ -86,6 +86,43 @@ const formatTime = (value?: string | null) => {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
 };
 
+const padTime = (value: number) => String(value).padStart(2, '0');
+
+const formatDateTime = (date: Date) => (
+  `${date.getFullYear()}-${padTime(date.getMonth() + 1)}-${padTime(date.getDate())} ${padTime(date.getHours())}:${padTime(date.getMinutes())}:${padTime(date.getSeconds())}`
+);
+
+const isTimeCondition = (item: { display_name?: string; raw_name?: string }) => {
+  const label = String(item?.display_name || '');
+  const rawName = String(item?.raw_name || '');
+  return label.includes('时间') || /time/i.test(rawName);
+};
+
+const formatOneTime = (raw: string) => {
+  const text = raw.trim();
+  if (/^\d{13}$/.test(text)) {
+    const date = new Date(Number(text));
+    return Number.isNaN(date.getTime()) ? text : formatDateTime(date);
+  }
+  if (/^\d{4}-\d{2}-\d{2}[T ]/.test(text)) {
+    const date = new Date(text);
+    return Number.isNaN(date.getTime()) ? text : formatDateTime(date);
+  }
+  return text;
+};
+
+/** 只格式化展示。回填仍用 input_summary 里的原始时间戳。 */
+const formatConditionValue = (value: unknown, time: boolean) => {
+  if (value == null || value === '') return '';
+  if (!time) return String(value);
+  const source = Array.isArray(value)
+    ? value
+    : String(value).replace(/^\[|\]$/g, '').split(',');
+  const parts = source.map(item => String(item).trim()).filter(Boolean);
+  if (!parts.length) return '';
+  return parts.map(formatOneTime).join(parts.length > 1 ? ' ~ ' : '');
+};
+
 export const mapStatus = (status?: string): HistoryRecord['status'] => {
   if (status === 'succeeded') return 'success';
   if (status === 'timed_out') return 'timeout';
@@ -140,7 +177,7 @@ export const mapExecution = (row: any): HistoryRecord => {
     submittedAt,
     conditions: summary.map((item: any) => ({
       label: item?.display_name || item?.raw_name || '',
-      value: item?.hidden ? '' : String(item?.value ?? ''),
+      value: item?.hidden ? '' : formatConditionValue(item?.value, isTimeCondition(item)),
       hidden: item?.hidden === true,
     })),
     durationMs,

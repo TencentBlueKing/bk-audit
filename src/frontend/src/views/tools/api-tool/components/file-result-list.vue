@@ -31,12 +31,12 @@
       @keydown.enter="file.previewable ? emit('preview', file) : undefined">
       <div class="file-card-main">
         <div class="file-card-name">
-          {{ file.name }}
+          <show-tooltips-text :data="file.name" />
         </div>
         <div
           v-if="file.description"
           class="file-card-desc">
-          {{ file.description }}
+          <show-tooltips-text :data="file.description" />
         </div>
       </div>
       <audit-icon
@@ -84,6 +84,8 @@
   import { ref } from 'vue';
 
   import useMessage from '@hooks/use-message';
+
+  import ShowTooltipsText from '@components/show-tooltips-text/index.vue';
 
   import { pdfAttachmentUrl, saveAttachment } from '../execution-map';
   import type { ResultFile } from '../ui-extension';
@@ -158,6 +160,7 @@
   .file-card-main {
     flex: 1;
     min-width: 0;
+    overflow: hidden;
   }
 
   .file-card-arrow {
@@ -209,6 +212,8 @@
   }
 
   .file-card-name {
+    min-width: 0;
+    overflow: hidden;
     font-size: 14px;
     font-weight: 700;
     line-height: 22px;
@@ -216,7 +221,9 @@
   }
 
   .file-card-desc {
+    min-width: 0;
     margin-top: 4px;
+    overflow: hidden;
     font-size: 12px;
     line-height: 20px;
     color: var(--bk-theme-text-weak);
