@@ -58,6 +58,7 @@
                 </div>
                 <bk-input
                   v-model="taskId"
+                  :disabled="sending"
                   placeholder="请输入任务ID" />
                 <div
                   v-if="fieldErrors.taskId"
@@ -94,12 +95,14 @@
                   v-if="item.fieldCategory === 'person_select' || item.fieldCategory === 'single_person_select'"
                   v-model="callValues[item.key]"
                   allow-create
+                  :is-disabled="sending"
                   :multiple="item.fieldCategory !== 'single_person_select'"
                   placeholder="请选择人员" />
                 <game-linked-select
                   v-else-if="item.fieldCategory === 'game_business' || item.fieldCategory === 'game_account'"
                   v-model="callValues[item.key]"
                   :binding="item.binding"
+                  :disabled="sending"
                   :field-category="item.fieldCategory"
                   :peers="peerParams"
                   :placeholder="item.placeholder"
@@ -108,6 +111,7 @@
                   v-else-if="isTimeRange(item.fieldCategory)"
                   v-model="callValues[item.key]"
                   class="field-path-control"
+                  :disabled="sending"
                   :placeholder="item.placeholder" />
                 <bk-date-picker
                   v-else-if="isTimePoint(item.fieldCategory)"
@@ -115,15 +119,18 @@
                   append-to-body
                   class="field-path-control"
                   clearable
+                  :disabled="sending"
                   type="datetime" />
                 <bk-input
                   v-else-if="item.fieldCategory === 'number_input'"
                   v-model="callValues[item.key]"
+                  :disabled="sending"
                   :placeholder="item.placeholder"
                   type="number" />
                 <bk-input
                   v-else
                   v-model="callValues[item.key]"
+                  :disabled="sending"
                   :placeholder="item.placeholder" />
                 <div
                   v-if="fieldErrors[item.key]"

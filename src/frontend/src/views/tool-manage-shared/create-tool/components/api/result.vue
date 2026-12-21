@@ -134,12 +134,14 @@
                 v-if="item.field_category == 'number_input'"
                 v-model="formModel[item.raw_name]"
                 clearable
+                :disabled="processing"
                 type="number" />
               <audit-user-selector-tenant
                 v-else-if="item.field_category === 'person_select'
                   || item.field_category === 'single_person_select'"
                 v-model="formModel[item.raw_name]"
                 allow-create
+                :is-disabled="processing"
                 :multiple="item.field_category !== 'single_person_select'"
                 placeholder="请选择人员"
                 @change="() => syncLinkedValue(item.raw_name)" />
@@ -150,9 +152,10 @@
 
                 <date-picker
                   v-model="formModel[item.raw_name]"
+                  :disabled="processing"
                   style="width: 100%" />
                 <audit-icon
-                  v-show="MouseEnterTimeRange === item.raw_name && formModel[item.raw_name].length > 0"
+                  v-show="!processing && MouseEnterTimeRange === item.raw_name && formModel[item.raw_name].length > 0"
                   class="delete-fill-btn"
                   type="delete-fill"
                   @click.stop="handleDeleteTimeRange(item.raw_name)" />
@@ -163,12 +166,14 @@
                 v-model="formModel[item.raw_name]"
                 append-to-body
                 clearable
+                :disabled="processing"
                 style="width: 100%"
                 type="datetime" />
               <game-linked-select
                 v-else-if="item.field_category === 'game_business' || item.field_category === 'game_account'"
                 v-model="formModel[item.raw_name]"
                 :binding="item.selector_binding"
+                :disabled="processing"
                 :field-category="item.field_category"
                 locate="draft"
                 :peers="debugPeers"
@@ -177,7 +182,8 @@
               <bk-input
                 v-else
                 v-model="formModel[item.raw_name]"
-                clearable />
+                clearable
+                :disabled="processing" />
             </span>
             <div
               v-if="debugErrors[item.raw_name]"
@@ -307,10 +313,12 @@
             @click="file.previewable && openReport(file)">
             <div class="response-file-main">
               <div class="response-file-name">
-                {{ file.name }}
+                <show-tooltips-text :data="file.name" />
               </div>
-              <div class="response-file-desc">
-                {{ file.description }}
+              <div
+                v-if="file.description"
+                class="response-file-desc">
+                <show-tooltips-text :data="file.description" />
               </div>
             </div>
             <audit-icon
@@ -320,8 +328,9 @@
             <button
               v-else
               class="response-file-download"
+              :disabled="downloadingId === file.id"
               type="button"
-              @click.stop>
+              @click.stop="downloadFile(file)">
               <audit-icon type="download" />
               下载
             </button>
@@ -352,9 +361,11 @@
 
   import { useToolManageContext } from '@views/tool-manage-shared/context';
 
+  import ShowTooltipsText from '@components/show-tooltips-text/index.vue';
+
   import GameLinkedSelect from '@views/tools/api-tool/components/game-linked-select.vue';
   import ReportPreviewDrawer from '@views/tools/api-tool/components/report-preview-drawer.vue';
-  import { attachmentsToFiles, isRunningStatus } from '@views/tools/api-tool/execution-map';
+  import { attachmentsToFiles, isRunningStatus, saveAttachment } from '@views/tools/api-tool/execution-map';
   import { executionListOrigin, publishExecutionDetail, subscribeExecutionDetail } from '@views/tools/api-tool/execution-sync';
   import { clearDownstream } from '@views/tools/api-tool/selector-link';
   import { type ResultFile } from '@views/tools/api-tool/ui-extension';
@@ -428,6 +439,7 @@
   const designAccount = ref('');
   const designBusiness = computed(() => (designAccount.value ? '146（146b）' : '146（146a）'));
   const formModel = ref<Record<string, any>>({});
+  const lastDebugValues = ref<{ uid: string; values: Record<string, any> } | null>(null);
   const rules = ref({});
 
   const list = ref<FormItem[]>([]);
@@ -767,6 +779,32 @@
     previewFile.value = file;
     reportShow.value = true;
   };
+  const downloadingId = ref('');
+  const downloadFile = async (file: ResultFile) => {
+    if (downloadingId.value === file.id) return;
+    downloadingId.value = file.id;
+    try {
+      const url = file.downloadUrl || file.url;
+      if (url) {
+        await saveAttachment(url, file.name);
+        return;
+      }
+      if (file.content) {
+        const blob = new Blob([file.content], { type: 'text/plain;charset=utf-8' });
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(blob);
+        link.download = file.name;
+        link.click();
+        URL.revokeObjectURL(link.href);
+        return;
+      }
+      messageError('下载失败，请重试');
+    } catch (error) {
+      messageError(error instanceof Error ? error.message : '下载失败，请重试');
+    } finally {
+      downloadingId.value = '';
+    }
+  };
 
   const clearPreview = () => {
     debugSeq += 1;
@@ -786,6 +824,7 @@
     window.clearTimeout(pollTimer);
     runningExecutionId.value = '';
     const isFullDebug = !sampleOnly.value && debugStage.value === 'full';
+    if (isFullDebug) rememberDebugValues();
     isDebug.value = isFullDebug;
     processing.value = isFullDebug;
     responsePhase.value = isFullDebug ? 'processing' : 'empty';
@@ -872,12 +911,86 @@
     executeDebugRequest();
   };
 
+  const rememberDebugValues = () => {
+    const values = JSON.parse(JSON.stringify(formModel.value));
+    lastDebugValues.value = { uid: props.toolUid || '', values };
+  };
+  const savedDebugValues = () => {
+    const saved = lastDebugValues.value;
+    if (!saved || saved.uid !== (props.toolUid || '')) return {};
+    return saved.values;
+  };
+  const debugHistoryScope = () => {
+    if (toolManageScope !== 'scene') return { scope_type: '' };
+    const sceneId = getConcreteSceneId();
+    return {
+      scope_type: 'scene',
+      ...(sceneId ? { scope_id: String(sceneId) } : {}),
+    };
+  };
+  const restoreFieldValue = (field: FormItem, value: unknown) => {
+    if (field.field_category === 'single_person_select') {
+      const text = Array.isArray(value) ? String(value[0] ?? '') : String(value ?? '');
+      return text.split(',')[0].trim();
+    }
+    if (field.field_category === 'person_select') {
+      if (Array.isArray(value)) return value.map(item => String(item)).filter(Boolean);
+      const text = String(value ?? '').trim();
+      return text ? text.split(',').map(item => item.trim()).filter(Boolean) : [];
+    }
+    if (field.field_category === 'time_range_select' || field.field_category === 'time-ranger') {
+      return Array.isArray(value) ? value.slice(0, 2) : [];
+    }
+    return value;
+  };
+  let restoreTicket = 0;
+  const restoreFromLatestExecution = async (data: FormItem[]) => {
+    if (!props.toolUid || Object.keys(savedDebugValues()).length) return;
+    const ticket = restoreTicket + 1;
+    restoreTicket = ticket;
+    try {
+      const result = await ToolManageService.fetchExecutions({
+        source: 'debug',
+        tool_uid: props.toolUid,
+        ...debugHistoryScope(),
+        page: 1,
+        page_size: 1,
+      });
+      if (ticket !== restoreTicket || !isShow.value) return;
+      const row = Array.isArray(result?.results) ? result.results[0] : undefined;
+      const summary = Array.isArray(row?.input_summary) ? row.input_summary : [];
+      const saved = { ...savedDebugValues() };
+      summary.forEach((item: { raw_name?: string; refillable?: boolean; hidden?: boolean; value?: unknown }) => {
+        if (!item?.refillable || item.hidden === true || !item.raw_name) return;
+        if (Object.prototype.hasOwnProperty.call(saved, item.raw_name)) return;
+        const field = data.find(entry => entry.raw_name === item.raw_name);
+        if (!field) return;
+        const current = formModel.value[field.raw_name];
+        if (!isBlankValue(current)) return;
+        const next = restoreFieldValue(field, item.value);
+        if (isBlankValue(next)) return;
+        formModel.value[field.raw_name] = next;
+        saved[field.raw_name] = next;
+      });
+      if (Object.keys(saved).length) {
+        lastDebugValues.value = { uid: props.toolUid, values: saved };
+      }
+    } catch (error: any) {
+      if (error?.code === 'CANCEL') return;
+    }
+  };
   const initWithData = (data: FormItem[]) => {
     isShow.value = true;
     list.value = JSON.parse(JSON.stringify(data));
+    const saved = savedDebugValues();
     formModel.value = data.reduce((obj: Record<string, any>, item: Record<string, any>) => {
+      const preset = item.field_category === 'time_range_select' || item.field_category === 'time-ranger'
+        ? item.time_range
+        : item.default_value;
       // eslint-disable-next-line no-param-reassign
-      obj[item.raw_name] = item.field_category === 'time_range_select' ? item.time_range :  item.default_value;
+      obj[item.raw_name] = Object.prototype.hasOwnProperty.call(saved, item.raw_name)
+        ? saved[item.raw_name]
+        : preset;
       return obj;
     }, {});
   };
@@ -970,6 +1083,7 @@
 
   const open = (data: FormItem[], resumeId = '') => {
     initWithData(data);
+    restoreFromLatestExecution(data);
     if (!resumeId) return;
     responseOpen.value = true;
     if (processing.value && runningExecutionId.value === resumeId) return;
@@ -987,6 +1101,7 @@
     init(data: FormItem[]) {
       resetFreshDebug();
       initWithData(data);
+      restoreFromLatestExecution(data);
     },
     open,
     runningExecutionId: () => runningExecutionId.value,
@@ -1378,9 +1493,12 @@ button.debug-submit {
   flex-direction: column;
   gap: 4px;
   min-width: 0;
+  overflow: hidden;
 }
 
 .response-file-name {
+  min-width: 0;
+  overflow: hidden;
   font-size: 14px;
   font-weight: 700;
   line-height: 22px;
@@ -1388,6 +1506,8 @@ button.debug-submit {
 }
 
 .response-file-desc {
+  min-width: 0;
+  overflow: hidden;
   font-size: 12px;
   line-height: 20px;
   color: var(--bk-theme-text-weak);

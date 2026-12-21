@@ -99,11 +99,11 @@
         class="report-paper"
         :class="{ 'is-html': file?.kind === 'html' }">
         <iframe
-          v-if="file?.kind === 'html' && htmlSrc"
+          v-if="file?.kind === 'html' && htmlFrameUrl"
           class="report-frame"
           referrerpolicy="no-referrer"
-          sandbox=""
-          :srcdoc="htmlSrc" />
+          sandbox="allow-same-origin"
+          :src="htmlFrameUrl" />
         <img
           v-else-if="file?.kind === 'image' && imageSrc"
           class="report-image"
@@ -172,6 +172,22 @@
     if (/<html[\s>]/i.test(body)) return body;
     return `<!doctype html><html><head><meta charset="utf-8"></head><body>${body}</body></html>`;
   });
+  // srcdoc 里的页内锚点会把预览导航成空白页。blob 地址留在当前文档里滚动。
+  // 不开放脚本。allow-same-origin 只让锚点滚动生效。
+  const htmlFrameUrl = ref('');
+  let htmlFrameObjectUrl = '';
+  const setHtmlFrame = (html: string) => {
+    const previous = htmlFrameObjectUrl;
+    if (!html) {
+      htmlFrameObjectUrl = '';
+      htmlFrameUrl.value = '';
+    } else {
+      htmlFrameObjectUrl = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
+      htmlFrameUrl.value = htmlFrameObjectUrl;
+    }
+    if (previous && previous !== htmlFrameObjectUrl) URL.revokeObjectURL(previous);
+  };
+  watch(htmlSrc, html => setHtmlFrame(html), { immediate: true });
   const canPreview = computed(() => {
     if (!props.file?.previewable || tooLarge.value) return false;
     if (props.file.kind === 'image') return !!imageSrc.value;
@@ -234,6 +250,7 @@
   });
 
   onBeforeUnmount(() => {
+    setHtmlFrame('');
     document.removeEventListener('fullscreenchange', syncFullscreen);
     document.removeEventListener('keydown', onEscape, true);
     document.removeEventListener('pointerdown', onExportPointerDown, true);
