@@ -684,14 +684,17 @@
           finishSuccess(res.data.result, res.data.execution_id || '');
         }
         break;
-      default:
+      default: {
+        const files = attachmentsToFiles(body.attachments || []);
         if (body.status === 'failed' || body.status === 'submit_unknown' || body.status === 'timed_out') {
           finishFailure(body.message || '调试失败');
-        } else if (body.result) {
+        } else if (body.result || files.length) {
+          if (files.length) resultFiles.value = files;
           finishSuccess(body.result, body.execution_id || '');
         } else {
           finishFailure('调试失败');
         }
+      }
       }
     } else {
       finishFailure('调试失败');

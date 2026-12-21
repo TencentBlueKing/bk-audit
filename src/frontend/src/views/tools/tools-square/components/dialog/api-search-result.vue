@@ -15,7 +15,9 @@
   to the current version of the project delivered to anyone in the future.
 -->
 <template>
-  <div class="api-search-result-root">
+  <div
+    ref="resultRootRef"
+    class="api-search-result-root">
   <div v-if="!hasExecuteRequestError && toolExecuteData?.data?.status_code === 200 && groupData.length > 0">
     <!-- 使用动态组件，单分组用 div，多分组用 bk-card -->
     <component
@@ -35,7 +37,9 @@
         <div
           v-if="group.kv_fields && group.kv_fields.length > 0"
           class="result-section">
-          <div class="kv-columns">
+          <div
+            class="kv-columns"
+            :style="kvGridStyle(group.kv_fields)">
             <div
               v-for="(kvFieldsChunk, chunkIndex) in columnChunks(group.kv_fields)"
               :key="chunkIndex"
@@ -257,7 +261,7 @@
 <script setup lang="tsx">
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   import _ from 'lodash';
-  import { computed, nextTick, type Ref, ref, watch } from 'vue';
+  import { computed, nextTick, onBeforeUnmount, onMounted, type Ref, ref, watch } from 'vue';
   import { useI18n } from 'vue-i18n';
 
   import SceneManageService from '@service/scene-manage';
@@ -420,18 +424,42 @@
   const tableReady = ref(false);
 
 
-  // 表格响应式高度：大屏600px / 小屏400px - 分页区域高度(约68px)
-  const isLargeScreen = ref(window.innerWidth >= 1440);
-  const tableMaxHeight = computed(() => {
-    const baseH = isLargeScreen.value ? 800 : 600;
-    return `${Math.max(baseH - 80, 100)}px`;
+  const resultRootRef = ref<HTMLElement | null>(null);
+  const tableMaxHeight = ref('360px');
+
+  const updateTableMaxHeight = () => {
+    const root = resultRootRef.value;
+    const table = root?.querySelector('.api-search-result-table');
+    if (!(table instanceof HTMLElement)) return;
+    const scrollParent = root?.closest('.panel-content') || root?.closest('#scroll-dialog-content');
+    const parentRect = scrollParent instanceof HTMLElement
+      ? scrollParent.getBoundingClientRect()
+      : { top: 0, bottom: window.innerHeight };
+    const tableTop = Math.max(table.getBoundingClientRect().top, parentRect.top);
+    const pagination = root?.querySelector('.api-result-pagination');
+    const paginationHeight = pagination instanceof HTMLElement ? pagination.offsetHeight : 48;
+    const next = Math.floor(parentRect.bottom - tableTop - paginationHeight - 16);
+    tableMaxHeight.value = `${Math.max(next, 200)}px`;
+  };
+
+  const scheduleTableMaxHeight = () => {
+    nextTick(() => {
+      updateTableMaxHeight();
+    });
+  };
+
+  onMounted(() => {
+    window.addEventListener('resize', scheduleTableMaxHeight);
+    scheduleTableMaxHeight();
   });
 
-  if (typeof window !== 'undefined') {
-    window.addEventListener('resize', () => {
-      isLargeScreen.value = window.innerWidth >= 1440;
-    });
-  }
+  onBeforeUnmount(() => {
+    window.removeEventListener('resize', scheduleTableMaxHeight);
+  });
+
+  watch([groupData, tableReady], () => {
+    scheduleTableMaxHeight();
+  });
 
   const sceneManagers = ref<string[]>([]);
 
@@ -698,19 +726,25 @@
     },
   });
 
-  // 将数组按指定大小分块
-  const chunkArray = (array: any[], chunkSize: number): any[][] => {
-    const chunks: any[][] = [];
-    for (let i = 0; i < array.length; i += chunkSize) {
-      chunks.push(array.slice(i, i + chunkSize));
+  const kvColumnCount = (fields: any[]) => Math.min(3, Math.max(1, fields.length));
+
+  const columnChunks = (fields: any[]) => {
+    const columnCount = kvColumnCount(fields);
+    const chunks: any[][] = Array.from({ length: columnCount }, () => []);
+    const baseSize = Math.floor(fields.length / columnCount);
+    const extra = fields.length % columnCount;
+    let offset = 0;
+    for (let columnIndex = 0; columnIndex < columnCount; columnIndex += 1) {
+      const size = baseSize + (columnIndex < extra ? 1 : 0);
+      chunks[columnIndex] = fields.slice(offset, offset + size);
+      offset += size;
     }
     return chunks;
   };
 
-  const columnChunks = (fields: any[]) => {
-    const size = Math.max(1, Math.ceil(fields.length / 3));
-    return chunkArray(fields, size);
-  };
+  const kvGridStyle = (fields: any[]) => ({
+    gridTemplateColumns: `repeat(${kvColumnCount(fields)}, minmax(0, 1fr))`,
+  });
 
   // KV 字段辅助函数
   const getMappedValue = (kvField: GroupTableConfig['kv_fields'][0]) => {
@@ -1159,6 +1193,7 @@
         });
         key.value += 1;
         tableReady.value = true;
+        emit('display-change', groupData.value.length > 0);
       });
       return; // 翻页请求：增量更新完毕，不执行后续的完整重建逻辑
     }
@@ -1451,17 +1486,19 @@
     flex: 0 0 84px !important;
   }
 
-  .kv-field-item :deep(.info-value) {
+  .kv-columns .kv-field-item .info-value {
     font-size: 12px;
     line-height: 20px;
     color: var(--bk-theme-color-neutral-2);
+    word-break: normal;
+    overflow-wrap: break-word;
   }
 
   .pagination-wrapper {
     display: flex;
     align-items: center;
     justify-content: flex-start;
-    height: 42px;
+    min-height: 42px;
     padding: var(--bk-theme-space-8) var(--bk-theme-space-16);
     background: var(--bk-theme-surface-default);
 
@@ -1512,6 +1549,11 @@
   :deep(.t-table.t-table--bordered.t-table__header--fixed > .t-table__content) {
     border: 0;
     border-radius: 0;
+  }
+
+  /* 自定义滚动条隐藏了原生滚动条，分割线仍按滚动条宽度内缩，右侧会多出一条竖线 */
+  :deep(.t-table__scroll-bar-divider) {
+    display: none;
   }
 
   :deep(.t-table--bordered tbody > tr:last-child > td) {
@@ -1622,13 +1664,27 @@
   }
 }
 
-/* 分页器：共x条/每页x条 在左，页码在右 */
+/* 分页器：共x条/每页x条 在左且不换行，页码在右 */
 .api-result-pagination .bk-pagination {
   display: flex !important;
+  flex-wrap: nowrap;
   align-items: center;
   width: 100%;
 }
 
+.api-result-pagination .bk-pagination-total,
+.api-result-pagination .bk-pagination-limit {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  white-space: nowrap;
+}
+
+.api-result-pagination .bk-pagination-limit > div {
+  white-space: nowrap;
+}
+
+.api-result-pagination .bk-pagination-list,
 .api-result-pagination .bk-pagination > *:nth-last-child(1) {
   margin-left: auto !important;
 }
