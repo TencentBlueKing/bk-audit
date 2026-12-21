@@ -306,7 +306,7 @@ class FlowPureOperationTests(FlowFixture, FastTransactionTestCase):
         self.remote["status"]["phase"] = "Pending"
         self.strategy.refresh_from_db()
         backend = deepcopy(self.strategy.backend_data)
-        backend["bkbase_v4"]["poll_count"] = 60
+        backend["bkbase_v4"]["poll_count"] = flow_operation.BKBASE_V4_MAX_POLLS - 1
         backend["bkbase_v4"]["pending_spec"] = {"nodes": [{"name": "changed"}]}
         Strategy.objects.filter(pk=self.strategy.pk).update(backend_data=backend)
         with mock.patch.object(flow, "apply_rule_flow", side_effect=AssertionError("Observer wrote graph")):
@@ -357,7 +357,7 @@ class FlowPureOperationTests(FlowFixture, FastTransactionTestCase):
         self.stop()
         self.strategy.refresh_from_db()
         backend = deepcopy(self.strategy.backend_data)
-        backend["bkbase_v4"]["poll_count"] = 60
+        backend["bkbase_v4"]["poll_count"] = flow_operation.BKBASE_V4_MAX_POLLS - 1
         Strategy.objects.filter(pk=self.strategy.pk).update(backend_data=backend)
         self.observe()
         self.assertEqual(self.binding()["pure_operation"]["outcome_unknown"], True)
@@ -378,7 +378,7 @@ class FlowPureOperationTests(FlowFixture, FastTransactionTestCase):
         RuleAuditController(self.strategy.pk).disabled()
         self.assertEqual(self.writes(), [])
         backend = deepcopy(self.strategy.backend_data)
-        backend["bkbase_v4"]["poll_count"] = 60
+        backend["bkbase_v4"]["poll_count"] = flow_operation.BKBASE_V4_MAX_POLLS - 1
         Strategy.objects.filter(pk=self.strategy.pk).update(backend_data=backend)
         self.observe()
         self.assertFalse(self.binding()["pure_operation"]["write_fence"])

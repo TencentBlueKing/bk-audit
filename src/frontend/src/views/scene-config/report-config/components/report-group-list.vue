@@ -193,7 +193,9 @@
                         </bk-tag>
                       </div>
                       <div class="custom-table-cell updater-cell">
-                        <span class="cell-text">{{ report.updatedBy }}</span>
+                        <span class="cell-text">
+                          <audit-user-display :user-id="report.updatedBy" />
+                        </span>
                       </div>
                       <div class="custom-table-cell time-cell">
                         <span class="time-text">{{ formatUpdateTime(report.updatedAt) }}</span>

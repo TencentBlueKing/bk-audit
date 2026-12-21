@@ -45,6 +45,7 @@ from apps.permission.exceptions import ActionNotExistError, GetSystemInfoError
 from apps.permission.handlers.actions import ActionMeta, _all_actions, get_action_by_id
 from apps.permission.handlers.resource_types import _all_resources, get_resource_by_id
 from core.exceptions import PermissionException
+from core.tenant import get_bk_tenant_id, use_multi_tenant_mode
 
 
 class Permission(object):
@@ -69,7 +70,9 @@ class Permission(object):
 
     @classmethod
     def get_iam_client(cls):
-        return IAM(settings.APP_CODE, settings.SECRET_KEY, bk_apigateway_url=BK_IAM_API_URL)
+        # 开启多租户时，传租户id，不开启时，传""
+        tenant_id = get_bk_tenant_id() if use_multi_tenant_mode() else ""
+        return IAM(settings.APP_CODE, settings.SECRET_KEY, bk_apigateway_url=BK_IAM_API_URL, bk_tenant_id=tenant_id)
 
     @classmethod
     def is_resource_callback_auth_allowed(cls, system_id: str, authorization: str) -> bool:
@@ -168,7 +171,7 @@ class Permission(object):
         处理无权限 - 跳转申请列表
         """
         application = self._make_application(action_ids, resources, system_id)
-        ok, message, url = self.iam_client.get_apply_url(application, self.bk_token, self.username)
+        ok, message, url = self.iam_client.get_apply_url(application)
         if not ok:
             logger.error(
                 "[iam generate apply url fail] "
@@ -386,9 +389,7 @@ class Permission(object):
         grant_result = None
 
         try:
-            grant_result = self.iam_client.grant_resource_creator_action_attributes(
-                application, self.bk_token, self.username
-            )
+            grant_result = self.iam_client.grant_resource_creator_action_attributes(application)
             logger.info(f"[grant_creator_action] Success! resource: {resource.to_dict()}, result: {grant_result}")
         except Exception as e:  # pylint: disable=broad-except
             logger.exception(f"[grant_creator_action] Failed! resource: {resource.to_dict()}, result: {e}")
@@ -418,7 +419,7 @@ class Permission(object):
         grant_result = None
 
         try:
-            grant_result = self.iam_client.grant_resource_creator_actions(application, self.bk_token, self.username)
+            grant_result = self.iam_client.grant_resource_creator_actions(application)
             logger.info(f"[grant_creator_action] Success! resource: {resource.to_dict()}, result: {grant_result}")
         except Exception as e:  # pylint: disable=broad-except
             logger.exception(f"[grant_creator_action] Failed! resource: {resource.to_dict()}, result: {e}")
@@ -442,9 +443,7 @@ class Permission(object):
             operate="grant",
         )
 
-        self.iam_client.grant_or_revoke_path_permission(
-            request=request, bk_token=self.bk_token, bk_username=self.username
-        )
+        self.iam_client.grant_or_revoke_path_permission(request=request)
 
     def get_policies_for_action(self, action: Union[ActionMeta, str]) -> dict:
         """

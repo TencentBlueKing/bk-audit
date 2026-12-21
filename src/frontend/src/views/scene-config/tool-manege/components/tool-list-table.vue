@@ -390,6 +390,9 @@
       colKey: 'updated_by',
       width: 120,
       ellipsis: true,
+      cell: (_h: any, { row }: { row: ToolModel }) => (
+        <audit-user-display user-id={row.updated_by} />
+      ),
     },
     {
       title: t('更新时间'),
