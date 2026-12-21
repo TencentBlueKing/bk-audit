@@ -345,6 +345,8 @@ export const packApiToolConfig = (live: any, lastDebugExecutionId = '') => {
   }
   if (lastDebugExecutionId) {
     cloned.output_config.last_debug_execution_id = lastDebugExecutionId;
+  } else {
+    delete cloned.output_config.last_debug_execution_id;
   }
   if (cloned.output_config.result_schema && typeof cloned.output_config.result_schema === 'object') {
     delete cloned.output_config.result_schema[UI_KEY];
