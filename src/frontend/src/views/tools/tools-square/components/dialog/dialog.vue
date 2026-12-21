@@ -150,7 +150,7 @@
                             disabled: !item?.description && !item?.raw_name.replace(/(body|path|query)$/, ''),
                             content: item?.description || item?.raw_name.replace(/(body|path|query)$/, ''),
                           }">
-                          {{ item?.display_name || item?.raw_name.replace(/(body|path|query)$/, '') }}
+                          {{ formItemLabel(item) }}
                         </span>
                       </template>
                       <tool-form-item
@@ -259,6 +259,7 @@
   import { hasVisibleSearchParams, isParamRequired, isSearchFieldValueFilled } from '@/views/tools/tools-square/utils/tool-url-params';
   import ToolFormItem from '@/views/tools/tools-square/components/tool-form-item.vue';
   import { unpackInputVariables } from '@views/tools/api-tool/ui-extension';
+  import { formatTimeRangeFieldLabel, isTimeRangeCategory } from '@/views/tools/tools-square/utils/time-range-value';
 
   interface TagItem {
     tag_id: string
@@ -280,7 +281,21 @@
     }>;
     disabled: boolean;
     is_show?: boolean;
+    split_config?: {
+      start_field?: string;
+      end_field?: string;
+    };
   }
+
+  const formItemLabel = (item?: SearchItem) => {
+    if (isTimeRangeCategory(item?.field_category)) {
+      return formatTimeRangeFieldLabel(item)
+        || item?.display_name
+        || String(item?.raw_name || '').replace(/(body|path|query)$/, '');
+    }
+    return item?.display_name || String(item?.raw_name || '').replace(/(body|path|query)$/, '');
+  };
+
   interface Props {
     tagsEnums: Array<TagItem>,
     source?: string,
@@ -636,7 +651,6 @@
     const inputVariables = unpackInputVariables(
       currentToolDetail.config.input_variable || [],
       currentToolDetail.config,
-      { restoreBusiness: false },
     );
     // 非下钻
     if (!isDrillDownOpen.value) {

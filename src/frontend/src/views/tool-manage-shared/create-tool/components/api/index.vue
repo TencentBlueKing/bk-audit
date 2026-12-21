@@ -189,7 +189,7 @@
   <response-settings
     ref="responseSettingsRef"
     :config="responseConfig"
-    :debug-state="{ done: isDoneDeBug, success: isSuccess }"
+    :debug-state="{ done: isDoneDeBug, success: isSuccess, processing: isDebugging }"
     :get-params="readLiveParams"
     :form-error="responseFormError"
     :is-edit-mode="isEditMode"
@@ -222,6 +222,7 @@
     :response-mode="responseConfig.mode"
     :tool-uid="formDataConfig?.uid || ''"
     @de-bug-done="handleDeBugDone"
+    @debug-start="handleDebugStart"
     @sample="onSample" />
   <history-drawer
     audience="debug"
@@ -472,6 +473,7 @@
 
   const isSuccess = ref(false);
   const isDoneDeBug = ref(false);
+  const isDebugging = ref(false);
   const responseConfig = ref(createResponseConfig());
   const redebugHint = ref(false);
   const responseFormError = ref('');
@@ -748,6 +750,25 @@
     });
   };
 
+  const emitDebugGate = () => {
+    if (isDebugging.value) {
+      emits('getIsDoneDeBug', false, true, false, false);
+      return;
+    }
+    emits(
+      'getIsDoneDeBug',
+      isDoneDeBug.value,
+      editModeIseditInfo.value,
+      isSuccess.value,
+      isSameInitApiConfig.value && isSameInitParamsConfig.value,
+    );
+  };
+
+  const handleDebugStart = () => {
+    isDebugging.value = true;
+    emitDebugGate();
+  };
+
   // 调试
   const handleDeBugDone = (
     res: any,
@@ -756,6 +777,7 @@
     resultKind: 'json' | 'files' | 'mixed' = 'json',
     conditions: Array<{ label: string; value: string; hidden: boolean }> = [],
   ) => {
+    isDebugging.value = false;
     // 调试失败：保留原调试结果与分页/查询结果配置，不清空
     if (executionId) lastDebugExecutionId.value = executionId;
     const finished = new Date();
@@ -925,13 +947,7 @@
         return;
       }
       editModeIseditInfo.value = false;
-      emits(
-        'getIsDoneDeBug',
-        isDoneDeBug.value,
-        false,
-        isSuccess.value,
-        isSameInitApiConfig.value && isSameInitParamsConfig.value,
-      );
+      emitDebugGate();
       return;
     }
 
@@ -1006,7 +1022,7 @@
     isSameInitApiConfig.value = true;
     isSameInitParamsConfig.value = true;
     editModeIseditInfo.value = false;
-    emits('getIsDoneDeBug', isDoneDeBug.value, false, isSuccess.value, true);
+    emitDebugGate();
   };
 
   const onConfigEdited = () => {
@@ -1200,8 +1216,8 @@
     },
     getDebugResult() {
       return {
-        isDoneDeBug: isDoneDeBug.value,
-        isSuccess: isSuccess.value,
+        isDoneDeBug: isDoneDeBug.value && !isDebugging.value,
+        isSuccess: isSuccess.value && !isDebugging.value,
         skipDebug: false,
         executionId: lastDebugExecutionId.value,
         asyncMode: responseConfig.value.mode === 'async',
