@@ -19,6 +19,7 @@ to the current version of the project delivered to anyone in the future.
 import datetime
 import io
 import json
+import socket
 from pathlib import Path
 from unittest import mock
 
@@ -1148,8 +1149,12 @@ class TestExportAnalyseReport(AnalyseReportTestBase):
                 self.assertEqual(self.report.content, body)
 
     @mock.patch('xhtml2pdf.files.NetworkFileUri._request', side_effect=AssertionError('unexpected fetch'))
-    @override_settings(REPORT_EXPORT_REMOTE_IMAGE_ALLOWED_HOSTS=frozenset())
-    def test_pdf_export_skips_unlisted_remote_image_without_request(self, request_mock):
+    @override_settings(
+        BKREPO_ENDPOINT_URL='',
+        REPORT_EXPORT_REMOTE_IMAGE_ALLOWED_HOSTS=frozenset(),
+        REPORT_EXPORT_REMOTE_IMAGE_INTERNAL_ALLOWED_CIDRS=(),
+    )
+    def test_pdf_export_skips_http_and_unlisted_internal_image_without_request(self, request_mock):
         self.report.content = (
             '<p>正文保留'
             '<img src="http://blocked.example.com/image.png">'
@@ -1157,7 +1162,10 @@ class TestExportAnalyseReport(AnalyseReportTestBase):
         )
         self.report.extra_info = {"content_format": "HTML"}
         self.report.save(update_fields=["content", "extra_info"])
-        with mock.patch('xhtml2pdf.config.resources.socket.getaddrinfo', side_effect=AssertionError('unexpected dns')):
+        private_answers = [
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('192.0.2.10', 443)),
+        ]
+        with mock.patch('xhtml2pdf.config.resources.socket.getaddrinfo', return_value=private_answers):
             response = self.resource.risk.export_analyse_report.request(
                 {"report_id": self.report.report_id, "export_format": "pdf"}
             )
