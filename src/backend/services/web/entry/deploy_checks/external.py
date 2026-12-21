@@ -36,6 +36,7 @@ from services.web.databus.constants import (
 from services.web.databus.models import CollectorConfig, CollectorPlugin, Snapshot
 from services.web.entry.constants import INIT_SYSTEM_RULE_AUDIT_STRATEGY_ID_KEY
 from services.web.risk.constants import BKAUDIT_EVENT_RT_INDEX_SET_ID
+from services.web.risk.whitelist import constants as whitelist
 from services.web.scene.constants import (
     DEFAULT_SCENE_NAME,
     SCENE_PERMISSION_WORKFLOW_KEY,
@@ -56,6 +57,14 @@ def platform(probe):
         scope = dict(tenant=settings.BK_TENANT_ID, namespace=project)
         probe.bk("namespaces", bk.NamespacesList(), {"tenant": settings.BK_TENANT_ID}, check=("project", project))
         probe.bk("dataset_list", bk.DatasetList(), dict(scope, page=1, page_size=5))
+        probe.bk(
+            "dataset_list_raw",
+            bk.DatasetListRaw(),
+            dict(scope, page=1, page_size=5, permissions=["query"]),
+            method="POST",
+            check="dataset_list_raw",
+        )
+        probe.emit("bkbase.user_dataset_list_raw", "BROWSER_REQUIRED", detail="用普通用户在策略编辑页选择项目，核对可见结果表")
         probe.bk(
             "storage_assets",
             bk.StorageAssetList(),
@@ -335,6 +344,17 @@ def itsm_checks(probe):
         check="scene_workflow",
         skip=None if workflow_key else "MISSING_SCENE_WORKFLOW_KEY",
     )
+    # 按 key 过滤，不能用系统流程列表的第一页判断白名单流程是否存在。
+    if whitelist.RISK_WHITELIST_WORKFLOW_KEY:
+        key = identifier(whitelist.RISK_WHITELIST_WORKFLOW_KEY)
+        probe.call(
+            "itsm_whitelist_workflow",
+            itsm.SystemWorkflowList(),
+            {"system_id": system_id, "key__in": key, "is_enable": True} if system_id and key else None,
+            action="/api/v1/system_workflow/list/",
+            check=("whitelist_workflow", key),
+            skip="MISSING_ITSM_SYSTEM_ID_OR_WORKFLOW_KEY" if not (system_id and key) else None,
+        )
     probe.call(
         "itsm_ticket_detail",
         itsm.TicketDetail(),

@@ -26,6 +26,12 @@
 
 申请记录可用以下字段：`环境｜租户｜模块｜网关/stage｜方法/资源名｜调用 appcode｜个人/应用/平台身份｜用途｜负责人｜授权状态`。
 
+## 多租户升级时核对
+
+- BKBase V4：申请 [两条 POST dataset_list_raw](../api/docs/data-platform.md#bk_base_v4)。带 `/system` 的路径由审计应用和租户管理员查询；不带的路径按当前用户权限查询。原 GET `dataset_list` 保留。
+- IAM V4：共享系统详情路径使用 `/api/v1/open/rbac/share/model/systems/{system_id}/`，核对网关已发布并授权审计应用。
+- 风险白名单：审计调用 ITSM V4 的 [流程和工单接口](../api/docs/identity-and-workflow.md#bk_itsm_v4)；反向由 ITSM 应用调用审计网关 `risk_whitelist_callback_callback`。两边分别授权，见[升级步骤](deploy-init.md#多租户升级核对)。
+
 ## 优先与负责人对齐的点
 
 - **BKLog／采集**：业务、拓扑、主机、集群选择和普通采集下发状态查询在 Web 请求中使用当前用户。APIPush 最近日志、上报 Token 和 Host 多租户均使用审计应用 + 当前租户 `bk_admin`，单租户沿用 SDK 平台账号。[接口明细](../api/docs/data-platform.md#bk_log)

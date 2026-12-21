@@ -1,7 +1,10 @@
 """直接读取当前实例登记和绑定，不调用初始化或修复逻辑。"""
 
 import os
+from pathlib import Path
+from urllib.parse import urlsplit
 
+import yaml
 from apigw_manager.apigw.models import Context
 from django.conf import settings
 from django.db.models import Q
@@ -50,6 +53,7 @@ from services.web.risk.constants import (
     EVENT_DORIS_CLUSTER_ID_KEY,
     EVENT_ES_CLUSTER_ID_KEY,
 )
+from services.web.risk.whitelist import constants as whitelist
 from services.web.scene import constants as scene_constants
 from services.web.scene.models import ResourceBinding, Scene
 from services.web.strategy_v2.constants import (
@@ -59,7 +63,22 @@ from services.web.strategy_v2.constants import (
 )
 from services.web.strategy_v2.models import Strategy
 
-from .diagnostics import nonblank, obj, positive_id, safe_url
+from .diagnostics import identifier, nonblank, obj, positive_id, safe_url
+
+
+def origin(url):
+    try:
+        parsed = urlsplit(url)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None:
+            return None
+        port = parsed.port
+    except ValueError:
+        return None
+    host = parsed.hostname
+    if ":" in host:
+        host = f"[{host}]"
+    suffix = "" if port in (None, 443 if parsed.scheme == "https" else 80) else f":{port}"
+    return f"{parsed.scheme}://{host}{suffix}"
 
 
 class LocalChecks:
@@ -381,6 +400,49 @@ class LocalChecks:
                 detail = f"实际地址：{url}；风险链接示例：{prefix}<risk_id>"
         self.add("notification.saas_url", "OBSERVE", f"{key}｜{detail}；请核对通知 Worker 的前端地址")
 
+    def browser_origins(self):
+        web = origin(get_saas_url(settings.APP_CODE))
+        # 反向代理可能把 API 暴露在 Web 同域，不能用网关回源地址推断浏览器 Origin。
+        prefix = os.getenv("AUDIT_AJAX_URL_PREFIX", "")
+        api = web if prefix.startswith("/") and not prefix.startswith("//") else origin(prefix)
+        if not web or not api:
+            self.add("browser.origin", "OBSERVE", "请核对 Web 地址，并将前端 AUDIT_AJAX_URL_PREFIX 传给自检 Job 复验跨域")
+        elif web == api:
+            self.add("browser.origin", "NA", "Web 与 API 同源")
+        else:
+            for key in ("CORS_ALLOWED_ORIGINS", "CSRF_TRUSTED_ORIGINS"):
+                self.compare(f"browser.{key}", web in getattr(settings, key, []), f"BKAPP_{key} 应包含 {web}")
+
+    def risk_whitelist(self):
+        key = whitelist.RISK_WHITELIST_WORKFLOW_KEY
+        if not key and os.getenv("AUDIT_PROBE_RISK_WHITELIST") != "1":
+            self.add("whitelist.workflow", "OBSERVE", "未配置白名单流程；启用时请设置 BKAPP_RISK_WHITELIST_WORKFLOW_KEY")
+            return
+        if not settings.BKAPP_ENABLE_ITSM_V4:
+            self.add("whitelist.itsm", "MISSING", "风险白名单需要 ITSM V4")
+            return
+        self.require("whitelist.workflow", identifier(key), "BKAPP_RISK_WHITELIST_WORKFLOW_KEY")
+        portal = settings.ITSM_V4_WORKFLOW_PORTAL_ID
+        self.require("whitelist.portal", nonblank(portal) and portal != "DEFAULT", "BKAPP_ITSM_V4_WORKFLOW_PORTAL_ID")
+        path = "/risk_whitelist_callback/callback/"
+        prefix = settings.BKAUDIT_CALLBACK_URL_PREFIX
+        self.compare(
+            "whitelist.callback",
+            bool(scene_constants.get_scene_permission_callback_url())
+            and whitelist.RISK_WHITELIST_CALLBACK_URL == prefix.rstrip("/") + path,
+            "BKAPP_BKAUDIT_CALLBACK_URL_PREFIX 应为网关前缀，末尾不带斜杠",
+        )
+        directory = Path(settings.BASE_DIR) / "support-files/apigw"
+
+        resources = yaml.safe_load((directory / "resources.yaml").read_text(encoding="utf-8"))
+        operation = resources["paths"].get(path, {}).get("post", {}).get("operationId")
+        self.compare(
+            "whitelist.definition",
+            operation == "risk_whitelist_callback_callback",
+            f"镜像网关定义应含 POST {path}（risk_whitelist_callback_callback）",
+        )
+        self.add("whitelist.release", "OBSERVE", "请确认目标 stage 已发布 risk_whitelist_callback_callback，并已授权 ITSM 调用")
+
     def gateway_and_approval(self):
         gateway = getattr(settings, "BK_APIGW_NAME", "")
         self.require("gateway.name", nonblank(gateway), "BKAPP_BK_APIGW_NAME")
@@ -422,6 +484,8 @@ def local(probe):
         checks.base,
         checks.deployment_contract,
         checks.notification_url,
+        checks.browser_origins,
+        checks.risk_whitelist,
         checks.gateway_and_approval,
         checks.load_config,
         checks.plugins,

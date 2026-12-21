@@ -104,6 +104,8 @@ def gateway_reason(http, code, body):
 
 def valid_route(method, path, route):
     if method == "POST":
+        if route == "system":
+            return bool(re.fullmatch(r"/(?:[\w.-]+/)*prod/system/v4/databus/dataset/[\w.-]+/dataset_list_raw/", path))
         if route == "iam_readonly":
             return bool(
                 re.fullmatch(
@@ -137,6 +139,8 @@ def inspect_result(check, value):
         else next((payload[k] for k in ("items", "results", "list", "data") if isinstance(payload.get(k), list)), None)
     )
     info = {"count": len(rows)} if rows is not None else {}
+    if check == "dataset_list_raw":
+        return isinstance(payload.get("list"), list), info
     if check == "scene_workflow":
         # 审批流程按唯一 key 查启用版本；空列表表示没有可用流程。
         items = payload.get("items")
@@ -165,6 +169,9 @@ def inspect_result(check, value):
         return bool(enabled), {"enabled_supported_channels": enabled}
     if isinstance(check, tuple):
         key, expected = check
+        if key == "whitelist_workflow":
+            results = payload.get("results")
+            return isinstance(results, list) and any(str(obj(item).get("key")) == expected for item in results), info
         if key == "iam_readonly":
             if expected == "authorized":
                 return (

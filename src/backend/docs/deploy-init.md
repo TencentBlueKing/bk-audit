@@ -33,6 +33,13 @@ Chart MR 仅改三处（由 `init.mode: post-deploy` 控制，默认 `legacy` �
 
 发布后在发送通知的 Worker 中核对该变量。打开新邮件中的风险链接，确认域名正确，登录后进入对应租户的风险详情。已发邮件中的链接不会更新。
 
+## 多租户升级核对
+
+1. 前后端配套升级。若 Web 和 API 跨域，在后端 `BKAPP_CORS_ALLOWED_ORIGINS` 和 `BKAPP_CSRF_TRUSTED_ORIGINS` 均加入页面 Origin，例如 `https://audit.example.com`（不带路径或尾斜杠，多个用逗号分隔）。同源无需补。登录后检查页面加载和保存。
+2. 核对 [IAM V4、BKBase V4 和 ITSM 授权](api_authorization.md#多租户升级时核对)。自检用租户管理员读取项目第一页结果表；用户态 POST 需在策略编辑页选择项目，核对普通用户可见的表。
+3. 启用风险白名单时，配 ITSM V4 门户 ID `BKAPP_ITSM_V4_WORKFLOW_PORTAL_ID`、已发布的白名单流程 Key `BKAPP_RISK_WHITELIST_WORKFLOW_KEY` 和审计网关前缀 `BKAPP_BKAUDIT_CALLBACK_URL_PREFIX`（例如 `https://gateway.example.com/api/bk-audit/prod`）。场景审批仍用 `BKAPP_SCENE_PERMISSION_WORKFLOW_KEY`。
+4. 审计网关定义自 `0.0.24` 增加 `POST /risk_whitelist_callback/callback/`。共享网关由发布实例（默认 system）同步一次。已有发布流程覆盖时不用手跑；仅发布 prod 时，在两个回源 Host 已配置的发布实例执行 `BKAPP_BKAUDIT_API_RELEASE_STAGES=prod python manage.py sync_apigw --strict`。其他租户只拉公钥。确认 prod 已发布并给 ITSM 应用授权，再用测试单确认审批回写。
+
 ## 发布后只读自检（独立 Job）
 
 多租户、IAM V4 和 BKBase V4 同时开启时，发布成功后再运行。Job 复用当前租户 API 的镜像、环境变量、数据库和网络配置。不要串进 `deploy_init`、Helm Hook 或发布成功条件。建议设置 `restartPolicy: Never`、`backoffLimit: 0`，避免接口异常时整轮重跑。
@@ -52,7 +59,9 @@ python manage.py deploy_check --output /reports/deploy-check.jsonl    # 另存�
 - 退出码 `1` 表示有异常或命令执行失败，只影响自检 Job。退出码 `0` 表示未发现异常；跳过、需浏览器验证、不适用和仅本地组包都不代表线上验证通过。
 - 排查接口异常时，按检查项查看请求地址、返回码、原因和请求追踪 ID。需要留存报告时，把输出目录挂载到可持久化的卷；报告按内部诊断资料保管。
 
-默认无需新增部署配置。要补查以下样本，只在自检 Job 中提供已有记录的标识：
+自检 Job 可复用前端的 `AUDIT_AJAX_URL_PREFIX`（浏览器实际 API 前缀）。未提供时只提示核对，跨域时检查两项 Origin。配置白名单 Key 后自动检查门户、回调和镜像内资源定义，按 Key 查询 ITSM 启用流程。要求开通白名单的环境请给 Job 加 `AUDIT_PROBE_RISK_WHITELIST=1`，以便漏配 Key 时也能报错。自检不发单、不验证线上发布或回调授权。
+
+要补查以下样本，只在自检 Job 中提供已有记录的标识：
 
 | 检查项 | 可选环境变量 |
 | --- | --- |

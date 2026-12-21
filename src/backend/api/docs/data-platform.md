@@ -78,6 +78,7 @@ V3 平台 Resource 仍可能在业务参数中附带平台用户名，即使多�
 | --- | --- | --- | --- | --- |
 | 查看项目 | `GET` | `/v4/tenants/{tenant}/namespaces` | `/system/v4/tenants/{tenant}/namespaces/` | [`NamespacesList`](../../services/web/bkbase/permissions.py#L45) |
 | 列出数据集 | `GET` | `/v4/databus/dataset/{namespace}/dataset_list/` | `/system/v4/databus/dataset/{namespace}/dataset_list/` | [`DatasetList`](../../services/web/bkbase/metadata.py#L424) |
+| 项目结果表（平台只读） | `POST` | `/v4/databus/dataset/{namespace}/dataset_list_raw/` | `/system/v4/databus/dataset/{namespace}/dataset_list_raw/` | [`DatasetListRaw`](../../services/web/bkbase/metadata.py#L505) |
 | 查看数据集 | `GET` | `/v4/databus/dataset/{namespace}/detail/{dataset_name}/` | `/system/v4/databus/dataset/{namespace}/detail/{dataset_name}/` | [`DatasetDetail`](../../services/web/bkbase/metadata.py) |
 | 核验用户的数据权限 | `POST` | `/v4/auth/users/direct_auth_by_resources/` | `/v4/auth/users/direct_auth_by_resources/` | [`DirectAuthByResources`](../../services/web/bkbase/permissions.py) |
 | 按逻辑表 ID 查结果表 | `GET` | `/v4/result_tables/{result_table_id}/` | `/system/v4/result_tables/{result_table_id}/` | [`ResultTableInfo`](../../services/web/bkbase/metadata.py) |
@@ -102,6 +103,7 @@ V3 平台 Resource 仍可能在业务参数中附带平台用户名，即使多�
 | 查看、更新通知配置 | `GET`、`PUT` | `/v4/databus/data_source/notifies/` | `/system/v4/databus/data_source/notifies/` | [`DataSourceNotifies` / `DataSourceNotifiesUpdate`](../../services/web/bkbase/flow.py) |
 | 可见项目（用户态） | `GET` | `/v4/tenants/{tenant}/namespaces` | `/v4/tenants/{tenant}/namespaces` | [`UserNamespacesList`](../../services/web/bkbase/permissions.py#L45) |
 | 可见数据集（用户态） | `GET` | `/v4/databus/dataset/{namespace}/dataset_list/` | `/v4/databus/dataset/{namespace}/dataset_list/` | [`UserDatasetList`](../../services/web/bkbase/metadata.py#L424) |
+| 可见结果表（用户态） | `POST` | `/v4/databus/dataset/{namespace}/dataset_list_raw/` | `/v4/databus/dataset/{namespace}/dataset_list_raw/` | [`UserDatasetListRaw`](../../services/web/bkbase/metadata.py#L504) |
 | 可见数据源（用户态） | `GET` | `/v4/tenants/{tenant}/namespaces/{namespace}/datasources/` | `/v4/tenants/{tenant}/namespaces/{namespace}/datasources/` | [`UserDataSourceList`](../../services/web/bkbase/source.py) |
 | 数据源详情（用户态） | `GET` | `/v4/tenants/{tenant}/namespaces/{namespace}/datasources/{name}/` | `/v4/tenants/{tenant}/namespaces/{namespace}/datasources/{name}/` | [`UserDataSourceGet`](../../services/web/bkbase/source.py) |
 

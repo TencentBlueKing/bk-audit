@@ -172,6 +172,18 @@ class ReadonlyTests(SimpleTestCase):
         self.assertEqual(inspect_result("tail", []), (True, {"count": 0}))
         self.assertFalse(inspect_result("tail", [{"private": 1}])[0])
 
+    def test_raw_dataset_query_only_allows_application_read_path(self):
+        path = "/api/bk-base/prod/system/v4/databus/dataset/audit/dataset_list_raw/"
+        self.assertTrue(valid_route("POST", path, "system"))
+        self.assertFalse(valid_route("POST", path.replace("/system/", "/"), "system"))
+        self.assertFalse(valid_route("POST", path.replace("dataset_list_raw", "dataset_list"), "system"))
+        self.assertFalse(inspect_result("dataset_list_raw", {"results": []})[0])
+
+    def test_whitelist_must_match_requested_key(self):
+        check = ("whitelist_workflow", "risk")
+        self.assertFalse(inspect_result(check, {"results": [{"key": "scene"}]})[0])
+        self.assertFalse(inspect_result(check, {"results": []})[0])
+
     def test_hosts(self):
         for value in ({}, {"0": []}, {"0": [" "]}, {"0": "bad"}):
             self.assertFalse(inspect_result("hosts", value)[0])
