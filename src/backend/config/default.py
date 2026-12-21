@@ -317,11 +317,18 @@ PDF_CJK_BOLD_FONT_PATH = os.getenv(
     "BKAPP_PDF_CJK_BOLD_FONT_PATH",
     os.path.join(BASE_DIR, "support-files", "fonts", "TencentSans-W7.ttf"),
 )
-# 报告导出远程图片资源策略（xhtml2pdf ResourceAccessPolicy）：默认不开放远程图片主机，按需配置白名单。
+# 报告导出远程图片资源策略（xhtml2pdf ResourceAccessPolicy）：
+# 外网地址按 DNS 解析结果放行；非外网地址仅精确白名单放行（默认包含 BKRepo 图片上传域名）。
 REPORT_EXPORT_REMOTE_IMAGE_ALLOWED_HOSTS = frozenset(
     host.strip().lower().rstrip(".")
     for host in os.getenv("BKAPP_REPORT_EXPORT_REMOTE_IMAGE_ALLOWED_HOSTS", "").split(",")
     if host.strip()
+)
+# 非外网白名单域名允许解析到的内网 IP/CIDR 范围；空表示不额外限制解析地址段，仅按精确域名白名单放行。
+REPORT_EXPORT_REMOTE_IMAGE_INTERNAL_ALLOWED_CIDRS = tuple(
+    cidr.strip()
+    for cidr in os.getenv("BKAPP_REPORT_EXPORT_REMOTE_IMAGE_INTERNAL_ALLOWED_CIDRS", "").split(",")
+    if cidr.strip()
 )
 REPORT_EXPORT_REMOTE_IMAGE_ALLOW_REMOTE = strtobool(os.getenv("BKAPP_REPORT_EXPORT_REMOTE_IMAGE_ALLOW_REMOTE", "True"))
 REPORT_EXPORT_REMOTE_IMAGE_MAX_BYTES = int(os.getenv("BKAPP_REPORT_EXPORT_REMOTE_IMAGE_MAX_BYTES", 2 * 1024 * 1024))
