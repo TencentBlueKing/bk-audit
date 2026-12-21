@@ -1070,12 +1070,13 @@ def refresh_pending_whitelist(rule: RiskWhitelist) -> dict:
 
 
 def prepare_callback_ticket(ticket: dict) -> dict:
-    """和场景权限回调一样，看回调体里的 status、approve_result。
+    """将权威工单结果转换为白名单状态口径。
 
     finished 且通过是生效中；finished 明确未通过是已驳回；termination 也记为已驳回。
     与场景权限的缺省口径不同：白名单侧 finished 缺 ``approve_result`` 视为未知，
     透传 None 交给 ``map_whitelist_status`` 保持待审批，等回调 / 轮询补齐结果，
     见 ``_is_approved`` 的三态契约。日志只补明确驳回或终止的理由，不改通过还是驳回。
+    统一验证模块回查日志后已带上 comment / operator，含这两个键时不再重复查 ITSM。
     """
 
     ticket = dict(ticket or {})
@@ -1086,6 +1087,9 @@ def prepare_callback_ticket(ticket: dict) -> dict:
     ticket["approve_result"] = _is_approved(ticket)
     terminal = parsed["status"] in {ITSMV4TicketStatus.FINISHED, ITSMV4TicketStatus.TERMINATION}
     if terminal and parsed["approve_result"] is False:
+        if "comment" in ticket and "operator" in ticket:
+            # 统一验证模块回查日志后已给出驳回理由与审批人，直接使用
+            return ticket
         # 驳回理由与驳回人同源，工单日志只查一次；回调体的 operator 是申请人，不能当驳回人
         logs = _callback_ticket_logs(str(ticket.get("id") or ""))
         ticket["comment"] = _extract_reject_reason_from_logs(logs) or ticket.get("comment") or ""
