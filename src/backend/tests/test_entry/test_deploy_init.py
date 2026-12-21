@@ -33,6 +33,7 @@ from services.web.databus.constants import (
 from services.web.databus.models import CollectorPlugin, Snapshot
 from services.web.entry.constants import (
     AUDIT_DOC_CONFIG_KEY,
+    INIT_SYSTEM_RULE_AUDIT_FINISHED_KEY,
     INIT_SYSTEM_RULE_AUDIT_STRATEGY_ID_KEY,
 )
 from services.web.entry.init.base import SystemInitHandler
@@ -43,6 +44,12 @@ from services.web.entry.init.deploy_diagnostics import (
     set_deploy_step,
 )
 from services.web.entry.init.v4_wait import V4InitWait
+from services.web.scene.constants import (
+    DEFAULT_SCENE_NAME,
+    BindingType,
+    ResourceVisibilityType,
+)
+from services.web.scene.models import ResourceBinding, ResourceBindingScene, Scene
 from services.web.strategy_v2.constants import (
     StrategySource,
     StrategyStatusChoices,
@@ -639,6 +646,85 @@ class StrictDeployInitTests(TestCase):
             self.handler.init_asset()
             with self.assertRaises(BKBaseResourceMappingError):
                 self.handler.init_asset(strict=True)
+
+    def test_v3_updates_each_plugin_once_per_finalize_while_waiting(self):
+        plugins = [self.plugin(701, PluginSceneChoices.COLLECTOR), self.plugin(702, PluginSceneChoices.EVENT)]
+        CollectorPlugin.objects.filter(pk__in=[p.pk for p in plugins]).update(has_storage=True)
+        with override_settings(BKBASE_API_VERSION="v3"), mock.patch.object(
+            self.init, "apply_deployment"
+        ), mock.patch.multiple(
+            self.handler, init_snapshot=mock.DEFAULT, init_system=mock.DEFAULT, init_asset=mock.DEFAULT
+        ), mock.patch.object(
+            self.init, "ensure_plugins", return_value=plugins
+        ), mock.patch.object(
+            PluginEtlHandler, "create_or_update", autospec=True, return_value=None
+        ) as update, mock.patch.object(
+            self.init, "assets_pending", side_effect=[{"asset": "waiting"}, {}, {}, {}]
+        ), mock.patch.object(
+            self.init, "rule_pending", side_effect=[{}, {"flow": "waiting"}, {}, {}]
+        ), mock.patch(
+            "services.web.entry.init.v4_wait.sleep"
+        ):
+            self.init.finalize()
+            self.assertEqual([call.args[0].plugin.pk for call in update.call_args_list], [p.pk for p in plugins])
+            self.init.finalize()
+            self.assertEqual(update.call_count, 4)
+
+    def test_legacy_flow_requires_unique_system_strategy_and_default_scene(self):
+        plugin = self.plugin(703, PluginSceneChoices.EVENT)
+        plugin.has_storage = True
+        plugin.bkbase_v4_resources = {"ready": True}
+        plugin.save()
+        GlobalMetaConfig.set(
+            DORIS_EVENT_PHYSICAL_TABLE_NAME_KEY,
+            "audit.events",
+            config_level="namespace",
+            instance_key=settings.DEFAULT_NAMESPACE,
+        )
+        GlobalMetaConfig.set(INIT_SYSTEM_RULE_AUDIT_FINISHED_KEY, True)
+        Snapshot.objects.create(
+            system_id=get_builtin_asset_system_id(),
+            resource_type_id=ResourceEnum.MANUAL_EVENT.id,
+            status="running",
+            bkbase_table_id="manual_rt",
+            join_data_type="asset",
+        )
+        scene, _ = Scene.objects.get_or_create(name=DEFAULT_SCENE_NAME)
+        params = dict(
+            strategy_name="手动新建风险",
+            namespace=settings.DEFAULT_NAMESPACE,
+            strategy_type=StrategyType.RULE,
+            source=StrategySource.SYSTEM,
+            status=StrategyStatusChoices.RUNNING,
+            configs={"data_source": {"rt_id": "manual_rt"}},
+        )
+        strategy = Strategy.objects.create(**params)
+        binding = ResourceBinding.objects.create(
+            resource_type=ResourceVisibilityType.STRATEGY,
+            resource_id=str(strategy.pk),
+            binding_type=BindingType.SCENE_BINDING,
+        )
+
+        def assert_unclaimed():
+            with self.assertRaises(BKBaseResourceMappingError):
+                self.init.rule_pending()
+            self.assertIsNone(GlobalMetaConfig.get(INIT_SYSTEM_RULE_AUDIT_STRATEGY_ID_KEY, default=None))
+
+        assert_unclaimed()
+        ResourceBindingScene.objects.create(binding=binding, scene=scene)
+        original = Strategy.objects.filter(pk=strategy.pk)
+        original.update(source=StrategySource.USER)
+        assert_unclaimed()
+        original.update(source=StrategySource.SYSTEM, configs={"data_source": {"rt_id": "other"}})
+        assert_unclaimed()
+        original.update(configs=params["configs"])
+        duplicate = Strategy.objects.create(**params)
+        assert_unclaimed()
+        Strategy.objects.filter(pk=duplicate.pk).update(configs={"data_source": {"rt_id": "different"}})
+        self.assertEqual(self.init.rule_pending(), {})
+        self.assertEqual(self.init.rule_pending(), {})
+        self.assertEqual(GlobalMetaConfig.get(INIT_SYSTEM_RULE_AUDIT_STRATEGY_ID_KEY), strategy.pk)
+        self.assertEqual(Strategy.objects.count(), 2)
 
     def test_finalize_resumes_same_binding_after_callback_ready(self):
         from apps.meta.utils.builtin_assets import BUILTIN_ASSET_RESOURCE_TYPES

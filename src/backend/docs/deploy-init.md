@@ -97,7 +97,9 @@ python manage.py deploy_init
 - 单租户已有 Redis 初始化完成标记时，不再读取 `BKAPP_INIT_REDIS_CONFIG`。新建快照仍需可用的 Redis 资源。
 - 默认策略创建或重试失败时记录错误，保留未完成状态，继续后续步骤。ITSM V4 迁移未完成仍会阻断发布。
 
-`deploy_init` 和 `init_system --strict` 不使用上述豁免。
+`deploy_init` 和 `init_system --strict` 不使用上述豁免。严格初始化等待资产或 Flow 时，已就绪的 V3 插件在本轮不再重复停启。
+
+旧环境切换严格初始化时，如果已有默认策略完成标记但未登记 ID，系统会核对当前空间内的「手动新建风险」系统规则、手工事件结果表和默认场景绑定。唯一匹配时只补登记原策略 ID；缺失或冲突时直接报错，请核对原绑定，不要重建策略。
 
 启用 BKBase V4 时，实时和离线计算集群 `BKAPP_BKBASE_V4_STREAM_CLUSTER`、`BKAPP_BKBASE_V4_BATCH_CLUSTER` 及默认/Flow 项目 `BKAPP_BKBASE_V4_NAMESPACE` 均为必填（重复部署也会校验）；如需将数据源/接入资源拆分到独立项目，可按需配置 `BKAPP_BKBASE_V4_DATA_SOURCE_NAMESPACE`（缺省沿用 `BKAPP_BKBASE_V4_NAMESPACE`）。若同时开启多租户，还强制要求 `BKAPP_AUDIT_INSTANCE_TENANT_ID` 有效且与 `BKAPP_BKBASE_V4_TENANT` 一致。各环境需开启哪些能力版本由对应环境的部署配置声明，不在代码里硬编码地域组合。
 

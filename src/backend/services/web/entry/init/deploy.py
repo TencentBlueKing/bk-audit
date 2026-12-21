@@ -6,6 +6,7 @@ from django.conf import settings
 from django.db import transaction
 
 from api.bk_base_v4.default import CleanCreateRejected
+from apps.meta.constants import GLOBAL_CONFIG_LEVEL_INSTANCE, ConfigLevelChoices
 from apps.meta.models import GlobalMetaConfig
 from apps.meta.utils.builtin_assets import (
     BUILTIN_ASSET_RESOURCE_TYPES,
@@ -38,7 +39,11 @@ from services.web.databus.constants import (
     SnapshotRunningStatus,
 )
 from services.web.databus.models import CollectorPlugin, Snapshot
-from services.web.entry.constants import INIT_SYSTEM_RULE_AUDIT_STRATEGY_ID_KEY
+from services.web.entry.constants import (
+    INIT_SYSTEM_RULE_AUDIT_FINISHED_KEY,
+    INIT_SYSTEM_RULE_AUDIT_STRATEGY_ID_KEY,
+    get_manual_event_strategy_config,
+)
 from services.web.entry.init.deploy_diagnostics import (
     in_deploy_init,
     log_deploy_result,
@@ -48,6 +53,8 @@ from services.web.entry.init.deploy_diagnostics import (
 )
 from services.web.entry.init.v4_wait import V4InitWait
 from services.web.risk.handlers import EventHandler
+from services.web.scene.constants import BindingType, ResourceVisibilityType
+from services.web.scene.models import ResourceBinding
 from services.web.strategy_v2.constants import (
     StrategySource,
     StrategyStatusChoices,
@@ -243,6 +250,7 @@ class StrictSystemInit:
         data_id_binding_pending = enable_data_id_recovery
         data_id_step_announced = False
         retry_candidates = self.plugin_retry_candidates(plugins)
+        completed_v3_plugins = set()
 
         def advance():
             nonlocal data_id_binding_pending, data_id_step_announced
@@ -260,6 +268,7 @@ class StrictSystemInit:
                 plugins,
                 retry_candidates=retry_candidates,
                 suggest_data_id_configuration=enable_data_id_recovery,
+                completed_v3_plugins=completed_v3_plugins if not is_v4 else None,
             )
             pending.update(self.assets_pending())
             # Flow 可启动的依赖只看事件入库和手工快照，不强求无关资产抢先完成。
@@ -398,12 +407,17 @@ class StrictSystemInit:
         }
 
     @staticmethod
-    def plugins_pending(plugins, *, retry_candidates=None, suggest_data_id_configuration=False):
+    def plugins_pending(
+        plugins, *, retry_candidates=None, suggest_data_id_configuration=False, completed_v3_plugins=None
+    ):
         """使用原清洗入库推进，但明确错误向部署命令传播，不等成超时。"""
         if retry_candidates is None:
             retry_candidates = StrictSystemInit.plugin_retry_candidates(plugins)
         pending = {}
         for original in plugins:
+            # V3 更新会停启清洗。只在本次 finalize 内跳过已成功的插件，下次部署仍正常更新。
+            if completed_v3_plugins is not None and original.pk in completed_v3_plugins:
+                continue
             plugin = CollectorPlugin.objects.get(pk=original.pk)
             handler = EventCollectorEtlHandler if plugin.plugin_scene == PluginSceneChoices.EVENT else PluginEtlHandler
             try:
@@ -443,6 +457,8 @@ class StrictSystemInit:
             )
             if not ready:
                 pending[f"plugin {plugin.collector_plugin_id}"] = f"尚未就绪：{_plugin_diagnosis(plugin, observed)}"
+            elif completed_v3_plugins is not None:
+                completed_v3_plugins.add(plugin.pk)
         return pending
 
     @staticmethod
@@ -462,6 +478,51 @@ class StrictSystemInit:
             if not snapshot or snapshot.status != SnapshotRunningStatus.RUNNING or not snapshot.bkbase_table_id:
                 pending[f"asset {asset.id}"] = _asset_diagnosis(snapshot) if snapshot else "审计本地未读到快照登记"
         return pending
+
+    @transaction.atomic
+    def _restore_legacy_strategy_id(self, rt_id):
+        """旧入口只保存完成标记。仅在原系统策略和场景归属都唯一时补登记，不按名称认领。"""
+        set_deploy_step("finalize / 默认 Flow")
+        candidates = list(
+            Strategy.objects.select_for_update()
+            .filter(
+                namespace=self.namespace,
+                source=StrategySource.SYSTEM,
+                strategy_type=StrategyType.RULE,
+                strategy_name=get_manual_event_strategy_config(rt_id)["strategy_name"],
+                configs__data_source__rt_id=rt_id,
+            )
+            .values_list("strategy_id", flat=True)[:2]
+        )
+        scene = self.handler._get_default_scene()
+        binding = None
+        if len(candidates) == 1 and scene:
+            binding = (
+                ResourceBinding.objects.select_for_update()
+                .filter(
+                    resource_type=ResourceVisibilityType.STRATEGY,
+                    resource_id=str(candidates[0]),
+                    binding_type=BindingType.SCENE_BINDING,
+                )
+                .first()
+            )
+        if (
+            not binding
+            or binding.binding_systems.exists()
+            or list(binding.binding_scenes.values_list("scene_id", flat=True)) != [scene.pk]
+        ):
+            set_deploy_failure("旧默认策略缺少 ID，无法唯一确认系统策略、手工事件结果表和默认场景，请核对原绑定。")
+            raise BKBaseResourceMappingError(message="Legacy default strategy binding is missing or ambiguous")
+        claim, _ = GlobalMetaConfig.objects.get_or_create(
+            config_level=ConfigLevelChoices.GLOBAL,
+            instance_key=GLOBAL_CONFIG_LEVEL_INSTANCE,
+            config_key=INIT_SYSTEM_RULE_AUDIT_STRATEGY_ID_KEY,
+            defaults={"config_value": candidates[0]},
+        )
+        if type(claim.config_value) is not int or claim.config_value != candidates[0]:
+            set_deploy_failure("默认策略 ID 登记冲突，请核对原登记。")
+            raise BKBaseResourceMappingError(message="Default strategy ID conflicts with legacy binding")
+        return claim.config_value
 
     def rule_pending(self):
         """Doris 事件物理表及手工事件快照就绪后才允许创建默认 Flow。"""
@@ -485,6 +546,8 @@ class StrictSystemInit:
             return {"manual event snapshot": "等待手工事件快照及结果表就绪；本次检查未发起 Flow"}
         self.handler.init_system_rule_audit()
         strategy_id = GlobalMetaConfig.get(INIT_SYSTEM_RULE_AUDIT_STRATEGY_ID_KEY, default=None)
+        if strategy_id is None and GlobalMetaConfig.get(INIT_SYSTEM_RULE_AUDIT_FINISHED_KEY, default=False):
+            strategy_id = self._restore_legacy_strategy_id(snapshot.bkbase_table_id)
         if strategy_id is None:
             return {"default Flow": "未确认默认策略的本地登记；请查看 [InitSystemRuleAudit] 日志"}
         strategy = Strategy.objects.filter(
