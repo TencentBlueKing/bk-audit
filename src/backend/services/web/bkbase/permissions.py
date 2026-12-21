@@ -206,7 +206,7 @@ def list_queryable_result_tables(result_table_ids, *, context=None, skip_missing
     if context["version"] != BKBaseVersion.V4:
         raise BKBaseResourceMappingError(message="Finite Dataset reads require BKBase V4")
 
-    def read(rt_id):
+    def read_ref(rt_id):
         ref = (
             metadata.read_candidate_or_none(metadata.get_result_table_ref, context=context, result_table_id=rt_id)
             if skip_missing
@@ -214,13 +214,23 @@ def list_queryable_result_tables(result_table_ids, *, context=None, skip_missing
         )
         if ref is None:
             metadata._unavailable_candidate(rt_id, "formal_unavailable")
-            return []
-        rows = metadata.list_datasets({**context, "namespace": ref["namespace"]}, dataset_name=rt_id)
-        exact = [row for row in _rows(rows) if row.get("dataset_name") == rt_id]
-        return _queryable_tables([exact])
+        return rt_id, ref
 
-    batches = metadata.bounded_read_map(read, list(dict.fromkeys(result_table_ids)))
-    return [row for batch in batches for row in batch]
+    refs = metadata.bounded_read_map(read_ref, list(dict.fromkeys(result_table_ids)))
+    namespaces = list(dict.fromkeys(ref["namespace"] for _, ref in refs if ref is not None))
+    if not namespaces:
+        return []
+    batches = metadata.list_project_datasets(context, namespaces)
+    rows_by_namespace = dict(zip(namespaces, batches))
+
+    result = []
+    for rt_id, ref in refs:
+        if ref is None:
+            continue
+        rows = _rows(rows_by_namespace[ref["namespace"]])
+        exact = [row for row in rows if row.get("dataset_name") == rt_id]
+        result.extend(_queryable_tables([exact]))
+    return result
 
 
 def list_user_rts(context, *, bk_biz_id=None):

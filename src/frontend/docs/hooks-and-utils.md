@@ -91,7 +91,8 @@ flowchart LR
 | 文件 | 作用 |
 | --- | --- |
 | `assist/scene-system-params.ts` | 场景/系统上下文核心：`getSceneSystemParams()`、`getSceneContextQuery()`、`syncSceneContextToUrl()`、`setActiveSceneSelection`、`markSceneSelectorSwitched`、工具作用域 `resolveToolDetailScopeParams` / `getToolDetailScopeQuery` / `isToolDetailScopeReady` 等 |
-| `assist/change-confirm.ts` | `changeConfirm()`：基于 `window.changeConfirm` 的路由离开确认 |
+| `assist/audit-confirm.ts` | 模态二次确认：`openAuditConfirm({ kind, title, ... })`，`kind` 为 `leave` / `delete` / `danger` / `delete-input` / `failure` / `success`；输入删除提示用 `buildDeleteInputHint`；可选 `metas` / `list`。业务不裸调 `InfoBox` 做确认。轻量就近确认见 `audit-popconfirm` |
+| `assist/change-confirm.ts` | `changeConfirm()`：基于 `window.changeConfirm` 的路由离开确认；底层 `openAuditConfirm({ kind: 'leave' })` |
 | `assist/permission-dialog.tsx` | `permissionDialog(data, params)`：无权限申请弹窗 |
 | `assist/timestamp-conversion.ts` | 时间格式化与互转：`formatDate` `convertGMTTimeToStandard` `convertToTimestamp` `convertToUnixTimestamp` `parseDateTimeToTimestamp` `compareValues` |
 | `assist/dom.ts` | `getOffset` `getScrollParent` `scrollTopSmooth` `getParentByClass` |

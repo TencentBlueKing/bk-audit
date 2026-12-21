@@ -188,8 +188,28 @@ def bounded_read_map(function, items, *, expand=None):
 RAW_PAGE_SIZE = 600
 
 
+def _validate_raw_pages_complete(pages, *, expect_empty=False):
+    """按 Raw 契约核对分页完整性：有 total 时汇总条数必须与之一致；零页时列表必须为空。"""
+    totals, count = set(), 0
+    for page in pages:
+        if not isinstance(page, dict) or not isinstance(page.get("list"), list):
+            raise BKBaseResourceMappingError(message="Invalid raw Dataset list response")
+        if expect_empty and page["list"]:
+            raise BKBaseResourceMappingError(message="Raw Dataset data with zero pages_num")
+        count += len(page["list"])
+        if "total" in page:
+            total = page["total"]
+            if type(total) is not int or total < 0:
+                raise BKBaseResourceMappingError(message="Invalid raw Dataset total")
+            totals.add(total)
+    if len(totals) > 1:
+        raise BKBaseResourceMappingError(message="Raw Dataset total changed")
+    if totals and count != next(iter(totals)):
+        raise BKBaseResourceMappingError(message="Raw Dataset pagination incomplete")
+
+
 def list_raw_pages(read_page, namespaces):
-    """按项目并发读取 Raw 全部分页：首屏拿页数，同池派生剩余页，缺页即失败。"""
+    """按项目并发读取 Raw 全部分页：首屏拿页数，同池派生剩余页，缺页及条数不一致即失败。"""
 
     def read(task):
         namespace, page = task
@@ -217,13 +237,17 @@ def list_raw_pages(read_page, namespaces):
             raise BKBaseResourceMappingError(message="Missing raw Dataset first page")
         expected = found[1][0]
         if expected == 0:
+            # 零页也不能把矛盾数据当成空项目：list 必须为空，提供 total 时必须为 0。
+            _validate_raw_pages_complete([found[1][1]], expect_empty=True)
             batches.append([])
             continue
         if sorted(found) != list(range(1, expected + 1)):
             raise BKBaseResourceMappingError(message="Missing raw Dataset page")
         if any(pages_num != expected for pages_num, _ in found.values()):
             raise BKBaseResourceMappingError(message="Raw Dataset pages_num changed")
-        batches.append([found[page][1] for page in range(1, expected + 1)])
+        page_responses = [found[page][1] for page in range(1, expected + 1)]
+        _validate_raw_pages_complete(page_responses)
+        batches.append(page_responses)
     return batches
 
 

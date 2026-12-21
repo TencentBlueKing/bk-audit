@@ -24,7 +24,6 @@ from blueapps.conf.default_settings import *  # noqa
 from blueapps.conf.log import get_logging_config_dict
 from client_throttler import ThrottlerConfig, setup
 from client_throttler.constants import TimeDurationUnit
-from django.core.exceptions import ImproperlyConfigured
 from django.utils.translation import gettext_lazy
 from redis.client import Redis
 
@@ -228,9 +227,9 @@ BK_ITSM_APIGW_NAME = os.getenv("BKAPP_BK_ITSM_APIGW_NAME", "bk-itsm")
 BKIAM_APIGW_NAME = os.getenv("BKAPP_BKIAM_APIGW_NAME", "bkiam")
 # IAM V4 业务接口和模型同步命令共用的可选网关覆盖地址。
 BK_IAM_V4_API_URL = os.getenv("BKAPP_BK_IAM_V4_API_URL", "")
-# 不同环境的 IAM V4 系统详情路由可能不同；默认保留已有的 rabc 路径。
+# 尚未切换到 rbac 的 IAM V4 网关可通过环境变量指定旧路由。
 BK_IAM_V4_SYSTEM_DETAIL_ACTION = os.getenv(
-    "BKAPP_BK_IAM_V4_SYSTEM_DETAIL_ACTION", "/api/v1/open/rabc/share/model/systems/{system_id}/"
+    "BKAPP_BK_IAM_V4_SYSTEM_DETAIL_ACTION", "/api/v1/open/rbac/share/model/systems/{system_id}/"
 )
 BK_ITSM_V4_APIGW_NAME = os.getenv("BKAPP_BK_ITSM_V4_APIGW_NAME", "bk-itsm4")
 # ITSM V4 接入系统标识与系统 token（仅 system_workflow_list 服务列表接口需要）。
@@ -281,7 +280,7 @@ AI_AGENT_API_TIMEOUT_SECONDS = int(os.getenv("BKAPP_AI_AGENT_API_TIMEOUT_SECONDS
 AI_AUDIT_ANALYSE_APIGW_NAME = os.getenv("BKAPP_AI_AUDIT_ANALYSE_APIGW_NAME", "bp-ai-audit-analyse")
 AI_AUDIT_ANALYSE_API_URL = os.getenv("BKAPP_AI_AUDIT_ANALYSE_API_URL", "")
 ANALYSE_REPORT_RISK_LIMIT = int(os.getenv("BKAPP_ANALYSE_REPORT_RISK_LIMIT", 100))
-ANALYSE_REPORT_APIGW_CHECK_REPORT_OWNER = strtobool(os.getenv("BKAPP_ANALYSE_REPORT_APIGW_CHECK_REPORT_OWNER", "True"))
+ANALYSE_REPORT_APIGW_CHECK_REPORT_OWNER = strtobool(os.getenv("BKAPP_ANALYSE_REPORT_APIGW_CHECK_REPORT_OWNER", "False"))
 
 # AI 助手平台
 # 消息历史接口的默认窗口与最大窗口，限制单次响应的数据量。
@@ -317,24 +316,6 @@ PDF_CJK_FONT_PATH = os.getenv(
 PDF_CJK_BOLD_FONT_PATH = os.getenv(
     "BKAPP_PDF_CJK_BOLD_FONT_PATH",
     os.path.join(BASE_DIR, "support-files", "fonts", "TencentSans-W7.ttf"),
-)
-# 报告导出远程图片资源策略（xhtml2pdf ResourceAccessPolicy）：默认不开放远程图片主机，按需配置白名单。
-REPORT_EXPORT_REMOTE_IMAGE_ALLOWED_HOSTS = frozenset(
-    host.strip().lower().rstrip(".")
-    for host in os.getenv("BKAPP_REPORT_EXPORT_REMOTE_IMAGE_ALLOWED_HOSTS", "").split(",")
-    if host.strip()
-)
-REPORT_EXPORT_REMOTE_IMAGE_ALLOW_REMOTE = strtobool(os.getenv("BKAPP_REPORT_EXPORT_REMOTE_IMAGE_ALLOW_REMOTE", "True"))
-REPORT_EXPORT_REMOTE_IMAGE_MAX_BYTES = int(os.getenv("BKAPP_REPORT_EXPORT_REMOTE_IMAGE_MAX_BYTES", 2 * 1024 * 1024))
-REPORT_EXPORT_REMOTE_IMAGE_MAX_FETCH_SECONDS = float(
-    os.getenv("BKAPP_REPORT_EXPORT_REMOTE_IMAGE_MAX_FETCH_SECONDS", "10")
-)
-REPORT_EXPORT_REMOTE_IMAGE_MAX_RESOURCES = int(os.getenv("BKAPP_REPORT_EXPORT_REMOTE_IMAGE_MAX_RESOURCES", 20))
-REPORT_EXPORT_REMOTE_IMAGE_MAX_TOTAL_BYTES = int(
-    os.getenv("BKAPP_REPORT_EXPORT_REMOTE_IMAGE_MAX_TOTAL_BYTES", 20 * 1024 * 1024)
-)
-REPORT_EXPORT_REMOTE_IMAGE_MAX_IMAGE_PIXELS = int(
-    os.getenv("BKAPP_REPORT_EXPORT_REMOTE_IMAGE_MAX_IMAGE_PIXELS", 25_000_000)
 )
 # AI 助手消息或附件反馈说明的最大字符数，环境变量未配置时默认允许 2000 字符。
 AI_ASSISTANT_FEEDBACK_COMMENT_MAX_LENGTH = int(os.getenv("BKAPP_AI_ASSISTANT_FEEDBACK_COMMENT_MAX_LENGTH", 2000))
@@ -960,73 +941,10 @@ EVENT_DORIS_EXPIRES = os.getenv("BKAPP_EVENT_DORIS_EXPIRES", "1080d")
 # 日志订阅查询最大时间范围（毫秒），默认 30 天
 LOG_SUBSCRIPTION_MAX_TIME_RANGE = int(os.getenv("BKAPP_LOG_SUBSCRIPTION_MAX_TIME_RANGE", 30 * 24 * 60 * 60 * 1000))
 
-# 同步上游请求和流式响应体读取的默认时限，单位秒。
+# API 工具执行默认超时时间
 API_TOOL_EXECUTE_DEFAULT_TIMEOUT = int(os.getenv("BKAPP_API_TOOL_EXECUTE_DEFAULT_TIMEOUT", 120))
-# 非 JSON 摘录和异步上游错误提示的最大字符数。
+# API 工具非 JSON 数据默认最大返回字符数
 API_TOOL_EXECUTE_DEFAULT_MAX_RETURN_CHAR = int(os.getenv("BKAPP_API_TOOL_EXECUTE_DEFAULT_MAX_RETURN_CHAR", 1000))
-# 普通 JSON 或单个 Multipart JSON 部分的上限，单位字节，限制解析时的内存占用。
-API_TOOL_HTTP_MAX_JSON_BYTES = int(os.getenv("BKAPP_API_TOOL_HTTP_MAX_JSON_BYTES", 16 * 1024 * 1024))
-# 单次调用额外留存的请求与响应正文预算，单位字节。超限仅省略排查副本，不截断业务结果。
-API_TOOL_EXCHANGE_MAX_BYTES = int(os.getenv("BKAPP_API_TOOL_EXCHANGE_MAX_BYTES", 1024 * 1024))
-# 单附件的读取上限，默认 500 MiB。大文件分片读入临时文件。
-API_TOOL_ATTACHMENT_MAX_FILE_BYTES = int(os.getenv("BKAPP_API_TOOL_ATTACHMENT_MAX_FILE_BYTES", 500 * 1024 * 1024))
-# API 工具附件按 MIME 类型决定是否允许内联预览。显式留空可关闭预览，不影响源文件下载和 PDF 导出。
-API_TOOL_PREVIEW_CONTENT_TYPES = {
-    item.strip().lower()
-    for item in os.getenv(
-        "BKAPP_API_TOOL_PREVIEW_CONTENT_TYPES",
-        "text/markdown,text/html,text/plain,application/json,image/png,image/jpeg,image/gif,image/webp",
-    ).split(",")
-    if item.strip()
-}
-# PDF 排版会在 Web 进程展开整篇正文，转换上限独立于源文件下载上限。
-API_TOOL_PDF_MAX_SOURCE_BYTES = int(os.getenv("BKAPP_API_TOOL_PDF_MAX_SOURCE_BYTES", 1024 * 1024))
-# 单个 Multipart 响应最多包含 20 个附件，另可携带一个 JSON 分片。
-API_TOOL_ATTACHMENT_MAX_FILES = int(os.getenv("BKAPP_API_TOOL_ATTACHMENT_MAX_FILES", 20))
-# 流式响应体总量上限，单位字节。默认容纳所有附件和 JSON，并为 Multipart 头与边界预留 4 MiB。
-API_TOOL_ATTACHMENT_MAX_RESPONSE_BYTES = int(
-    os.getenv(
-        "BKAPP_API_TOOL_ATTACHMENT_MAX_RESPONSE_BYTES",
-        API_TOOL_ATTACHMENT_MAX_FILE_BYTES * API_TOOL_ATTACHMENT_MAX_FILES
-        + API_TOOL_HTTP_MAX_JSON_BYTES
-        + 4 * 1024 * 1024,
-    )
-)
-# 单进程并行处理的文件类响应数量，限制临时文件和存储并发。
-API_TOOL_ATTACHMENT_CONCURRENCY = int(os.getenv("BKAPP_API_TOOL_ATTACHMENT_CONCURRENCY", 4))
-if API_TOOL_ATTACHMENT_CONCURRENCY <= 0:
-    raise ImproperlyConfigured("API tool attachment concurrency must be positive")
-# 异步受理和单步试调的 HTTP 请求及流式读体时限，单位秒。
-API_TOOL_SUBMIT_HTTP_TIMEOUT = int(os.getenv("BKAPP_API_TOOL_SUBMIT_HTTP_TIMEOUT", 10))
-# Beat 的扫描周期，单位秒。每条记录的轮询时刻还取决于任务配置和队列等待。
-API_TOOL_POLL_SCAN_INTERVAL = int(os.getenv("BKAPP_API_TOOL_POLL_SCAN_INTERVAL", 10))
-# 一轮最多派发的到期 processing 记录数。
-API_TOOL_POLL_SCAN_BATCH = int(os.getenv("BKAPP_API_TOOL_POLL_SCAN_BATCH", 100))
-if min(API_TOOL_POLL_SCAN_INTERVAL, API_TOOL_POLL_SCAN_BATCH) <= 0:
-    raise ImproperlyConfigured("API tool poll scan interval and batch size must be positive")
-# 单轮上游 HTTP 的时限上限，单位秒，实际值受任务剩余时间约束。
-API_TOOL_POLL_HTTP_TIMEOUT = int(os.getenv("BKAPP_API_TOOL_POLL_HTTP_TIMEOUT", 30))
-# 单次 Celery 轮询的执行预算，单位秒，涵盖 HTTP、附件转存和结果发布。
-API_TOOL_POLL_TASK_TIME_LIMIT = int(os.getenv("BKAPP_API_TOOL_POLL_TASK_TIME_LIMIT", 120))
-# 软时限为本轮未发布附件腾出清理窗口。缩短旧硬时限时，默认值也随之缩短。
-API_TOOL_POLL_TASK_SOFT_TIME_LIMIT = int(
-    os.getenv("BKAPP_API_TOOL_POLL_TASK_SOFT_TIME_LIMIT", max(1, API_TOOL_POLL_TASK_TIME_LIMIT - 20))
-)
-if not 0 < API_TOOL_POLL_TASK_SOFT_TIME_LIMIT < API_TOOL_POLL_TASK_TIME_LIMIT:
-    raise ImproperlyConfigured("API tool poll task time limits must satisfy 0 < soft < hard")
-if not 0 < API_TOOL_POLL_HTTP_TIMEOUT < API_TOOL_POLL_TASK_TIME_LIMIT:
-    raise ImproperlyConfigured("API tool poll time limits must satisfy 0 < HTTP < task hard limit")
-
-# 下载已发布附件从请求存储到校验完读体的时间预算，单位秒。
-API_TOOL_ATTACHMENT_DOWNLOAD_TIMEOUT = int(os.getenv("BKAPP_API_TOOL_ATTACHMENT_DOWNLOAD_TIMEOUT", 120))
-if API_TOOL_ATTACHMENT_DOWNLOAD_TIMEOUT <= 0:
-    raise ImproperlyConfigured("API tool attachment download timeout must be positive")
-
-# 共享候选通过 Debug Query 请求 BKBase 的 HTTP 预算，单位秒。
-API_TOOL_CANDIDATE_QUERY_TIMEOUT = float(os.getenv("BKAPP_API_TOOL_CANDIDATE_QUERY_TIMEOUT", 10))
-if not 0.001 <= API_TOOL_CANDIDATE_QUERY_TIMEOUT < 300:
-    raise ImproperlyConfigured("API tool candidate query timeout must be at least 0.001s and below 300s")
-
 
 # SDK 配置
 BKAPP_GO_SDK_CONFIG = os.getenv("BKAPP_GO_SDK_CONFIG", "")

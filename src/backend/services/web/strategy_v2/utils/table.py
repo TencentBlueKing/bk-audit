@@ -111,9 +111,10 @@ def _raw_tables(batch):
     for row in batch["list"]:
         if not isinstance(row, dict):
             raise BKBaseResourceMappingError(message="Invalid raw Dataset row")
-        # 不请求 permissions 时行里没有权限结果；带上权限结果则严格按 query=True 收敛。
+        # 个人和平台都显式请求 query，必须同时请求权限结果才允许进入候选。
+        # permission_result 或 permissions 缺失/为空时同样拒绝，禁止无权限结果的行混入。
         grant = row.get("permission_result") or row.get("permissions")
-        if grant is not None and (not isinstance(grant, dict) or grant.get("query") is not True):
+        if not isinstance(grant, dict) or grant.get("query") is not True:
             continue
         rt_id = row.get("name") or row.get("dataset_name")
         # 保存链路 check_owner_result_tables 只接受标准逻辑 RT ID；混入其他名称时不能进入候选。

@@ -109,7 +109,7 @@ class TestBkAuditResourceApiDispatcher(SimpleTestCase):
         self.get_legacy_client.assert_not_called()
         self.gateway.get.assert_called_once()
         args, kwargs = self.gateway.get.call_args
-        self.assertEqual(args, (IAM_GATEWAY + "/api/v1/open/rabc/share/model/systems/bk-audit/",))
+        self.assertEqual(args, (IAM_GATEWAY + "/api/v1/open/rbac/share/model/systems/bk-audit/",))
         self.assertEqual(kwargs["params"], {"fields": "system_info"})
         self.assertFalse(kwargs["allow_redirects"])
         self.assertTrue(kwargs["verify"])
@@ -140,7 +140,7 @@ class TestBkAuditResourceApiDispatcher(SimpleTestCase):
 
     @override_settings(
         IAM_PERMISSION_BACKEND="v4",
-        BK_IAM_V4_SYSTEM_DETAIL_ACTION="/api/v1/open/rbac/share/model/systems/{system_id}/",
+        BK_IAM_V4_SYSTEM_DETAIL_ACTION="/api/v1/open/rabc/share/model/systems/{system_id}/",
     )
     def test_v4_callback_credential_lookup_uses_configured_system_detail_path(self):
         dispatcher = self.make_dispatcher()
@@ -151,7 +151,7 @@ class TestBkAuditResourceApiDispatcher(SimpleTestCase):
         self.assertEqual(response.status_code, 200)
         self.gateway.get.assert_called_once()
         self.assertEqual(
-            self.gateway.get.call_args.args, (IAM_GATEWAY + "/api/v1/open/rbac/share/model/systems/bk-audit/",)
+            self.gateway.get.call_args.args, (IAM_GATEWAY + "/api/v1/open/rabc/share/model/systems/bk-audit/",)
         )
 
     @override_settings(IAM_PERMISSION_BACKEND="v4")

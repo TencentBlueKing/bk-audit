@@ -127,18 +127,17 @@ class ProjectLazyLoadingTests(SimpleTestCase):
 
     def test_scene_echo_reads_finite_ids_without_namespace_or_unfiltered_scan(self):
         # 精确查询的 API 可模糊匹配，服务必须再做逻辑 ID 和 query=True 校验。
-        def exact_datasets(context, **kwargs):
-            wanted = kwargs["dataset_name"]
-            return [self.row(0), self.row(1), {**self.row(2), "dataset_name": wanted + "_suffix"}]
+        def exact_datasets(context, namespaces, **kwargs):
+            fuzzy = {**self.row(1), "dataset_name": self.rt_id(1) + "_suffix"}
+            return [[self.row(0), self.row(1), fuzzy]]
 
         with mock.patch(
             "services.web.scene.data_filter.SceneDataFilter.get_table_ids", return_value=[self.rt_id(1)]
-        ), mock.patch.object(metadata, "list_datasets", side_effect=exact_datasets) as dataset:
+        ), mock.patch.object(metadata, "list_project_datasets", side_effect=exact_datasets) as dataset:
             data = resources.GetScenePermissionTables().request(scene_id=8, table_type="BizRt")
         self.assertEqual(data[0]["children"], [dict(label="Alias 1", value=self.rt_id(1))])
         dataset.assert_called_once()
-        self.assertEqual(dataset.call_args.kwargs["dataset_name"], self.rt_id(1))
-        self.assertEqual(dataset.call_args.args[0]["namespace"], "project_999")
+        self.assertEqual(dataset.call_args.args[1], ["project_999"])
         self.assertFalse(any(c["kind"] in ("NamespacesList", "DatasetList") for c in self.calls))
 
     def test_scene_read_failure_propagates_and_empty_scene_reads_nothing(self):
@@ -172,7 +171,9 @@ class ProjectLazyLoadingTests(SimpleTestCase):
     def test_scene_query_denied_table_is_not_expanded_to_binding(self):
         with mock.patch(
             "services.web.scene.data_filter.SceneDataFilter.get_table_ids", return_value=[self.rt_id(1)]
-        ), mock.patch.object(metadata, "list_datasets", return_value=[self.row(1, query=False)]), mock.patch.object(
+        ), mock.patch.object(
+            metadata, "list_project_datasets", return_value=[[self.row(1, query=False)]]
+        ), mock.patch.object(
             metadata, "get_result_tables_with_capabilities", wraps=metadata.get_result_tables_with_capabilities
         ) as caps:
             self.assertEqual(resources.GetScenePermissionTables().request(scene_id=8, table_type="BizRt"), [])

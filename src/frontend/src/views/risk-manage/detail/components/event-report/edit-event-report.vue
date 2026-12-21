@@ -80,13 +80,9 @@
       @confirm="handleInsertTableConfirm" />
   </audit-sideslider>
 </template>
-<script setup lang="tsx">
-  import {
-    InfoBox,
-  } from 'bkui-vue';
+<script setup lang="ts">
   import Quill from 'quill';
   import {
-    h,
     nextTick,
     onBeforeUnmount,
     onMounted,
@@ -100,6 +96,8 @@
 
   import useRequest from '@hooks/use-request';
   import useUrlSearch from '@hooks/use-url-search';
+
+  import { openAuditConfirm } from '@utils/assist/audit-confirm';
 
   import { QuillEditor } from '@vueup/vue-quill';
 
@@ -116,7 +114,6 @@
   import saveReportDialog from './save-report-dialog.vue';
 
   import useMessage from '@/hooks/use-message';
-
 
   interface Props {
     reportContent?: string;
@@ -455,28 +452,17 @@
     // 检查内容是否有变化
     if (isChangeVal.value || isRegetVal.value) {
       // 有变化，显示确认对话框
-      return new Promise((resolve) => {
-        InfoBox({
-          type: 'warning',
-          title: t('确认离开？'),
-          subTitle: t('当前有未保存的更改，离开将会导致未保存信息丢失'),
-          confirmText: t('确定'),
-          cancelText: t('取消'),
-          headerAlign: 'center',
-          contentAlign: 'center',
-          footerAlign: 'center',
-          onConfirm() {
-            // 用户确认，允许关闭
-            isChangeVal.value = false;
-            isRegetVal.value = false;
-            resolve(true);
-          },
-          onClose() {
-            // 用户取消，阻止关闭
-            resolve(false);
-          },
-        });
-      });
+      return openAuditConfirm({
+        kind: 'leave',
+        title: t('确认离开？'),
+        description: t('当前有未保存的更改，离开将会导致未保存信息丢失'),
+        confirmText: t('确定'),
+        cancelText: t('取消'),
+        onConfirm() {
+          isChangeVal.value = false;
+          isRegetVal.value = false;
+        },
+      }).promise.then(confirmed => confirmed);
     }
     // 没有变化，直接允许关闭
     return Promise.resolve(true);
@@ -539,10 +525,10 @@
           applyEditorContent(result);
         } else if (status === 'FAILURE') {
           // 任务失败，提示用户
-          InfoBox({
-            type: 'danger',
+          openAuditConfirm({
+            kind: 'failure',
             title: t('生成报告失败'),
-            subTitle: t('报告生成过程中出现错误，请稍后重试'),
+            description: t('报告生成过程中出现错误，请稍后重试'),
             confirmText: t('确定'),
           });
         }
@@ -609,24 +595,12 @@
     const titleText = `确认使用${typeText}报告`;
     const subTitleText =  t('系统将根据最新的审计策略配置和风险信息自动填充内容，在生成报告之前，当前报告内容将被清空，请谨慎操作');
 
-    InfoBox({
-      type: 'warning',
+    openAuditConfirm({
+      kind: 'danger',
       title: t(titleText),
-      subTitle: () => h('div', {
-        style: {
-          color: '#4D4F56',
-          backgroundColor: '#f5f6fa',
-          padding: '12px 16px',
-          borderRadius: '2px',
-          fontSize: '14px',
-          textAlign: 'left',
-        },
-      }, t(subTitleText)),
+      description: t(subTitleText),
       confirmText: t('生成报告'),
       cancelText: t('取消'),
-      headerAlign: 'center',
-      contentAlign: 'center',
-      footerAlign: 'center',
       onConfirm() {
         // 清空当前报告内容
         applyEditorContent('');

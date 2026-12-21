@@ -26,6 +26,7 @@ from django.conf import settings
 from django.db import transaction
 from django.http import Http404
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from django.utils.translation import gettext, gettext_lazy
 from rest_framework import serializers
 from rest_framework.settings import api_settings
@@ -244,6 +245,7 @@ class SendTestTicket(TicketResourceMeta):
             sops_start_time=calc_task_start_timestamp(status) or datetime.datetime.now().timestamp(),
             sops_task_id=str(result.get("task_id") or ""),
             callback_token=callback_token,
+            last_synced_at=timezone.now(),
             time=datetime.datetime.now().strftime(api_settings.DATETIME_FORMAT),
             process_result={
                 "task": result,
@@ -359,7 +361,10 @@ class GetTaskStatus(TicketResourceMeta):
                         start_ts if start_ts is not None else (node.sops_start_time or node.timestamp)
                     )
                     node.status = TicketNodeStatus.FINISHED
-                    node.save(update_fields=["process_result", "status", "duration", "sops_start_time"])
+                    node.last_synced_at = timezone.now()
+                    node.save(
+                        update_fields=["process_result", "status", "duration", "sops_start_time", "last_synced_at"]
+                    )
         return result
 
     @staticmethod

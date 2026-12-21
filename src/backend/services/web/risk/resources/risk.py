@@ -217,6 +217,7 @@ from services.web.risk.utils import (
     dispatch_node_sync,
     extract_attempt_records,
     fill_failure_info,
+    flush_pending_callback,
     is_callback_pending,
     iter_status_nodes,
     store_callback_retry,
@@ -259,6 +260,14 @@ class RiskApproveCallback(RiskMeta):
         if node is None:
             if is_callback_pending(callback_token):
                 store_callback_retry(callback_token, {"ticket": ticket})
+                # 回调可能早于节点提交：落 retry 后再查一次；节点已可见则立即消费，否则保留给 on_commit flush。
+                node = TicketNode.objects.filter(action=ForApprove.__name__, callback_token=callback_token).first()
+                if node is not None and ticket_id and node.itsm_ticket_id and node.itsm_ticket_id != ticket_id:
+                    node = None
+                if node is None:
+                    return {"result": True, "message": "success"}
+                if flush_pending_callback(callback_token, source="itsm") is None:
+                    dispatch_node_sync(node, source="itsm")
                 return {"result": True, "message": "success"}
             logger.warning("[TicketCallback] node not found, source=itsm, ticket_id=%s", ticket_id)
             return {"result": False, "message": "invalid callback"}
@@ -1509,11 +1518,12 @@ class RetryAutoProcess(RiskMeta):
             node.status = TicketNodeStatus.RUNNING
             # 顶层 operator 更新为最新操作人（本次重试的人）；各轮现场的执行人已固化在对应快照中
             node.operator = get_request_username()
+            node.last_synced_at = timezone.now()
             # 落库回源到的最新状态（含失败原因），仅将任务级 state 置为执行中
             process_result["status"] = status
             process_result["status"]["state"] = SOPSTaskStatus.RUNNING
             node.process_result = process_result
-            node.save(update_fields=["status", "process_result", "operator"])
+            node.save(update_fields=["status", "process_result", "operator", "last_synced_at"])
             # 若最后一个节点为处理套餐节点，则更新状态为自动处理中，并清理处理人
             if risk.last_history.id == node.id:
                 risk.status = RiskStatus.AUTO_PROCESS
@@ -1535,7 +1545,8 @@ class RetryAutoProcess(RiskMeta):
             process_result = node.process_result or {}
             process_result["status"] = latest_status
             node.process_result = process_result
-            node.save(update_fields=["process_result"])
+            node.last_synced_at = timezone.now()
+            node.save(update_fields=["process_result", "last_synced_at"])
         # 兜底同步：SOPS 状态翻转有延迟，稍后再校准一次
         sync_auto_result.apply_async(countdown=10, kwargs={"node_id": node.id})
 

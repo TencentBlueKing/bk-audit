@@ -109,8 +109,7 @@ class CrossProjectCandidateTests(SimpleTestCase):
                 if params.get("dataset_name"):
                     data_rows = [r for r in self.rows["bkbase"] if r["dataset_name"] == params["dataset_name"]]
                 else:
-                    self.assertEqual(namespace, "bkbase")
-                    data_rows = self.rows["bkbase"]
+                    data_rows = self.rows.get(namespace, [])
                 if raw:
                     self.assertEqual(
                         params,

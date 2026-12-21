@@ -234,7 +234,7 @@ class PermissionTests(SimpleTestCase):
                     },
                     {"name": "xxxxxx", "alias": "exxxrisk", "type": "xxs", "permission_result": {"query": True}},
                 ],
-                "total": 2,
+                "total": 3,
                 "pages_num": 1,
             }
         ]
@@ -257,6 +257,51 @@ class PermissionTests(SimpleTestCase):
                     {"label": "e——risk", "value": "5016887_empty_risk"},
                 ],
             )
+
+    def test_raw_tables_reject_missing_and_empty_permission_results(self):
+        """个人和平台都请求 query，权限结果缺失或为空时合法 RT 不得进入候选集。"""
+        from services.web.strategy_v2.utils import table as table_utils
+
+        def raw_row(**extra):
+            return {"name": "7_alpha", "alias": "Synthetic", "type": "doris", **extra}
+
+        for case, row in (
+            ("permission_result_missing", raw_row()),
+            ("permission_result_empty", raw_row(permission_result={})),
+        ):
+            with self.subTest(case=case):
+                self.assertEqual(table_utils._raw_tables({"pages_num": 1, "list": [row]}), {})
+        self.assertEqual(
+            table_utils._raw_tables({"pages_num": 1, "list": [raw_row(permission_result={"query": True})]}),
+            {"7_alpha": "Synthetic"},
+        )
+
+    def test_personal_raw_listing_rejects_missing_permission_result(self):
+        """个人选表入口：permission_result 缺失且无备用 permissions 时返回空候选。"""
+        raw = {"pages_num": 1, "list": [{"name": "7_alpha", "alias": "Synthetic", "type": "doris"}]}
+        with mock.patch(
+            "services.web.strategy_v2.utils.table.get_bkbase_context", return_value=self.context
+        ), mock.patch(
+            "services.web.strategy_v2.utils.table.get_request_username", return_value="user_a"
+        ), mock.patch.object(
+            permissions, "list_user_projects", return_value=["project_7"]
+        ), mock.patch(
+            "services.web.strategy_v2.utils.table.api.bk_base_v4.user_dataset_list_raw", return_value=deepcopy(raw)
+        ):
+            self.assertEqual(MineBizRtTableHandler("MineBizRt", namespace="audit").list_tables(), [])
+
+    def test_platform_raw_listing_rejects_empty_permission_result(self):
+        """平台选表入口：permission_result 为空且无备用 permissions 时返回空候选。"""
+        raw = {
+            "pages_num": 1,
+            "list": [{"name": "7_alpha", "alias": "Synthetic", "type": "doris", "permission_result": {}}],
+        }
+        with mock.patch(
+            "services.web.strategy_v2.utils.table.get_bkbase_context", return_value=self.context
+        ), mock.patch(
+            "services.web.strategy_v2.utils.table.api.bk_base_v4.dataset_list_raw", return_value=deepcopy(raw)
+        ):
+            self.assertEqual(table.list_platform_raw_tables(self.context, "project_7"), [])
 
     def test_bkbase_namespace_is_used_as_raw_path_parameter(self):
         batches = [

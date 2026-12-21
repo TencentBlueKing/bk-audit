@@ -58,7 +58,7 @@
     :tag-save="saveLinkTableTags" />
 </template>
 <script setup lang="tsx">
-  import { InfoBox } from 'bkui-vue';
+  import { openAuditConfirm } from '@utils/assist/audit-confirm';
   import type { Column } from 'bkui-vue/lib/table/props';
   import _ from 'lodash';
   import type { Ref } from 'vue';
@@ -590,33 +590,14 @@
 
   // 删除
   const handleDelete = (data: LinkDataModel) => {
-    InfoBox({
-      title: () => h('div', [
-        h('div', t('确认删除该联表数据？')),
-      ]),
-      subTitle: () => h('div', {
-        style: {
-          fontSize: '14px',
-          textAlign: 'left',
-        },
-      }, [
-        h('div', `${t('联表数据名称')}: ${data.name}`),
-        h('div', {
-          style: {
-            color: '#4D4F56',
-            backgroundColor: '#f5f6fa',
-            padding: '12px 16px',
-            borderRadius: '2px',
-            marginTop: '10px',
-          },
-        }, t('删除操作无法撤回，请谨慎操作！')),
-      ]),
+    openAuditConfirm({
+      kind: 'delete',
+      title: t('确认删除该联表数据？'),
+      metas: [{ label: t('联表数据名称'), value: String(data.name ?? '') }],
+      description: t('删除操作无法撤回，请谨慎操作！'),
       confirmText: t('删除'),
       cancelText: t('取消'),
-      headerAlign: 'center',
-      contentAlign: 'center',
-      footerAlign: 'center',
-      class: 'link-data-delete',
+      className: 'link-data-delete',
       onConfirm() {
         deleteLinkData({
           uid: data.uid,

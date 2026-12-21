@@ -224,6 +224,7 @@ class TicketNodeAdmin(admin.ModelAdmin):
         "status",
         "sops_task_id",
         "itsm_ticket_id",
+        "last_synced_at",
     ]
     list_filter = ["action", "status"]
     search_fields = ["risk_id", "sops_task_id", "itsm_ticket_id"]

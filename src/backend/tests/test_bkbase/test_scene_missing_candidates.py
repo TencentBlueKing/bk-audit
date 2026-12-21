@@ -120,7 +120,9 @@ class SceneMissingCandidateTests(SimpleTestCase):
                 failures.extend([(404, "1558025"), (200, "1558025")])
             for status, code in failures:
                 with self.subTest(stage=stage, status=status, code=code):
-                    self.failure = (stage, self.rt_id(0), status, code)
+                    # 权限分页已按项目分组，不再逐 RT 对应；失败注入按阶段而非 RT 匹配。
+                    wanted_id = None if stage == "permission" else self.rt_id(0)
+                    self.failure = (stage, wanted_id, status, code)
                     with self.assertRaises((APIRequestError, BKBaseReadTimeout)):
                         self.scene()
 

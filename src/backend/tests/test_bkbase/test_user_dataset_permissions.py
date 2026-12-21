@@ -320,7 +320,7 @@ class UserDatasetPermissionTests(SimpleTestCase):
         self.assertEqual(self.calls[0]["params"], {})
         self.assertEqual(
             [call["params"] for call in self.calls[1:]],
-            [{"page": page, "page_size": table.RAW_PAGE_SIZE, "permissions": ["query"]} for page in (1, 2, 1)],
+            [{"page": page, "page_size": table.RAW_PAGE_SIZE, "permissions": ["query"]} for page in (1, 1, 2)],
         )
         self.assertEqual(len({call["path"] for call in self.calls[1:]}), 2)
         self.assertTrue(all(call["path"].endswith("/dataset_list_raw/") for call in self.calls[1:]))
@@ -338,9 +338,8 @@ class UserDatasetPermissionTests(SimpleTestCase):
         )
         self.assertTrue(self.calls[0]["path"].endswith("/namespaces"))
         self.assertEqual(len(self.calls), 3)
-        self.assertEqual(
-            [call["path"] for call in self.calls[1:]],
-            ["/v4/databus/dataset/alpha/dataset_list_raw/"] * 2,
+        self.assertTrue(
+            all(call["path"].endswith("/v4/databus/dataset/alpha/dataset_list_raw/") for call in self.calls[1:])
         )
         with mock.patch.object(ListTables, "cache_type", None), self.assertRaises(PermissionDenied):
             ListTables().request({"table_type": "MineBizRt", "namespace": "audit", "bkbase_namespace": "unknown"})

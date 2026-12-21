@@ -110,3 +110,24 @@ export const isPageReload = (): boolean => {
   const [navigation] = performance.getEntriesByType('navigation') as PerformanceNavigationTiming[];
   return navigation?.type === 'reload';
 };
+
+type RouteIdCarrier = {
+  params: Record<string, any>;
+  query: Record<string, any>;
+};
+
+const pickRouteId = (value: unknown) => {
+  const raw = Array.isArray(value) ? value[0] : value;
+  if (typeof raw !== 'string') return '';
+  const text = raw.trim();
+  // isShowSideBar 的 "true" 曾被误当成系统 ID
+  if (!text || text === 'true') return '';
+  return text;
+};
+
+/** 系统接入把 ID 放在 query.systemId，详情页和新建页放在 params.id / params.systemId。 */
+export const readRouteSystemId = (route: RouteIdCarrier) => (
+  pickRouteId(route.params.systemId)
+  || pickRouteId(route.params.id)
+  || pickRouteId(route.query.systemId)
+);
