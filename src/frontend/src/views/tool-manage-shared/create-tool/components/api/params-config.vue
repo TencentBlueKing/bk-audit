@@ -320,7 +320,7 @@
                     @mouseenter.stop="handleMouseEnterTimeRange(index)"
                     @mouseleave.stop="handleMouseLeaveTimeRange">
                     <div class="time-range-select-inner">
-                      <date-picker
+                      <tool-time-range-picker
                         v-model="item.time_range"
                         class="time-range-picker"
                         :placeholder="t('请选择')"
@@ -415,7 +415,8 @@
 
   import GameLinkedSelect from '@views/tools/api-tool/components/game-linked-select.vue';
   import FrontendTypeCascader from '@views/tools/api-tool/components/frontend-type-cascader.vue';
-  import { bindingPending, clearDownstream, enforceVisibleDownstream, outputRawName, refillParamBindings, schemaRequiresPerson, syncSelectorBindings, unlinkDependents } from '@views/tools/api-tool/selector-link';
+  import ToolTimeRangePicker from '@views/tools/api-tool/components/tool-time-range-picker.vue';
+  import { accountNeedsPersonLink, accountPersonBindingReady, bindingPending, clearDownstream, enforceVisibleDownstream, findParam, outputRawName, refillParamBindings, syncSelectorBindings, unlinkDependents } from '@views/tools/api-tool/selector-link';
   import type { SelectorBinding } from '@views/tools/api-tool/ui-extension';
 
   interface Props {
@@ -650,9 +651,9 @@ Body: 请求体中,一般用于Post请求参数,例如：{ "name": "Tom", "age":
   const linkInvalid = (item: Record<string, any>, list: Array<Record<string, any>>) => {
     if (bindingPending(item, list)) return true;
     if (item.field_category !== 'game_account') return false;
-    if (!schemaRequiresPerson(schemaOf(item.selector_binding?.data_source_uid))) return false;
-    const business = list.find(row => (row.raw_name || row.var_name) === item.selector_binding?.source_raw_name);
-    return business?.selector_binding?.mode !== 'by_person';
+    const business = findParam(list, item.selector_binding?.source_raw_name);
+    if (!business || business.field_category !== 'game_business') return true;
+    return !accountPersonBindingReady(item, list, schemaOf(item.selector_binding?.data_source_uid));
   };
   const clearResolvedErrors = (list: Array<Record<string, any>>) => list.map((item) => {
     if (item.isDefaultValuePass !== false) return item;
@@ -701,18 +702,13 @@ Body: 请求体中,一般用于Post请求参数,例如：{ "name": "Tom", "age":
     if (item.field_category !== 'game_account') return item;
     const schema = dataSources.value.find(source => source.uid === item.selector_binding?.data_source_uid)
       ?.parameter_schema;
-    if (!schemaRequiresPerson(schema)) return item;
+    if (!accountNeedsPersonLink(schema)) return item;
     const businessKey = item.selector_binding?.source_raw_name || '';
     const business = list.find(row => (row.raw_name || row.var_name) === businessKey
       || row.var_name === businessKey
       || row.raw_name === businessKey);
-    const personKey = business?.selector_binding?.source_raw_name || '';
-    const person = list.find(row => (row.raw_name || row.var_name) === personKey
-      || row.var_name === personKey
-      || row.raw_name === personKey);
-    if (business?.field_category === 'game_business' && business.selector_binding?.mode !== 'by_person') return item;
-    if (businessKey && business?.selector_binding?.mode === 'by_person'
-      && personKey && person?.field_category === 'single_person_select') return item;
+    if (businessKey && business?.field_category === 'game_business'
+      && business.selector_binding?.mode === 'by_person') return item;
     if (!businessKey && !(item.selector_binding?.param_bindings && Object.keys(item.selector_binding.param_bindings).length)) {
       return item;
     }
@@ -887,11 +883,8 @@ Body: 请求体中,一般用于Post请求参数,例如：{ "name": "Tom", "age":
       // eslint-disable-next-line no-param-reassign
       const sourceSchema = dataSources.value.find(source => source.uid === item.selector_binding?.data_source_uid)
         ?.parameter_schema;
-      const business = paramList.value.find((row: any) => (
-        row.raw_name || row.var_name) === item.selector_binding?.source_raw_name);
       const accountNeedsPerson = item.field_category === 'game_account'
-        && schemaRequiresPerson(sourceSchema)
-        && business?.selector_binding?.mode !== 'by_person';
+        && !accountPersonBindingReady(item, paramList.value, sourceSchema);
       item.isDefaultValuePass = isDefaultValuePass
         && !bindingPending(item, paramList.value)
         && !accountNeedsPerson
@@ -920,15 +913,21 @@ Body: 请求体中,一般用于Post请求参数,例如：{ "name": "Tom", "age":
           if (!oldItem) {
             return true;
           }
+          const bindingChanged = JSON.stringify(item.selector_binding || {})
+            !== JSON.stringify(oldItem.selector_binding || {});
+          const structureChanged = item.field_category !== oldItem.field_category
+            || item.position !== oldItem.position
+            || String(item.required) !== String(oldItem.required)
+            || String(item.is_show) !== String(oldItem.is_show)
+            || bindingChanged;
           if (item.field_category === 'time_range_select' || item.field_category === 'time-ranger') {
-            // 时间范围选择器：仅 split_config、position 变更需要重新调试
-            // 显示名/参数说明/是否必填/前端类型/默认值/是否可见 变更无需重新调试
-            return JSON.stringify(item.split_config) !== JSON.stringify(oldItem.split_config)
-              || item.position !== oldItem.position;
+            // 显示名、参数说明、默认值变更不要求重新调试
+            return structureChanged
+              || JSON.stringify(item.split_config) !== JSON.stringify(oldItem.split_config);
           }
-          // 普通字段：仅 var_name、position 变更需要重新调试
-          return item.var_name !== oldItem.var_name
-            || item.position !== oldItem.position;
+          // 显示名、参数说明、默认值变更不要求重新调试
+          return structureChanged
+            || item.var_name !== oldItem.var_name;
         });
 
         if (hasChanged) {
@@ -953,9 +952,6 @@ Body: 请求体中,一般用于Post请求参数,例如：{ "name": "Tom", "age":
     const sceneId = toolManageScope === 'scene' ? getConcreteSceneId() : undefined;
     ToolManageService.fetchDataSources(sceneId ? { scene_id: sceneId } : {}).then((list) => {
       dataSources.value = list || [];
-      if (paramList.value.length) {
-        paramList.value = refillParamBindings(paramList.value, schemaOf);
-      }
     })
       .catch(() => {
         dataSources.value = [];
@@ -1017,7 +1013,7 @@ Body: 请求体中,一般用于Post请求参数,例如：{ "name": "Tom", "age":
           .filter(Boolean);
       };
 
-      const data = refillParamBindings(paramList.value, schemaOf).map((item: any) => {
+      const data = paramList.value.map((item: any) => {
         const isTimeRange = item.field_category === 'time_range_select'
           || item.field_category === 'time-ranger';
         let defaultValue = item.default_value;

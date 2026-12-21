@@ -56,7 +56,7 @@
       :multiple="dataConfig.field_category !== 'single_person_select'"
       @change="handleUserChange" />
 
-    <date-picker
+    <tool-time-range-picker
       v-else-if="dataConfig.field_category === 'time_range_select' || dataConfig.field_category === 'time-ranger'"
       v-model="pickerRangeValue"
       v-bk-tooltips="{
@@ -152,6 +152,7 @@
   import { toEpochRange } from '@views/tools/tools-square/utils/time-range-value';
 
   import GameLinkedSelect from '@views/tools/api-tool/components/game-linked-select.vue';
+  import ToolTimeRangePicker from '@views/tools/api-tool/components/tool-time-range-picker.vue';
   import type { SelectorBinding } from '@views/tools/api-tool/ui-extension';
 
   interface SearchItem {
@@ -259,18 +260,19 @@
     user.value = formattedValue;
     emits('change', formattedValue || []);
   };
-  const handleRangeChange = (value: Array<string>) => {
+  const handleRangeChange = (value: unknown) => {
+    const range = Array.isArray(value) ? value.map(item => String(item)) : [];
     // 新增工具配置默认值，只用原始值
     if (props.originModel) {
-      pickerRangeValue.value = value;
-      emits('change', value || []);
+      pickerRangeValue.value = range;
+      emits('change', range);
       return;
     }
     // 工具使用查询，使用format值
-    const date = new DateRange(value, 'YYYY-MM-DD HH:mm:ss', window.timezone);
-    pickerRangeValue.value = value;
+    const date = new DateRange(range, 'YYYY-MM-DD HH:mm:ss', window.timezone);
+    pickerRangeValue.value = range;
     // 如果值为空，则返回空数组
-    value.length > 0 ? emits('change', [date.startDisplayText, date.endDisplayText]) : emits('change', []);
+    range.length > 0 ? emits('change', [date.startDisplayText, date.endDisplayText]) : emits('change', []);
   };
   const handleTimeChange = (value: string) => {
     pickerValue.value = value;
