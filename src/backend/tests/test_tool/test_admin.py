@@ -1,14 +1,15 @@
 # -*- coding: utf-8 -*-
 
-import json
 from datetime import timedelta
 from unittest.mock import Mock
 
 import pytest
+from bs4 import BeautifulSoup
 from django.contrib import admin
 from django.test import RequestFactory
 from django.utils import timezone
 
+from services.web.tool.constants import ToolExecutionStatus
 from services.web.tool.models import Tool, ToolExecution, ToolExecutionAttachment
 
 
@@ -47,109 +48,122 @@ def execution():
     )
 
 
-def edit_form(obj, **values):
-    request = RequestFactory().post("/")
+def admin_form(obj):
+    request = RequestFactory().get("/")
     request.user = Mock()
     model_admin = admin.site._registry[type(obj)]
-    form_class = model_admin.get_form(request, obj, change=True)
-    return model_admin, request, form_class(values, instance=obj)
+    return model_admin, request, model_admin.get_form(request, obj, change=True)
 
 
-def dates(name, value):
-    if timezone.is_aware(value):
-        value = timezone.localtime(value)
-    return {name + "_0": value.date().isoformat(), name + "_1": value.strftime("%H:%M:%S")}
+def form_values(form):
+    # 模拟浏览器提交，包括 Django 用于识别并发更新的初始值及拆分的日期时间控件。
+    page = BeautifulSoup(form.as_p(), "html.parser")
+    values = {field["name"]: field.get("value", "") for field in page.select("input:not([type=checkbox])")}
+    values.update({field["name"]: "on" for field in page.select("input[type=checkbox]:checked")})
+    values.update({field["name"]: field.text for field in page.select("textarea")})
+    for field in page.select("select"):
+        selected = field.select_one("option[selected]")
+        values[field["name"]] = selected["value"] if selected else ""
+    return values
 
 
-def poll_fields(obj):
-    return {
-        **dates("next_poll_at", obj.next_poll_at),
-        **dates("initial-next_poll_at", obj.next_poll_at),
-        **dates("deadline_at", obj.deadline_at),
-    }
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize("status", ["failed", "timed_out"])
-def test_admin_finishes_poll_and_rejects_stale_edit(execution, status):
-    fields = poll_fields(execution)
-    model_admin, request, form = edit_form(execution, status=status, message="人工结束", **fields)
+def save(obj, values):
+    model_admin, request, form_class = admin_form(obj)
+    form = form_class(values, instance=obj)
     assert form.is_valid(), form.errors
-    assert not model_admin.has_add_permission(request)
-    assert not model_admin.has_delete_permission(request)
-    assert model_admin.has_change_permission(request, execution)
     model_admin.save_model(request, form.save(commit=False), form, True)
-    execution.refresh_from_db()
-    assert execution.status == status and execution.message == "人工结束"
-    assert execution.finished_at and execution.next_poll_at is None
-    assert "poll_dispatch" not in execution.context_data
-    assert json.loads(model_admin.upstream_responses(execution)) == {"poll": {"response": {"ok": True}}}
-    assert not edit_form(execution, status="processing", **fields)[2].is_valid()
+    return model_admin.get_queryset(request).get(pk=obj.pk)
 
 
 @pytest.mark.django_db
-def test_admin_adjusts_schedule_without_overwriting_worker(execution):
-    fields = poll_fields(execution)
-    due = execution.next_poll_at + timedelta(seconds=20)
+def test_execution_admin_edits_business_fields_without_state_transitions(execution):
+    model_admin, _, form = admin_form(execution)
+    assert set(model_admin.readonly_fields) == {"uid", "created_by", "created_at", "updated_by", "updated_at"}
+    assert set(dict(form.base_fields["status"].choices)) - {""} == set(ToolExecutionStatus.values)
+    values = form_values(form(instance=execution))
+    values.update(
+        status="succeeded",
+        message="人工修正",
+        tool_uid="sample",
+        scope_type="scene",
+        scope_id="17",
+        input_data='{"summary": []}',
+        context_data='{"source": "mock"}',
+        output_data='{"ok": true}',
+        is_deleted="on",
+        created_by="other",
+        uid="other",
+    )
+    record = save(execution, values)
+    assert record.is_deleted and record.status == "succeeded" and record.message == "人工修正"
+    assert record.finished_at is None and record.next_poll_at == execution.next_poll_at
+    assert (record.tool_uid, record.scope_type, record.scope_id) == ("sample", "scene", "17")
+    assert record.input_data == {"summary": []} and record.output_data == {"ok": True}
+    assert record.context_data == {"source": "mock"}
+    assert record.uid == execution.uid and record.created_by != "other"
+    values = form_values(form(instance=record))
+    values.pop("is_deleted")
+    values.update(status="processing", execution_mode="sync", source="debug", next_poll_at_0="", next_poll_at_1="")
+    restored = save(record, values)
+    assert not restored.is_deleted and restored.status == "processing"
+    assert restored.execution_mode == "sync" and restored.source == "debug" and restored.next_poll_at is None
+    invalid = form(dict(values, status="unknown", output_data="{"), instance=restored)
+    assert set(invalid.errors) == {"status", "output_data"}
+
+
+@pytest.mark.django_db
+def test_admin_old_form_preserves_worker_result(execution):
+    _, _, form = admin_form(execution)
+    values = form_values(form(instance=execution))
+    finished = timezone.now()
     ToolExecution.objects.filter(pk=execution.pk).update(
-        next_poll_at=due, context_data={"poll": {"outcome": "pending"}}
+        status="succeeded",
+        finished_at=finished,
+        next_poll_at=None,
+        message="worker",
+        context_data={"poll": {"response": 200}},
+        output_data={"ok": True},
     )
     execution.refresh_from_db()
-    deadline = execution.deadline_at + timedelta(hours=1)
-    fields.update(dates("deadline_at", deadline))
-    model_admin, request, form = edit_form(execution, status="processing", message="延期", **fields)
-    assert form.is_valid(), form.errors
-    assert set(form.changed_data) == {"deadline_at", "message"}
-    model_admin.save_model(request, form.save(commit=False), form, True)
-    execution.refresh_from_db()
-    assert execution.deadline_at == deadline and execution.next_poll_at == due
-    assert execution.context_data == {"poll": {"outcome": "pending"}}
-    assert not edit_form(execution, status="succeeded", **fields)[2].is_valid()
-    fields.update(dates("next_poll_at", deadline + timedelta(seconds=1)))
-    assert not edit_form(execution, status="processing", **fields)[2].is_valid()
-    fields.update(dates("next_poll_at", deadline))
-    _, _, form = edit_form(execution, status="processing", **fields)
-    assert form.is_valid(), form.errors
-    model_admin.save_model(request, form.save(commit=False), form, True)
-    execution.refresh_from_db()
-    assert execution.next_poll_at == deadline
+    record = save(execution, dict(values, tool_uid="corrected"))
+    assert record.tool_uid == "corrected" and record.status == "succeeded" and record.message == "worker"
+    assert record.finished_at == finished and record.next_poll_at is None
+    assert record.context_data == {"poll": {"response": 200}} and record.output_data == {"ok": True}
 
 
 @pytest.mark.django_db
-def test_admin_hide_restore_and_rename_attachment(execution):
-    assert "is_deleted" not in edit_form(execution)[2].fields
-    execution.status = "succeeded"
-    execution.save()
+def test_attachment_admin_can_reassign_and_edit_storage_metadata(execution):
     attachment = ToolExecutionAttachment.objects.create(
         execution=execution, filename="old.md", content_type="text/markdown", size_bytes=1, storage_key="private"
     )
-    finished = execution.created_at.replace(microsecond=0) + timedelta(seconds=60)
-    for deleted in (True, False):
-        model_admin, request, form = edit_form(execution, is_deleted=deleted, **dates("finished_at", finished))
-        assert set(form.fields) == {"is_deleted", "finished_at", "message"}
-        assert form.is_valid(), form.errors
-        model_admin.save_model(request, form.save(commit=False), form, True)
-        execution = model_admin.get_queryset(request).get(pk=execution.pk)
-        assert execution.finished_at == finished
-        assert ToolExecution.objects.filter(pk=execution.pk).exists() != deleted
-    assert not edit_form(attachment, filename="../new.md")[2].is_valid()
-    model_admin, request, form = edit_form(attachment, filename="new.md", storage_key="other")
-    assert set(form.fields) == {"filename"}
-    assert form.is_valid(), form.errors
-    model_admin.save_model(request, form.save(commit=False), form, True)
-    attachment.refresh_from_db()
-    assert attachment.filename == "new.md" and attachment.storage_key == "private"
-    assert attachment.execution_id == execution.pk
+    execution.delete()
+    _, _, form = admin_form(attachment)
+    assert set(form.base_fields) == {"execution", "filename", "storage_key", "size_bytes", "content_type", "extra"}
+    values = dict(
+        execution=execution.pk,
+        filename="new.txt",
+        storage_key="new",
+        size_bytes=5,
+        content_type="text/plain",
+        extra='{"v": 1}',
+    )
+    updated = save(attachment, values)
+    assert updated.execution_id == execution.pk and updated.filename == "new.txt"
+    assert (updated.storage_key, updated.size_bytes, updated.content_type, updated.extra) == (
+        "new",
+        5,
+        "text/plain",
+        {"v": 1},
+    )
+    other = ToolExecution.objects.create(namespace="other", source="debug", execution_mode="sync", status="succeeded")
+    assert save(updated, dict(values, execution=other.pk)).execution_id == other.pk
 
 
 @pytest.mark.django_db
-def test_execution_admin_honors_view_only_and_protects_submissions(execution):
-    model_admin, request, _ = edit_form(execution)
-    request.user.has_perm.return_value = False
-    assert not model_admin.has_change_permission(request, execution)
-    assert not model_admin.get_form(request, execution, change=True).base_fields
-    execution.status = "submitting"
-    assert not edit_form(execution)[2].fields
-    execution.status = "processing"
-    execution.execution_mode = "sync"
-    assert not edit_form(execution)[2].fields
+def test_admin_retains_permissions(execution):
+    for obj in (execution, ToolExecutionAttachment()):
+        model_admin, request, _ = admin_form(obj)
+        assert not model_admin.has_add_permission(request)
+        assert not model_admin.has_delete_permission(request, obj)
+        request.user.has_perm.return_value = False
+        assert not model_admin.get_form(request, obj, change=True).base_fields
