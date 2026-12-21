@@ -37,7 +37,7 @@ READY_SETTINGS = dict(
     BKAPP_RUM_ENABLED=True,
     BKAPP_RUM_APPLICATION_NAME="bk-audit",
     BKAPP_RUM_ENVIRONMENT="bkop",
-    BKAPP_RUM_ENDPOINT="https://bk-collector.bkop.woa.com/v1/rum/",
+    BKAPP_RUM_ENDPOINT="https://rum-collector.example.com/v1/rum/",
     BKAPP_RUM_SAMPLE_RATE="0.2",
     BKAPP_RUM_TOKEN="browser-token",
 )
@@ -45,7 +45,7 @@ READY_SETTINGS = dict(
 STORED_READY = {
     "enabled": True,
     "application": {"name": "bk-audit", "environment": "bkop", "version": "V1.0.0"},
-    "transport": {"endpoint": "https://bk-collector.bkop.woa.com", "token": "from-db"},
+    "transport": {"endpoint": "https://rum-collector.example.com", "token": "from-db"},
     "session": {"sampleRate": 0},
 }
 
@@ -84,7 +84,7 @@ class RumInitTests(SimpleTestCase):
             {
                 "enabled": True,
                 "application": {"name": "bk-audit", "environment": "bkop", "version": "V1.19.18"},
-                "transport": {"endpoint": "https://bk-collector.bkop.woa.com"},
+                "transport": {"endpoint": "https://rum-collector.example.com"},
                 "session": {"sampleRate": 0.2},
             },
         )
@@ -162,7 +162,7 @@ class RumEntryTests(SimpleTestCase):
             {
                 "enabled": True,
                 "application": {"name": "bk-audit", "environment": "bkop", "version": "V9.9.9"},
-                "transport": {"endpoint": "https://bk-collector.bkop.woa.com", "token": "browser-token"},
+                "transport": {"endpoint": "https://rum-collector.example.com", "token": "browser-token"},
                 "session": {"sampleRate": 0},
             },
         )
