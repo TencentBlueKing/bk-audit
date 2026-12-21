@@ -963,14 +963,30 @@ def _apply_auto_process_status(node: TicketNode, status: dict, task_id: str) -> 
 _SYNC_ONE_FAIL_PREFIX = "risk:sync_one_fail:"
 _SYNC_ONE_FAIL_TTL = 24 * 60 * 60
 _RISK_LONG_TERM_CLOSE_DAYS = 365
+_LONG_TERM_REVOKE_COOLDOWN_SECONDS = 60 * 60
+_LONG_TERM_REVOKE_COOLDOWN_PREFIX = "risk:long_term_revoke_cooldown:"
+_LONG_TERM_REVOKED_TTL = 24 * 60 * 60
+_LONG_TERM_REVOKED_PREFIX = "risk:long_term_revoked:"
 
 
 def _sync_one_fail_key(node_id: str) -> str:
     return f"{_SYNC_ONE_FAIL_PREFIX}{node_id}"
 
 
-def _revoke_long_term_auto_process_nodes(risk_id: str) -> bool:
-    """自动关单前先撤销风险下仍在执行的 SOPS 套餐任务；任一失败则放弃关单。"""
+def _long_term_revoke_cooldown_key(risk_id: str) -> str:
+    return f"{_LONG_TERM_REVOKE_COOLDOWN_PREFIX}{risk_id}"
+
+
+def _long_term_revoked_key(risk_id: str) -> str:
+    return f"{_LONG_TERM_REVOKED_PREFIX}{risk_id}"
+
+
+def _revoke_long_term_auto_process_nodes(risk_id: str) -> tuple[bool, dict[str, str]]:
+    """自动关单前先撤销风险下仍在执行的 SOPS 套餐任务；任一失败则放弃关单。
+
+    返回 (是否全部处理成功, 各节点对应的终态 state)，用于回写执行记录，避免节点已结束但
+    process_result.status.state 仍显示执行中。
+    """
 
     nodes = list(
         TicketNode.objects.filter(
@@ -980,7 +996,9 @@ def _revoke_long_term_auto_process_nodes(risk_id: str) -> bool:
             is_test=False,
         ).only("id", "process_result")
     )
+    terminal_states: dict[str, str] = {}
     for node in nodes:
+        node_key = str(node.id)
         task_id = str((node.process_result or {}).get("task", {}).get("task_id", "") or "")
         if not task_id:
             logger_celery.warning(
@@ -988,14 +1006,24 @@ def _revoke_long_term_auto_process_nodes(risk_id: str) -> bool:
                 risk_id,
                 node.id,
             )
-            return False
+            terminal_states[node_key] = SOPSTaskStatus.EXPIRED.value
+            continue
+        try:
+            status = api.bk_sops.get_task_status(task_id=task_id, bk_biz_id=settings.DEFAULT_BK_BIZ_ID)
+        except Exception:
+            # 前置查询失败时保持原策略继续尝试撤销；撤销本身失败再转人工。
+            status = None
+        if isinstance(status, dict) and _is_sops_terminal_state(status.get("state")):
+            # 任务实际已结束（已结束任务调用撤销可能报错），无需撤销，按已结束继续关单。
+            terminal_states[node_key] = str(status.get("state") or "")
+            continue
         try:
             api.bk_sops.operate_task(
                 bk_biz_id=settings.DEFAULT_BK_BIZ_ID,
                 task_id=task_id,
                 action=SOPSTaskOperation.REVOKE,
             )
-        except Exception as err:  # NOCC:broad-except(撤销失败不自动关单，留待后续重试/人工处理)
+        except Exception as err:  # NOCC:broad-except(撤销失败不自动关单，留待后续重试/人工)
             logger_celery.warning(
                 "[SyncAutoResult] long-term failure revoke failed risk_id=%s node_id=%s task_id=%s err=%s",
                 risk_id,
@@ -1003,7 +1031,43 @@ def _revoke_long_term_auto_process_nodes(risk_id: str) -> bool:
                 task_id,
                 err,
             )
+            return False, {}
+        terminal_states[node_key] = SOPSTaskStatus.REVOKED.value
+    return True, terminal_states
+
+
+def _transfer_long_term_failure_to_manual(risk_id: str, node_id: str) -> bool:
+    """长期失败且套餐撤销失败时转安全接口人处理，并结束节点停止继续轮询。"""
+
+    failure_hint = str(gettext("外部状态查询长期失败且任务撤销失败，已转人工处理"))
+    with transaction.atomic():
+        current = Risk.objects.select_for_update().filter(risk_id=risk_id).only("risk_id", "status").first()
+        if current is None or current.status in (RiskStatus.CLOSED, RiskStatus.PENDING_CONFIRM):
             return False
+        TransOperator(risk_id=risk_id, operator=bk_resource_settings.PLATFORM_AUTH_ACCESS_USERNAME).run(
+            new_operators=TransOperator.load_security_person(),
+            description=gettext("外部状态查询长期失败且任务撤销失败，转为安全接口人处理"),
+        )
+        locked_nodes = list(
+            TicketNode.objects.select_for_update().filter(
+                risk_id=risk_id,
+                action=AutoProcess.__name__,
+                status=TicketNodeStatus.RUNNING,
+                is_test=False,
+            )
+        )
+        now = timezone.now()
+        for locked_node in locked_nodes:
+            result = dict(locked_node.process_result or {})
+            result.setdefault("failure_hint", failure_hint)
+            locked_node.process_result = result
+            locked_node.status = TicketNodeStatus.FINISHED
+            locked_node.last_synced_at = now
+        if locked_nodes:
+            TicketNode.objects.bulk_update(locked_nodes, ["process_result", "status", "last_synced_at"])
+    logger_celery.warning(
+        "[SyncAutoResult] long-term failure transfer to operator risk_id=%s node_id=%s", risk_id, node_id
+    )
     return True
 
 
@@ -1045,11 +1109,36 @@ def _handle_sync_one_failure(node_id: str) -> None:
                 node.id,
             )
             return
-        if not _revoke_long_term_auto_process_nodes(risk.risk_id):
-            return
+        revoked_key = _long_term_revoked_key(risk.risk_id)
+        revoked_marker = cache.get(revoked_key)
+        terminal_states: dict[str, str] = revoked_marker.get("nodes", {}) if isinstance(revoked_marker, dict) else {}
+        if revoked_marker is None:
+            revoke_cooldown_key = _long_term_revoke_cooldown_key(risk.risk_id)
+            if cache.get(revoke_cooldown_key):
+                logger_celery.info(
+                    "[SyncAutoResult] long-term failure revoke cooldown risk_id=%s node_id=%s",
+                    risk.risk_id,
+                    node.id,
+                )
+                # 冷却只跳过 SOPS 撤销写调用，不阻止转人工重试，避免转人工失败后被冷却卡死。
+                if _transfer_long_term_failure_to_manual(risk.risk_id, node.id):
+                    cache.delete(retry_key)
+                    cache.delete(revoke_cooldown_key)
+                return
+            revoke_ok, terminal_states = _revoke_long_term_auto_process_nodes(risk.risk_id)
+            if not revoke_ok:
+                cache.set(revoke_cooldown_key, 1, timeout=_LONG_TERM_REVOKE_COOLDOWN_SECONDS)
+                if _transfer_long_term_failure_to_manual(risk.risk_id, node.id):
+                    cache.delete(retry_key)
+                    cache.delete(revoke_cooldown_key)
+                return
+            cache.set(revoked_key, {"nodes": terminal_states}, timeout=_LONG_TERM_REVOKED_TTL)
         with transaction.atomic():
-            locked_node = TicketNode.objects.select_for_update().filter(id=node.id).first()
-            if locked_node is None or locked_node.status != TicketNodeStatus.RUNNING:
+            # 统一锁顺序：先锁风险单，再锁套餐节点，与人工关单/重试链路一致，避免 AB-BA 死锁。
+            current_risk = (
+                Risk.objects.select_for_update().filter(risk_id=risk.risk_id).only("risk_id", "status").first()
+            )
+            if current_risk is None:
                 return
             locked_nodes = list(
                 TicketNode.objects.select_for_update().filter(
@@ -1061,15 +1150,26 @@ def _handle_sync_one_failure(node_id: str) -> None:
             )
             now = timezone.now()
             for locked_node_item in locked_nodes:
+                result = dict(locked_node_item.process_result or {})
+                status_info = dict(result.get("status") or {})
+                terminal_state = terminal_states.get(str(locked_node_item.id))
+                if terminal_state and not _is_sops_terminal_state(status_info.get("state")):
+                    status_info["state"] = terminal_state
+                    result["status"] = status_info
+                    locked_node_item.process_result = result
                 locked_node_item.status = TicketNodeStatus.FINISHED
                 locked_node_item.last_synced_at = now
             if locked_nodes:
-                TicketNode.objects.bulk_update(locked_nodes, ["status", "last_synced_at"])
-        CloseRisk(
-            risk_id=risk.risk_id,
-            operator=bk_resource_settings.PLATFORM_AUTH_ACCESS_USERNAME,
-        ).run(description=gettext("外部状态查询长期失败且风险/任务超过一年，系统自动关单"))
+                TicketNode.objects.bulk_update(locked_nodes, ["process_result", "status", "last_synced_at"])
+            if current_risk.status != RiskStatus.CLOSED:
+                CloseRisk(
+                    risk_id=risk.risk_id,
+                    operator=bk_resource_settings.PLATFORM_AUTH_ACCESS_USERNAME,
+                ).run(description=gettext("外部状态查询长期失败且风险/任务超过一年，系统自动关单"))
         cache.delete(retry_key)
+        cache.delete(revoked_key)
+        if current_risk.status == RiskStatus.CLOSED:
+            return
         logger_celery.warning(
             "[SyncAutoResult] long-term failure auto closed risk_id=%s node_id=%s", risk.risk_id, node.id
         )

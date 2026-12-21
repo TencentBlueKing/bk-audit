@@ -359,7 +359,7 @@ def flush_pending_callback(token: str, *, source: str) -> Optional[dict]:
         if task_id and node.sops_task_id and node.sops_task_id != task_id:
             logger.warning(
                 "[TicketCallback] pending payload task_id mismatch, token=%s task_id=%s node_task_id=%s",
-                token,
+                token[:8],
                 task_id,
                 node.sops_task_id,
             )
@@ -372,7 +372,7 @@ def flush_pending_callback(token: str, *, source: str) -> Optional[dict]:
         if ticket_id and node.itsm_ticket_id and node.itsm_ticket_id != ticket_id:
             logger.warning(
                 "[TicketCallback] pending payload ticket_id mismatch, token=%s ticket_id=%s node_ticket_id=%s",
-                token,
+                token[:8],
                 ticket_id,
                 node.itsm_ticket_id,
             )

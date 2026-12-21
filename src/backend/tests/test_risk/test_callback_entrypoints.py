@@ -13,6 +13,7 @@ from rest_framework.test import APIRequestFactory
 from services.web.risk.constants import RiskStatus, TicketNodeStatus
 from services.web.risk.models import Risk, TicketNode
 from services.web.risk.resources.risk import RiskApproveCallback
+from services.web.risk.serializers import TicketNodeSerializer
 from services.web.risk.tasks import refresh_auto_process_detail
 from services.web.risk.utils import dispatch_node_sync, flush_pending_callback
 from services.web.risk.views import SopsTaskCallbackView
@@ -152,6 +153,52 @@ class FlushPendingCallbackTest(CallbackEntrypointTestBase):
         with mock.patch("services.web.risk.utils.utils.cache", cache):
             self.assertIsNone(flush_pending_callback("no-payload", source="sops"))
         self.assertIn("risk:callback:pending:no-payload", cache.store)
+
+    def test_flush_mismatch_logs_truncated_token(self):
+        risk = self._create_risk(RiskStatus.AUTO_PROCESS, "flush-log-risk")
+        full_token = "abcdef0123456789abcdef0123456789"
+        TicketNode.objects.create(
+            risk_id=risk.risk_id,
+            operator="admin",
+            action="AutoProcess",
+            timestamp=timezone.now().timestamp(),
+            time="2026-12-18 00:00:00",
+            process_result={},
+            status=TicketNodeStatus.RUNNING,
+            callback_token=full_token,
+            sops_task_id="node-task",
+        )
+        cache = CursorCache()
+        cache.set(
+            f"risk:callback:retry:{full_token}",
+            {"task_id": "wrong-task", "task_success": True},
+        )
+        with (
+            mock.patch("services.web.risk.utils.utils.cache", cache),
+            self.assertLogs("celery", level="WARNING") as captured,
+        ):
+            result = flush_pending_callback(full_token, source="sops")
+
+        self.assertFalse(result["handled"])
+        output = "\n".join(captured.output)
+        self.assertIn(full_token[:8], output)
+        self.assertNotIn(full_token, output)
+
+
+class TicketNodeSerializerTest(CallbackEntrypointTestBase):
+    def test_callback_token_and_last_synced_at_are_not_exposed(self):
+        risk = self._create_risk(RiskStatus.AUTO_PROCESS, "serializer-risk")
+        node = self._create_node(
+            risk,
+            "AutoProcess",
+            callback_token="secret-callback-token",
+            sops_task_id="task-1",
+            last_synced_at=timezone.now(),
+        )
+        data = TicketNodeSerializer(node).data
+        self.assertNotIn("callback_token", data)
+        self.assertNotIn("last_synced_at", data)
+        self.assertEqual(data["sops_task_id"], "task-1")
 
 
 class SopsTaskCallbackViewTest(CallbackEntrypointTestBase):
