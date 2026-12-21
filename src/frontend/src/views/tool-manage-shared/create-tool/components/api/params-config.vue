@@ -149,15 +149,23 @@
                     :class="nameIssue(item) ? 'var-name-rules' : ''"
                     @blur="onVarNameBlur(item, $event)"
                     @change="refreshVarPass(item, false)" />
+                <div
+                  v-else
+                  class="var-split-group"
+                  :class="nameIssue(item) ? 'var-split-rules' : ''">
                   <div
-                    v-else
-                    :class="nameIssue(item) ? 'var-split-rules' : ''">
-                  <div
-                    class="var-split">
-                    <bk-input
-                      v-model="item.split_config.start_field"
-                      @blur="refreshVarPass(item, true)"
-                      @change="refreshVarPass(item, false)" />
+                    class="var-split is-start">
+                    <div class="var-split-input">
+                      <bk-input
+                        v-model="item.split_config.start_field"
+                        @blur="refreshVarPass(item, true)"
+                        @change="refreshVarPass(item, false)" />
+                      <audit-icon
+                        v-if="nameIssue(item)"
+                        v-bk-tooltips="{ content: nameIssue(item) }"
+                        class="cell-error-icon"
+                        type="remind-fill" />
+                    </div>
                     <span>
                       <bk-tag theme="info">
                         {{ t('开始时间') }}
@@ -179,7 +187,7 @@
                   </div>
                 </div>
                 <audit-icon
-                  v-if="nameIssue(item)"
+                  v-if="nameIssue(item) && item.field_category !== 'time_range_select'"
                   v-bk-tooltips="{ content: nameIssue(item) }"
                   class="cell-error-icon"
                   type="remind-fill" />
@@ -1389,6 +1397,15 @@ Body: 请求体中,一般用于Post请求参数,例如：{ "name": "Tom", "age":
   border-bottom-left-radius: var(--bk-theme-editable-table-radius) !important;
 }
 
+.render-field .field-row:last-child > .field-value:first-child :deep(.var-split .bk-input) {
+  border-bottom-left-radius: 0 !important;
+}
+
+.render-field .field-row:last-child > .field-value:first-child .var-split-group {
+  overflow: hidden;
+  border-bottom-left-radius: calc(var(--bk-theme-editable-table-radius) - 1px);
+}
+
 .render-field .field-row:last-child > .field-value:last-child :deep(.bk-input),
 .render-field .field-row:last-child > .field-value:last-child :deep(.bk-select-trigger),
 .render-field .field-row:last-child > .field-value:last-child :deep(.bk-date-picker-editor),
@@ -1521,8 +1538,9 @@ Body: 请求体中,一般用于Post请求参数,例如：{ "name": "Tom", "age":
   transform: translateY(-50%);
 }
 
-.cell-control:has(.cell-error-icon) :deep(.bk-input--text),
-.default-value-cell:has(.cell-error-icon) :deep(.bk-input--text) {
+.cell-control:has(> .cell-error-icon) :deep(.bk-input--text),
+.default-value-cell:has(.cell-error-icon) :deep(.bk-input--text),
+.var-split-input:has(.cell-error-icon) :deep(.bk-input--text) {
   padding-right: 28px;
 }
 
@@ -1537,6 +1555,12 @@ Body: 请求体中,一般用于Post请求参数,例如：{ "name": "Tom", "age":
   :deep(.bk-input) {
     background: var(--bk-theme-surface-default) !important;
   }
+}
+
+.var-split-input {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .params-box {
