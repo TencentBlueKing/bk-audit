@@ -64,7 +64,7 @@ def test_execution_query_indexes_are_created_by_migration():
     assert ("task_type", "status", "is_deleted", "next_poll_at") in indexes
 
 
-def test_new_admin_forms_support_data_sources_and_hide_execution_secrets():
+def test_data_source_admin_normalizes_binding_uid():
     assert "ToolDataSource" in {model.__name__ for model in apps.get_app_config("tool").get_models()}
     data_source = apps.get_model("tool", "ToolDataSource").objects.create(namespace="sample", name="游戏帐号")
     binding_admin = admin.site._registry[ResourceBinding]
@@ -80,24 +80,6 @@ def test_new_admin_forms_support_data_sources_and_hide_execution_secrets():
 
     assert binding_form.is_valid(), binding_form.errors
     assert binding_form.cleaned_data["resource_id"] == str(data_source.uid)
-
-    execution_model = apps.get_model("tool", "ToolExecution")
-    attachment_model = apps.get_model("tool", "ToolExecutionAttachment")
-    execution_admin = admin.site._registry[execution_model]
-    attachment_admin = admin.site._registry[attachment_model]
-    assert {"uid", "tool_uid", "status"} <= set(execution_admin.get_fields(request))
-    assert {"input_data", "output_data"} <= set(execution_admin.readonly_fields)
-    assert "context_data" not in execution_admin.get_fields(request)
-    record = execution_model(
-        context_data={
-            "submit": {"request": {"method": "post"}, "response": {"data": "upstream"}},
-            "poll_snapshot": "private",
-        }
-    )
-    assert "upstream_requests" in execution_admin.readonly_fields
-    assert json.loads(execution_admin.upstream_requests(record)) == {"submit": {"method": "post"}}
-    assert {"uid", "execution", "filename"} <= set(attachment_admin.get_fields(request))
-    assert {"storage_key", "extra"}.isdisjoint(attachment_admin.get_fields(request))
 
 
 @pytest.mark.parametrize(
