@@ -17,7 +17,7 @@ to the current version of the project delivered to anyone in the future.
 """
 import abc
 from typing import Any, Dict, Generic, List, Optional, Type, TypeVar, Union
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
 
 import requests
 from bk_resource.exceptions import APIRequestError
@@ -46,6 +46,7 @@ from services.web.tool.constants import (
     SQLDataSearchConfig,
     SQLDataSearchInputVariable,
     ToolTypeEnum,
+    encode_api_path_parameter,
 )
 from services.web.tool.exceptions import (
     ApiToolExecuteError,
@@ -393,7 +394,7 @@ class ApiToolExecutor(BaseToolExecutor[ApiToolConfig, APIToolExecuteParams, ApiT
                 status_code=400,
                 detail=gettext("URL 路径参数“%s”包含非法字符或路径段") % name,
             )
-        return quote(raw_value, safe="")
+        return encode_api_path_parameter(raw_value)
 
     @staticmethod
     def _validate_rendered_url(template_url: str, rendered_url: str) -> None:

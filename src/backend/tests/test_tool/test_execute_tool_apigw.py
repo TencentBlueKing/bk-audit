@@ -31,7 +31,7 @@ class TestExecuteToolAPIGWResource(TestCase):
                 "tool.resource_execution.ToolExecutorFactory.create_from_tool",
                 return_value=mock_executor,
             ) as mock_create_executor,
-            mock.patch("tool.resources.recent_tool_usage_manager.record_usage") as mock_record_usage,
+            mock.patch("tool.resource_execution.recent_tool_usage_manager.record_usage") as mock_record_usage,
             mock.patch("tool.resource_execution.assert_caller_context_permission") as mock_caller_check,
             mock.patch(
                 "tool.resource_execution.get_local_request",
@@ -61,7 +61,7 @@ class TestExecuteToolAPIGWResource(TestCase):
         mock_executor.execute.return_value = mock.Mock(model_dump=mock.Mock(return_value={"ok": True}))
         with (
             mock.patch("tool.resource_execution.ToolExecutorFactory.create_from_tool", return_value=mock_executor),
-            mock.patch("tool.resources.recent_tool_usage_manager.record_usage") as mock_record_usage,
+            mock.patch("tool.resource_execution.recent_tool_usage_manager.record_usage") as mock_record_usage,
             mock.patch(
                 "tool.resource_execution.get_local_request",
                 return_value=mock.Mock(user=mock.Mock(is_authenticated=False, username="admin")),
@@ -89,7 +89,7 @@ class TestExecuteToolAPIGWResource(TestCase):
 
         with (
             mock.patch("tool.resource_execution.ToolExecutorFactory.create_from_tool", return_value=mock_executor),
-            mock.patch("tool.resources.recent_tool_usage_manager.record_usage"),
+            mock.patch("tool.resource_execution.recent_tool_usage_manager.record_usage"),
         ):
             result = self.resource.tool.execute_tool_apigw({"uid": "draft_tool_uid", "params": {}})
 

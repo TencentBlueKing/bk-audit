@@ -138,7 +138,7 @@ def _read_spool(spool, limit, chunk, length):
     return length
 
 
-def _filename(original, media_type):
+def normalize_filename(original, media_type):
     if original:
         filename = PurePosixPath(original.replace("\\", "/")).name
         filename = "".join(char for char in filename if char.isprintable()).strip()[:255]
@@ -158,7 +158,7 @@ def _file_metadata(headers, size):
     media_type, content_type = _content_type(headers.get("Content-Type", "application/octet-stream"))
     _, options = parse_options_header(headers.get("Content-Disposition", ""))
     return {
-        "filename": _filename(options.get("filename"), media_type),
+        "filename": normalize_filename(options.get("filename"), media_type),
         "content_type": content_type,
         "size_bytes": size,
     }

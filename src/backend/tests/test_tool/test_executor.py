@@ -2614,13 +2614,12 @@ class TestApiToolPathParamValidation(TestCase):
                 self.assertIn("路径参数", cm.exception.detail)
                 mock_request.assert_not_called()
 
-    def test_execute_rejects_empty_required_path_param(self):
+    def test_execute_rejects_missing_required_path_param(self):
         executor = ApiToolExecutor(self._build_config().model_dump())
-
-        with mock.patch('services.web.tool.executor.tool.requests.request') as mock_request:
+        with mock.patch("services.web.tool.executor.tool.requests.request") as mock_request:
             with self.assertRaises(InputVariableMissingError):
                 executor.execute({"tool_variables": [{"raw_name": "user_id", "value": ""}]})
-            mock_request.assert_not_called()
+        mock_request.assert_not_called()
 
     def test_rejected_path_param_skips_auth_and_request(self):
         from services.web.tool.constants import (

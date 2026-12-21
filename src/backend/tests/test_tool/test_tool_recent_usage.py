@@ -84,7 +84,7 @@ class TestExecuteToolUsageSource(TestCase):
             mock.patch(
                 "services.web.tool.resource_execution.ToolExecutorFactory.create_from_tool", return_value=mock_executor
             ),
-            mock.patch("services.web.tool.resources.recent_tool_usage_manager.record_usage") as m_record,
+            mock.patch("services.web.tool.resource_execution.recent_tool_usage_manager.record_usage") as m_record,
         ):
             payload = {"uid": self.tool.uid, "params": {}}
             payload.update(extra or {})

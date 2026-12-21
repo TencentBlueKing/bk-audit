@@ -86,7 +86,8 @@ def test_new_admin_forms_support_data_sources_and_hide_execution_secrets():
     execution_admin = admin.site._registry[execution_model]
     attachment_admin = admin.site._registry[attachment_model]
     assert {"uid", "tool_uid", "status"} <= set(execution_admin.get_fields(request))
-    assert {"input_data", "context_data", "output_data"}.isdisjoint(execution_admin.get_fields(request))
+    assert {"input_data", "output_data"} <= set(execution_admin.readonly_fields)
+    assert "context_data" not in execution_admin.get_fields(request)
     record = execution_model(
         context_data={
             "submit": {"request": {"method": "post"}, "response": {"data": "upstream"}},

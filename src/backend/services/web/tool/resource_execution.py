@@ -517,8 +517,7 @@ class ExecuteToolAPIGW(ExecuteTool):
             raise ToolDoesNotExist()
         self._check_execution_available(tool, validated_request_data)
 
-        request = get_local_request()
-        user = getattr(request, "user", None)
+        user = getattr(get_local_request(), "user", None)
         current_user = ""
         if getattr(user, "is_authenticated", False):
             current_user = getattr(user, "username", "") or ""

@@ -1132,11 +1132,9 @@ class GetToolDetail(ToolBase):
                 if output_config is not None:
                     output_config.pop("polling", None)
                     output_config.pop("last_debug_execution_id", None)
-        if not is_tool_manager and tool.tool_type != ToolTypeEnum.API.value:
-            config = data.get("config")
-            if isinstance(config, dict):
-                for field_name in self._NON_MANAGER_HIDDEN_CONFIG_FIELDS.get(tool.tool_type, ()):
-                    config.pop(field_name, None)
+        elif not is_tool_manager and isinstance(data.get("config"), dict):
+            for field_name in self._NON_MANAGER_HIDDEN_CONFIG_FIELDS.get(tool.tool_type, ()):
+                data["config"].pop(field_name, None)
 
         return data
 
