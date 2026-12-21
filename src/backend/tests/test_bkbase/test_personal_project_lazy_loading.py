@@ -10,6 +10,7 @@ from rest_framework.request import Request
 from services.web.bkbase import permissions
 from services.web.bkbase.exceptions import BKBaseResourceMappingError
 from services.web.strategy_v2 import resources, views
+from services.web.strategy_v2.utils import table
 from tests.test_bkbase import test_list_performance as fixtures
 
 
@@ -61,7 +62,9 @@ class PersonalProjectLazyLoadingTests(SimpleTestCase):
         self.assertTrue(all(row["namespace"] == "project_999" and row["table_id"] == row["value"] for row in result))
         self.assertEqual([c["kind"] for c in self.calls], ["UserNamespacesList", "UserDatasetListRaw"])
         raw = [c for c in self.calls if c["kind"] == "UserDatasetListRaw"]
-        self.assertEqual([c["params"] for c in raw], [{}])
+        self.assertEqual(
+            [c["params"] for c in raw], [{"page": 1, "page_size": table.RAW_PAGE_SIZE, "permissions": ["query"]}]
+        )
         self.assertTrue(all("/project_999/" in c["path"] for c in raw))
         self.assertTrue(all(call.args[0] is self.request for call in self.auth.call_args_list))
         # raw 读取在 bounded_read_map 子线程中沿用同一列表预算，不再丢失 READ_DEADLINE。

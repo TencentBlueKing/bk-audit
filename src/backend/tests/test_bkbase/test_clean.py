@@ -4,6 +4,7 @@ from copy import deepcopy
 from types import SimpleNamespace
 from unittest import mock
 
+from bk_resource.exceptions import APIRequestError
 from django.test import SimpleTestCase, override_settings
 
 from apps.meta.utils.fields import FIELD_TYPE_LONG, FIELD_TYPE_OBJECT, FIELD_TYPE_STRING
@@ -546,6 +547,62 @@ class CleanTests(SimpleTestCase):
                 {"raw_data_id": 11, "result_table_name_alias": "test", "json_config": {"extract": None, "join": joins}},
             )
             self.assertEqual(ensure.call_args.kwargs["rules"]["join"], joins)
+
+    def test_observe_collector_clean_rejects_pending_delete_without_side_effect(self):
+        owner = SimpleNamespace(
+            pk=1,
+            bkbase_v4_resources={"clean": self.ref, "pending_action": "delete", "clean_ready": False},
+        )
+        with mock.patch.object(clean, "delete_collector") as delete:
+            with self.assertRaises(BKBaseResourceMappingError):
+                clean.observe_collector_clean(owner)
+        delete.assert_not_called()
+
+    def test_v3_start_failure_marks_pending_and_retry_only_restarts(self):
+        owner = SimpleNamespace(
+            processing_id=None,
+            bkbase_table_id=None,
+            bkbase_v4_resources={},
+            save=mock.Mock(),
+        )
+
+        def save_binding(instance, patch, *, remove=()):
+            instance.bkbase_v4_resources.update(deepcopy(patch))
+            for key in remove:
+                instance.bkbase_v4_resources.pop(key, None)
+            return instance.bkbase_v4_resources
+
+        with self.settings(BKBASE_API_VERSION="v3"), mock.patch.object(
+            clean.api.bk_base,
+            "databus_cleans_post",
+            return_value={"processing_id": "proc_a", "result_table_id": "rt_a"},
+        ) as post, mock.patch.object(clean.api.bk_base, "databus_cleans_put") as put, mock.patch.object(
+            clean, "stop_bkbase_clean"
+        ) as stop, mock.patch.object(
+            clean, "start_bkbase_clean", side_effect=APIRequestError(result="start failed")
+        ) as start, mock.patch.object(
+            clean, "update_owner_binding", side_effect=save_binding
+        ):
+            with self.assertRaises(APIRequestError):
+                clean.configure_clean(owner, {"raw_data_id": 10})
+            self.assertEqual(owner.processing_id, "proc_a")
+            self.assertEqual(owner.bkbase_table_id, "rt_a")
+            self.assertIs(owner.bkbase_v4_resources.get("v3_clean_start_pending"), True)
+            self.assertEqual(owner.bkbase_v4_resources.get("v3_clean_start_message"), "start failed")
+            post.assert_called_once()
+            put.assert_not_called()
+            stop.assert_not_called()
+            start.assert_called_once_with("rt_a", "proc_a")
+
+            start.side_effect = None
+            start.reset_mock()
+            result = clean.configure_clean(owner, {"raw_data_id": 10})
+            self.assertEqual(result, {"result_table_id": "rt_a", "processing_id": "proc_a"})
+            put.assert_called_once()
+            stop.assert_not_called()
+            start.assert_called_once_with("rt_a", "proc_a")
+            self.assertNotIn("v3_clean_start_pending", owner.bkbase_v4_resources)
+            self.assertNotIn("v3_clean_start_message", owner.bkbase_v4_resources)
 
 
 @override_settings(BKBASE_API_VERSION="v4")

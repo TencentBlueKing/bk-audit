@@ -9,6 +9,7 @@ from django.test import RequestFactory, SimpleTestCase, override_settings
 from services.web.bkbase import permissions
 from services.web.bkbase.common import get_bkbase_context
 from services.web.bkbase.exceptions import BKBaseResourceMappingError
+from services.web.strategy_v2.utils import table
 from services.web.strategy_v2.utils.table import MineBizRtTableHandler
 
 
@@ -51,21 +52,65 @@ class PermissionTests(SimpleTestCase):
                 "status": {"phase": "Ok"},
             }
         ]
-        rows = [
-            {
-                "dataset_name": "7_table",
-                "dataset_alias": "Synthetic",
-                "storage_type": "doris",
-                "permissions": {"query": True},
-            },
-            {"dataset_name": "8_other", "storage_type": "doris", "permissions": {"query": True}},
-        ]
+        raw = {
+            "pages_num": 1,
+            "list": [
+                {
+                    "name": "7_table",
+                    "alias": "Synthetic",
+                    "type": "doris",
+                    "permission_result": {"query": True},
+                },
+                {
+                    "name": "8_other",
+                    "alias": "Other",
+                    "type": "doris",
+                    "permission_result": {"query": True},
+                },
+            ],
+        }
         with mock.patch.object(
             permissions.api.bk_base_v4, "user_namespaces_list", return_value=namespaces
-        ), mock.patch.object(permissions.metadata, "list_project_datasets", return_value=[rows]) as call:
+        ), mock.patch.object(permissions.api.bk_base_v4, "user_dataset_list_raw", return_value=raw) as call:
             result = permissions.list_user_rts(self.context, bk_biz_id=7)
         self.assertEqual([r["result_table_id"] for r in result], ["7_table"])
-        self.assertIs(call.call_args.kwargs["user_request"], self.context["request"])
+        self.assertEqual(
+            call.call_args.kwargs,
+            {
+                "tenant": "tenant_a",
+                "namespace": "project_a",
+                "page": 1,
+                "page_size": table.RAW_PAGE_SIZE,
+                "permissions": ["query"],
+                "_request": self.context["request"],
+            },
+        )
+
+    def test_full_raw_read_rejects_invalid_logical_id(self):
+        namespaces = [
+            {
+                "kind": "Namespace",
+                "metadata": {"tenant": "tenant_a", "namespace": "bkbase", "name": "project_a"},
+                "spec": {"name": "project_a"},
+                "status": {"phase": "Ok"},
+            }
+        ]
+        raw = {
+            "pages_num": 1,
+            "list": [
+                {
+                    "name": "not-a-logical-id",
+                    "alias": "Invalid",
+                    "type": "doris",
+                    "permission_result": {"query": True},
+                }
+            ],
+        }
+        with mock.patch.object(
+            permissions.api.bk_base_v4, "user_namespaces_list", return_value=namespaces
+        ), mock.patch.object(permissions.api.bk_base_v4, "user_dataset_list_raw", return_value=raw):
+            with self.assertRaises(BKBaseResourceMappingError):
+                permissions.list_user_rts(self.context)
 
     def test_other_owner_denial_is_returned_without_using_request_user(self):
         with mock.patch.object(permissions.api.bk_base_v4, "direct_auth_by_resources", return_value=[]):
@@ -125,6 +170,9 @@ class PermissionTests(SimpleTestCase):
                     {
                         "tenant": "tenant_a",
                         "namespace": "project_7",
+                        "page": 1,
+                        "page_size": table.RAW_PAGE_SIZE,
+                        "permissions": ["query"],
                         "_request": self.context["request"],
                     },
                 )
@@ -132,11 +180,12 @@ class PermissionTests(SimpleTestCase):
     def test_raw_dataset_rows_without_logical_id_do_not_raise_key_error(self):
         batches = [
             {
+                "pages_num": 1,
                 "list": [
                     {"alias": "No logical ID", "permission_result": {"query": True}},
                     {"name": "7_alpha", "alias": "Denied", "permission_result": {"query": False}},
                     {"name": "7_alpha", "alias": "Synthetic", "permission_result": {"query": True}},
-                ]
+                ],
             }
         ]
         with mock.patch(
@@ -185,7 +234,7 @@ class PermissionTests(SimpleTestCase):
                     },
                     {"name": "xxxxxx", "alias": "exxxrisk", "type": "xxs", "permission_result": {"query": True}},
                 ],
-                "total": 2,
+                "total": 3,
                 "pages_num": 1,
             }
         ]
@@ -209,8 +258,55 @@ class PermissionTests(SimpleTestCase):
                 ],
             )
 
+    def test_raw_tables_reject_missing_and_empty_permission_results(self):
+        """个人和平台都请求 query，权限结果缺失或为空时合法 RT 不得进入候选集。"""
+        from services.web.strategy_v2.utils import table as table_utils
+
+        def raw_row(**extra):
+            return {"name": "7_alpha", "alias": "Synthetic", "type": "doris", **extra}
+
+        for case, row in (
+            ("permission_result_missing", raw_row()),
+            ("permission_result_empty", raw_row(permission_result={})),
+        ):
+            with self.subTest(case=case):
+                self.assertEqual(table_utils._raw_tables({"pages_num": 1, "list": [row]}), {})
+        self.assertEqual(
+            table_utils._raw_tables({"pages_num": 1, "list": [raw_row(permission_result={"query": True})]}),
+            {"7_alpha": "Synthetic"},
+        )
+
+    def test_personal_raw_listing_rejects_missing_permission_result(self):
+        """个人选表入口：permission_result 缺失且无备用 permissions 时返回空候选。"""
+        raw = {"pages_num": 1, "list": [{"name": "7_alpha", "alias": "Synthetic", "type": "doris"}]}
+        with mock.patch(
+            "services.web.strategy_v2.utils.table.get_bkbase_context", return_value=self.context
+        ), mock.patch(
+            "services.web.strategy_v2.utils.table.get_request_username", return_value="user_a"
+        ), mock.patch.object(
+            permissions, "list_user_projects", return_value=["project_7"]
+        ), mock.patch(
+            "services.web.strategy_v2.utils.table.api.bk_base_v4.user_dataset_list_raw", return_value=deepcopy(raw)
+        ):
+            self.assertEqual(MineBizRtTableHandler("MineBizRt", namespace="audit").list_tables(), [])
+
+    def test_platform_raw_listing_rejects_empty_permission_result(self):
+        """平台选表入口：permission_result 为空且无备用 permissions 时返回空候选。"""
+        raw = {
+            "pages_num": 1,
+            "list": [{"name": "7_alpha", "alias": "Synthetic", "type": "doris", "permission_result": {}}],
+        }
+        with mock.patch(
+            "services.web.strategy_v2.utils.table.get_bkbase_context", return_value=self.context
+        ), mock.patch(
+            "services.web.strategy_v2.utils.table.api.bk_base_v4.dataset_list_raw", return_value=deepcopy(raw)
+        ):
+            self.assertEqual(table.list_platform_raw_tables(self.context, "project_7"), [])
+
     def test_bkbase_namespace_is_used_as_raw_path_parameter(self):
-        batches = [{"list": [{"name": "7_alpha", "alias": "Synthetic", "permission_result": {"query": True}}]}]
+        batches = [
+            {"pages_num": 1, "list": [{"name": "7_alpha", "alias": "Synthetic", "permission_result": {"query": True}}]}
+        ]
         with mock.patch(
             "services.web.strategy_v2.utils.table.get_bkbase_context", return_value=self.context
         ), mock.patch(
@@ -230,6 +326,9 @@ class PermissionTests(SimpleTestCase):
                 {
                     "tenant": "tenant_a",
                     "namespace": "project_7",
+                    "page": 1,
+                    "page_size": table.RAW_PAGE_SIZE,
+                    "permissions": ["query"],
                     "_request": self.context["request"],
                 },
             )

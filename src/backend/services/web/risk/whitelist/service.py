@@ -19,7 +19,6 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.settings import api_settings
 
 from apps.permission.handlers.actions import ActionEnum
-from apps.permission.handlers.permission import Permission
 from apps.permission.handlers.resource_types import ResourceEnum
 from apps.permission.handlers.service import PermissionService
 from core.models import get_request_username
@@ -61,7 +60,7 @@ def is_platform_admin(username: str) -> bool:
 
     if not username:
         return False
-    return Permission(username=username).has_action_any_permission(ActionEnum.MANAGE_PLATFORM)
+    return PermissionService(username=username).has_action_any_permission(ActionEnum.MANAGE_PLATFORM)
 
 
 def is_scene_admin(username: str, scene_id: int) -> bool:

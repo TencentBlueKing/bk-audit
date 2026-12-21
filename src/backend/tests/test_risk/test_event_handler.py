@@ -1,49 +1,304 @@
-# -*- coding: utf-8 -*-
+from datetime import datetime
 from unittest import mock
 
-from django.test import SimpleTestCase, override_settings
+from bk_resource import api
+from django.conf import settings
+from django.test import TestCase, override_settings
+from django.urls import resolve
+from rest_framework.test import APIRequestFactory
 
+from apps.exceptions import MetaConfigNotExistException
+from apps.meta.models import GlobalMetaConfig
+from core.exceptions import ApiResultError
+from services.web.databus.constants import PluginSceneChoices
+from services.web.databus.models import CollectorPlugin
+from services.web.query.utils.time_range import parse_log_time
+from services.web.risk.bksec.render import load_risk_events
+from services.web.risk.constants import (
+    BKAUDIT_EVENT_RT_INDEX_SET_ID,
+    EVENT_ES_CLUSTER_ID_KEY,
+    RISK_SYNC_SCROLL,
+    RISK_SYNC_START_TIME_KEY,
+)
 from services.web.risk.handlers.event import EventHandler
+from services.web.risk.handlers.risk import RiskHandler
+from services.web.risk.models import ManualEvent, Risk
+from services.web.risk.resources.event import ListEvent
+from services.web.risk.tasks import _sync_manual_event_status
+from services.web.strategy_v2.constants import RiskLevel
+from services.web.strategy_v2.models import Strategy
+from tests.test_query.constants import PLUGIN_DATA
 
 
 @override_settings(DEFAULT_MAX_RETRY=3, DEFAULT_RETRY_SLEEP_TIME=0, DEFAULT_MAX_RETRY_SLEEP_TIME=0)
-class TestEventHandlerRetry(SimpleTestCase):
-    def _search_event_params(self):
+class TestEventHandlerSearch(TestCase):
+    index_set_id = 21
+    cluster_id = 22
+    now = "2026-06-24 12:00:00"
+
+    @classmethod
+    def setUpTestData(cls):
+        CollectorPlugin.objects.create(**{**PLUGIN_DATA, "retention": 2})
+        cls.event_plugin = CollectorPlugin.objects.create(
+            **{
+                **PLUGIN_DATA,
+                "index_set_id": cls.index_set_id,
+                "collector_plugin_name_en": "risk_event",
+                "plugin_scene": PluginSceneChoices.EVENT.value,
+                "retention": 10,
+            }
+        )
+        GlobalMetaConfig.set(BKAUDIT_EVENT_RT_INDEX_SET_ID, cls.index_set_id)
+        GlobalMetaConfig.set(EVENT_ES_CLUSTER_ID_KEY, cls.cluster_id)
+        cls.strategy = Strategy.objects.create(
+            namespace=settings.DEFAULT_NAMESPACE,
+            strategy_name="event-search",
+            risk_level=RiskLevel.MIDDLE.value,
+        )
+        cls.risk = Risk.objects.create(
+            raw_event_id="raw-event",
+            strategy=cls.strategy,
+            event_time=parse_log_time("2026-06-19 09:00:00"),
+            event_end_time=parse_log_time("2026-06-19 09:00:00"),
+        )
+
+    def setUp(self):
+        self.enterContext(mock.patch("django.utils.timezone.now", return_value=parse_log_time(self.now)))
+        self.sleep = self.enterContext(mock.patch("core.utils.retry.time.sleep"))
+        self.search = self.enterContext(mock.patch.object(api.bk_log, "es_query_search"))
+        self.scroll = self.enterContext(mock.patch.object(api.bk_log, "es_query_scroll"))
+
+    @staticmethod
+    def params(**overrides):
         return {
-            "namespace": "default",
-            "start_time": "2026-06-24 00:00:00",
-            "end_time": "2026-06-24 01:00:00",
+            "namespace": settings.DEFAULT_NAMESPACE,
+            "start_time": "2026-06-19 00:00:00",
+            "end_time": "2026-06-20 00:00:00",
             "page": 1,
             "page_size": 10,
+            **overrides,
         }
 
-    @mock.patch("core.utils.retry.time.sleep", return_value=None)
-    @mock.patch("services.web.risk.handlers.event.GlobalMetaConfig.get", return_value=1)
-    @mock.patch("services.web.risk.handlers.event.EventHandler.get_search_index_set_id", return_value=2)
-    @mock.patch("services.web.risk.handlers.event.resource.query.search_all")
-    def test_search_event_retries_transient_query_failure(
-        self,
-        mock_search_all,
-        mock_get_search_index_set_id,
-        mock_global_meta_get,
-        mock_sleep,
-    ):
-        mock_search_all.side_effect = [
-            RuntimeError("bklog temporary error"),
-            RuntimeError("bklog temporary error"),
-            {"results": [{"event_id": "event-001"}], "total": 1},
-        ]
+    @staticmethod
+    def response(*events, total=None, scroll_id=None):
+        return {
+            "hits": {
+                "hits": [{"_source": event} for event in events],
+                "total": len(events) if total is None else total,
+            },
+            "_scroll_id": scroll_id,
+        }
 
-        result = EventHandler.search_event(**self._search_event_params())
+    def test_event_uses_its_own_retention_and_configured_target(self):
+        self.search.return_value = self.response({"event_id": "kept"})
+        result = EventHandler.search_event(**self.params(start_time="2026-06-10 00:00:00"))
 
         self.assertEqual(result["total"], 1)
-        self.assertEqual(mock_search_all.call_count, 3)
-        mock_sleep.assert_called()
+        sent = self.search.call_args.kwargs
+        self.assertEqual(sent["start_time"], "2026-06-14 12:00:00")
+        self.assertEqual(sent["end_time"], "2026-06-20 00:00:00")
+        self.assertEqual(sent["index_set_id"], self.index_set_id)
+        self.assertEqual(sent["storage_cluster_id"], self.cluster_id)
+        self.assertTrue(sent["use_time_range"])
 
-    @mock.patch("core.utils.retry.time.sleep", return_value=None)
-    def test_search_all_event_does_not_retry_search_event_again(self, mock_sleep):
-        with mock.patch.object(EventHandler, "search_event", side_effect=RuntimeError("bklog failed")) as mock_search:
-            with self.assertRaises(RuntimeError):
-                EventHandler.search_all_event(**self._search_event_params())
+    def test_unlimited_retention_loads_old_events_in_list_and_sync(self):
+        CollectorPlugin.objects.filter(pk=self.event_plugin.pk).update(retention=-1)
+        self.search.return_value = self.response({"event_id": "old-event"})
+        start = datetime(2026, 5, 1, 9)
+        end = datetime(2026, 5, 1, 10)
 
-        self.assertEqual(mock_search.call_count, 1)
+        response = self.event_list("/api/v1/events/", start_time="2026-05-01 09:00:00", end_time="2026-05-01 10:00:00")
+        synced = RiskHandler().load_events(start, end)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([event["event_id"] for event in response.data["results"]], ["old-event"])
+        self.assertEqual([event["event_id"] for event in synced], ["old-event"])
+        self.assertEqual(self.search.call_count, 2)
+        for call in self.search.call_args_list:
+            self.assertEqual(call.kwargs["start_time"], "2026-05-01 09:00:00")
+            self.assertEqual(call.kwargs["end_time"], "2026-05-01 10:00:00")
+            self.assertEqual(call.kwargs["index_set_id"], self.index_set_id)
+            self.assertEqual(call.kwargs["storage_cluster_id"], self.cluster_id)
+        self.assertIs(self.search.call_args.kwargs["include_end_time"], False)
+
+    def test_invalid_event_retention_is_rejected_before_bklog(self):
+        for retention in (0, -2):
+            with self.subTest(retention=retention):
+                CollectorPlugin.objects.filter(pk=self.event_plugin.pk).update(retention=retention)
+                with self.assertRaises(MetaConfigNotExistException):
+                    EventHandler.search_event(**self.params())
+
+        self.search.assert_not_called()
+
+    def test_fractional_start_keeps_events_in_the_first_second(self):
+        hit_time = parse_log_time("2026-06-19 09:00:00.500")
+
+        def search_bklog(**params):
+            if parse_log_time(params["start_time"]) <= hit_time < parse_log_time(params["end_time"]):
+                return self.response({"event_id": "first-second"})
+            return self.response()
+
+        self.search.side_effect = search_bklog
+        page = EventHandler.search_event(
+            **self.params(start_time="2026-06-19 09:00:00.125", end_time="2026-06-19 09:00:01")
+        )
+
+        self.assertEqual(page["results"], [{"event_id": "first-second"}])
+        self.assertEqual(self.search.call_args.kwargs["start_time"], "2026-06-19 09:00:00")
+
+    def test_same_second_half_open_window_skips_bklog(self):
+        result = EventHandler.search_all_event(
+            **self.params(
+                start_time="2026-06-19 09:00:00.125", end_time="2026-06-19 09:00:00.875", include_end_time=False
+            )
+        )
+
+        self.assertEqual(result, [])
+        self.search.assert_not_called()
+        self.scroll.assert_not_called()
+
+    def test_expired_event_window_stops_before_search_or_scroll(self):
+        result = EventHandler.search_all_event(
+            **self.params(start_time="2026-06-10 00:00:00", end_time="2026-06-14 12:00:00", include_end_time=False)
+        )
+
+        self.assertEqual(result, [])
+        self.search.assert_not_called()
+        self.scroll.assert_not_called()
+
+    def test_event_index_must_match_configured_event_plugin(self):
+        GlobalMetaConfig.set(BKAUDIT_EVENT_RT_INDEX_SET_ID, PLUGIN_DATA["index_set_id"])
+
+        with self.assertRaises(MetaConfigNotExistException):
+            EventHandler.search_event(**self.params())
+        self.search.assert_not_called()
+
+    def test_search_event_retries_transient_query_failure(self):
+        self.search.side_effect = [
+            RuntimeError("temporary"),
+            RuntimeError("temporary"),
+            self.response({"event_id": "e"}),
+        ]
+
+        self.assertEqual(EventHandler.search_event(**self.params())["total"], 1)
+        self.assertEqual(self.search.call_count, 3)
+        self.assertEqual(self.sleep.call_count, 2)
+
+    def test_search_all_event_does_not_repeat_the_first_page_after_retries_exhausted(self):
+        self.search.side_effect = RuntimeError("bklog failed")
+
+        with self.assertRaisesMessage(RuntimeError, "bklog failed"):
+            EventHandler.search_all_event(**self.params())
+        self.assertEqual(self.search.call_count, 3)
+        self.scroll.assert_not_called()
+
+    def test_sync_keeps_first_page_target_for_scroll_and_half_open_windows(self):
+        first_configuration = self.cluster_id
+        self.scroll.side_effect = [self.response({"event_id": "second"}, scroll_id="next-cursor"), self.response()]
+
+        def search_pages(**params):
+            if params["start_time"] == "2026-06-19 10:00:00":
+                self.assertEqual(params["storage_cluster_id"], first_configuration)
+                GlobalMetaConfig.set(EVENT_ES_CLUSTER_ID_KEY, 23)
+                return self.response({"event_id": "first"}, total=2, scroll_id="event-cursor")
+            self.assertEqual(params["storage_cluster_id"], 23)
+            return self.response({"event_id": "boundary"})
+
+        self.search.side_effect = search_pages
+        start = datetime(2026, 6, 19, 10)
+        middle = datetime(2026, 6, 19, 11)
+        end = datetime(2026, 6, 19, 12)
+        with mock.patch("services.web.risk.handlers.risk.RISK_SYNC_BATCH_SIZE", 1):
+            page_one = RiskHandler().load_events(start, middle)
+            page_two = RiskHandler().load_events(middle, end)
+
+        self.assertEqual([event["event_id"] for event in page_one + page_two], ["first", "second", "boundary"])
+        first_search, second_search = [call.kwargs for call in self.search.call_args_list]
+        self.assertEqual(first_search["index_set_id"], self.index_set_id)
+        self.assertEqual(first_search["end_time"], second_search["start_time"])
+        self.assertIs(first_search["include_end_time"], False)
+        self.assertIs(second_search["include_end_time"], False)
+        self.assertEqual(first_search["scroll"], RISK_SYNC_SCROLL)
+        self.assertEqual(self.scroll.call_count, 2)
+        self.assertEqual(
+            [call.kwargs["scroll_id"] for call in self.scroll.call_args_list], ["event-cursor", "next-cursor"]
+        )
+        for call in self.scroll.call_args_list:
+            self.assertEqual(call.kwargs["indices"], self.event_plugin.result_table_id)
+            self.assertEqual(call.kwargs["storage_cluster_id"], first_configuration)
+
+    def test_failed_scroll_keeps_sync_progress(self):
+        GlobalMetaConfig.set(RISK_SYNC_START_TIME_KEY, 123)
+        self.search.return_value = self.response({"event_id": "first"}, total=2, scroll_id="event-cursor")
+        self.scroll.side_effect = RuntimeError("scroll failed")
+
+        with (
+            mock.patch("services.web.risk.handlers.risk.RISK_SYNC_BATCH_SIZE", 1),
+            self.assertRaisesMessage(RuntimeError, "scroll failed"),
+        ):
+            RiskHandler().load_events(datetime(2026, 6, 19, 10), datetime(2026, 6, 19, 11))
+
+        self.assertEqual(GlobalMetaConfig.get(RISK_SYNC_START_TIME_KEY), 123)
+
+    def test_missing_first_page_cursor_does_not_issue_scroll(self):
+        self.search.return_value = self.response({"event_id": "first"}, total=2)
+
+        with self.assertRaises(ApiResultError):
+            EventHandler.search_all_event(**self.params(page_size=1))
+
+        self.scroll.assert_not_called()
+
+    def event_list(self, path, *, async_request=False, **overrides):
+        match = resolve(path)
+        params = {**self.params(), "risk_id": self.risk.risk_id, **overrides}
+        headers = {"HTTP_X_ASYNC_TASK": "1"} if async_request else {}
+        request = APIRequestFactory().get(path, params, **headers)
+        with mock.patch.object(match.func.cls, "get_permissions", return_value=[]):
+            return match.func(request, **match.kwargs).render()
+
+    def test_event_list_endpoints_keep_business_filters(self):
+        self.search.return_value = self.response({"event_id": "risk-event"})
+        for path in ("/api/v1/events/", "/api/v1/event_apigw/", "/api/v1/mcp_user/event/"):
+            with self.subTest(path=path):
+                response = self.event_list(path)
+                self.assertEqual(response.status_code, 200)
+                params = self.search.call_args.kwargs
+                filters = {item["field"]: item["value"] for item in params["filter"]}
+                self.assertEqual(filters["raw_event_id"], [self.risk.raw_event_id])
+                self.assertEqual(filters["strategy_id"], [str(self.strategy.pk)])
+                self.assertEqual(params["index_set_id"], self.index_set_id)
+
+    @mock.patch.object(ListEvent, "apply_async")
+    def test_event_list_endpoints_reject_target_fields_before_enqueuing(self, enqueue):
+        for path in ("/api/v1/events/", "/api/v1/event_apigw/", "/api/v1/mcp_user/event/"):
+            for field in ("index_set_id", "storage_cluster_id"):
+                with self.subTest(path=path, field=field):
+                    response = self.event_list(path, async_request=True, **{field: ""})
+                    self.assertEqual(response.status_code, 400)
+        enqueue.assert_not_called()
+        self.search.assert_not_called()
+
+    def test_bksec_zero_width_event_time_uses_local_window(self):
+        self.search.return_value = self.response({"event_id": "render"})
+
+        events = load_risk_events(self.risk)
+
+        self.assertEqual([event["event_id"] for event in events], ["render"])
+        sent = self.search.call_args.kwargs
+        self.assertEqual(sent["start_time"], "2026-06-19 09:00:00")
+        self.assertEqual(sent["end_time"], "2026-06-19 09:00:01")
+        self.assertEqual(sent["index_set_id"], self.index_set_id)
+
+    def test_manual_event_sync_checks_event_index_and_updates_matched_record(self):
+        manual_event = ManualEvent.objects.create(
+            raw_event_id="manual-event", strategy=self.strategy, event_time=self.risk.event_time
+        )
+        self.search.return_value = self.response({"manual_event_id": manual_event.pk})
+
+        _sync_manual_event_status()
+
+        manual_event.refresh_from_db()
+        self.assertTrue(manual_event.manual_synced)
+        sent = self.search.call_args.kwargs
+        self.assertEqual(sent["index_set_id"], self.index_set_id)
+        self.assertEqual(sent["filter"][0]["value"], [str(manual_event.pk)])

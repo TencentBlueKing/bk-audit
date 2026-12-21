@@ -16,21 +16,35 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
+from datetime import timedelta
+
 from bk_resource import api, resource
-from django.utils.translation import gettext_lazy
+from django.db.models import Max
+from django.utils import timezone
+from django.utils.translation import gettext, gettext_lazy
 
 from api.bk_log.constants import INDEX_SET_ID
+from apps.exceptions import MetaConfigNotExistException
 from apps.meta.constants import ConfigLevelChoices
-from apps.meta.models import GlobalMetaConfig
+from apps.meta.models import GlobalMetaConfig, System
 from apps.meta.permissions import SearchLogPermission
 from apps.permission.handlers.actions import ActionEnum
-from services.web.databus.constants import DEFAULT_STORAGE_CONFIG_KEY
+from services.web.databus.constants import (
+    DEFAULT_STORAGE_CONFIG_KEY,
+    PluginSceneChoices,
+)
+from services.web.databus.models import CollectorPlugin
 from services.web.query.serializers import (
     EsQueryAttrSerializer,
     EsQuerySearchAllAttrSerializer,
     EsQuerySearchAttrSerializer,
     FieldMapRequestSerializer,
     QuerySearchResponseSerializer,
+)
+from services.web.query.utils.es_search import (
+    empty_es_search_page,
+    es_config_id,
+    search_es_page,
 )
 from services.web.query.utils.field_map import FieldMapHandler
 
@@ -41,26 +55,16 @@ class EsQueryResource(QueryBaseResource):
     RequestSerializer = EsQueryAttrSerializer
 
     def perform_request(self, validated_request_data):
+        config_scope = {
+            "config_level": ConfigLevelChoices.NAMESPACE.value,
+            "instance_key": validated_request_data["namespace"],
+        }
         validated_request_data.update(
-            {
-                "storage_cluster_id": int(
-                    validated_request_data.get("storage_cluster_id")
-                    or GlobalMetaConfig.get(
-                        DEFAULT_STORAGE_CONFIG_KEY,
-                        config_level=ConfigLevelChoices.NAMESPACE.value,
-                        instance_key=validated_request_data["namespace"],
-                    )
-                ),
-                "index_set_id": (
-                    validated_request_data.get("index_set_id")
-                    or GlobalMetaConfig.get(
-                        INDEX_SET_ID,
-                        config_level=ConfigLevelChoices.NAMESPACE.value,
-                        instance_key=validated_request_data["namespace"],
-                    )
-                ),
-                "use_time_range": True,
-            }
+            storage_cluster_id=es_config_id(
+                GlobalMetaConfig.get(DEFAULT_STORAGE_CONFIG_KEY, default=None, **config_scope)
+            ),
+            index_set_id=es_config_id(GlobalMetaConfig.get(INDEX_SET_ID, default=None, **config_scope)),
+            use_time_range=True,
         )
         return api.bk_log.es_query_search(**validated_request_data)
 
@@ -71,28 +75,18 @@ class SearchAllResource(QueryBaseResource, SearchDataParser):
     serializer_class = QuerySearchResponseSerializer
 
     def perform_request(self, validated_request_data):
-        # 调用BK-LOG查询事件
-        page = validated_request_data.pop("page")
-        num_pages = validated_request_data.pop("page_size")
-        validated_request_data.pop("scope_type", None)
-        validated_request_data.pop("scope_id", None)
-        resp = resource.query.es_query(**validated_request_data)
-        total = resp.get("hits", {}).get("total", 0)
-        hits = self.parse_data([hit["_source"] for hit in resp.get("hits", {}).get("hits", [])])
-        # 补充系统信息
-        if validated_request_data["bind_system_info"]:
-            systems = resource.meta.system_list(namespace=validated_request_data["namespace"])
-            system_map = {system["system_id"]: system for system in systems}
-            for hit in hits:
-                hit["system_info"] = system_map.get(hit.get("system_id"), dict())
-        # 响应
-        return {
-            "page": page,
-            "num_pages": num_pages,
-            "total": total,
-            "results": hits,
-            "scroll_id": resp.get("_scroll_id"),
-        }
+        config = CollectorPlugin.objects.filter(
+            namespace=validated_request_data["namespace"], plugin_scene=PluginSceneChoices.COLLECTOR.value
+        ).aggregate(retention=Max("retention"), created_at=Max("created_at"))
+        if not config["retention"] or config["retention"] < 0:
+            raise MetaConfigNotExistException(message=gettext("操作日志保留期配置无效。"))
+        earliest_start = max(config["created_at"], timezone.now() - timedelta(days=config["retention"]))
+        return search_es_page(
+            validated_request_data,
+            earliest_start=earliest_start,
+            fetch=resource.query.es_query,
+            parse_data=self.parse_data,
+        )
 
 
 class SearchResource(SearchAllResource):
@@ -101,23 +95,29 @@ class SearchResource(SearchAllResource):
     serializer_class = QuerySearchResponseSerializer
     audit_action = ActionEnum.SEARCH_REGULAR_EVENT
 
-    def validate_request_data(self, request_data):
-        validated_request_data = super().validate_request_data(request_data)
+    def perform_request(self, validated_request_data):
         authorized_systems = SearchLogPermission.get_scope_auth_systems(
             scope_type=validated_request_data["scope_type"],
             scope_id=validated_request_data.get("scope_id"),
             username=self.get_request_username(),
         )
+        namespace_systems = list(
+            System.objects.filter(namespace=validated_request_data["namespace"], system_id__in=authorized_systems)
+            .exclude(system_id="")
+            .values_list("system_id", flat=True)
+        )
+        if not namespace_systems:
+            return empty_es_search_page(validated_request_data)
         validated_request_data["filter"].append(
             {
                 "field": "system_id",
                 "operator": "is one of",
-                "value": authorized_systems,
+                "value": namespace_systems,
                 "condition": "and",
                 "type": "field",
             }
         )
-        return validated_request_data
+        return super().perform_request(validated_request_data)
 
 
 class FieldMapResource(QueryBaseResource):

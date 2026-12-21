@@ -498,8 +498,8 @@
     .user-tag.user-tag.active:hover {background-color: var(--bk-theme-border-default);
     }
 
-    /* 离职/不存在：灰色 tag + 失效字色 #c4c6cc */
-    .custom-tag.is-resigned {color: var(--bk-theme-text-disabled);background-color: var(--bk-theme-surface-muted);border-color: var(--bk-theme-surface-muted);
+    /* 离职/不存在：灰色 tag，文字仍用标准色 */
+    .custom-tag.is-resigned {color: var(--bk-theme-text-default);background-color: var(--bk-theme-surface-muted);border-color: var(--bk-theme-surface-muted);
     }
 
     .user-tag.is-custom {color: var(--bk-theme-text-disabled) !important;background-color: var(--bk-theme-surface-muted) !important;border-color: var(--bk-theme-surface-muted) !important;
@@ -513,7 +513,7 @@
 
     &.nl-tag-user-selector .user-tag.is-custom,
     &.nl-tag-user-selector .user-tag.is-custom .tag-content .user-name,
-    &.nl-tag-user-selector .custom-tag.is-resigned {color: var(--bk-theme-text-disabled) !important;background-color: var(--bk-theme-surface-muted) !important;border-color: var(--bk-theme-surface-muted) !important;
+    &.nl-tag-user-selector .custom-tag.is-resigned {color: var(--bk-theme-text-default) !important;background-color: var(--bk-theme-surface-muted) !important;border-color: var(--bk-theme-surface-muted) !important;
     }
 
     &.nl-tag-user-selector .user-tag.is-custom:hover {color: var(--bk-theme-text-disabled) !important;background-color: var(--bk-theme-surface-muted) !important;

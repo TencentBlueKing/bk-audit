@@ -5,6 +5,7 @@ from copy import deepcopy
 from typing import List, Tuple
 
 from blueapps.utils.logger import logger
+from blueapps.utils.request_provider import get_local_request
 from django.utils.translation import gettext, gettext_lazy
 from pydantic import ValidationError as PydanticValidationError
 
@@ -516,7 +517,10 @@ class ExecuteToolAPIGW(ExecuteTool):
             raise ToolDoesNotExist()
         self._check_execution_available(tool, validated_request_data)
 
-        current_user = "admin"
+        user = getattr(get_local_request(), "user", None)
+        current_user = ""
+        if getattr(user, "is_authenticated", False):
+            current_user = getattr(user, "username", "") or ""
         try:
             recent_tool_usage_manager.record_usage(current_user, uid, for_square=False)
         except Exception as e:  # NOCC:broad-except(需要处理所有错误)

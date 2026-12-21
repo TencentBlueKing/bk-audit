@@ -1036,6 +1036,11 @@ class GetToolDetail(ToolBase):
     support_data_collect = False
     RequestSerializer = ToolRetrieveRequestSerializer
     ResponseSerializer = ToolRetrieveResponseSerializer
+    # 非工具管理员不可见的工具配置字段（SQL/智能页面实现细节与敏感配置）
+    _NON_MANAGER_HIDDEN_CONFIG_FIELDS = {
+        ToolTypeEnum.DATA_SEARCH.value: ("sql", "referenced_tables"),
+        ToolTypeEnum.SMART_PAGE.value: ("data_sources",),
+    }
 
     def validate_response_data(self, response_data):
         return response_data
@@ -1111,7 +1116,7 @@ class GetToolDetail(ToolBase):
             allowed_account_types = self._get_allowed_account_types(tool, scene_id, system_id)
             data["allowed_account_types"] = allowed_account_types
 
-        # 权限判定仅用于 API 配置脱敏：平台工具需平台管理员，场景工具需对应场景管理员
+        # 权限判定用于非工具管理员的配置脱敏：平台工具需平台管理员，场景工具需对应场景管理员
         is_tool_manager = self._is_tool_manager(current_user, tool.uid)
 
         if tool.tool_type == ToolTypeEnum.API.value and "config" in data:
@@ -1127,6 +1132,9 @@ class GetToolDetail(ToolBase):
                 if output_config is not None:
                     output_config.pop("polling", None)
                     output_config.pop("last_debug_execution_id", None)
+        elif not is_tool_manager and isinstance(data.get("config"), dict):
+            for field_name in self._NON_MANAGER_HIDDEN_CONFIG_FIELDS.get(tool.tool_type, ()):
+                data["config"].pop(field_name, None)
 
         return data
 

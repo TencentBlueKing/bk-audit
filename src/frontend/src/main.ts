@@ -53,6 +53,7 @@ import SearchBox from '@components/search-box/index.vue';
 import { warmAgents } from '@utils/assist/ping-agent';
 import { installTagOverflowTips } from '@utils/assist/tag-overflow-tips';
 import WaterMark from '@utils/assist/water-mark';
+import { configWithoutRumToken, initRum, readRumStartup } from '@utils/rum';
 
 import cursor from '@directives/cursor';
 
@@ -87,11 +88,13 @@ RootManageService.config()
     // Establish the login session before starting other requests that also use it.
     const [data] = await Promise.all([EntryManageService.watermark(), RootManageService.getUserPermission()]);
     const BKApp = createApp(App);
-    sessionStorage.setItem('BK_AUDIT_CONFIG', JSON.stringify(config));
+    const rumStartup = readRumStartup(config.rum);
+    sessionStorage.setItem('BK_AUDIT_CONFIG', JSON.stringify(configWithoutRumToken(config)));
     BKApp.use(BkuiVue);
     BKApp.use(i18n);
     BKApp.use(JsonViewer);
-    BKApp.use(createRouter(config));
+    const router = createRouter(config);
+    BKApp.use(router);
 
     BKApp.component('ApplyPermissionCatch', ApplyPermissionCatch);
     BKApp.component('AuditForm', AuditForm);
@@ -143,8 +146,7 @@ RootManageService.config()
     if (data.enabled) {
       WaterMark(data.watermark.items[0].data);
     }
-    if (config.metric) {
-    // 数据上报SDK
+    if (config.metric?.metric_report_trace_url) {
       BKApp.use(BkTrace, {
         url: config.metric.metric_report_trace_url,
         appCode: config.app_code,
@@ -154,7 +156,26 @@ RootManageService.config()
       });
     }
 
+    let rum: ReturnType<typeof initRum> | undefined;
+    if (rumStartup) {
+      try {
+        rum = initRum(router, rumStartup, config.username);
+        await rum.start();
+      } catch (error) {
+        console.warn('[bk-rum-web] start failed', error);
+      }
+    }
+
     BKApp.mount('#app');
+
+    if (rum) {
+      try {
+        await router.isReady();
+        await rum.flush();
+      } catch (error) {
+        console.warn('[bk-rum-web] flush failed', error);
+      }
+    }
   })
   .catch((e) => {
     // 如果是未登录，直接跳去登录；避免页面出现一闪错误组件的情况

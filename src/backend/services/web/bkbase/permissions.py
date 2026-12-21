@@ -89,16 +89,42 @@ def _business_id(value):
 
 @metadata.list_read_scope()
 def _list_rts(context, *, request=None, bk_biz_id=None):
-    """复用完整项目/分页遍历，严格query=True并按租户逻辑RT去重。"""
+    """批量读取全部项目的 Raw 数据集，按 query=True 收敛并按逻辑 RT 去重。"""
     selected_biz = _business_id(bk_biz_id) if bk_biz_id is not None else None
     projects = _projects(context, request)
-    batches = metadata.list_project_datasets(
-        context,
-        projects,
-        dataset_name=f"{selected_biz}_" if selected_biz is not None else None,
-        user_request=request,
-    )
-    return _queryable_tables(batches, selected_biz=selected_biz)
+
+    def read_page(namespace, page):
+        params = {
+            "tenant": context["tenant"],
+            "namespace": namespace,
+            "page": page,
+            "page_size": metadata.RAW_PAGE_SIZE,
+            "permissions": ["query"],
+        }
+        if request is not None:
+            params["_request"] = request
+            return api.bk_base_v4.user_dataset_list_raw(**params)
+        return api.bk_base_v4.dataset_list_raw(**params)
+
+    batches = metadata.list_raw_pages(read_page, projects)
+    # Raw 行以 name/alias/type + permission_result 返回；投影成正式 Dataset 行再统一核权。
+    rows = []
+    for pages in batches:
+        for batch in pages:
+            if not isinstance(batch, dict) or not isinstance(batch.get("list"), list):
+                raise BKBaseResourceMappingError(message="Invalid raw Dataset list response")
+            for row in batch["list"]:
+                if not isinstance(row, dict):
+                    raise BKBaseResourceMappingError(message="Invalid raw Dataset row")
+                rows.append(
+                    {
+                        "dataset_name": row.get("name") or row.get("dataset_name"),
+                        "dataset_alias": row.get("alias") or row.get("dataset_alias"),
+                        "storage_type": row.get("type") or row.get("storage_type"),
+                        "permissions": row.get("permission_result") or row.get("permissions"),
+                    }
+                )
+    return _queryable_tables([rows], selected_biz=selected_biz)
 
 
 def _queryable_tables(batches, *, selected_biz=None):
@@ -180,7 +206,7 @@ def list_queryable_result_tables(result_table_ids, *, context=None, skip_missing
     if context["version"] != BKBaseVersion.V4:
         raise BKBaseResourceMappingError(message="Finite Dataset reads require BKBase V4")
 
-    def read(rt_id):
+    def read_ref(rt_id):
         ref = (
             metadata.read_candidate_or_none(metadata.get_result_table_ref, context=context, result_table_id=rt_id)
             if skip_missing
@@ -188,13 +214,23 @@ def list_queryable_result_tables(result_table_ids, *, context=None, skip_missing
         )
         if ref is None:
             metadata._unavailable_candidate(rt_id, "formal_unavailable")
-            return []
-        rows = metadata.list_datasets({**context, "namespace": ref["namespace"]}, dataset_name=rt_id)
-        exact = [row for row in _rows(rows) if row.get("dataset_name") == rt_id]
-        return _queryable_tables([exact])
+        return rt_id, ref
 
-    batches = metadata.bounded_read_map(read, list(dict.fromkeys(result_table_ids)))
-    return [row for batch in batches for row in batch]
+    refs = metadata.bounded_read_map(read_ref, list(dict.fromkeys(result_table_ids)))
+    namespaces = list(dict.fromkeys(ref["namespace"] for _, ref in refs if ref is not None))
+    if not namespaces:
+        return []
+    batches = metadata.list_project_datasets(context, namespaces)
+    rows_by_namespace = dict(zip(namespaces, batches))
+
+    result = []
+    for rt_id, ref in refs:
+        if ref is None:
+            continue
+        rows = _rows(rows_by_namespace[ref["namespace"]])
+        exact = [row for row in rows if row.get("dataset_name") == rt_id]
+        result.extend(_queryable_tables([exact]))
+    return result
 
 
 def list_user_rts(context, *, bk_biz_id=None):

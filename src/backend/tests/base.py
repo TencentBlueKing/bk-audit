@@ -51,7 +51,7 @@ def _seed_models():
     from django.contrib.contenttypes.models import ContentType
     from django.contrib.sites.models import Site
 
-    from apps.meta.models import GlobalMetaConfig
+    from apps.meta.models import GlobalMetaConfig, ResourceTypeTreeLock
     from apps.notice.models import NoticeGroup
     from services.web.analyze.models import Control, ControlVersion
     from services.web.risk.models import AnalyseReportScenario
@@ -66,6 +66,7 @@ def _seed_models():
         NoticeGroup,
         VersionLog,
         GlobalMetaConfig,
+        ResourceTypeTreeLock,
         Control,
         ControlVersion,
         AnalyseReportScenario,

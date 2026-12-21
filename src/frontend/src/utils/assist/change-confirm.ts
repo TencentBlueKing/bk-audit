@@ -14,9 +14,9 @@
   We undertake not to change the open source license (MIT license) applicable
   to the current version of the project delivered to anyone in the future.
 */
-import { InfoBox } from 'bkui-vue';
-
 import i18n from '@language/index.js';
+
+import { openAuditConfirm } from './audit-confirm';
 
 interface ChangeConfirmOptions {
   message?: string;
@@ -35,23 +35,15 @@ export const changeConfirm = (options?: string | ChangeConfirmOptions): Promise<
     return Promise.resolve(true);
   }
   const msg = te(message) ? t(message) : message;
-  return new Promise((resolve, reject) => {
-    InfoBox({
-      title: t('确认离开当前页？'),
-      subTitle: msg,
-      cancelText: t('取消'),
-      confirmText: t('确定'),
-      headerAlign: 'center',
-      contentAlign: 'center',
-      footerAlign: 'center',
-      class: 'change-confirm-info-box',
-      onConfirm() {
-        window.changeConfirm = false;
-        resolve(true);
-      },
-      onClose() {
-        reject(false);
-      },
-    });
-  });
+  return openAuditConfirm({
+    kind: 'leave',
+    title: t('确认离开当前页？'),
+    description: msg,
+    confirmText: t('离开'),
+    cancelText: t('取消'),
+    className: 'change-confirm-info-box',
+    onConfirm() {
+      window.changeConfirm = false;
+    },
+  }).promise.then(confirmed => (confirmed ? true : Promise.reject(false)));
 };

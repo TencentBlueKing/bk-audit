@@ -16,11 +16,14 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 import abc
+import json
 import math
 
 from bk_resource import BkApiResource
 from bk_resource.exceptions import APIRequestError
 from bk_resource.settings import bk_resource_settings
+from blueapps.utils.logger import logger
+from django.conf import settings
 from django.utils.translation import gettext_lazy
 from requests.exceptions import HTTPError
 
@@ -29,7 +32,6 @@ from api.bk_iam_v4.serializers import (
     AddAuthorizationRequestSerializer,
     BatchCreateRoleRequestSerializer,
     DeleteRoleRequestSerializer,
-    DirectAuthByActionsRequestSerializer,
     DirectAuthByResourcesRequestSerializer,
     DirectAuthRequestSerializer,
     GeneratePermApplyUrlRequestSerializer,
@@ -40,11 +42,15 @@ from api.bk_iam_v4.serializers import (
     RevokeAuthorizationRequestSerializer,
 )
 from api.domains import BK_IAM_V4_API_URL
+from core.tenant import TENANT_ID_HEADER, use_multi_tenant_mode
 
 
 class IAMV4BaseResource(BkApiResource, abc.ABC):
-    base_url = BK_IAM_V4_API_URL
     module_name = "bk_iam_v4"
+
+    @property
+    def base_url(self):
+        return BK_IAM_V4_API_URL
 
     def parse_response(self, response):
         try:
@@ -56,7 +62,9 @@ class IAMV4BaseResource(BkApiResource, abc.ABC):
             response.raise_for_status()
         except HTTPError as err:
             if isinstance(result_json, dict):
-                error = result_json.get("error") or {}
+                error = result_json.get("error")
+                if not isinstance(error, dict):
+                    error = {}
                 code = error.get("code") or result_json.get("code")
                 message = error.get("message") or result_json.get("message")
                 if code or message:
@@ -127,10 +135,50 @@ class ListSystemResource(IAMV4BaseResource):
 
 class RetrieveSystemResource(IAMV4BaseResource):
     name = gettext_lazy("获取IAM系统详情")
-    action = "/api/v1/open/rabc/share/model/systems/{system_id}/"
     method = "GET"
     url_keys = ["system_id"]
     RequestSerializer = RetrieveSystemRequestSerializer
+
+    @property
+    def action(self):
+        return settings.BK_IAM_V4_SYSTEM_DETAIL_ACTION
+
+
+class RetrieveCallbackSystemResource(RetrieveSystemResource):
+    """复用系统详情接口，仅以应用身份读取回调认证 token。"""
+
+    TIMEOUT = (5, 10)
+
+    use_multi_tenant_mode = staticmethod(use_multi_tenant_mode)
+
+    def parse_response(self, response):
+        try:
+            return super().parse_response(response)
+        except APIRequestError as error:
+            # 回调对外只返回 503，内部保留网关错误信息，不输出包含凭据的响应体。
+            logger.error(
+                "IAM V4 callback credential lookup failed: status=%s code=%s request_id=%s",
+                error.status_code,
+                error.data.get("code"),
+                error.data.get("request_id"),
+            )
+            raise
+
+    def build_header(self, validated_request_data):
+        # 不透传入站用户凭据，也不替换成租户管理员；token 属于 system 注册的全租户应用。
+        headers = {
+            "X-Bkapi-Authorization": json.dumps(
+                {"bk_app_code": settings.APP_CODE, "bk_app_secret": settings.SECRET_KEY}
+            )
+        }
+        if self.use_multi_tenant_mode():
+            headers[TENANT_ID_HEADER] = settings.SYSTEM_TENANT_ID
+        return headers
+
+    def before_request(self, kwargs):
+        # 不允许随重定向转发应用凭据。
+        kwargs.update(allow_redirects=False, verify=True)
+        return kwargs
 
 
 class DirectAuthResource(IAMV4BaseResource):
@@ -139,14 +187,6 @@ class DirectAuthResource(IAMV4BaseResource):
     method = "POST"
     url_keys = ["system_id"]
     RequestSerializer = DirectAuthRequestSerializer
-
-
-class DirectAuthByActionsResource(IAMV4BaseResource):
-    name = gettext_lazy("IAM V4 批量操作直接鉴权")
-    action = "/api/v1/open/rbac/authorization/systems/{system_id}/auth-by-actions/"
-    method = "POST"
-    url_keys = ["system_id"]
-    RequestSerializer = DirectAuthByActionsRequestSerializer
 
 
 class DirectAuthByResourcesResource(IAMV4BaseResource):

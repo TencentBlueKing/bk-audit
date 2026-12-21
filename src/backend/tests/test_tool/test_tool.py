@@ -248,6 +248,7 @@ class ToolResourceTestCase(TestCase):
         result = self._call_resource_with_request(ListTool, data)
         tool_names = [item["name"] for item in result]
         self.assertIn("SQL Tool", tool_names)
+        self.assertNotIn("config", result[0])
 
         data_empty = {"keyword": "", "page": 1, "page_size": 10}
         all_result = self._call_resource_with_request(ListTool, data_empty)
@@ -1125,8 +1126,20 @@ class ToolResourceTestCase(TestCase):
         self.assertIsNotNone(result["strategies"])
 
         if result["tool_type"] == ToolTypeEnum.DATA_SEARCH.value:
+            self.assertIn("sql", result["config"])
+            self.assertIn("referenced_tables", result["config"])
             for table in result["config"]["referenced_tables"]:
                 self.assertIn("permission", table)
+
+    @patch.object(Permission, "has_action_any_permission", return_value=False)
+    def test_tool_detail_masks_sql_config_for_non_manager(self, _mock_has_action_any_permission):
+        result = GetToolDetail()({"uid": self.sql_tool.uid})
+
+        self.assertNotIn("sql", result["config"])
+        self.assertNotIn("referenced_tables", result["config"])
+        self.assertIn("input_variable", result["config"])
+        self.assertIn("output_fields", result["config"])
+        self.assertIn("default_value_overrides", result["config"])
 
     @patch.object(Permission, "has_action_any_permission", return_value=False)
     def test_tool_detail_masks_api_config_for_non_platform_manager(self, _mock_has_action_any_permission):
@@ -1198,6 +1211,62 @@ class ToolResourceTestCase(TestCase):
 
         self.assertNotIn("permission", result)
         self.assertIsNotNone(result["config"]["api_config"])
+
+    def _create_smart_page_tool(self):
+        smart_page_tool = Tool.objects.create(
+            uid=str(uuid.uuid4()),
+            version=1,
+            name="Smart Page Tool",
+            namespace=self.namespace,
+            tool_type=ToolTypeEnum.SMART_PAGE.value,
+            config={
+                "marker_type": "user",
+                "property": {"scene_id": self.scene_id},
+                "data_sources": [
+                    {
+                        "name": "user_source",
+                        "description": "",
+                        "data_source_type": "sql_template",
+                        "config": {"sql_template": "SELECT 1"},
+                    }
+                ],
+                "input_variable": [],
+                "default_value_overrides": {"scenes": {}, "systems": {}},
+                "usage_limits": {"scenes": {}, "systems": {}},
+            },
+            is_deleted=False,
+            description="Smart Page Tool Desc",
+            updated_at=timezone.now(),
+        )
+        ResourceBinding.objects.create(
+            resource_type=ResourceVisibilityType.TOOL,
+            resource_id=smart_page_tool.uid,
+            binding_type=BindingType.PLATFORM_BINDING,
+            visibility_type=VisibilityScope.ALL_VISIBLE,
+        )
+        return smart_page_tool
+
+    @patch.object(Permission, "has_action_any_permission", return_value=False)
+    def test_tool_detail_masks_smart_page_config_for_non_manager(self, _mock_has_action_any_permission):
+        smart_page_tool = self._create_smart_page_tool()
+
+        result = GetToolDetail()({"uid": smart_page_tool.uid})
+
+        self.assertNotIn("data_sources", result["config"])
+        self.assertIn("property", result["config"])
+        self.assertIn("input_variable", result["config"])
+        self.assertIn("default_value_overrides", result["config"])
+        self.assertIn("usage_limits", result["config"])
+        self.assertIn("allowed_account_types", result)
+
+    @patch.object(Permission, "has_action_any_permission", return_value=True)
+    def test_tool_detail_returns_full_smart_page_config_for_manager(self, _mock_has_action_any_permission):
+        smart_page_tool = self._create_smart_page_tool()
+
+        result = GetToolDetail()({"uid": smart_page_tool.uid})
+
+        self.assertIn("data_sources", result["config"])
+        self.assertEqual(result["config"]["data_sources"][0]["config"]["sql_template"], "SELECT 1")
 
     @patch("services.web.tool.resource_execution.ToolExecutorFactory")
     def test_tool_execute_debug_api(self, mock_factory):

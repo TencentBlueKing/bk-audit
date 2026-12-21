@@ -1544,7 +1544,7 @@
       margin: 0;
       color: var(--bk-theme-text-default);
       background-color: var(--bk-theme-surface-muted);
-      border: 1px solid var(--bk-theme-border-default);
+      border: none;
       border-radius: var(--bk-theme-tag-radius);
     }
 
@@ -1553,7 +1553,7 @@
       margin: 0;
       color: var(--bk-theme-text-default);
       background-color: var(--bk-theme-surface-muted);
-      border: 1px solid var(--bk-theme-border-default);
+      border: none;
       border-radius: var(--bk-theme-tag-radius);
     }
   }

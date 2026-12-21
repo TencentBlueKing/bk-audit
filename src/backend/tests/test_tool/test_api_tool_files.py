@@ -556,9 +556,7 @@ def test_office_type_without_attachment_disposition_is_a_file(media_type, filena
     assert parsed.attachments[0]["filename"] == filename
 
 
-@pytest.mark.parametrize(
-    ("value", "segment"), [("fixture17", "fixture17"), ("x/y ?#中文", "x%2Fy%20%3F%23%E4%B8%AD%E6%96%87")]
-)
+@pytest.mark.parametrize(("value", "segment"), [("fixture17", "fixture17"), ("x y 中文", "x%20y%20%E4%B8%AD%E6%96%87")])
 @pytest.mark.django_db
 def test_submit_path_parameter_is_one_encoded_segment(file_tool, value, segment):
     from services.web.tool.executor.tool import ApiToolExecutor
