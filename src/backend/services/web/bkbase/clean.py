@@ -66,6 +66,10 @@ PLUGIN_RETRY_STEPS = "plugin_retry_steps"
 NULLABLE_AUDIT_JSON_FIELDS = frozenset(field.field_name for field in (INSTANCE_DATA, INSTANCE_ORIGIN_DATA, EXTEND_DATA))
 V3_CLEAN_START_PENDING_KEY = "v3_clean_start_pending"
 V3_CLEAN_START_MESSAGE_KEY = "v3_clean_start_message"
+CLEAN_STATUS_UNCONFIGURED = "unconfigured"
+CLEAN_STATUS_CONFIGURING = "configuring"
+CLEAN_STATUS_READY = "ready"
+CLEAN_STATUS_FAILED = "failed"
 
 
 def _convert_named_regex_groups(pattern):
@@ -1405,6 +1409,33 @@ def poll_clean_operations():
         update_owner_binding(
             collector, {"clean_ready": ready, "clean_message": message, "poll_count": count, "blocked": blocked}
         )
+
+
+def clean_state(owner):
+    """只读投影当前版本清洗状态，返回 (clean_status, clean_status_msg)。
+
+    已触发异步创建的记录通过本地 clean 绑定识别为 configuring，不请求远端。
+    """
+    binding = owner.bkbase_v4_resources or {}
+    if not isinstance(binding, dict):
+        binding = {}
+    if get_bkbase_version() == BKBaseVersion.V3:
+        if binding.get(V3_CLEAN_START_PENDING_KEY):
+            return CLEAN_STATUS_FAILED, str(binding.get(V3_CLEAN_START_MESSAGE_KEY) or "")
+        return (CLEAN_STATUS_READY if owner.bkbase_table_id else CLEAN_STATUS_UNCONFIGURED), ""
+    ready = bool(binding.get("ready", binding.get("clean_ready", False)))
+    if binding.get("pending_action") == "delete":
+        return (CLEAN_STATUS_READY if ready else CLEAN_STATUS_UNCONFIGURED), ""
+    if not binding.get("clean") and not ready:
+        return CLEAN_STATUS_UNCONFIGURED, ""
+    rejection = binding.get("clean_create_rejection")
+    if isinstance(rejection, dict) and rejection:
+        return CLEAN_STATUS_FAILED, str(rejection.get("detail") or rejection.get("code") or "")
+    if binding.get("blocked") is True:
+        return CLEAN_STATUS_FAILED, str(binding.get("clean_message") or binding.get("message") or "")
+    if ready:
+        return CLEAN_STATUS_READY, ""
+    return CLEAN_STATUS_CONFIGURING, ""
 
 
 def result_table_id(owner, *, require_ready=True):
