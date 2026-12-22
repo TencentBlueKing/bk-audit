@@ -66,11 +66,9 @@
               </bk-form-item>
             </div>
           </bk-form>
-          <div
-            v-if="source === ''"
-            :class="{ 'is-locked': analysisLocked }">
+          <div v-if="source === ''">
             <bk-button
-              :disabled="analysisLocked"
+              :loading="analysisLocked"
               theme="primary"
               @click.stop="submit" style="margin-right: var(--bk-theme-space-8)">
               {{ usage.actionText }}
@@ -1332,10 +1330,6 @@
   display: inline-flex;
   gap: 8px;
   align-items: center;
-}
-
-.is-locked {
-  pointer-events: none;
 }
 
 .tool-query-card {

@@ -98,7 +98,7 @@
 </template>
 <script setup lang="tsx">
   import tippy, { type Instance, type SingleTarget } from 'tippy.js';
-  import { computed, nextTick, onUnmounted, ref, watch } from 'vue';
+  import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 
   import ShowTooltipsText from '@components/show-tooltips-text/index.vue';
   import TableSkeleton from '@components/table-skeleton/index.vue';
@@ -200,6 +200,17 @@
   });
   const hoverKey = ref('');
   let popTimer: number | undefined;
+  let pointerDown = false;
+  const markPointerDown = () => {
+    pointerDown = true;
+  };
+  const markPointerUp = () => {
+    pointerDown = false;
+  };
+  const popStillHovered = () => Boolean(
+    document.querySelector('.history-condition-pop:hover')
+    || document.querySelector('[data-tippy-root]:hover'),
+  );
   let failTip: Instance | null = null;
   const hideFailTip = () => {
     failTip?.destroy();
@@ -229,9 +240,15 @@
   };
   const closePop = (key: string) => {
     window.clearTimeout(popTimer);
-    popTimer = window.setTimeout(() => {
+    const tryClose = () => {
+      // 选中文字时指针可能暂时离开浮层，松手前不要收起，方便复制。
+      if (pointerDown || popStillHovered()) {
+        popTimer = window.setTimeout(tryClose, 200);
+        return;
+      }
       if (hoverKey.value === key) hoverKey.value = '';
-    }, 200);
+    };
+    popTimer = window.setTimeout(tryClose, 200);
   };
   const keepPop = () => {
     window.clearTimeout(popTimer);
@@ -255,10 +272,16 @@
       now.value = Date.now();
     }, 1000);
   }, { immediate: true });
+  onMounted(() => {
+    window.addEventListener('pointerdown', markPointerDown, true);
+    window.addEventListener('pointerup', markPointerUp, true);
+  });
   onUnmounted(() => {
     stopDurationTimer();
     stopHistoryPoll();
     window.clearTimeout(popTimer);
+    window.removeEventListener('pointerdown', markPointerDown, true);
+    window.removeEventListener('pointerup', markPointerUp, true);
     hideFailTip();
     stopExecutionSync();
   });
@@ -309,6 +332,8 @@
               key={key}
               arrow
               boundary="body"
+              clickContentAutoHide={false}
+              disableOutsideClick
               extCls="history-condition-pop"
               isShow={hoverKey.value === key}
               padding={0}

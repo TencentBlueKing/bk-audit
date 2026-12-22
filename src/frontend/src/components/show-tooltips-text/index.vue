@@ -124,7 +124,9 @@
   let tippyIns: Instance | undefined;
 
   const measureTextWidth = (span: Element) => {
-    const clone = span.cloneNode(true) as HTMLElement;
+    const source = span as HTMLElement;
+    const computed = window.getComputedStyle(source);
+    const clone = source.cloneNode(true) as HTMLElement;
     clone.style.position = 'fixed';
     clone.style.left = '-9999px';
     clone.style.top = '0';
@@ -133,6 +135,12 @@
     clone.style.width = 'auto';
     clone.style.maxWidth = 'none';
     clone.style.whiteSpace = 'nowrap';
+    // 克隆挂到 body 后会丢掉原节点字体，短文本会被量宽，误判成溢出。
+    clone.style.font = computed.font;
+    clone.style.fontSize = computed.fontSize;
+    clone.style.fontFamily = computed.fontFamily;
+    clone.style.fontWeight = computed.fontWeight;
+    clone.style.letterSpacing = computed.letterSpacing;
     document.body.appendChild(clone);
     const width = clone.getBoundingClientRect().width;
     clone.remove();
@@ -150,7 +158,7 @@
       return true;
     }
     const root = rootRef.value as HTMLElement | undefined;
-    if (!root) {
+    if (!root || root.clientWidth < 1) {
       return false;
     }
     const span = root.querySelector(':scope > span');
@@ -206,10 +214,12 @@
       theme: props.theme || 'dark',
       maxWidth: resolvedMaxWidth.value,
       interactive: true,
+      interactiveBorder: 12,
       arrow: true,
       offset: [0, 8],
       zIndex: 999999,
-      hideOnClick: true,
+      delay: [0, 200],
+      hideOnClick: false,
       onShow(instance) {
         instance.setContent(syncTippyContent());
         if (!handleIsShowTippy()) {
@@ -265,6 +275,7 @@
     line-height: var(--bk-theme-line-height-sm);
     word-break: break-all;
     white-space: pre-wrap;
+    user-select: text;
   }
 
   .text-content {
