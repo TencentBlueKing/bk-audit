@@ -24,6 +24,7 @@ from services.web.scene.constants import (
     ApplicationStatus,
     GrantStatus,
     ITSMV4TicketStatus,
+    ScenePermissionFormFields,
     SceneRole,
     get_scene_permission_callback_url,
 )
@@ -672,3 +673,36 @@ class TestScenePermissionCallbackUrlValidation(TestCase):
                     {"scene_id": scene.scene_id, "role": SceneRole.USER, "reason": "申请测试"}
                 )
         create_ticket.assert_not_called()
+
+
+class TestSceneApproverVariesByScene(TestCase):
+    """不同场景管理员决定单据审批人。"""
+
+    @override_settings(BKAUDIT_CALLBACK_URL_PREFIX="https://audit.example.com/api/v1/")
+    def test_ticket_approver_follows_scene_managers(self):
+        scenes = [
+            Scene.objects.create(name=f"场景_{index}", status="enabled", managers=[manager])
+            for index, manager in enumerate(("alice", "bob"))
+        ]
+        with (
+            mock.patch("services.web.scene.resources.get_request_username", return_value="applicant_a"),
+            mock.patch("services.web.scene.resources.SCENE_PERMISSION_WORKFLOW_KEY", "wf-scene"),
+            mock.patch("services.web.scene.resources.already_has_role", return_value=False),
+            mock.patch("services.web.scene.resources.api.user_manage.list_user_departments", return_value=[]),
+            mock.patch(
+                "services.web.scene.resources.api.bk_itsm_v4.ticket_create",
+                side_effect=[{"id": "ticket-1", "sn": "sn-1"}, {"id": "ticket-2", "sn": "sn-2"}],
+            ) as create_ticket,
+        ):
+            for scene in scenes:
+                ApplyScenePermission().perform_request(
+                    {"scene_id": scene.scene_id, "role": SceneRole.USER, "reason": "申请测试"}
+                )
+        self.assertEqual(
+            [call.kwargs["form_data"][ScenePermissionFormFields.APPROVER] for call in create_ticket.call_args_list],
+            [["alice"], ["bob"]],
+        )
+        self.assertEqual(
+            [item.approvers for item in ScenePermissionApplication.objects.order_by("id")],
+            [["alice"], ["bob"]],
+        )
