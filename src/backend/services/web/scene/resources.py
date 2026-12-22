@@ -639,7 +639,7 @@ class UpdateSceneInfo(SceneResource):
 
 
 class GetScenePermissionSystems(SceneResource):
-    """获取场景下有权限的系统列表"""
+    """获取场景下有权限的已接入系统列表"""
 
     name = gettext_lazy("获取场景下有权限的系统列表")
     audit_action = ActionEnum.VIEW_SCENE
@@ -655,9 +655,10 @@ class GetScenePermissionSystems(SceneResource):
     def perform_request(self, validated_request_data):
         scene_id = validated_request_data["scene_id"]
 
-        # 通过 SystemListAllResource 的 scope 能力获取当前用户在该场景下有权限的系统列表
+        # 场景信息页通过日志检索接口加载详情，该接口只允许查询已接入系统。
         systems = resource.meta.system_list_all(
             namespace=settings.DEFAULT_NAMESPACE,
+            audit_status__in=SystemAuditStatusEnum.ACCESSED.value,
             scope_type="scene",
             scope_id=str(scene_id),
         )
