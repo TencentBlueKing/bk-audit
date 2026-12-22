@@ -22,6 +22,8 @@ const STATUS_PREPARE = 'PREPARE'; // 准备中
 const STATUS_UNKNOWN = 'UNKNOWN'; // 未知
 const STATUS_TERMINATED = 'TERMINATED'; // 已停用
 const STATUS_WARNING = 'WARNING'; // 已完成下发无配置
+const STATUS_CONFIGURING = 'CONFIGURING'; // 清洗配置中
+const STATUS_CONFIG_FAILED = 'CONFIG_FAILED'; // 清洗配置失败
 
 export default class BatchSubscriptionStatus {
   collector_id: number;
@@ -42,6 +44,8 @@ export default class BatchSubscriptionStatus {
     [STATUS_UNKNOWN]: 'cuo',
     [STATUS_TERMINATED]: 'cuo',
     [STATUS_WARNING]: 'weiwancheng',
+    [STATUS_CONFIGURING]: 'loading',
+    [STATUS_CONFIG_FAILED]: 'cuo',
   };
 
   static operationMap:  Record<string, string> = {
@@ -53,6 +57,8 @@ export default class BatchSubscriptionStatus {
     [STATUS_UNKNOWN]: 'operation',
     [STATUS_TERMINATED]: 'operation',
     [STATUS_WARNING]: 'config',
+    [STATUS_CONFIGURING]: 'config',
+    [STATUS_CONFIG_FAILED]: 'config',
   };
 
   constructor(payload = {} as BatchSubscriptionStatus) {
@@ -78,6 +84,7 @@ export default class BatchSubscriptionStatus {
     return [
       STATUS_RUNNING,
       STATUS_PREPARE,
+      STATUS_CONFIGURING,
     ].includes(this.status);
   }
 }
