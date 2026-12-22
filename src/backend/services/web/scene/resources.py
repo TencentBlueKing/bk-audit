@@ -936,7 +936,6 @@ class ScenePermissionApplicationCallback(SceneResource):
                 ticket_id=ticket_id,
                 callback_token=callback_token,
                 stored_token=application.callback_token,
-                approver_allowed=lambda approver: approver in (application.approvers or []),
             )
         except ItsmCallbackError as err:
             logger.warning(
@@ -949,6 +948,7 @@ class ScenePermissionApplicationCallback(SceneResource):
         # 4. 处理回调：只采信回查结果，不再读取请求体中的审批结论
         try:
             parsed = parse_itsm_ticket(verified_ticket)
+            approver = str(verified_ticket.get("operator") or "").strip()
             reject_reason = ""
             if parsed["is_terminal"] and not parsed["approve_result"]:
                 reject_reason = verified_ticket.get("comment") or ""
@@ -958,13 +958,19 @@ class ScenePermissionApplicationCallback(SceneResource):
                 if application.is_terminal:
                     if application.callback_token:
                         application.callback_token = ""
-                        application.save()
+                        application.updated_at = timezone.now()
+                        application.save(update_record=False, update_fields=["callback_token", "updated_at"])
                     return {"result": True, "message": "already processed"}
 
                 apply_ticket_result(application, parsed, reject_reason=reject_reason)
                 if application.is_terminal:
                     application.callback_token = ""
-                application.save()
+                    if approver:
+                        application.updated_by = approver
+                    application.updated_at = timezone.now()
+                    application.save(update_record=False)
+                else:
+                    application.save()
         except Exception as err:
             logger.exception(
                 "[ScenePermissionApplicationCallback] 处理回调失败, ticket_id=%s, error=%s",

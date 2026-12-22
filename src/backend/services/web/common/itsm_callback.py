@@ -104,8 +104,8 @@ def _fetch_ticket_logs(ticket_id: str) -> dict:
     return logs
 
 
-def _query_itsm_ticket(ticket_id: str, approver_allowed) -> dict:
-    """以服务端凭证回查 ITSM 工单详情与日志，构造权威工单并校验批准审批人。"""
+def _query_itsm_ticket(ticket_id: str) -> dict:
+    """以服务端凭证回查 ITSM 工单详情与日志，构造权威工单并记录实际审批人。"""
 
     detail = _fetch_ticket_detail(ticket_id)
     logs = _fetch_ticket_logs(ticket_id)
@@ -113,19 +113,7 @@ def _query_itsm_ticket(ticket_id: str, approver_allowed) -> dict:
 
     status = _normalize_status(detail)
     approve_result = _resolve_approve_result(detail, status, items)
-    latest_action, operator = _latest_approval_event(items)
-
-    approved = status == ITSMV4TicketStatus.FINISHED and approve_result is True
-    if approved:
-        if latest_action != "approve" or not operator:
-            raise ItsmCallbackError("missing approver")
-        try:
-            allowed = bool(approver_allowed(operator))
-        except Exception as exc:  # pylint: disable=broad-except
-            logger.exception("[ItsmCallback] approver check failed, ticket_id=%s", ticket_id)
-            raise ItsmCallbackError("approver check failed") from exc
-        if not allowed:
-            raise ItsmCallbackError("invalid approver")
+    _, operator = _latest_approval_event(items)
 
     terminal_rejected = status == ITSMV4TicketStatus.TERMINATION or (
         status == ITSMV4TicketStatus.FINISHED and approve_result is False
@@ -143,16 +131,16 @@ def _query_itsm_ticket(ticket_id: str, approver_allowed) -> dict:
     }
 
 
-def verify_itsm_callback(*, ticket_id: str, callback_token: str, stored_token: str, approver_allowed) -> dict:
+def verify_itsm_callback(*, ticket_id: str, callback_token: str, stored_token: str) -> dict:
     """审批回调三步统一验证。
 
     1. 来源应用必须是 ITSM（settings.BK_ITSM_APP_CODE）；
     2. 常量时间比较本地令牌与回调令牌，本地令牌为空视为已作废；
-    3. 以服务端凭证回查 ITSM 工单详情与日志，批准时校验真实审批人合法。
+    3. 以服务端凭证回查 ITSM 工单详情与日志，以回查结果为准并记录实际审批人。
     通过返回回查得到的权威工单；任一步失败抛 ItsmCallbackError。
     """
 
     _verify_source_app()
     if not verify_callback_token(stored_token, callback_token):
         raise ItsmCallbackError("invalid token")
-    return _query_itsm_ticket(ticket_id, approver_allowed)
+    return _query_itsm_ticket(ticket_id)

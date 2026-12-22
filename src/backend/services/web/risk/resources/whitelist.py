@@ -534,7 +534,6 @@ class RiskWhitelistCallback(RiskWhitelistMeta):
                 ticket_id=ticket_id,
                 callback_token=callback_token,
                 stored_token=rule.callback_token,
-                approver_allowed=lambda approver: can_access_whitelist(approver, rule.scene_id),
             )
         except ItsmCallbackError as err:
             logger.warning("[RiskWhitelistCallback] 回调验证失败, ticket_id=%s, reason=%s", ticket_id, err)

@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """审批回调回归：来源校验、常量时间令牌、服务端回查、错误绑定与重复通知。"""
 
+import inspect
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -14,6 +15,7 @@ from services.web.common.itsm_callback import (
 from services.web.risk.resources.whitelist import RiskWhitelistCallback
 from services.web.risk.whitelist.constants import WhitelistStatus, WhitelistType
 from services.web.risk.whitelist.models import RiskWhitelist
+from services.web.risk.whitelist.service import sync_pending_whitelists
 from services.web.scene.constants import (
     ApplicationStatus,
     ITSMV4TicketStatus,
@@ -21,12 +23,12 @@ from services.web.scene.constants import (
 )
 from services.web.scene.models import Scene, ScenePermissionApplication
 from services.web.scene.resources import ScenePermissionApplicationCallback
+from services.web.scene.tasks import sync_scene_application_status
 from tests.base import TestCase
 
 DETAIL_PATCH = "services.web.common.itsm_callback.api.bk_itsm_v4.ticket_detail"
 LOGS_PATCH = "services.web.common.itsm_callback.api.bk_itsm_v4.ticket_logs"
 APP_PATCH = "services.web.common.itsm_callback.get_app_info"
-WHITELIST_APPROVER_PATCH = "services.web.risk.resources.whitelist.can_access_whitelist"
 SCENE_GRANT_PATCH = "services.web.scene.permission.grant_scene_role"
 
 
@@ -68,7 +70,6 @@ class ItsmCallbackVerifyTests(SimpleTestCase):
                 ticket_id="ticket-1",
                 callback_token="token",
                 stored_token="token",
-                approver_allowed=lambda _approver: True,
             )
 
     @override_settings(RUN_MODE="PRODUCT")
@@ -80,10 +81,19 @@ class ItsmCallbackVerifyTests(SimpleTestCase):
                 ticket_id="ticket-1",
                 callback_token="token",
                 stored_token="token",
-                approver_allowed=lambda approver: approver == "alice",
             )
         self.assertEqual(ticket["status"], ITSMV4TicketStatus.FINISHED)
         self.assertTrue(ticket["approve_result"])
+
+    def test_delegated_approver_is_recorded_without_extra_qualification(self):
+        with patch(DETAIL_PATCH, return_value=_detail()), patch(LOGS_PATCH, return_value=_logs(operator="delegate_b")):
+            ticket = verify_itsm_callback(
+                ticket_id="ticket-1",
+                callback_token="token",
+                stored_token="token",
+            )
+        self.assertTrue(ticket["approve_result"])
+        self.assertEqual(ticket["operator"], "delegate_b")
 
 
 class ScenePermissionCallbackSecurityTests(TestCase):
@@ -164,17 +174,31 @@ class ScenePermissionCallbackSecurityTests(TestCase):
     @patch(SCENE_GRANT_PATCH)
     @patch(DETAIL_PATCH)
     @patch(LOGS_PATCH)
-    def test_invalid_approver_rejected_without_state_change(self, ticket_logs, ticket_detail, grant):
+    def test_delegated_approver_callback_applies_and_polling_does_not_duplicate(
+        self, ticket_logs, ticket_detail, grant
+    ):
         ticket_detail.return_value = _detail(ticket_id="ticket-scene-1")
-        ticket_logs.return_value = _logs(operator="bob")
+        ticket_logs.return_value = _logs(operator="delegate_b")
+        grant.return_value = {"success": True, "method": "v4_role_grant"}
 
         result = ScenePermissionApplicationCallback().perform_request(self._callback_body())
 
-        self.assertFalse(result["result"])
+        self.assertTrue(result["result"])
         self.application.refresh_from_db()
-        self.assertEqual(self.application.status, ApplicationStatus.PENDING)
-        self.assertEqual(self.application.callback_token, "scene-token-1")
-        grant.assert_not_called()
+        self.assertEqual(self.application.status, ApplicationStatus.APPROVED)
+        self.assertEqual(self.application.updated_by, "delegate_b")
+        self.assertEqual(self.application.callback_token, "")
+        grant.assert_called_once()
+        detail_calls = ticket_detail.call_count
+        log_calls = ticket_logs.call_count
+
+        inspect.unwrap(sync_scene_application_status.run)()
+
+        self.assertEqual(grant.call_count, 1)
+        self.assertEqual(ticket_detail.call_count, detail_calls)
+        self.assertEqual(ticket_logs.call_count, log_calls)
+        self.application.refresh_from_db()
+        self.assertEqual(self.application.status, ApplicationStatus.APPROVED)
 
     @patch(SCENE_GRANT_PATCH)
     @patch(DETAIL_PATCH)
@@ -306,12 +330,9 @@ class RiskWhitelistCallbackSecurityTests(TestCase):
         body.update(ticket)
         return {"callback_token": token, "ticket": body}
 
-    @patch(WHITELIST_APPROVER_PATCH, side_effect=lambda username, _scene_id: username == "alice")
     @patch(LOGS_PATCH)
     @patch(DETAIL_PATCH)
-    def test_valid_approve_activates_invalidates_token_and_uses_real_approver(
-        self, ticket_detail, ticket_logs, _can_access
-    ):
+    def test_valid_approve_activates_invalidates_token_and_uses_real_approver(self, ticket_detail, ticket_logs):
         rule = self._create_rule()
         ticket_detail.return_value = _detail(ticket_id="ticket-wl-1")
         ticket_logs.return_value = _logs(operator="alice")
@@ -326,10 +347,9 @@ class RiskWhitelistCallbackSecurityTests(TestCase):
         ticket_detail.assert_called_once_with(id="ticket-wl-1")
         ticket_logs.assert_called_once_with(ticket_id="ticket-wl-1")
 
-    @patch(WHITELIST_APPROVER_PATCH, return_value=True)
     @patch(LOGS_PATCH)
     @patch(DETAIL_PATCH)
-    def test_duplicate_notification_does_not_change_state_again(self, ticket_detail, ticket_logs, _can_access):
+    def test_duplicate_notification_does_not_change_state_again(self, ticket_detail, ticket_logs):
         rule = self._create_rule()
         ticket_detail.return_value = _detail(ticket_id="ticket-wl-1")
         ticket_logs.return_value = _logs(operator="alice")
@@ -346,10 +366,9 @@ class RiskWhitelistCallbackSecurityTests(TestCase):
         self.assertEqual(rule.updated_by, "alice")
         self.assertEqual(ticket_detail.call_count, 1)
 
-    @patch(WHITELIST_APPROVER_PATCH, return_value=True)
     @patch(LOGS_PATCH)
     @patch(DETAIL_PATCH)
-    def test_body_approval_is_ignored_when_real_ticket_still_running(self, ticket_detail, ticket_logs, _can_access):
+    def test_body_approval_is_ignored_when_real_ticket_still_running(self, ticket_detail, ticket_logs):
         rule = self._create_rule()
         ticket_detail.return_value = _detail(
             ticket_id="ticket-wl-1", status=ITSMV4TicketStatus.RUNNING, approve_result=None
@@ -363,20 +382,30 @@ class RiskWhitelistCallbackSecurityTests(TestCase):
         self.assertEqual(rule.status, WhitelistStatus.PENDING)
         self.assertEqual(rule.callback_token, "wl-token-1")
 
-    @patch(WHITELIST_APPROVER_PATCH, side_effect=lambda username, _scene_id: username == "alice")
     @patch(LOGS_PATCH)
     @patch(DETAIL_PATCH)
-    def test_invalid_approver_is_rejected(self, ticket_detail, ticket_logs, _can_access):
+    def test_delegated_approver_callback_applies_and_polling_does_not_duplicate(self, ticket_detail, ticket_logs):
         rule = self._create_rule()
         ticket_detail.return_value = _detail(ticket_id="ticket-wl-1")
-        ticket_logs.return_value = _logs(operator="bob")
+        ticket_logs.return_value = _logs(operator="delegate_b")
+        body = self._callback_body()
 
-        result = RiskWhitelistCallback().perform_request(self._callback_body())
+        result = RiskWhitelistCallback().perform_request(body)
 
-        self.assertFalse(result["result"])
+        self.assertTrue(result["result"])
         rule.refresh_from_db()
-        self.assertEqual(rule.status, WhitelistStatus.PENDING)
-        self.assertEqual(rule.callback_token, "wl-token-1")
+        self.assertEqual(rule.status, WhitelistStatus.ACTIVE)
+        self.assertEqual(rule.updated_by, "delegate_b")
+        self.assertEqual(rule.callback_token, "")
+        self.assertEqual(ticket_detail.call_count, 1)
+        log_calls = ticket_logs.call_count
+
+        sync_pending_whitelists()
+
+        self.assertEqual(ticket_detail.call_count, 1)
+        self.assertEqual(ticket_logs.call_count, log_calls)
+        rule.refresh_from_db()
+        self.assertEqual(rule.status, WhitelistStatus.ACTIVE)
 
     @patch(LOGS_PATCH)
     @patch(DETAIL_PATCH)
@@ -429,10 +458,9 @@ class RiskWhitelistCallbackSecurityTests(TestCase):
         self.assertEqual(rule.callback_token, "wl-token-bound")
         ticket_detail.assert_not_called()
 
-    @patch(WHITELIST_APPROVER_PATCH, return_value=True)
     @patch(LOGS_PATCH)
     @patch(DETAIL_PATCH)
-    def test_early_callback_binds_queried_ticket_info(self, ticket_detail, ticket_logs, _can_access):
+    def test_early_callback_binds_queried_ticket_info(self, ticket_detail, ticket_logs):
         rule = self._create_rule(itsm_ticket_id="", itsm_sn="", callback_token="wl-token-early")
         ticket_detail.return_value = _detail(ticket_id="ticket-wl-early", sn="REAL-SN")
         ticket_logs.return_value = _logs(operator="alice")
