@@ -288,6 +288,21 @@ export const extraParamErrors = (params: PollExtraParam[] = []): ExtraParamError
   });
 };
 
+const extraParamConfigError = (config: ResponseConfig) => {
+  const extraErrors = extraParamErrors(config.extra_params);
+  if (extraErrors.some(item => item.name === '不能为空' || item.value === '不能为空')) return '请补齐附加参数';
+  if (extraErrors.some(item => item.name === '参数名重复')) return '附加参数名不能重复';
+  return '';
+};
+
+// 轮询试发只拦真正发请求需要的项。状态路径和成功/失败值留给保存与完整调试。
+export const validatePollSampleConfig = (config: ResponseConfig, taskId = '') => {
+  if (config.mode !== 'async') return '';
+  if (!config.url.trim()) return '请填写轮询查询 URL';
+  if (!taskId.trim()) return '请填写任务 ID';
+  return extraParamConfigError(config);
+};
+
 export const validateResponseConfig = (config: ResponseConfig) => {
   if (config.mode !== 'async') return '';
   if (!config.url.trim()) return '请填写轮询查询 URL';
@@ -299,10 +314,7 @@ export const validateResponseConfig = (config: ResponseConfig) => {
   if (config.success_value.trim() === config.failure_value.trim()) return '成功和失败状态值不能相同';
   const timeout = Number(config.timeout_minutes);
   if (!Number.isInteger(timeout) || timeout < 1 || timeout > 10080) return '等待上限需为 1 至 10080 的整数';
-  const extraErrors = extraParamErrors(config.extra_params);
-  if (extraErrors.some(item => item.name === '不能为空' || item.value === '不能为空')) return '请补齐附加参数';
-  if (extraErrors.some(item => item.name === '参数名重复')) return '附加参数名不能重复';
-  return '';
+  return extraParamConfigError(config);
 };
 
 export const validateDynamicFields = (list: any[] = []) => {
