@@ -435,6 +435,26 @@ def test_platform_tool_visibility_update_rolls_back_when_sources_are_disjoint(ca
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("initial, changed", [(0, False), (True, 1)])
+def test_platform_tool_versions_boolean_and_number_defaults_separately(candidate_permissions, initial, changed):
+    scene = Scene.objects.create(name="Typed default scene")
+    source, _ = _source("Typed candidate", scene)
+    field = dict(_dynamic_field("biz", source), default_value=initial)
+    tool = _tool("Typed default", scene, fields=[field])
+    update = resources.UpdatePlatformSceneTool()
+
+    for version, value in [(2, changed), (3, initial)]:
+        config = _config({**field, "default_value": value})
+        result = update.request({"uid": tool.uid, "config": config})
+        assert result["version"] == version
+        saved = Tool.last_version_tool(tool.uid).config["input_variable"][0]["default_value"]
+        assert type(saved) is type(value) and saved == value
+
+        metadata = update.request({"uid": tool.uid, "config": config, "description": f"Revision {version}"})
+        assert metadata["version"] == version
+
+
+@pytest.mark.django_db
 def test_platform_tool_presentation_edit_skips_rechecking_unchanged_visibility(candidate_permissions):
     tool_scene = Scene.objects.create(name="Legacy platform tool scene")
     source_scene = Scene.objects.create(name="Legacy platform disjoint source scene")
