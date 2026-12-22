@@ -74,13 +74,29 @@ for orphan in reconcile_attachment_orphans(older_than=timezone.now() - timedelta
 | `api_tool_scan_oldest_due_ms` | `job`、`status` | 扫描起点时本批最早到期的 `processing` 记录已逾期的毫秒数。成功扫描中无候选记 `0`。异常扫描的零值可能表示尚未读到候选，积压分析取成功样本。 |
 | `api_tool_execution_terminal_count` | `job`、`source`、`execution_mode`、`status` | 状态事务提交后上报的持久执行终态记录数。普通状态变更记 `1`，扫描批量收敛可在一条样本里计多条。 |
 | `api_tool_execution_total_duration_ms` | `job`、`source`、`execution_mode`、`status` | 同批终态记录从创建到终态的耗时之和，含等待，单位毫秒。 |
-| `api_tool_stage_count` | `job`、`stage`、`outcome` | 轮询异常重试及失败终态、快照读取故障和附件转存故障按固定阶段与有限结果计数。 |
+| `api_tool_stage_count` | `job`、`stage`、`outcome` | 轮询结果、快照读取故障和附件转存故障按固定阶段与有限结果计数。 |
 
 扫描 `status` 为 `success` 或 `failed`。执行终态 `status` 为 `succeeded`、`failed`、`timed_out` 或 `submit_unknown`，`source` 为 `square` 或 `debug`，`execution_mode` 为 `sync` 或 `async`。按相同时间窗和维度计算终态均值 `sum(total_duration_ms) / sum(count)`，分母为零时无均值。批量样本的毫秒数是总和，不能直接当作单条耗时或计算单执行 P95。
 
 只统计成功写入终态的持久记录。事务回滚和重复投递不产生额外样本。单步试调和无持久记录的纯同步 JSON 不在终态指标覆盖范围。同步分页如果生成用于鉴权的文件父记录，该记录仍纳入终态指标。统计广场与完整调试时按 `source` 拆分，判断异步结果时再筛 `execution_mode=async`。
 
-`api_tool_scan_failed` 事件只由扫描中的 `DatabaseError` 触发。事件维度为 `job` 和 `error_code=database_error`，不带原始异常正文。单条派发失败走计数和受控警告。普通轮询问题、业务失败和超时走状态指标与日志。阶段指标的 `stage` 为 `poll_outcome`、`snapshot_error` 或 `attachment_error`。轮询异常状态推进后记录样本，普通等待只记日志，成功仍由执行终态指标覆盖。附件故障按转存尝试计数。
+`api_tool_scan_failed` 事件只由扫描中的 `DatabaseError` 触发。事件维度为 `job` 和 `error_code=database_error`，不带原始异常正文。单条派发失败走计数和受控警告。普通轮询问题、业务失败和超时走状态指标与日志。阶段指标的 `stage` 为 `poll_outcome`、`snapshot_error` 或 `attachment_error`。附件故障按转存尝试计数。
+
+### 单次轮询与执行终态
+
+筛选 `stage=poll_outcome`，按 `outcome` 分组求窗口内的样本之和。一次轮询在成功写入下一次查询时间或终态后计一次。重复投递未推进状态、事务回滚、请求前已到期以及扫描直接收敛均不计入。该指标反映已落库的轮询结果，不能用来精确核算 HTTP 请求量。
+
+| 结果 | 含义 |
+|---|---|
+| `processing`、`succeeded` | 正常等待、成功完成 |
+| `failed`、`protocol_error`、`timed_out` | 明确失败、协议错误、发起请求后到达截止时间 |
+| `retryable_upstream_error`、`transport_interrupted`、`result_interrupted`、`task_soft_timeout` | 上游临时异常、网络中断、读取中断、Worker 软超时，已安排下次轮询 |
+
+临时异常率用最后一行四类次数之和除以同窗口全部轮询结果次数。分母为零时不计算。调试与正式执行共用阶段指标。超时告警取 `api_tool_execution_terminal_count` 的 `status=timed_out`，覆盖扫描和单任务两个入口，勿与阶段次数相加。
+
+每次正常等待或成功完成额外异步投递一条监控消息，无额外业务库查询。按 10 秒间隔、100 个持续轮询任务估算，平均增加约 10 条消息/秒，集中派发时可能出现突发流量。关注监控队列等待时间、Worker 负载与指标采集延迟。
+
+轮询失败写入终态后记录 `API tool poll failed`，通过 `execution_uid` 关联执行记录。检查 `api_tool_stage`、`outcome` 及可用的 `error_type`、`upstream_http_status`。不记录三方请求正文、响应正文或异常原文。
 
 现有公共 Metric 配置使用 `BKAPP_LOG_EXPORT_STATUS_DATA_ID` 和 `BKAPP_LOG_EXPORT_STATUS_ACCESS_TOKEN`，Event 使用 `BKAPP_ALERT_DATA_ID` 和 `BKAPP_ALERT_ACCESS_TOKEN`。各组 ID 与令牌须属于同一数据源。Metric 上报出口由 `BKAPP_BK_MONITOR_METRIC_PROXY_URL` 配置，联调时确认 Worker 到目标出口的连通性。上报任务沿用公共投递逻辑，监控配置缺失或投递失败不回滚已提交的执行状态。
 

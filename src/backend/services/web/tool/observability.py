@@ -67,6 +67,8 @@ class APIToolStageMetric(Metric):
 
 _STAGE_OUTCOMES = {
     "poll_outcome": {
+        "processing",
+        "succeeded",
         "failed",
         "timed_out",
         "retryable_upstream_error",

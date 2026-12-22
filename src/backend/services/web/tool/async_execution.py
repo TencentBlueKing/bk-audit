@@ -305,14 +305,28 @@ def _retryable_http(http_status, result, rules):
     )
 
 
-def _finish_poll_failure(execution, message, *, stage="poll_outcome", outcome="failed"):
-    if finish_execution(execution, ToolExecutionStatus.FAILED, message=message):
-        report_execution_stage(stage, outcome, using=execution._state.db)
+def _finish_poll_failure(execution, message, *, stage="poll_outcome", outcome="failed", error=None, http_status=None):
+    if not finish_execution(execution, ToolExecutionStatus.FAILED, message=message):
+        return
+    report_execution_stage(stage, outcome, using=execution._state.db)
+    # 业务错误正文可能包含三方数据，日志只保留定位信息。
+    logger.warning(
+        "API tool poll failed",
+        extra={
+            "execution_uid": str(execution.uid),
+            "api_tool_stage": stage,
+            "outcome": outcome,
+            "error_type": type(error).__name__ if error is not None else None,
+            "upstream_http_status": http_status,
+        },
+    )
 
 
-def _finish_poll_timeout(execution):
+def _finish_poll_timeout(execution, *, requested=True):
     if finish_execution(execution, ToolExecutionStatus.TIMED_OUT, message=gettext("等待上游任务超时")):
-        report_execution_stage("poll_outcome", "timed_out", using=execution._state.db)
+        # 请求前已到期的任务只统计执行终态，与扫描收敛的口径一致。
+        if requested:
+            report_execution_stage("poll_outcome", "timed_out", using=execution._state.db)
         logger.info(
             "API tool poll deadline exceeded",
             extra={"execution_uid": str(execution.uid), "api_tool_stage": "poll", "outcome": "timed_out"},
@@ -326,8 +340,7 @@ def _retry_poll(execution, snapshot, stage):
         _finish_poll_timeout(execution)
         return
     if reschedule_poll(execution, now=now, interval=snapshot["interval"], stage=stage):
-        if stage != "processing":
-            report_execution_stage("poll_outcome", stage, using=execution._state.db)
+        report_execution_stage("poll_outcome", stage, using=execution._state.db)
         logger.info(
             "API tool poll remains pending",
             extra={"execution_uid": str(execution.uid), "api_tool_stage": "poll", "outcome": stage},
@@ -381,7 +394,7 @@ def poll_execution(execution_id):
     if execution is None:
         return
     if execution.deadline_at is None or now >= execution.deadline_at:
-        _finish_poll_timeout(execution)
+        _finish_poll_timeout(execution, requested=False)
         return
     try:
         snapshot = json.loads(_poll_cipher().decrypt(execution.context_data["poll_snapshot"]))
@@ -394,22 +407,14 @@ def poll_execution(execution_id):
     except SoftTimeLimitExceeded:
         raise
     except Exception as error:
-        logger.warning(
-            "Protected API poll snapshot unavailable",
-            extra={
-                "execution_uid": str(execution.uid),
-                "api_tool_stage": "poll_snapshot",
-                "error_type": type(error).__name__,
-            },
-        )
-        _finish_poll_failure(execution, gettext("无法读取本次任务的轮询配置"), stage="snapshot_error")
+        _finish_poll_failure(execution, gettext("无法读取本次任务的轮询配置"), stage="snapshot_error", error=error)
         return
 
     pending = PendingAttachments(lambda: execution)
     published = False
     remaining = (execution.deadline_at - timezone.now()).total_seconds()
     if remaining <= 0:
-        _finish_poll_timeout(execution)
+        _finish_poll_timeout(execution, requested=False)
         return
     http_status = None
     auth_config = snapshot["api_config"]["auth_config"]
@@ -448,6 +453,7 @@ def poll_execution(execution_id):
                 _finish_poll_failure(
                     execution,
                     _upstream_error(payload.result, request, auth_config, snapshot["upstream_id"], status=http_status),
+                    http_status=http_status,
                 )
             return
         value = _path_value(payload.result, rules.status_path)
@@ -461,6 +467,7 @@ def poll_execution(execution_id):
             _finish_poll_failure(
                 execution,
                 _upstream_error(payload.result, request, auth_config, snapshot["upstream_id"], status=http_status),
+                http_status=http_status,
             )
         elif (
             upstream_status in rules.success_values
@@ -475,6 +482,8 @@ def poll_execution(execution_id):
             published = finish_execution(
                 execution, ToolExecutionStatus.SUCCEEDED, result=result, pending_files=pending, result_kind=payload.kind
             )
+            if published:
+                report_execution_stage("poll_outcome", "succeeded", using=execution._state.db)
         elif upstream_status is None:
             raise ApiHttpPayloadError(gettext("上游 JSON 响应缺少配置的状态字段"))
         else:
@@ -488,7 +497,7 @@ def poll_execution(execution_id):
         elif error.retryable:
             _retry_poll(execution, snapshot, "result_interrupted")
         else:
-            _finish_poll_failure(execution, str(error), outcome="protocol_error")
+            _finish_poll_failure(execution, str(error), outcome="protocol_error", error=error, http_status=http_status)
     finally:
         if not published:
             # 未完整读取、结果发布失败或其他 Worker 已发布时，只删除本轮上传的对象。
