@@ -295,6 +295,7 @@ def test_web_incomplete_and_poll_terminal_reports(async_tool, monitor, django_ca
             side_effect=[
                 requests.ReadTimeout("fixture-private-receipt"),
                 _response(202, {"data": {"id": "fixture-upstream-id"}}),
+                _response(200, {"data": {"status": "RUNNING"}}),
                 _response(200, {"data": {"status": "SUCCESS", "payload": {"count": 7}}}),
             ],
         ) as upstream,
@@ -306,8 +307,14 @@ def test_web_incomplete_and_poll_terminal_reports(async_tool, monitor, django_ca
         _due(execution)
         poll_api_tool_execution.run(execution.pk)
         poll_api_tool_execution.run(execution.pk)
+        _due(execution)
+        poll_api_tool_execution.run(execution.pk)
+        poll_api_tool_execution.run(execution.pk)
         monitor.metric.assert_not_called()
-    assert upstream.call_count == 3
+    assert upstream.call_count == 4
+    assert [
+        item["dimension"]["outcome"] for item in _metric_records(monitor) if "api_tool_stage_count" in item["metrics"]
+    ] == ["processing", "succeeded"]
     abandoned_metric, succeeded_metric = _terminal_records(monitor)
     _assert_terminal(abandoned_metric, source="square", mode="async", status="submit_unknown")
     _assert_terminal(succeeded_metric, source="square", mode="async", status="succeeded")
@@ -501,6 +508,7 @@ def test_missing_poll_result_emits_only_bounded_protocol_failure_fields(
     tool, scene = async_tool
     with (
         django_capture_on_commit_callbacks(execute=True),
+        patch("services.web.tool.async_execution.logger.warning") as warning,
         patch(
             "services.web.tool.executor.tool.requests.request",
             side_effect=[
@@ -514,6 +522,13 @@ def test_missing_poll_result_emits_only_bounded_protocol_failure_fields(
         poll_api_tool_execution.run(record.pk)
         poll_api_tool_execution.run(record.pk)
 
+    warning.assert_called_once()
+    fields = warning.call_args.kwargs["extra"]
+    assert fields["execution_uid"] == str(record.uid)
+    assert fields["outcome"] == "protocol_error"
+    assert fields["upstream_http_status"] == 200
+    assert fields["error_type"] == "ApiHttpPayloadError"
+    assert "private-" not in str(warning.call_args)
     record.refresh_from_db()
     assert record.status == "failed"
     (stage,) = [item for item in _metric_records(monitor) if "api_tool_stage_count" in item["metrics"]]
@@ -523,3 +538,17 @@ def test_missing_poll_result_emits_only_bounded_protocol_failure_fields(
         "outcome": "protocol_error",
     }
     monitor.event.assert_not_called()
+
+
+def test_expired_before_request_only_reports_terminal(monitor, django_capture_on_commit_callbacks):
+    now = timezone.now()
+    record = _execution(ToolExecutionStatus.PROCESSING, due=now, deadline=now)
+    with django_capture_on_commit_callbacks(execute=True), patch(
+        "services.web.tool.executor.tool.requests.request"
+    ) as request:
+        poll_api_tool_execution.run(record.pk)
+        poll_api_tool_execution.run(record.pk)
+    request.assert_not_called()
+    (terminal,) = _terminal_records(monitor)
+    assert terminal["dimension"]["status"] == "timed_out"
+    assert not any("api_tool_stage_count" in item["metrics"] for item in _metric_records(monitor))

@@ -486,6 +486,22 @@ def test_sync_parser_honors_http_charset_and_legacy_json_failure(media_type):
     assert invalid.non_json_excerpt == malformed
 
 
+@pytest.mark.parametrize("legacy_sync_json", [True, False])
+def test_json_float_overflow_is_rejected_without_changing_finite_values(legacy_sync_json):
+    from services.web.tool.executor.http_response import (
+        ApiHttpPayloadError,
+        parse_http_payload,
+    )
+
+    def parse(body):
+        return parse_http_payload(UpstreamResponse("application/json", body), legacy_sync_json=legacy_sync_json)
+
+    for number in (b"1e400", b"-1e400", b"Infinity", b"-Infinity", b"NaN"):
+        with pytest.raises(ApiHttpPayloadError, match="无效的 JSON"):
+            parse(b'{"report":[' + number + b"]}")
+    assert parse(b'[1.79e308,-2.5e-3,"1e400"]').result == [1.79e308, -0.0025, "1e400"]
+
+
 def test_sync_parser_separates_size_and_non_finite_failures_from_invalid_json(settings):
     from services.web.tool.executor.http_response import (
         ApiHttpPayloadError,

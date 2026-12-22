@@ -1,5 +1,6 @@
 """逐段解析 API 工具响应，超出内存缓冲的附件写入临时文件。"""
 import json
+import math
 import re
 import time
 from contextlib import nullcontext
@@ -174,13 +175,17 @@ def _read_attachment(spool, headers, size, on_file):
 
 def _read_json(raw):
     try:
-        return json.loads(raw, parse_constant=_reject_non_finite)
+        return json.loads(raw, parse_constant=_finite_float, parse_float=_finite_float)
     except (UnicodeDecodeError, ValueError, RecursionError):
         raise ApiHttpPayloadError(gettext("上游返回无效的 JSON")) from None
 
 
-def _reject_non_finite(_value):
-    raise ValueError("Non-finite JSON number")
+def _finite_float(value: str) -> float:
+    # parse_constant 只处理 NaN、Infinity 等字面量，1e400 这类合法指数也会溢出为无穷值。
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("Non-finite JSON number")
+    return number
 
 
 def _read_sync_json(raw, encoding):
@@ -191,7 +196,9 @@ def _read_sync_json(raw, encoding):
         buffered.raw = body
         try:
             return ApiHttpPayload(
-                ApiResultKind.JSON, buffered.json(parse_constant=_reject_non_finite), json_bytes=len(raw)
+                ApiResultKind.JSON,
+                buffered.json(parse_constant=_finite_float, parse_float=_finite_float),
+                json_bytes=len(raw),
             )
         except requests.exceptions.JSONDecodeError:
             return _non_json_payload(buffered)

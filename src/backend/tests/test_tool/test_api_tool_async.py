@@ -531,6 +531,21 @@ def test_result_unavailable_retries_original_id_before_the_original_deadline(asy
 
 
 @pytest.mark.django_db
+def test_poll_overflow_finishes_as_protocol_failure(async_tool):
+    tool, scene = async_tool
+    receipt = _response(202, {"data": {"id": "up"}})
+    result = UpstreamResponse("application/json", b'{"data":{"status":"SUCCESS","payload":{"report":1e400}}}')
+    with patch("services.web.tool.executor.tool.requests.request", side_effect=[receipt, result]):
+        record = ToolExecution.objects.get(uid=_run(tool, scene, True)["data"]["execution_id"])
+        _due(record)
+        poll_execution(record.pk)
+    record.refresh_from_db()
+    assert record.status == "failed" and "无效的 JSON" in record.message
+    assert record.finished_at and record.next_poll_at is None
+    assert record.output_data is None
+
+
+@pytest.mark.django_db
 def test_missing_poll_status_cannot_match_literal_none(async_tool):
     tool, scene = async_tool
     tool.config["output_config"]["polling"]["poll_response"]["success_values"] = ["None"]
