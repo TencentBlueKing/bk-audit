@@ -529,6 +529,10 @@
   watch(() => [props.records, props.scene, props.audience], async () => {
     if (!props.isShow || props.fetchPage) return;
     await nextTick();
+    if (props.audience === 'debug') {
+      listRef.value?.silentRefreshList();
+      return;
+    }
     listRef.value?.fetchData({});
   }, { deep: true });
 </script>

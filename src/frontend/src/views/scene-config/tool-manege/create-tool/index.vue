@@ -15,7 +15,9 @@
   to the current version of the project delivered to anyone in the future.
 -->
 <template>
-  <div v-if="!isCreating && !isFailed && !isSuccessful">
+  <div
+    v-if="formData.tool_type === 'api' || (!isCreating && !isFailed && !isSuccessful)"
+    v-show="!isCreating && !isFailed && !isSuccessful">
     <smart-action
       class="create-tools-page"
       :offset-target="getSmartActionOffsetTarget">
@@ -75,6 +77,7 @@
           <component
             :is="ToolTypeComMap[formData.tool_type]"
             v-else-if="isShowComponent"
+            :key="formData.uid"
             ref="comRef"
             :data-search-config-type="formData.data_search_config_type"
             :form-data-config="formData"
@@ -321,11 +324,9 @@
       nextTick(applyEditConfig);
       isEditDataReady.value = true;
     },
-    onFinally: () => {
-      isEditDataReady.value = true;
-    },
   });
-  const showDetailSkeleton = computed(() => isEditMode && !isEditDataReady.value);
+  const showDetailSkeleton = computed(() => isEditMode
+    && (!isEditDataReady.value || formData.value.uid !== route.params.id));
   const detailSkeletonRows = [
     { height: 32, width: 480 },
     { height: 32, width: 480 },
@@ -352,6 +353,7 @@
     isCreating.value = false;
     isFailed.value = false;
     isSuccessful.value = false;
+    if (formData.value.tool_type === 'api') return;
     nextTick(() => {
       comRef.value.setConfigs(formData.value.config);
     });
@@ -366,34 +368,16 @@
   };
 
   const handleSubmit = () => {
-    if (!ensureUsageScene()) return;
+    if (showDetailSkeleton.value || !ensureUsageScene()) return;
     const tastQueue = [formRef.value.validate()];
     if (comRef.value && formData.value.tool_type !== 'api') {
       tastQueue.push(comRef.value.getValue());
     }
-    // 创建时 api 判断是否调试成功
-    if (comRef.value && formData.value.tool_type === 'api') {
-      const debugResult = comRef.value.getDebugResult();
-      if (!debugResult.skipDebug) {
-        if (!debugResult.isDoneDeBug) {
-          messageWarn(t('请先进行接口调试'));
-          return;
-        }
-        if (!debugResult.isSuccess) {
-          messageWarn(t('接口调试失败'));
-          return;
-        }
-      }
-    }
-
-    // api 类型校验分页配置等
-    if (comRef.value && formData.value.tool_type === 'api' && comRef.value.validate) {
-      if (!comRef.value.validate()) {
-        return;
-      }
-    }
 
     Promise.all(tastQueue).then(() => {
+      if (showDetailSkeleton.value) return;
+      // 先等异步表单校验结束，再按当前配置校验调试资格并取提交参数。
+      if (formData.value.tool_type === 'api' && !comRef.value?.validate?.()) return;
       // 获取组件配置
       if (comRef.value?.getFields) {
         if (formData.value.tool_type === 'bk_vision') {
@@ -474,21 +458,8 @@
   };
 
   const isApiDoneDeBug = ref(false);
-  // api工具获取是否调试成功
-  const getIsDoneDeBug = (val: boolean, isEditInfo: boolean, isSuccess: boolean, isSame: boolean) => {
-    if (!isEditMode) {
-      isApiDoneDeBug.value = !val || !isSuccess;
-    } else {
-      if (isSame) {
-        isApiDoneDeBug.value = false;
-      } else if (!isEditInfo && !isSuccess) {
-        isApiDoneDeBug.value = true;
-      } else if (!isEditInfo) {
-        isApiDoneDeBug.value = false;
-      } else {
-        isApiDoneDeBug.value = !val || !isSuccess;
-      }
-    }
+  const getIsDoneDeBug = (passed: boolean) => {
+    isApiDoneDeBug.value = !passed;
   };
 
   watch(() => formData.value.tool_type, (val) => {
@@ -510,12 +481,21 @@
     immediate: true,
   });
 
+  const loadToolDetail = () => {
+    const uid = route.params.id;
+    fetchToolsDetail({ uid }).catch(() => {
+      if (uid === route.params.id) messageWarn('工具详情加载失败，请刷新页面重试');
+    });
+  };
+
   onMounted(() => {
-    if (isEditMode) {
-      fetchToolsDetail({
-        uid: route.params.id,
-      });
-    }
+    if (isEditMode) loadToolDetail();
+  });
+
+  watch(() => route.params.id, (uid) => {
+    if (!uid || route.name !== 'sceneToolEdit') return;
+    isEditDataReady.value = false;
+    loadToolDetail();
   });
 
   useRouterBack(() => {
