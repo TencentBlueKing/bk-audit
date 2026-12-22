@@ -136,7 +136,7 @@
             property="description">
             <bk-input
               v-model="formData.description"
-              :maxlength="100"
+              :maxlength="2000"
               :placeholder="t('请输入说明')"
               :rows="2"
               show-word-limit
@@ -318,8 +318,8 @@
     ],
     description: [
       {
-        validator: (value: string) => `${value || ''}`.length <= 100,
-        message: t('说明最多 100 个字符'),
+        validator: (value: string) => `${value || ''}`.length <= 2000,
+        message: t('说明最多 2000 个字符'),
         trigger: 'change',
       },
     ],
@@ -769,11 +769,11 @@
 
 .bind-actions {
   display: inline-flex;
-  flex: 0 0 56px;
-  gap: var(--bk-theme-space-8);
+  flex: 0 0 44px;
+  gap: var(--bk-theme-space-12);
   align-items: center;
-  justify-content: flex-end;
-  width: 56px;
+  justify-content: flex-start;
+  width: 44px;
 }
 
 .icon-button {

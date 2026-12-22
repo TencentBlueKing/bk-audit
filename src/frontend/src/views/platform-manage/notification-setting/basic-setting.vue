@@ -28,7 +28,7 @@
             <th>{{ t('规则名称') }}</th>
             <th>{{ t('通知类型') }}</th>
             <th>{{ t('窗口') }}</th>
-            <th>{{ t('状态') }}</th>
+            <th>{{ t('启停') }}</th>
             <th>{{ t('操作') }}</th>
           </tr>
         </thead>
@@ -43,10 +43,7 @@
           <tr
             v-for="rule in rules"
             :key="rule.id">
-            <td>
-              <div>{{ rule.name }}</div>
-              <div class="rule-sentence">{{ sentence(rule) }}</div>
-            </td>
+            <td>{{ rule.name }}</td>
             <td>
               <div class="tag-list">
                 <span
@@ -201,7 +198,7 @@
               type="number"
               :with-validate="false" />
           </bk-form-item>
-          <bk-form-item :label="t('状态')">
+          <bk-form-item :label="t('启停')">
             <bk-switcher
               v-model="draft.enabled"
               theme="primary" />
@@ -224,7 +221,7 @@
   </section>
 </template>
 <script setup lang="ts">
-  import { computed, nextTick, reactive, ref } from 'vue';
+  import { computed, nextTick, reactive, ref, watch } from 'vue';
   import { useI18n } from 'vue-i18n';
 
   import useMessage from '@hooks/use-message';
@@ -258,6 +255,7 @@
   interface Emits {
     (event: 'update:rules', value: ConvergenceRule[]): void;
     (event: 'update:proxy', value: ProxyMap): void;
+    (event: 'restore-leave-flag'): void;
   }
 
   const props = defineProps<Props>();
@@ -309,16 +307,6 @@
   const selectableTypes = computed(() => noticeTypes.filter(item => item.convergeSelectable));
   const labelMap = computed(() => Object.fromEntries(noticeTypes.map(item => [item.id, t(item.label)])));
 
-  const typeLabels = (types: string[]) => types.map(id => labelMap.value[id] || id).join('、');
-  const sentence = (rule: ConvergenceRule) => {
-    const status = rule.enabled ? t('启用') : t('停用');
-    return t('{status}：{types}将在 {minutes} 分钟窗口结束后合并发送', {
-      status,
-      types: typeLabels(rule.types),
-      minutes: rule.windowMinutes,
-    });
-  };
-
   const occupiedName = (typeId: string) => {
     const hit = props.rules.find(rule => rule.id !== editingId.value
       && rule.enabled
@@ -333,6 +321,10 @@
     return `${t(item.label)}（${t('已被「{name}」占用', { name: occupied })}）`;
   };
 
+  const restoreLeaveFlag = () => {
+    nextTick(() => emit('restore-leave-flag'));
+  };
+
   const openRule = (rule?: ConvergenceRule) => {
     editingId.value = rule?.id || '';
     draft.name = rule?.name || '';
@@ -341,7 +333,14 @@
     draft.enabled = rule ? rule.enabled : true;
     ruleVisible.value = true;
     nextTick(() => formRef.value?.clearValidate());
+    restoreLeaveFlag();
   };
+
+  watch(ruleVisible, (visible) => {
+    if (!visible) {
+      restoreLeaveFlag();
+    }
+  });
 
   const conflictingEnabled = (types: string[], enabled: boolean, selfId: string) => {
     if (!enabled) {
@@ -496,8 +495,7 @@
   }
 
   .updater,
-  .empty-cell,
-  .rule-sentence {
+  .empty-cell {
     font-size: var(--bk-theme-font-size-sm);
     line-height: var(--bk-theme-line-height-sm);
     color: var(--bk-theme-text-weak);

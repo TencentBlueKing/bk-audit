@@ -119,8 +119,10 @@
                     </bk-form>
                   </div>
                   <assign-rule-fields
+                    :ref="(el: unknown) => setAssignFieldsRef(el, index)"
                     :model-value="rule"
                     :scene-options="sceneOptions"
+                    :template-event-fields="templateEventFields"
                     :variable-groups="deadlineVariableGroups"
                     @update:model-value="(val) => { assignRules[index] = { ...assignRules[index], ...val }; }" />
                 </div>
@@ -134,7 +136,7 @@
             :class="{ 'is-collapsed': defaultRule.collapsed, 'has-assign-rules': assignRules.length }">
             <div
               class="assign-rule-item-header"
-              @click="defaultRule.collapsed = !defaultRule.collapsed">
+              @click="toggleDefaultCollapse">
               <audit-icon
                 class="collapse-icon"
                 :class="{ 'is-collapsed': defaultRule.collapsed }"
@@ -145,8 +147,10 @@
               v-show="!defaultRule.collapsed"
               class="assign-rule-item-content">
               <assign-rule-fields
+                ref="defaultAssignFieldsRef"
                 v-model="defaultRule"
                 :scene-options="sceneOptions"
+                :template-event-fields="templateEventFields"
                 :variable-groups="deadlineVariableGroups" />
             </div>
           </div>
@@ -201,6 +205,9 @@
     isStrategyCloneRoute,
     isStrategyEditRoute,
   } from '../../../utils/strategy-routes';
+  import type { NoticeTemplateMap } from '@/components/notification-template/catalog';
+  import type { TemplateEventField } from '@/components/notification-template/cite-aggregate';
+  import useMessage from '@/hooks/use-message';
   import useRequest from '@/hooks/use-request';
 
   import {
@@ -214,7 +221,7 @@
   } from '../../utils/strategy-protocol';
   import { STRATEGY_SHOW_SAVE_DRAFT_KEY } from '../../composables/use-strategy-config-lock';
 
-  import useMessage from '@/hooks/use-message';
+  import { isCustomTemplate, validateRiskHandleTemplates } from '../step-risk-rules/risk-deadline/validate-template';
 
   interface AssignDeadline {
     deadlineEnabled: boolean;
@@ -228,6 +235,8 @@
     upgradeDelay: string | number;
     upgradeUnit: string;
     upgradeGroupIds: Array<string | number>;
+    templateMode?: 'default' | 'custom';
+    noticeTemplates?: NoticeTemplateMap;
   }
 
   interface AssignRuleItem {
@@ -257,6 +266,7 @@
     upgradeDelay: 14,
     upgradeUnit: 'day',
     upgradeGroupIds: [],
+    templateMode: 'default',
   });
 
   interface IFormData {
@@ -381,6 +391,30 @@
       .filter((item): item is VariableItem => !!item);
     if (!eventItems.length) return [];
     return [{ key: 'event', label: '事件字段', items: eventItems }];
+  });
+  const templateEventFields = computed<TemplateEventField[]>(() => {
+    const basicItems = (props.formData?.event_basic_field_configs || [])
+      .map((item: { field_name?: string; display_name?: string }) => {
+        const fieldName = item.field_name || '';
+        if (!fieldName) return null;
+        return {
+          fieldName,
+          label: item.display_name || fieldName,
+        };
+      })
+      .filter((item: TemplateEventField | null): item is TemplateEventField => !!item);
+    const eventItems = (expectedResult.value || [])
+      .map((item: DatabaseTableFieldModel) => {
+        const fieldName = item.raw_name || item.display_name;
+        if (!fieldName) return null;
+        return {
+          fieldName,
+          label: item.display_name || fieldName,
+          fieldType: item.field_type,
+        };
+      })
+      .filter((item: TemplateEventField | null): item is TemplateEventField => !!item);
+    return [...basicItems, ...eventItems];
   });
   const assignTableFields = computed(() => (
     tableFields.value.length ? tableFields.value : schemaTableFields.value
@@ -568,8 +602,40 @@
 
   const getSmartActionOffsetTarget = () => document.querySelector('.create-strategy-page');
 
-  const toggleCollapse = (index: number) => {
+  const assignFieldsRefs = ref<Array<{ confirmIfTemplateDirty: () => Promise<boolean> } | null>>([]);
+  const defaultAssignFieldsRef = ref<{ confirmIfTemplateDirty: () => Promise<boolean> } | null>(null);
+
+  const setAssignFieldsRef = (el: unknown, index: number) => {
+    assignFieldsRefs.value[index] = el as { confirmIfTemplateDirty: () => Promise<boolean> } | null;
+  };
+
+  const confirmAssignTemplateLeave = async (
+    fields: { confirmIfTemplateDirty: () => Promise<boolean> } | null,
+  ) => {
+    if (!fields?.confirmIfTemplateDirty) {
+      return true;
+    }
+    return fields.confirmIfTemplateDirty();
+  };
+
+  const toggleCollapse = async (index: number) => {
+    if (!assignRules.value[index].collapsed) {
+      const allowed = await confirmAssignTemplateLeave(assignFieldsRefs.value[index]);
+      if (!allowed) {
+        return;
+      }
+    }
     assignRules.value[index].collapsed = !assignRules.value[index].collapsed;
+  };
+
+  const toggleDefaultCollapse = async () => {
+    if (!defaultRule.value.collapsed) {
+      const allowed = await confirmAssignTemplateLeave(defaultAssignFieldsRef.value);
+      if (!allowed) {
+        return;
+      }
+    }
+    defaultRule.value.collapsed = !defaultRule.value.collapsed;
   };
 
   const startEditName = (index: number) => {
@@ -674,8 +740,23 @@
         return false;
       }
       if (!validateOne(rule, rule.name)) return false;
+      if (isCustomTemplate(rule.deadline?.templateMode)) {
+        const templateError = validateRiskHandleTemplates(rule.deadline.noticeTemplates, t);
+        if (templateError) {
+          messageError(t('{label}：{message}', { label: rule.name, message: templateError }));
+          return false;
+        }
+      }
     }
-    return validateOne(defaultRule.value, t('默认分派规则'));
+    if (!validateOne(defaultRule.value, t('默认分派规则'))) return false;
+    if (isCustomTemplate(defaultRule.value.deadline?.templateMode)) {
+      const templateError = validateRiskHandleTemplates(defaultRule.value.deadline.noticeTemplates, t);
+      if (templateError) {
+        messageError(t('{label}：{message}', { label: t('默认分派规则'), message: templateError }));
+        return false;
+      }
+    }
+    return true;
   };
 
   const handlePrevious = () => {

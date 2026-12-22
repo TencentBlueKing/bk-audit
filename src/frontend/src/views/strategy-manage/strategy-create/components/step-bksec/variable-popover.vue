@@ -17,7 +17,11 @@
 <template>
   <div
     class="bksec-var-panel"
-    :class="{ 'is-single-line': singleLine }"
+    :class="{
+      'is-single-line': singleLine,
+      'has-aggregate': showAggregateColumn,
+      'has-sample': showSampleColumn,
+    }"
     data-testid="bksec-variable-picker"
     :style="panelStyle"
     @mousedown="keepFieldFocus">
@@ -28,7 +32,7 @@
       <input
         v-model="keyword"
         class="bksec-var-search-input"
-        :placeholder="t('搜索变量名称或标识')">
+        :placeholder="searchPlaceholder || t('搜索变量名称或标识')">
     </div>
     <div
       v-if="groups.length"
@@ -59,12 +63,21 @@
         class="bksec-var-row"
         @click="handleRowClick($event, item)">
         <span class="bksec-var-name">
-          <span class="bksec-var-label">{{ item.label }}</span>
-          <span class="bksec-var-token">{{ item.insertText }}</span>
+          <show-tooltips-text
+            class="bksec-var-label"
+            :data="item.label"
+            :line="1"
+            placement="top" />
+          <show-tooltips-text
+            class="bksec-var-token"
+            :data="item.insertText"
+            :line="1"
+            placement="top" />
         </span>
         <div
           v-if="showAggregateColumn"
           class="bksec-var-aggregate"
+          :class="{ 'is-collect': collectOn(item) }"
           @click="guardAggregateEvent($event, item)"
           @mousedown="guardAggregateEvent($event, item)">
           <bk-select
@@ -73,7 +86,7 @@
             :clearable="false"
             data-testid="bksec-variable-aggregate"
             :filterable="false"
-            :loading="aggregationLoading"
+            :loading="noticeAggregation ? false : aggregationLoading"
             :model-value="selectedAggregate(item)"
             :popover-options="aggregatePopoverOptions"
             size="small"
@@ -82,7 +95,21 @@
               v-for="option in aggregationOptions(item)"
               :id="option.id"
               :key="option.id"
-              :name="`${option.name}(${option.id})`" />
+              :name="aggregateOptionName(option)" />
+          </bk-select>
+          <bk-select
+            v-if="collectOn(item)"
+            class="bksec-var-delimiter-select"
+            :clearable="false"
+            data-testid="bksec-variable-delimiter"
+            :filterable="false"
+            :model-value="selectedDelimiter(item)"
+            :popover-options="aggregatePopoverOptions"
+            size="small"
+            @change="setDelimiter(item, $event)">
+            <bk-option
+              :id="NOTICE_COLLECT_DELIMITER.id"
+              :name="t(NOTICE_COLLECT_DELIMITER.name)" />
           </bk-select>
         </div>
         <span
@@ -111,6 +138,14 @@
   import ShowTooltipsText from '@/components/show-tooltips-text/index.vue';
 
   import {
+    NOTICE_COLLECT_DELIMITER,
+    defaultNoticeAggregationId,
+    insertNoticeEventAggregate,
+    noticeAggregationOptions,
+    type NoticeAggregateOption,
+  } from '@/components/notification-template/cite-aggregate';
+
+  import {
     type AggregationFunctionOption,
     type VariableGroup,
     type VariableItem,
@@ -127,6 +162,8 @@
     width?: number | string;
     /** 字段名与表达式不换行，超出面板时横向滚动 */
     singleLine?: boolean;
+    aggregationPreset?: 'api' | 'notice';
+    searchPlaceholder?: string;
   }
   interface Emits {
     (e: 'insert', value: string): void;
@@ -135,7 +172,10 @@
   const props = withDefaults(defineProps<Props>(), {
     width: undefined,
     singleLine: false,
+    aggregationPreset: 'api',
+    searchPlaceholder: '',
   });
+  const noticeAggregation = computed(() => props.aggregationPreset === 'notice');
   const emit = defineEmits<Emits>();
   const panelStyle = computed<CSSProperties>(() => {
     if (props.width === undefined || props.width === '') return {};
@@ -153,6 +193,7 @@
   const keyword = ref('');
   const activeKey = ref<VariableGroup['key']>('risk');
   const aggregateSelections = ref<Record<string, string>>({});
+  const delimiterSelections = ref<Record<string, string>>({});
   const aggregatePopoverOptions = { boundary: 'parent' };
 
   const {
@@ -200,16 +241,23 @@
   const aggregationList = computed(() => (
     Array.isArray(aggregationLists.value) ? aggregationLists.value : []
   ));
-  const aggregationOptions = (item: VariableItem) => aggregationOptionsForField(
-    aggregationList.value,
-    item.fieldType,
+  const aggregationOptions = (item: VariableItem) => (
+    noticeAggregation.value
+      ? noticeAggregationOptions(item.fieldType, eventFieldName(item))
+      : aggregationOptionsForField(aggregationList.value, item.fieldType)
+  );
+  const aggregateOptionName = (option: AggregationFunctionOption | NoticeAggregateOption) => (
+    noticeAggregation.value ? t(option.name) : `${option.name}(${option.id})`
+  );
+  const eventFieldName = (item: VariableItem) => (
+    item.token.startsWith('event.') ? item.token.slice('event.'.length) : item.token
   );
   const selectionKey = (item: VariableItem) => `${activeKey.value}:${item.token}`;
   const selectedAggregate = (item: VariableItem) => {
     const options = aggregationOptions(item);
     const saved = aggregateSelections.value[selectionKey(item)];
     if (saved && options.some(option => option.id === saved)) return saved;
-    return defaultAggregationId(options);
+    return noticeAggregation.value ? defaultNoticeAggregationId() : defaultAggregationId(options);
   };
   const setAggregate = (item: VariableItem, value: unknown) => {
     const id = typeof value === 'string' || typeof value === 'number' ? String(value) : '';
@@ -219,8 +267,31 @@
       [selectionKey(item)]: id,
     };
   };
+  const collectOn = (item: VariableItem) => (
+    noticeAggregation.value && aggregateOn(item) && selectedAggregate(item) === 'collect'
+  );
+  const selectedDelimiter = (item: VariableItem) => (
+    delimiterSelections.value[selectionKey(item)] || NOTICE_COLLECT_DELIMITER.id
+  );
+  const setDelimiter = (item: VariableItem, value: unknown) => {
+    const id = typeof value === 'string' || typeof value === 'number' ? String(value) : '';
+    if (!id) return;
+    delimiterSelections.value = {
+      ...delimiterSelections.value,
+      [selectionKey(item)]: id,
+    };
+  };
   const resolveInsert = (item: VariableItem) => {
     if (!aggregateOn(item)) return item.insertText;
+    if (noticeAggregation.value) {
+      return insertNoticeEventAggregate(
+        item.insertText,
+        selectedAggregate(item),
+        item.fieldType,
+        eventFieldName(item),
+        selectedDelimiter(item),
+      );
+    }
     return insertTextWithAggregate(item.insertText, selectedAggregate(item));
   };
   const guardAggregateEvent = (event: MouseEvent, item: VariableItem) => {
@@ -233,6 +304,7 @@
   };
 
   watch(aggregateRequested, (enabled) => {
+    if (noticeAggregation.value) return;
     if (enabled && !aggregationList.value.length) {
       fetchAggregationFunctions();
     }
@@ -263,6 +335,74 @@
   overflow: auto;
 }
 
+.bksec-var-panel.is-single-line.has-sample .bksec-var-list,
+.bksec-var-panel.is-single-line.has-aggregate .bksec-var-list {
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+}
+
+.bksec-var-panel.is-single-line.has-sample:not(.has-aggregate) .bksec-var-row {
+  display: grid;
+  grid-column: auto;
+  grid-template-columns: 300px 122px minmax(0, 1fr);
+  width: 100%;
+  padding: 0;
+  gap: 0;
+}
+
+.bksec-var-panel.is-single-line.has-aggregate .bksec-var-row {
+  display: grid;
+  grid-column: auto;
+  grid-template-columns: 205px 146px 46px 122px minmax(0, 1fr);
+  width: 100%;
+  padding: 0;
+  gap: 0;
+}
+
+.bksec-var-panel.is-single-line.has-aggregate .bksec-var-sample {
+  grid-column: 4;
+}
+
+.bksec-var-panel.is-single-line.has-sample .bksec-var-insert,
+.bksec-var-panel.is-single-line.has-aggregate .bksec-var-insert {
+  justify-self: end;
+  padding-right: var(--bk-theme-space-12);
+}
+
+.bksec-var-panel.is-single-line.has-aggregate .bksec-var-insert {
+  grid-column: 5;
+}
+
+.bksec-var-panel.is-single-line.has-sample .bksec-var-name,
+.bksec-var-panel.is-single-line.has-aggregate .bksec-var-name {
+  display: flex;
+  min-width: 0;
+  padding-left: var(--bk-theme-space-12);
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+
+.bksec-var-panel.is-single-line.has-sample .bksec-var-label,
+.bksec-var-panel.is-single-line.has-aggregate .bksec-var-label,
+.bksec-var-panel.is-single-line.has-sample .bksec-var-token,
+.bksec-var-panel.is-single-line.has-aggregate .bksec-var-token {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.bksec-var-panel.is-single-line.has-sample .bksec-var-label,
+.bksec-var-panel.is-single-line.has-aggregate .bksec-var-label {
+  padding-left: 0;
+  flex: none;
+}
+
+.bksec-var-panel.is-single-line.has-sample .bksec-var-token,
+.bksec-var-panel.is-single-line.has-aggregate .bksec-var-token {
+  min-width: 0;
+}
+
 .bksec-var-panel.is-single-line .bksec-var-empty {
   grid-column: 1 / -1;
 }
@@ -273,12 +413,13 @@
   grid-template-columns: subgrid;
   align-items: center;
   width: auto;
+  min-height: var(--bk-theme-space-32);
   padding: 0;
   gap: 0;
 }
 
 .bksec-var-panel.is-single-line .bksec-var-row:hover {
-  background: var(--bk-theme-surface-page);
+  background: var(--bk-theme-surface-muted);
 }
 
 .bksec-var-panel.is-single-line .bksec-var-name {
@@ -288,8 +429,6 @@
 .bksec-var-panel.is-single-line .bksec-var-label,
 .bksec-var-panel.is-single-line .bksec-var-token,
 .bksec-var-panel.is-single-line .bksec-var-insert {
-  padding-top: var(--bk-theme-space-6);
-  padding-bottom: var(--bk-theme-space-6);
   white-space: nowrap;
   overflow-wrap: normal;
 }
@@ -400,7 +539,8 @@
 
 .bksec-var-row {
   display: flex;
-  width: 100%;padding: var(--bk-theme-space-6) var(--bk-theme-space-12);
+  width: 100%;
+  padding: var(--bk-theme-space-6) var(--bk-theme-space-12);
   text-align: left;
   cursor: pointer;
   background: var(--bk-theme-surface-default);
@@ -429,6 +569,10 @@
   overflow-wrap: anywhere;
 }
 
+.bksec-var-name :deep(.show-tooltips-text) {
+  min-width: 0;
+}
+
 .bksec-var-label {
   color: var(--bk-theme-text-default);
 }
@@ -438,12 +582,51 @@
 }
 
 .bksec-var-aggregate {
+  display: flex;
   flex: none;
   width: 146px;
+  align-items: center;
+  gap: var(--bk-theme-space-6);
 }
 
-.bksec-var-aggregate-select {
+.bksec-var-aggregate-select,
+.bksec-var-delimiter-select {
   width: 100%;
+}
+
+.bksec-var-aggregate.is-collect .bksec-var-aggregate-select {
+  width: 84px;
+}
+
+.bksec-var-aggregate.is-collect .bksec-var-delimiter-select {
+  width: 56px;
+}
+
+.bksec-var-aggregate.is-collect :deep(.bk-input--text) {
+  padding-left: var(--bk-theme-space-4);
+  padding-right: calc(var(--bk-theme-space-16) + var(--bk-theme-space-4));
+}
+
+.bksec-var-aggregate :deep(.bk-input),
+.bksec-var-aggregate :deep(.bk-input--text) {
+  background-color: var(--bk-theme-surface-soft);
+}
+
+.bksec-var-aggregate :deep(.angle-down) {
+  background-color: transparent;
+}
+
+.bksec-var-aggregate :deep(.bk-input),
+.bksec-var-aggregate :deep(.bk-input:hover:not(.is-disabled):not(.is-simplicity)),
+.bksec-var-aggregate :deep(.bk-input.is-focused),
+.bksec-var-aggregate :deep(.bk-input.is-focused:hover) {
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.bksec-var-row:hover .bksec-var-aggregate :deep(.bk-input),
+.bksec-var-row:hover .bksec-var-aggregate :deep(.bk-input--text) {
+  background-color: var(--bk-theme-surface-soft);
 }
 
 .bksec-var-sample {
@@ -451,6 +634,8 @@
   flex: none;
   width: 122px;
   min-width: 0;
+  font-size: var(--bk-theme-font-size-sm);
+  line-height: var(--bk-theme-line-height-sm);
   color: var(--bk-theme-text-default);
 }
 

@@ -151,7 +151,9 @@
                   placement="bottom-end"
                   theme="light"
                   trigger="click"
-                  width="350">
+                  :width="citePopoverWidth"
+                  @after-hidden="handleCitePopoverHidden"
+                  @after-show="handleCitePopoverShow">
                   <button
                     class="cite-entry"
                     type="button">
@@ -162,7 +164,11 @@
                   </button>
                   <template #content>
                     <variable-popover
+                      :aggregation-preset="citeAggregationPreset"
                       :groups="variableGroups"
+                      :search-placeholder="strategyCite ? t('搜索字段名或字段中文名') : undefined"
+                      :single-line="strategyCite"
+                      :width="strategyCite ? citePopoverWidth : undefined"
                       @insert="insertFromPopover" />
                   </template>
                 </bk-popover>
@@ -186,7 +192,9 @@
                 placement="bottom-end"
                 theme="light"
                 trigger="click"
-                width="350">
+                :width="citePopoverWidth"
+                @after-hidden="handleCitePopoverHidden"
+                @after-show="handleCitePopoverShow">
                 <button
                   class="cite-entry"
                   type="button">
@@ -197,7 +205,11 @@
                 </button>
                 <template #content>
                   <variable-popover
+                    :aggregation-preset="citeAggregationPreset"
                     :groups="variableGroups"
+                    :search-placeholder="strategyCite ? t('搜索字段名或字段中文名') : undefined"
+                    :single-line="strategyCite"
+                    :width="strategyCite ? citePopoverWidth : undefined"
                     @insert="insertFromPopover" />
                 </template>
               </bk-popover>
@@ -214,7 +226,7 @@
               ref="bodyRef"
               v-model="buffer.body"
               class="body-input"
-              @input="markDirty" />
+              @input="handleBodyInput" />
             <div
               v-else-if="channel === 'mail'"
               class="mail-source">
@@ -244,7 +256,9 @@
         </div>
         <div class="preview-pane">
           <div class="preview-head">
-            <div class="preview-title">{{ t('效果预览') }}</div>
+            <div class="preview-title-row">
+              <div class="preview-title">{{ t('效果预览') }}</div>
+            </div>
             <div
               v-if="!previewEmpty"
               class="preview-toolbar">
@@ -386,6 +400,22 @@
         </div>
       </div>
       <div
+        v-if="showRestoreAction"
+        class="restore-row">
+        <div class="restore-slot">
+          <bk-button
+            class="preview-restore"
+            text
+            theme="primary"
+            @click="emit('restore-default')">
+            <audit-icon
+              class="preview-restore-icon"
+              type="redo" />
+            {{ t('恢复平台默认') }}
+          </bk-button>
+        </div>
+      </div>
+      <div
         v-if="mode === 'edit' && !channelTabs"
         class="editor-actions">
         <bk-button
@@ -498,6 +528,8 @@
   import {
     computed,
     nextTick,
+    onBeforeUnmount,
+    onMounted,
     reactive,
     ref,
     watch,
@@ -523,6 +555,10 @@
     sampleValues,
   } from './catalog';
   import {
+    noticeEventInsertText,
+    type TemplateEventField,
+  } from './cite-aggregate';
+  import {
     type PreviewPiece,
     parsePreview,
     renderTemplate,
@@ -541,6 +577,9 @@
     channelTabs?: boolean;
     /** 当前策略还没有风险时，预览区只展示空态，不出现策略选择 */
     previewEmpty?: boolean;
+    showRestoreDefault?: boolean;
+    /** 策略侧模板：传入后展示风险字段和事件字段，事件字段带聚合 */
+    citeEventFields?: TemplateEventField[];
   }
   interface Emits {
     (event: 'update:modelValue', value: NoticeTemplateMap): void;
@@ -548,16 +587,22 @@
     (event: 'update:dirty', value: boolean): void;
     (event: 'request-edit'): void;
     (event: 'request-preview'): void;
+    (event: 'restore-default'): void;
   }
 
   const props = withDefaults(defineProps<Props>(), {
     allowTypeSwitch: true,
     channelTabs: false,
     previewEmpty: false,
+    showRestoreDefault: false,
+    citeEventFields: undefined,
   });
   const emit = defineEmits<Emits>();
   const { t } = useI18n();
   const { messageSuccess, messageError, messageWarn } = useMessage();
+  const showRestoreAction = computed(() => (
+    props.channelTabs && props.showRestoreDefault && props.mode === 'edit'
+  ));
   const channel = ref<NoticeChannel>('wecom');
   const testVisible = ref(false);
   const sendMethod = ref<'wecom' | 'group'>('wecom');
@@ -663,16 +708,106 @@
       }
       return { kind, parts: highlightParts(line) };
     }));
-  const variableGroups = computed<VariableGroup[]>(() => [{
-    key: 'risk',
-    label: '可用变量',
-    items: currentType.value.variables.map(item => ({
-      token: item.key,
-      label: t(item.label),
-      sample: sampleValues[item.key] || '',
-      insertText: `{{${item.key}}}`,
-    })),
-  }]);
+  const strategyCite = computed(() => props.citeEventFields !== undefined);
+  const citePopoverWidth = computed(() => (strategyCite.value ? 600 : 350));
+  const citePopoverOpen = ref(false);
+  let citePopoverObserver: MutationObserver | null = null;
+  const stopCitePopoverWatch = () => {
+    citePopoverObserver?.disconnect();
+    citePopoverObserver = null;
+  };
+  const keepCitePopoverInSlider = () => {
+    if (!strategyCite.value || !citePopoverOpen.value) return;
+    const pop = document.querySelector('.notice-var-popover.visible') as HTMLElement | null;
+    const slider = document.querySelector('.notice-template-sideslider .bk-modal-content') as HTMLElement | null;
+    if (!pop || !slider) return;
+    const popRect = pop.getBoundingClientRect();
+    const sliderRect = slider.getBoundingClientRect();
+    const body = document.querySelector('.is-channel-tabs .template-body') as HTMLElement | null;
+    const inset = body
+      ? Number.parseFloat(getComputedStyle(body).paddingLeft) || 0
+      : Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--bk-theme-space-40')) || 0;
+    const minLeft = sliderRect.left + inset;
+    let dx = 0;
+    if (popRect.left < minLeft) {
+      dx = minLeft - popRect.left;
+    }
+    if (popRect.right + dx > sliderRect.right) {
+      dx -= popRect.right + dx - sliderRect.right;
+    }
+    if (!dx) return;
+    const transform = getComputedStyle(pop).transform;
+    const matrix = transform === 'none' ? new DOMMatrixReadOnly() : new DOMMatrixReadOnly(transform);
+    pop.style.transform = `translate3d(${matrix.m41 + dx}px, ${matrix.m42}px, 0)`;
+  };
+  const watchCitePopoverPosition = () => {
+    stopCitePopoverWatch();
+    const pop = document.querySelector('.notice-var-popover.visible') as HTMLElement | null;
+    if (!pop) return;
+    citePopoverObserver = new MutationObserver(() => {
+      keepCitePopoverInSlider();
+    });
+    citePopoverObserver.observe(pop, {
+      attributes: true,
+      attributeFilter: ['style'],
+    });
+  };
+  const handleCitePopoverShow = () => {
+    citePopoverOpen.value = true;
+    nextTick(() => {
+      watchCitePopoverPosition();
+      keepCitePopoverInSlider();
+      requestAnimationFrame(keepCitePopoverInSlider);
+    });
+  };
+  const handleCitePopoverHidden = () => {
+    citePopoverOpen.value = false;
+    stopCitePopoverWatch();
+  };
+  const citeAggregationPreset = computed(() => (strategyCite.value ? 'notice' : 'api'));
+  const variableGroups = computed<VariableGroup[]>(() => {
+    if (!strategyCite.value) {
+      return [{
+        key: 'risk',
+        label: '可用变量',
+        items: currentType.value.variables.map(item => ({
+          token: item.key,
+          label: t(item.label),
+          sample: sampleValues[item.key] || '',
+          insertText: `{{${item.key}}}`,
+        })),
+      }];
+    }
+    return [
+      {
+        key: 'risk',
+        label: '风险字段',
+        showSample: true,
+        items: currentType.value.variables.map(item => ({
+          token: item.key,
+          label: t(item.label),
+          sample: '',
+          insertText: `{{${item.key}}}`,
+          showSample: true,
+        })),
+      },
+      {
+        key: 'event',
+        label: '事件字段',
+        showAggregate: true,
+        showSample: true,
+        items: (props.citeEventFields || []).map(item => ({
+          token: `event.${item.fieldName}`,
+          label: item.label,
+          sample: '',
+          insertText: noticeEventInsertText(item.fieldName),
+          fieldType: item.fieldType,
+          showAggregate: true,
+          showSample: true,
+        })),
+      },
+    ];
+  });
   const subjectParts = computed(() => highlightParts(sourceContent.value.subject));
   const renderedBody = computed(() => renderTemplate(
     sourceContent.value.body,
@@ -769,7 +904,7 @@
       return t('示例播报约 {seconds} 秒', { seconds: voiceSeconds(renderedBody.value) });
     }
     if (channel.value === 'wecom') {
-      return t('例渲染 {length} / 2048 字符', { length: textLength(renderedBody.value) });
+      return t('示例渲染 {length} / 2048 字符', { length: textLength(renderedBody.value) });
     }
     return '';
   });
@@ -782,13 +917,32 @@
     emit('update:dirty', false);
   };
 
+  const resizeBodyInput = () => {
+    const el = bodyRef.value;
+    if (!el) {
+      return;
+    }
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight}px`;
+  };
+
   watch(() => [props.noticeType, channel.value, props.mode], () => {
     copyCommitted();
+    nextTick(resizeBodyInput);
   }, { immediate: true });
+
+  watch(() => buffer.body, () => {
+    nextTick(resizeBodyInput);
+  });
 
   const markDirty = () => {
     dirty.value = true;
     emit('update:dirty', true);
+  };
+
+  const handleBodyInput = () => {
+    markDirty();
+    resizeBodyInput();
   };
 
   const confirmIfDirty = async () => {
@@ -796,11 +950,15 @@
       return true;
     }
     const { changeConfirm } = await import('@utils/assist');
+    const previous = window.changeConfirm;
+    window.changeConfirm = true;
     try {
       await changeConfirm();
       return true;
     } catch {
       return false;
+    } finally {
+      window.changeConfirm = previous;
     }
   };
 
@@ -841,6 +999,7 @@
     buffer.body = next;
     markDirty();
     requestAnimationFrame(() => {
+      resizeBodyInput();
       bodyRef.value?.focus();
       bodyRef.value?.setSelectionRange(cursor, cursor);
     });
@@ -1021,8 +1180,18 @@
     messageWarn(t('试听未实际播报'));
   };
 
+  onMounted(() => {
+    window.addEventListener('resize', keepCitePopoverInSlider);
+  });
+  onBeforeUnmount(() => {
+    window.removeEventListener('resize', keepCitePopoverInSlider);
+    stopCitePopoverWatch();
+  });
+
   defineExpose({
     revert: copyCommitted,
+    confirmIfDirty,
+    isDirty: () => dirty.value,
   });
 </script>
 <style lang="postcss" scoped>
@@ -1085,13 +1254,42 @@
     gap: var(--bk-theme-space-16);
     align-items: stretch;
     min-height: 0;
-    padding: 0 var(--bk-theme-space-40);
+    padding: 0 var(--bk-theme-space-40) var(--bk-theme-space-16);
     overflow: auto;
   }
 
   .is-channel-tabs .editor-layout {
-    flex: 0 0 671px;
-    height: 671px;
+    flex: none;
+    align-items: stretch;
+    height: auto;
+  }
+
+  .is-channel-tabs .source-column,
+  .is-channel-tabs .preview-pane {
+    height: auto;
+  }
+
+  .is-channel-tabs .source-box,
+  .is-channel-tabs .preview-card,
+  .is-channel-tabs .mail-preview,
+  .is-channel-tabs .sms-preview,
+  .is-channel-tabs .voice-preview,
+  .is-channel-tabs .preview-empty {
+    flex: 1;
+  }
+
+  .is-channel-tabs .body-input {
+    overflow: hidden;
+  }
+
+  .is-channel-tabs .source-text,
+  .is-channel-tabs .mail-source,
+  .is-channel-tabs .preview-card,
+  .is-channel-tabs .mail-preview,
+  .is-channel-tabs .sms-preview,
+  .is-channel-tabs .voice-preview,
+  .is-channel-tabs .preview-empty {
+    overflow: visible;
   }
 
   .is-channel-tabs .preview-card,
@@ -1113,6 +1311,47 @@
     padding: var(--bk-theme-space-8) var(--bk-theme-space-40);
     background: var(--bk-theme-sideslider-footer-bg);
     box-shadow: 0 -4px 3px rgb(0 0 0 / 8%);
+  }
+
+  .preview-title-row {
+    display: flex;
+    gap: var(--bk-theme-space-8);
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .restore-row {
+    display: flex;
+    flex-shrink: 0;
+    gap: var(--bk-theme-space-16);
+  }
+
+  .restore-slot {
+    display: flex;
+    flex: 1;
+    justify-content: flex-end;
+    min-width: 0;
+  }
+
+  .restore-row::after {
+    flex-shrink: 0;
+    width: 400px;
+    content: '';
+  }
+
+  .preview-restore {
+    flex-shrink: 0;
+    font-size: var(--bk-theme-font-size-sm);
+    line-height: var(--bk-theme-line-height-sm);
+
+    :deep(.bk-button-text) {
+      gap: var(--bk-theme-space-4);
+    }
+  }
+
+  .preview-restore-icon {
+    font-size: var(--bk-theme-font-size-sm);
+    line-height: var(--bk-theme-line-height-sm);
   }
 
   .channel-tab-action {
@@ -1446,6 +1685,7 @@
     gap: 4px;
     min-height: 240px;
     padding-right: 64px;
+    overflow: visible;
     font-family: var(--bk-theme-font-family);
     font-size: var(--bk-theme-font-size-sm);
     line-height: var(--bk-theme-line-height-sm);
@@ -1475,6 +1715,7 @@
     width: 100%;
     min-height: 280px;
     padding: 12px 16px;
+    overflow: hidden;
     font-family: var(--bk-theme-font-family);
     font-size: var(--bk-theme-font-size-sm);
     line-height: 20px;
@@ -1483,12 +1724,14 @@
     background: transparent;
     border: 0;
     outline: none;
+    field-sizing: content;
   }
 
   .source-text {
     min-height: 240px;
     padding-right: 64px;
     margin: 0;
+    overflow: visible;
     font-family: var(--bk-theme-font-family);
     font-size: var(--bk-theme-font-size-sm);
     line-height: var(--bk-theme-line-height-sm);
@@ -1521,6 +1764,7 @@
     flex-shrink: 0;
     gap: var(--bk-theme-space-12);
     width: 400px;
+    overflow: visible;
   }
 
   .preview-empty {
@@ -1565,8 +1809,8 @@
     align-items: stretch;
   }
 
-  .preview-head .preview-title {
-    align-self: flex-start;
+  .preview-head .preview-title-row {
+    width: 100%;
   }
 
   .preview-head .preview-toolbar {
@@ -1669,6 +1913,7 @@
     align-items: flex-start;
     min-height: 280px;
     padding: var(--bk-theme-space-16);
+    overflow: visible;
     background: var(--bk-theme-surface-subtle);
     border: 1px solid var(--bk-theme-border-weak);
     border-radius: var(--bk-theme-card-radius);
@@ -1713,7 +1958,7 @@
   }
 
   .message-field span.wecom-comment {
-    color: var(--bk-theme-text-weak);
+    color: var(--bk-theme-text-default);
   }
 
   .message-field span.wecom-warning {
@@ -1771,6 +2016,7 @@
     gap: var(--bk-theme-space-8);
     min-height: 280px;
     padding: var(--bk-theme-space-16);
+    overflow: visible;
     background: var(--bk-theme-surface-subtle);
     border: 1px solid var(--bk-theme-border-weak);
     border-radius: var(--bk-theme-card-radius);
@@ -1840,9 +2086,12 @@
 
   .voice-preview {
     display: flex;
+    flex: 1;
     flex-direction: column;
     gap: var(--bk-theme-space-12);
+    min-height: 280px;
     padding: var(--bk-theme-space-16);
+    overflow: visible;
     color: var(--bk-theme-color-neutral-11);
     background: var(--bk-theme-color-neutral-2);
     border-radius: var(--bk-theme-radius-8);
@@ -2013,6 +2262,144 @@
     background: var(--bk-theme-color-neutral-8);
     border-color: transparent;
     border-radius: var(--bk-theme-tag-radius);
+  }
+
+  .body-input,
+  .source-text,
+  .mail-source,
+  .preview-card,
+  .mail-preview,
+  .sms-preview,
+  .voice-preview,
+  .is-channel-tabs .template-body {
+    scrollbar-width: thin;
+    scrollbar-color: var(--bk-theme-border-default) transparent;
+  }
+
+  .body-input::-webkit-scrollbar,
+  .source-text::-webkit-scrollbar,
+  .mail-source::-webkit-scrollbar,
+  .preview-card::-webkit-scrollbar,
+  .mail-preview::-webkit-scrollbar,
+  .sms-preview::-webkit-scrollbar,
+  .voice-preview::-webkit-scrollbar,
+  .is-channel-tabs .template-body::-webkit-scrollbar {
+    width: 4px;
+    height: 4px;
+    appearance: none;
+  }
+
+  .body-input::-webkit-scrollbar-track,
+  .source-text::-webkit-scrollbar-track,
+  .mail-source::-webkit-scrollbar-track,
+  .preview-card::-webkit-scrollbar-track,
+  .mail-preview::-webkit-scrollbar-track,
+  .sms-preview::-webkit-scrollbar-track,
+  .voice-preview::-webkit-scrollbar-track,
+  .is-channel-tabs .template-body::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .body-input::-webkit-scrollbar-thumb,
+  .source-text::-webkit-scrollbar-thumb,
+  .mail-source::-webkit-scrollbar-thumb,
+  .preview-card::-webkit-scrollbar-thumb,
+  .mail-preview::-webkit-scrollbar-thumb,
+  .sms-preview::-webkit-scrollbar-thumb,
+  .voice-preview::-webkit-scrollbar-thumb,
+  .is-channel-tabs .template-body::-webkit-scrollbar-thumb {
+    background-color: var(--bk-theme-border-default);
+    border-radius: var(--bk-theme-radius-full);
+  }
+
+  .body-input::-webkit-scrollbar-thumb:hover,
+  .source-text::-webkit-scrollbar-thumb:hover,
+  .mail-source::-webkit-scrollbar-thumb:hover,
+  .preview-card::-webkit-scrollbar-thumb:hover,
+  .mail-preview::-webkit-scrollbar-thumb:hover,
+  .sms-preview::-webkit-scrollbar-thumb:hover,
+  .voice-preview::-webkit-scrollbar-thumb:hover,
+  .is-channel-tabs .template-body::-webkit-scrollbar-thumb:hover {
+    background-color: var(--bk-theme-border-strong);
+  }
+
+  .body-input::-webkit-scrollbar-button,
+  .source-text::-webkit-scrollbar-button,
+  .mail-source::-webkit-scrollbar-button,
+  .preview-card::-webkit-scrollbar-button,
+  .mail-preview::-webkit-scrollbar-button,
+  .sms-preview::-webkit-scrollbar-button,
+  .voice-preview::-webkit-scrollbar-button,
+  .is-channel-tabs .template-body::-webkit-scrollbar-button,
+  .body-input::-webkit-scrollbar-button:single-button,
+  .source-text::-webkit-scrollbar-button:single-button,
+  .mail-source::-webkit-scrollbar-button:single-button,
+  .preview-card::-webkit-scrollbar-button:single-button,
+  .mail-preview::-webkit-scrollbar-button:single-button,
+  .sms-preview::-webkit-scrollbar-button:single-button,
+  .voice-preview::-webkit-scrollbar-button:single-button,
+  .is-channel-tabs .template-body::-webkit-scrollbar-button:single-button,
+  .body-input::-webkit-scrollbar-button:vertical:start:decrement,
+  .source-text::-webkit-scrollbar-button:vertical:start:decrement,
+  .mail-source::-webkit-scrollbar-button:vertical:start:decrement,
+  .preview-card::-webkit-scrollbar-button:vertical:start:decrement,
+  .mail-preview::-webkit-scrollbar-button:vertical:start:decrement,
+  .sms-preview::-webkit-scrollbar-button:vertical:start:decrement,
+  .voice-preview::-webkit-scrollbar-button:vertical:start:decrement,
+  .is-channel-tabs .template-body::-webkit-scrollbar-button:vertical:start:decrement,
+  .body-input::-webkit-scrollbar-button:vertical:start:increment,
+  .source-text::-webkit-scrollbar-button:vertical:start:increment,
+  .mail-source::-webkit-scrollbar-button:vertical:start:increment,
+  .preview-card::-webkit-scrollbar-button:vertical:start:increment,
+  .mail-preview::-webkit-scrollbar-button:vertical:start:increment,
+  .sms-preview::-webkit-scrollbar-button:vertical:start:increment,
+  .voice-preview::-webkit-scrollbar-button:vertical:start:increment,
+  .is-channel-tabs .template-body::-webkit-scrollbar-button:vertical:start:increment,
+  .body-input::-webkit-scrollbar-button:vertical:end:decrement,
+  .source-text::-webkit-scrollbar-button:vertical:end:decrement,
+  .mail-source::-webkit-scrollbar-button:vertical:end:decrement,
+  .preview-card::-webkit-scrollbar-button:vertical:end:decrement,
+  .mail-preview::-webkit-scrollbar-button:vertical:end:decrement,
+  .sms-preview::-webkit-scrollbar-button:vertical:end:decrement,
+  .voice-preview::-webkit-scrollbar-button:vertical:end:decrement,
+  .is-channel-tabs .template-body::-webkit-scrollbar-button:vertical:end:decrement,
+  .body-input::-webkit-scrollbar-button:vertical:end:increment,
+  .source-text::-webkit-scrollbar-button:vertical:end:increment,
+  .mail-source::-webkit-scrollbar-button:vertical:end:increment,
+  .preview-card::-webkit-scrollbar-button:vertical:end:increment,
+  .mail-preview::-webkit-scrollbar-button:vertical:end:increment,
+  .sms-preview::-webkit-scrollbar-button:vertical:end:increment,
+  .voice-preview::-webkit-scrollbar-button:vertical:end:increment,
+  .is-channel-tabs .template-body::-webkit-scrollbar-button:vertical:end:increment,
+  .body-input::-webkit-scrollbar-button:single-button:vertical:decrement,
+  .source-text::-webkit-scrollbar-button:single-button:vertical:decrement,
+  .mail-source::-webkit-scrollbar-button:single-button:vertical:decrement,
+  .preview-card::-webkit-scrollbar-button:single-button:vertical:decrement,
+  .mail-preview::-webkit-scrollbar-button:single-button:vertical:decrement,
+  .sms-preview::-webkit-scrollbar-button:single-button:vertical:decrement,
+  .voice-preview::-webkit-scrollbar-button:single-button:vertical:decrement,
+  .is-channel-tabs .template-body::-webkit-scrollbar-button:single-button:vertical:decrement,
+  .body-input::-webkit-scrollbar-button:single-button:vertical:increment,
+  .source-text::-webkit-scrollbar-button:single-button:vertical:increment,
+  .mail-source::-webkit-scrollbar-button:single-button:vertical:increment,
+  .preview-card::-webkit-scrollbar-button:single-button:vertical:increment,
+  .mail-preview::-webkit-scrollbar-button:single-button:vertical:increment,
+  .sms-preview::-webkit-scrollbar-button:single-button:vertical:increment,
+  .voice-preview::-webkit-scrollbar-button:single-button:vertical:increment,
+  .is-channel-tabs .template-body::-webkit-scrollbar-button:single-button:vertical:increment,
+  .body-input::-webkit-scrollbar-corner,
+  .source-text::-webkit-scrollbar-corner,
+  .mail-source::-webkit-scrollbar-corner,
+  .preview-card::-webkit-scrollbar-corner,
+  .mail-preview::-webkit-scrollbar-corner,
+  .sms-preview::-webkit-scrollbar-corner,
+  .voice-preview::-webkit-scrollbar-corner,
+  .is-channel-tabs .template-body::-webkit-scrollbar-corner {
+    display: none;
+    width: 0;
+    height: 0;
+    background: transparent;
+    appearance: none;
   }
 </style>
 <style lang="postcss">

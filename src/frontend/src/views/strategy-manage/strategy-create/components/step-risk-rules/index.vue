@@ -293,7 +293,7 @@
                         <bk-input
                           v-model="rule.risk_hazard"
                           class="rule-text-count"
-                          :maxlength="100"
+                          :maxlength="2000"
                           :placeholder="t('请输入')"
                           :rows="2"
                           show-word-limit
@@ -308,7 +308,7 @@
                         <bk-input
                           v-model="rule.risk_guidance"
                           class="rule-text-count"
-                          :maxlength="100"
+                          :maxlength="2000"
                           :placeholder="t('请输入')"
                           :rows="2"
                           show-word-limit
@@ -322,8 +322,10 @@
                     v-if="showRuleNoticeGroups"
                     class="rule-section">
                     <risk-deadline
+                      :ref="(el: unknown) => setDeadlineRef(el, index)"
                       v-model="rule.deadline"
                       :variable-groups="deadlineVariableGroups"
+                      :template-event-fields="templateEventFields"
                       :group-list="groupList"
                       :check-result-map="checkResultMap"
                       :loading="isGroupLoading"
@@ -393,6 +395,7 @@
   import StrategyFieldEvent from '@model/strategy/strategy-field-event';
   import StrategyModel from '@model/strategy/strategy';
 
+  import type { NoticeTemplateMap } from '@/components/notification-template/catalog';
   import useMessage from '@/hooks/use-message';
   import useRequest from '@/hooks/use-request';
   import { getSceneSystemParams } from '@/utils/assist/scene-system-params';
@@ -404,8 +407,10 @@
   import ReferenceModel from '../step1/components/reference-model/index.vue';
   import NoticeGroupSelect from '../step3/components/notice-group-select.vue';
   import RiskDeadline from './risk-deadline/index.vue';
+  import { isCustomTemplate, validateRiskHandleTemplates } from './risk-deadline/validate-template';
   import VariablePopover from '../step-bksec/variable-popover.vue';
   import type { VariableGroup, VariableItem } from '../step-bksec/variable-groups';
+  import type { TemplateEventField } from '@/components/notification-template/cite-aggregate';
 
   import {
     getStrategyRouteNames,
@@ -453,6 +458,8 @@
       upgradeDelay: string | number;
       upgradeUnit: string;
       upgradeGroupIds: Array<string | number>;
+      templateMode?: 'default' | 'custom';
+      noticeTemplates?: NoticeTemplateMap;
     };
   }
 
@@ -607,6 +614,35 @@
     return groups.map(group => ({ ...group }));
   });
 
+  const templateEventFields = computed<TemplateEventField[]>(() => {
+    const configuredBasic = props.formData?.event_basic_field_configs || [];
+    const basicSource = configuredBasic.length
+      ? configuredBasic
+      : (strategyEvent.value?.event_basic_field_configs || []);
+    const basicItems = basicSource
+      .map((item: { field_name?: string; display_name?: string }) => {
+        const fieldName = item.field_name || '';
+        if (!fieldName) return null;
+        return {
+          fieldName,
+          label: item.display_name || fieldName,
+        };
+      })
+      .filter((item: TemplateEventField | null): item is TemplateEventField => !!item);
+    const eventItems = (selectFields.value || [])
+      .map((item: DatabaseTableFieldModel) => {
+        const fieldName = item.raw_name || item.display_name;
+        if (!fieldName) return null;
+        return {
+          fieldName,
+          label: item.display_name || fieldName,
+          fieldType: item.field_type,
+        };
+      })
+      .filter((item: TemplateEventField | null): item is TemplateEventField => !!item);
+    return [...basicItems, ...eventItems];
+  });
+
   const getDeadlineGroupName = (deadline: RuleItem['deadline']) => {
     const ids = deadline?.upgradeGroupIds ?? [];
     if (!ids.length) return '';
@@ -618,9 +654,26 @@
 
   let ruleIdSeq = 1;
 
+  const createEmptyDeadline = (): RuleItem['deadline'] => ({
+    deadlineEnabled: false,
+    deadlineValue: 7,
+    deadlineUnit: 'day',
+    remindInterval: 1,
+    remindUnit: 'day',
+    remindCount: 7,
+    remindUnlimited: false,
+    upgradeEnabled: false,
+    upgradeDelay: 14,
+    upgradeUnit: 'day',
+    upgradeGroupIds: [],
+    templateMode: 'default',
+  });
+
   const createRule = (overrides: Partial<RuleItem> = {}): RuleItem => {
     const id = ruleIdSeq;
     ruleIdSeq += 1;
+    const { deadline: deadlineOverride, ...rest } = overrides;
+    const overrideGroupIds = deadlineOverride?.upgradeGroupIds;
     return {
       id,
       name: overrides.name ?? `规则${id}`,
@@ -638,20 +691,14 @@
       processor: [],
       follower: [],
       formData: {},
+      ...rest,
       deadline: {
-        deadlineEnabled: false,
-        deadlineValue: 7,
-        deadlineUnit: 'day',
-        remindInterval: 1,
-        remindUnit: 'day',
-        remindCount: 7,
-        remindUnlimited: false,
-        upgradeEnabled: false,
-        upgradeDelay: 14,
-        upgradeUnit: 'day',
-        upgradeGroupIds: [],
+        ...createEmptyDeadline(),
+        ...(deadlineOverride || {}),
+        upgradeGroupIds: Array.isArray(overrideGroupIds)
+          ? [...overrideGroupIds]
+          : [],
       },
-      ...overrides,
     };
   };
 
@@ -660,11 +707,24 @@
   const draftRulesSynced = ref(false);
 
   const comRefs = ref<Array<any>>([]);
+  const deadlineRefs = ref<Array<{ confirmIfTemplateDirty: () => Promise<boolean> } | null>>([]);
   const titleInputRefs = ref<Array<HTMLInputElement | null>>([]);
   const titleCarets = ref<number[]>([]);
 
   const setComRef = (el: any, index: number) => {
     comRefs.value[index] = el;
+  };
+
+  const setDeadlineRef = (el: unknown, index: number) => {
+    deadlineRefs.value[index] = el as { confirmIfTemplateDirty: () => Promise<boolean> } | null;
+  };
+
+  const confirmDeadlineLeave = async (index: number) => {
+    const deadline = deadlineRefs.value[index];
+    if (!deadline?.confirmIfTemplateDirty) {
+      return true;
+    }
+    return deadline.confirmIfTemplateDirty();
   };
 
   const setFormRef = (el: any, index: number) => {
@@ -706,12 +766,28 @@
 
   const getSmartActionOffsetTarget = () => document.querySelector('.create-strategy-page');
 
-  const toggleCollapse = (index: number) => {
+  const toggleCollapse = async (index: number) => {
+    if (!ruleItems.value[index].collapsed) {
+      const allowed = await confirmDeadlineLeave(index);
+      if (!allowed) {
+        return;
+      }
+    }
     ruleItems.value[index].collapsed = !ruleItems.value[index].collapsed;
   };
 
-  const handleToggleAllCollapse = () => {
+  const handleToggleAllCollapse = async () => {
     const shouldCollapse = !allCollapsed.value;
+    if (shouldCollapse) {
+      for (let i = 0; i < ruleItems.value.length; i += 1) {
+        if (!ruleItems.value[i].collapsed) {
+          const allowed = await confirmDeadlineLeave(i);
+          if (!allowed) {
+            return;
+          }
+        }
+      }
+    }
     ruleItems.value.forEach((_, i) => {
       ruleItems.value[i].collapsed = shouldCollapse;
     });
@@ -1015,6 +1091,7 @@
         risk_guidance: rule.risk_guidance,
         processor: toNoticeGroupIds(rule.processor ?? []),
         follower: toNoticeGroupIds(rule.follower ?? []),
+        deadline: _.cloneDeep(rule.deadline),
         conditions: {
           where,
           having,
@@ -1133,6 +1210,7 @@
           risk_guidance: r.risk_guidance || '',
           processor: toNoticeGroupIds(r.processor ?? r.processors),
           follower: toNoticeGroupIds(r.follower ?? r.notice_users),
+          deadline: r.deadline,
           conditions: {
             where: configs.where,
             having: configs.having,
@@ -1301,6 +1379,15 @@
           messageError(t('{label}：风险单处理人不能为空', { label: rule.name }));
           return;
         }
+      }
+    }
+    for (const rule of ruleItems.value) {
+      if (!isCustomTemplate(rule.deadline?.templateMode)) continue;
+      const templateError = validateRiskHandleTemplates(rule.deadline.noticeTemplates, t);
+      if (templateError) {
+        rule.collapsed = false;
+        messageError(t('{label}：{message}', { label: rule.name, message: templateError }));
+        return;
       }
     }
     // 验证所有规则的命中条件

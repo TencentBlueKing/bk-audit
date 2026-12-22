@@ -12,6 +12,7 @@
         <basic-setting
           :proxy="proxy"
           :rules="rules"
+          @restore-leave-flag="syncLeaveFlag"
           @update:proxy="updateProxy"
           @update:rules="updateRules" />
       </bk-tab-panel>

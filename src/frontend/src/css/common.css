@@ -141,10 +141,10 @@
   }
 }
 
-.change-confirm-info-box {
-  .bk-modal-wrapper {
-    z-index: 9999 !important;
-  }
+.change-confirm-info-box,
+.change-confirm-info-box .bk-modal-wrapper,
+.change-confirm-info-box .bk-modal-mask {
+  z-index: 9999 !important;
 }
 
 /* 报错边框色在 theme/bkui.css，这里只保留过渡 */

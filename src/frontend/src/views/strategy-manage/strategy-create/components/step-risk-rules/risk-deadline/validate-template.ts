@@ -1,0 +1,42 @@
+import {
+  type NoticeChannel,
+  type NoticeTemplateMap,
+  findNoticeType,
+  noticeChannels,
+} from '@/components/notification-template/catalog';
+import {
+  renderTemplate,
+  textLength,
+  unknownVariables,
+} from '@/components/notification-template/render';
+
+export type TemplateMode = 'default' | 'custom';
+
+export const isCustomTemplate = (mode?: string) => mode === 'custom';
+
+export const validateRiskHandleTemplates = (
+  templates: NoticeTemplateMap | undefined,
+  t: (key: string, params?: Record<string, string>) => string,
+) => {
+  if (!templates?.risk_handle) {
+    return t('自定义通知模板不完整');
+  }
+  const allowed = new Set(findNoticeType('risk_handle').variables.map(item => item.key));
+  for (const channel of noticeChannels) {
+    const current = templates.risk_handle[channel.id as NoticeChannel];
+    if (!current?.body?.trim()) {
+      return t('{channel}正文不能为空', { channel: t(channel.label) });
+    }
+    if (channel.id === 'mail' && !current.subject?.trim()) {
+      return t('邮件主题不能为空');
+    }
+    const unknown = unknownVariables(`${current.subject || ''}\n${current.body}`, allowed);
+    if (unknown.length) {
+      return t('存在当前通知类型不可用的变量：{keys}', { keys: unknown.join('、') });
+    }
+    if (channel.id === 'wecom' && textLength(renderTemplate(current.body, {}, allowed)) > 2048) {
+      return t('企业微信正文超过 2048 字符');
+    }
+  }
+  return '';
+};

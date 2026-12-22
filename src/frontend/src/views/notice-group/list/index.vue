@@ -26,11 +26,16 @@
           @click="handleCreate">
           {{ t('新建') }}
         </auth-button>
-        <bk-input
-          v-model="searchKey"
+        <bk-search-select
+          v-model="searchValue"
           class="search-input"
+          clearable
+          :condition="[]"
+          :data="searchData"
+          :defaut-using-item="{ inputHtml: t('请选择') }"
           :placeholder="t('ID、用户组名称、说明、组内成员、通知方式、被引用、更新人')"
-          @change="handleSearch" />
+          unique-select
+          @update:model-value="handleSearch" />
       </div>
       <render-list
         ref="listRef"
@@ -147,6 +152,11 @@
     total: number;
     results: Array<NoticeGroupsModel>;
   }
+  interface SearchKey {
+    id: string;
+    name: string;
+    values?: Array<{ id: string; name: string }>;
+  }
   const {
     getSearchParams,
   } = useUrlSearch();
@@ -154,7 +164,44 @@
   const { messageSuccess } = useMessage();
   const { t } = useI18n();
   const listRef = ref();
-  const searchKey = ref('');
+  const searchValue = ref<SearchKey[]>([]);
+  const searchData = [
+    {
+      name: 'ID',
+      id: 'group_id',
+      placeholder: t('请输入ID'),
+    },
+    {
+      name: t('用户组名称'),
+      id: 'group_name',
+      placeholder: t('请输入用户组名称'),
+    },
+    {
+      name: t('说明'),
+      id: 'description',
+      placeholder: t('请输入说明'),
+    },
+    {
+      name: t('组内成员'),
+      id: 'group_member',
+      placeholder: t('请输入组内成员'),
+    },
+    {
+      name: t('通知方式'),
+      id: 'notice_config',
+      placeholder: t('请输入通知方式'),
+    },
+    {
+      name: t('被引用'),
+      id: 'referenced',
+      placeholder: t('请输入被引用'),
+    },
+    {
+      name: t('更新人'),
+      id: 'updated_by',
+      placeholder: t('请输入更新人'),
+    },
+  ];
   const showDetail = ref(false);
   const dataSource = NoticeManageService.fetchGroupList;
   const groupItem = ref({} as NoticeGroupsModel);
@@ -378,10 +425,60 @@
       messageSuccess(t('删除成功'));
     },
   });
+  const normalizeGroupId = (value: string) => value.replace(/^#/, '').trim();
+  const collectSearchKeyword = (list: SearchKey[] = searchValue.value) => {
+    let groupId = '';
+    let keyword = '';
+    list.forEach((item, index) => {
+      if (item.values?.length) {
+        const value = String(item.values[0].id || item.values[0].name || '').trim();
+        if (item.id === 'group_id') {
+          groupId = normalizeGroupId(value);
+        } else if (!keyword) {
+          keyword = value;
+        }
+        return;
+      }
+      if (!item.id) {
+        return;
+      }
+      keyword = String(item.id).trim();
+      searchValue.value[index] = {
+        id: 'group_name',
+        name: t('用户组名称'),
+        values: [{ id: keyword, name: keyword }],
+      };
+    });
+    if (/^\d+$/.test(groupId)) {
+      return groupId;
+    }
+    return keyword || groupId;
+  };
+  const restoreSearchValue = (keyword: string) => {
+    const text = String(keyword || '').trim();
+    if (!text) {
+      searchValue.value = [];
+      return;
+    }
+    if (/^\d+$/.test(normalizeGroupId(text))) {
+      const id = normalizeGroupId(text);
+      searchValue.value = [{
+        id: 'group_id',
+        name: 'ID',
+        values: [{ id, name: id }],
+      }];
+      return;
+    }
+    searchValue.value = [{
+      id: 'group_name',
+      name: t('用户组名称'),
+      values: [{ id: text, name: text }],
+    }];
+  };
   // 搜索
-  const handleSearch = (keyword: string|number) => {
+  const handleSearch = (list: SearchKey[] = searchValue.value) => {
     listRef.value.fetchData({
-      keyword,
+      keyword: collectSearchKeyword(list),
     });
   };
   // 新建
@@ -389,7 +486,7 @@
     createRef.value.show();
   };
   const handleCreateUpdate = () => {
-    listRef.value.fetchData({ keyword: searchKey.value });
+    listRef.value.fetchData({ keyword: collectSearchKeyword() });
   };
   // 编辑
   const handleEdit = (id: number) => {
@@ -400,7 +497,7 @@
   };
   // 清空搜索
   const handleClearSearch = () => {
-    searchKey.value = '';
+    searchValue.value = [];
     listRef.value.fetchData({ keyword: '' });
   };
   // 删除
@@ -445,7 +542,7 @@
   onMounted(() => {
     const { keyword, create } = getSearchParams();
     if (keyword) {
-      searchKey.value = keyword;
+      restoreSearchValue(keyword);
       isNeedShowDetail.value = true;
     } else if (create) {
       handleCreate();
@@ -484,7 +581,7 @@
       display: flex;
 
       .search-input {
-        width: 560px;
+        width: 600px;
         margin-left: auto;
       }
     }

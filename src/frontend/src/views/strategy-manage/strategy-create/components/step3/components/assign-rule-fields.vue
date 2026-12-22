@@ -82,12 +82,14 @@
     <!-- 全局策略：处理时限挂在分派规则；场景配置仍在发现规则第二步 -->
     <div class="form-section">
       <risk-deadline
+        ref="deadlineRef"
         v-model="deadlineValue"
         :check-result-map="checkResultMap"
         :group-disabled="!selectedSceneId"
         :group-list="groupList"
         :loading="isGroupLoading"
         :scene-id="selectedSceneId"
+        :template-event-fields="templateEventFields"
         :upgrade-group-name="upgradeGroupName"
         :variable-groups="variableGroups"
         @refresh="refreshGroupList" />
@@ -103,6 +105,9 @@
 
   import useRequest from '@/hooks/use-request';
 
+  import type { NoticeTemplateMap } from '@/components/notification-template/catalog';
+
+  import type { TemplateEventField } from '@/components/notification-template/cite-aggregate';
   import type { VariableGroup } from '../../step-bksec/variable-groups';
   import RiskDeadline from '../../step-risk-rules/risk-deadline/index.vue';
   import NoticeGroupSelect from './notice-group-select.vue';
@@ -119,6 +124,8 @@
     upgradeDelay: string | number;
     upgradeUnit: string;
     upgradeGroupIds: Array<string | number>;
+    templateMode?: 'default' | 'custom';
+    noticeTemplates?: NoticeTemplateMap;
   }
 
   interface RuleFields {
@@ -134,11 +141,25 @@
     modelValue: RuleFields;
     sceneOptions: Array<{ id: string | number; name: string }>;
     variableGroups?: VariableGroup[];
+    templateEventFields?: TemplateEventField[];
   }
 
   interface Emits {
     (e: 'update:modelValue', value: RuleFields): void;
   }
+
+  const deadlineRef = ref<{ confirmIfTemplateDirty: () => Promise<boolean> } | null>(null);
+
+  const confirmIfTemplateDirty = async () => {
+    if (!deadlineRef.value?.confirmIfTemplateDirty) {
+      return true;
+    }
+    return deadlineRef.value.confirmIfTemplateDirty();
+  };
+
+  defineExpose({
+    confirmIfTemplateDirty,
+  });
 
   const emptyDeadline = (): AssignDeadline => ({
     deadlineEnabled: false,
@@ -152,10 +173,12 @@
     upgradeDelay: 14,
     upgradeUnit: 'day',
     upgradeGroupIds: [],
+    templateMode: 'default',
   });
 
   const props = withDefaults(defineProps<Props>(), {
     variableGroups: () => [],
+    templateEventFields: () => [],
   });
   const emits = defineEmits<Emits>();
   const { t } = useI18n();

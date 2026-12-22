@@ -74,6 +74,13 @@
               </span>
             </div>
           </template>
+          <div class="rule-field-row">
+            <span class="rule-field-label">{{ t('通知模板') }}：</span>
+            <span class="rule-field-value">
+              <template v-if="rule.deadline.templateCustom">{{ t('【已自定义】仅用于当前规则') }}</template>
+              <template v-else>{{ t('【平台默认模板】') }}</template>
+            </span>
+          </div>
           <template v-if="showRuleNoticeGroups">
             <div class="rule-field-row">
               <span class="rule-field-label">{{ t('风险单处理人') }}：</span>

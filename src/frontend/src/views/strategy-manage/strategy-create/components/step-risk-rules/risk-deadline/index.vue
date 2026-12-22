@@ -172,17 +172,18 @@
     </div>
 
     <div class="deadline-template-row">
-      <span class="deadline-template-text">{{ t('通知模板【平台默认模版】由平台管理员维护') }}</span>
+      <span class="deadline-template-text">{{ t(templateRowText) }}</span>
       <button
-        class="deadline-link"
+        class="deadline-link deadline-template-action"
         type="button"
         @click="openTemplate">
-        {{ t('查看通知模版') }}
+        {{ t(isCustom ? '查看' : '查看通知模版') }}
       </button>
     </div>
 
     <audit-sideslider
       v-model:isShow="templateVisible"
+      :before-close="confirmTemplateLeave"
       ext-cls="notice-template-sideslider"
       :show-footer="false"
       show-header-slot
@@ -191,9 +192,9 @@
       <template #header>
         <div class="deadline-template-header">
           <div class="deadline-template-heading">
-            <span class="deadline-template-title">{{ t(templateMode === 'edit' ? '编辑通知模板' : '查看通知模板') }}</span>
+            <span class="deadline-template-title">{{ t(drawerTitle) }}</span>
             <span class="deadline-template-divider" />
-            <span class="deadline-template-subtitle">{{ t('平台默认模版') }}</span>
+            <span class="deadline-template-subtitle">{{ t(isCustom ? '已自定义' : '平台默认模板') }}</span>
           </div>
           <bk-button
             v-if="templateMode === 'preview'"
@@ -206,26 +207,38 @@
       <div class="deadline-template-preview">
         <notification-template
           v-if="templateVisible"
+          ref="templateRef"
           channel-tabs
+          :cite-event-fields="templateEventFields"
           :mode="templateMode"
-          :model-value="builtinTemplates"
+          :model-value="currentTemplates"
           notice-type="risk_handle"
-          preview-empty
+          :show-restore-default="isCustom"
           @request-preview="templateMode = 'preview'"
-          @update:model-value="builtinTemplates = $event" />
+          @restore-default="openRestoreConfirm"
+          @update:dirty="templateDirty = $event"
+          @update:model-value="saveCustomTemplates" />
       </div>
     </audit-sideslider>
   </div>
 </template>
 <script setup lang="ts">
-  import { computed, ref } from 'vue';
+  import { computed, ref, watch } from 'vue';
   import { useI18n } from 'vue-i18n';
 
-  import { createBuiltinTemplates } from '@/components/notification-template/catalog';
+  import { openAuditConfirm } from '@utils/assist/audit-confirm';
+
+  import {
+    cloneTemplates,
+    createBuiltinTemplates,
+    type NoticeTemplateMap,
+  } from '@/components/notification-template/catalog';
+  import type { TemplateEventField } from '@/components/notification-template/cite-aggregate';
   import NotificationTemplate from '@/components/notification-template/index.vue';
 
   import NoticeGroupSelect from '../../step3/components/notice-group-select.vue';
   import type { VariableGroup } from '../../step-bksec/variable-groups';
+  import { isCustomTemplate, type TemplateMode } from './validate-template';
   import VariableNumberInput from './variable-number-input.vue';
 
   interface DeadlineValue {
@@ -240,6 +253,8 @@
     upgradeDelay: string | number;
     upgradeUnit: string;
     upgradeGroupIds: Array<string | number>;
+    templateMode?: TemplateMode;
+    noticeTemplates?: NoticeTemplateMap;
   }
 
   interface Props {
@@ -254,6 +269,7 @@
     groupDisabled?: boolean;
     /** 字段引用面板宽度，字段名与表达式同一行 */
     popoverWidth?: number | string;
+    templateEventFields?: TemplateEventField[];
   }
 
   interface Emits {
@@ -274,13 +290,35 @@
     sceneId: '',
     groupDisabled: false,
     popoverWidth: 640,
+    templateEventFields: () => [],
   });
   const emits = defineEmits<Emits>();
   const { t } = useI18n();
 
   const templateVisible = ref(false);
   const templateMode = ref<'preview' | 'edit'>('preview');
-  const builtinTemplates = ref(createBuiltinTemplates());
+  const templateDirty = ref(false);
+  const templateRef = ref<{
+    confirmIfDirty: () => Promise<boolean>;
+    isDirty: () => boolean;
+    revert: () => void;
+  } | null>(null);
+  const platformTemplates = ref(createBuiltinTemplates());
+  const isCustom = computed(() => isCustomTemplate(props.modelValue.templateMode));
+  const templateRowText = computed(() => (
+    isCustom.value
+      ? '通知模板【已自定义】仅用于当前规则'
+      : '通知模板【平台默认模版】由平台管理员维护'
+  ));
+  const drawerTitle = computed(() => {
+    if (templateMode.value === 'preview') return '查看通知模板';
+    return isCustom.value ? '自定义通知模板' : '编辑通知模板';
+  });
+  const currentTemplates = computed(() => (
+    isCustom.value && props.modelValue.noticeTemplates
+      ? props.modelValue.noticeTemplates
+      : platformTemplates.value
+  ));
 
   const alertText = computed(() => t(
     '{x} 以下数值支持输入正整数，或点击输入框内的 {x} 引用事件字段；运行时字段为空、非数字或非正整数时，将使用默认值。',
@@ -355,10 +393,81 @@
     emits('update:modelValue', { ...props.modelValue, [key]: value });
   };
 
+  const syncTemplateLeaveFlag = () => {
+    if (!templateVisible.value) {
+      return;
+    }
+    window.changeConfirm = templateDirty.value ? true : 'popover';
+  };
+
+  watch([templateVisible, templateDirty], syncTemplateLeaveFlag, { flush: 'post' });
+
+  const confirmTemplateLeave = async () => {
+    if (!templateDirty.value) {
+      return true;
+    }
+    const editor = templateRef.value;
+    if (!editor) {
+      return false;
+    }
+    const allowed = await editor.confirmIfDirty();
+    if (allowed) {
+      editor.revert();
+      templateDirty.value = false;
+    }
+    return allowed;
+  };
+
+  const confirmIfTemplateDirty = async () => {
+    if (!templateVisible.value || !templateDirty.value) {
+      return true;
+    }
+    const allowed = await confirmTemplateLeave();
+    if (allowed) {
+      templateVisible.value = false;
+    }
+    return allowed;
+  };
+
   const openTemplate = () => {
     templateMode.value = 'preview';
+    templateDirty.value = false;
     templateVisible.value = true;
   };
+
+  const saveCustomTemplates = (templates: NoticeTemplateMap) => {
+    emits('update:modelValue', {
+      ...props.modelValue,
+      templateMode: 'custom',
+      noticeTemplates: cloneTemplates(templates),
+    });
+  };
+
+  const restorePlatformDefault = () => {
+    templateMode.value = 'preview';
+    emits('update:modelValue', {
+      ...props.modelValue,
+      templateMode: 'default',
+      noticeTemplates: undefined,
+    });
+  };
+
+  const openRestoreConfirm = () => {
+    openAuditConfirm({
+      kind: 'danger',
+      title: t('确认恢复平台默认模板？'),
+      description: t('恢复后，当前规则保存的自定义内容将被删除，并重新继承平台默认模板。'),
+      confirmText: t('恢复平台默认'),
+      cancelText: t('继续编辑'),
+      onConfirm() {
+        restorePlatformDefault();
+      },
+    });
+  };
+
+  defineExpose({
+    confirmIfTemplateDirty,
+  });
 </script>
 <style scoped lang="postcss">
 .risk-deadline {
@@ -485,6 +594,11 @@
     color: var(--bk-theme-color-brand-1);
     text-decoration: underline;
   }
+}
+
+.deadline-template-action:hover {
+  color: var(--bk-theme-color-brand-3);
+  text-decoration: none;
 }
 
 .deadline-preview {

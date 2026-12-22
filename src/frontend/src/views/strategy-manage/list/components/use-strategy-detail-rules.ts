@@ -25,6 +25,7 @@ export interface RuleDeadlineDisplay {
   upgradeEnabled: boolean;
   upgradeLead: string;
   upgradeGroupIds: Array<string | number>;
+  templateCustom: boolean;
 }
 
 export interface RuleDisplayItem {
@@ -55,7 +56,12 @@ export const emptyDeadline = (): RuleDeadlineDisplay => ({
   upgradeEnabled: false,
   upgradeLead: '',
   upgradeGroupIds: [],
+  templateCustom: false,
 });
+
+const isTemplateCustom = (source: unknown) => (
+  Boolean(source && typeof source === 'object' && (source as { templateMode?: string }).templateMode === 'custom')
+);
 
 const deadlineUnitWord = (unit: unknown, t: (key: string) => string) => (
   unit === 'hour' || unit === '小时' ? t('小时') : t('天')
@@ -66,8 +72,12 @@ const readRuleDeadline = (
   t: (key: string) => string,
 ): RuleDeadlineDisplay => {
   const source = rule.deadline;
+  const templateCustom = isTemplateCustom(source);
   if (!source || typeof source !== 'object' || !source.deadlineEnabled) {
-    return emptyDeadline();
+    return {
+      ...emptyDeadline(),
+      templateCustom,
+    };
   }
   const valueUnit = deadlineUnitWord(source.deadlineUnit, t);
   const remindUnit = deadlineUnitWord(source.remindUnit, t);
@@ -82,6 +92,7 @@ const readRuleDeadline = (
     upgradeEnabled: Boolean(source.upgradeEnabled),
     upgradeLead: `${t('超过处理时限')} ${source.upgradeDelay ?? ''} ${upgradeUnit}${t('后，通知')}`,
     upgradeGroupIds: toNoticeGroupIds(source.upgradeGroupIds),
+    templateCustom,
   };
 };
 
