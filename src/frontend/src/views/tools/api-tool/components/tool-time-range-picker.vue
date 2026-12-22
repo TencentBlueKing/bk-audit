@@ -18,7 +18,11 @@
   <div
     ref="rootRef"
     class="tool-time-range-picker"
-    :class="{ 'is-filled': Boolean(rangeText), 'is-icon-only': !rangeText && !placeholder }">
+    :class="{
+      'is-filled': Boolean(rangeText),
+      'is-icon-only': !rangeText,
+      'is-disabled': disabled,
+    }">
     <date-picker
       v-bind="attrs"
       :disabled="disabled"
@@ -32,7 +36,15 @@
   </div>
 </template>
 <script setup lang="ts">
-  import { computed, nextTick, onMounted, ref, useAttrs, watch } from 'vue';
+  import {
+    computed,
+    nextTick,
+    onBeforeUnmount,
+    onMounted,
+    ref,
+    useAttrs,
+    watch,
+  } from 'vue';
 
   import {
     formatTimeRangeLabel,
@@ -60,6 +72,9 @@
   const attrs = useAttrs();
   const rootRef = ref<HTMLElement>();
   const textStyle = ref<Record<string, string>>({});
+  let resizeObserver: ResizeObserver | null = null;
+  let retryFrame = 0;
+  let retryLeft = 8;
 
   const displayValue = computed(() => toTimeRangePickerDisplayValue(props.modelValue));
   const rangeText = computed(() => formatTimeRangeLabel(props.modelValue));
@@ -70,30 +85,60 @@
 
   const syncTextInset = () => {
     const root = rootRef.value;
-    if (!root || !rangeText.value) return;
+    if (!root || !rangeText.value) return false;
     const clock = root.querySelector('.date-content-icon');
     const icons = root.querySelectorAll('.date-icon');
     const rightIcon = icons[icons.length - 1];
     const rootRect = root.getBoundingClientRect();
+    const clockRect = clock?.getBoundingClientRect();
+    const rightRect = rightIcon?.getBoundingClientRect();
+    if (!clockRect?.width || !rightRect?.width || !rootRect.width) return false;
     const gap = 4;
-    const left = clock
-      ? Math.ceil(clock.getBoundingClientRect().right - rootRect.left + gap)
-      : gap;
-    const right = rightIcon
-      ? Math.ceil(rootRect.right - rightIcon.getBoundingClientRect().left + gap)
-      : gap;
     textStyle.value = {
-      left: `${left}px`,
-      right: `${right}px`,
+      left: `${Math.ceil(clockRect.right - rootRect.left + gap)}px`,
+      right: `${Math.ceil(rootRect.right - rightRect.left + gap)}px`,
     };
+    return true;
+  };
+
+  const scheduleSyncTextInset = () => {
+    nextTick(() => {
+      if (syncTextInset()) {
+        retryLeft = 8;
+        return;
+      }
+      if (retryFrame) cancelAnimationFrame(retryFrame);
+      const retry = () => {
+        retryFrame = 0;
+        if (syncTextInset() || retryLeft <= 0) {
+          retryLeft = 8;
+          return;
+        }
+        retryLeft -= 1;
+        retryFrame = requestAnimationFrame(retry);
+      };
+      retryFrame = requestAnimationFrame(retry);
+    });
   };
 
   watch(rangeText, () => {
-    nextTick(syncTextInset);
+    scheduleSyncTextInset();
   });
 
   onMounted(() => {
-    nextTick(syncTextInset);
+    scheduleSyncTextInset();
+    if (!rootRef.value || typeof ResizeObserver === 'undefined') return;
+    resizeObserver = new ResizeObserver(() => {
+      if (!syncTextInset()) scheduleSyncTextInset();
+    });
+    resizeObserver.observe(rootRef.value);
+    const picker = rootRef.value.querySelector('.__bk_date_picker__');
+    if (picker) resizeObserver.observe(picker);
+  });
+
+  onBeforeUnmount(() => {
+    resizeObserver?.disconnect();
+    if (retryFrame) cancelAnimationFrame(retryFrame);
   });
 </script>
 <style lang="postcss" scoped>
@@ -106,6 +151,11 @@
     width: 100%;
   }
 
+  .tool-time-range-picker.is-icon-only :deep(.__bk_date_picker__) {
+    display: flex;
+    align-items: center;
+  }
+
   .tool-time-range-picker.is-icon-only :deep(.__bk_date_picker__ .date-content) {
     flex: 1;
     justify-content: center;
@@ -114,6 +164,10 @@
 
   .tool-time-range-picker.is-icon-only :deep(.date-content-icon) {
     margin-right: 0;
+  }
+
+  .tool-time-range-picker.is-icon-only :deep(.__bk_date_picker__ .date-content > span:not(.date-content-utc)) {
+    display: none;
   }
 
   .tool-time-range-picker.is-filled :deep(.__bk_date_picker__) {
@@ -134,11 +188,19 @@
     overflow: hidden;
   }
 
+  .tool-time-range-picker.is-disabled :deep(.__bk_date_picker__),
+  .tool-time-range-picker.is-disabled :deep(.__bk_date_picker__:hover) {
+    color: var(--bk-theme-text-disabled);
+    cursor: not-allowed;
+    background-color: var(--bk-theme-surface-subtle);
+    border-color: var(--bk-theme-border-default);
+  }
+
   .tool-time-range-text {
     position: absolute;
     top: 50%;
-    right: 0;
-    left: 0;
+    right: 33px;
+    left: 57px;
     overflow: hidden;
     font-size: var(--bk-theme-font-size-sm);
     line-height: var(--bk-theme-line-height-sm);
@@ -147,5 +209,9 @@
     white-space: nowrap;
     pointer-events: none;
     transform: translateY(-50%);
+  }
+
+  .tool-time-range-picker.is-disabled .tool-time-range-text {
+    color: var(--bk-theme-text-disabled);
   }
 </style>
