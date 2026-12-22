@@ -627,22 +627,17 @@
       result.forEach((item) => {
         statusMap.value[item.collector_id] = item;
       });
-      // log 有成功、失败、未完成，以及 V4 清洗的配置中/配置失败
+      // log 下发成功后，再叠加清洗的未配置/配置中/配置失败状态
       collectorLists.value.forEach((item: CollectorModel) => {
         const currentStatus = statusMap.value[item.collector_config_id];
-        if (!currentStatus) {
+        if (!currentStatus || currentStatus.status !== 'SUCCESS') {
           return;
         }
         if (item.clean_status === 'configuring') {
           currentStatus.status = 'CONFIGURING';
         } else if (item.clean_status === 'failed') {
           currentStatus.status = 'CONFIG_FAILED';
-        } else if (item.clean_status === 'unconfigured') {
-          if (currentStatus.status === 'SUCCESS') {
-            currentStatus.status = 'WARNING';
-          }
-        } else if (!item.clean_status && currentStatus.status === 'SUCCESS' && !item.bkbase_table_id) {
-          // 兼容旧后端未返回 clean_status 的情况
+        } else if (item.clean_status === 'unconfigured' || (!item.clean_status && !item.bkbase_table_id)) {
           currentStatus.status = 'WARNING';
         }
       });
@@ -658,7 +653,9 @@
       if (result.length) {
         const collectorIdLists = result.map(item => item.collector_config_id).join(',');
         result.forEach((item) => {
-          statusMap.value[item.collector_config_id] = {} as BatchSubscriptionStatusModel;
+          if (!statusMap.value[item.collector_config_id]) {
+            statusMap.value[item.collector_config_id] = {} as BatchSubscriptionStatusModel;
+          }
         });
         fetchBatchSubscriptionStatus({
           collector_id_list: collectorIdLists,
