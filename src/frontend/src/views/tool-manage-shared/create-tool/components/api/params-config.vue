@@ -421,7 +421,6 @@
 
   interface Props {
     inputVariable: any;
-    isEditMode: boolean;
     apiVariablePosition: Array<{
       id: string,
       name: string,
@@ -434,13 +433,7 @@
     validatePass: () => void;
     changeMethod: (method: string) => void;
   }
-  interface Emits {
-    (e: 'configChange', isSame: boolean): void;
-  }
-
   const props = defineProps<Props>();
-  const emits = defineEmits<Emits>();
-  const initList = ref<any[]>([]);
   const { t } = useI18n();
   const linkedPeers = computed(() => paramList.value.map((item: any) => ({
     ...item,
@@ -899,49 +892,6 @@ Body: 请求体中,一般用于Post请求参数,例如：{ "name": "Tom", "age":
     // true 不通过 false 通过
     return haveEmptyVarName || haveSameVarName || haveDefaultValueError || pendingBinding || sourceMissing;
   };
-  const isSetConfigsSuccess = ref(false);
-  watch(() => paramList.value, (newValue) => {
-    if (isSetConfigsSuccess.value && props.isEditMode) {
-      // 增减了参数
-      if (newValue.length !== initList.value.length) {
-        emits('configChange', true);
-      } else {
-        // 判断特定字段是否改变
-        const hasChanged = newValue.some((item: any, index: number) => {
-          const oldItem = initList.value[index];
-          // 如果 oldItem 不存在，认为已改变
-          if (!oldItem) {
-            return true;
-          }
-          const bindingChanged = JSON.stringify(item.selector_binding || {})
-            !== JSON.stringify(oldItem.selector_binding || {});
-          const structureChanged = item.field_category !== oldItem.field_category
-            || item.position !== oldItem.position
-            || String(item.required) !== String(oldItem.required)
-            || String(item.is_show) !== String(oldItem.is_show)
-            || bindingChanged;
-          if (item.field_category === 'time_range_select' || item.field_category === 'time-ranger') {
-            // 显示名、参数说明、默认值变更不要求重新调试
-            return structureChanged
-              || JSON.stringify(item.split_config) !== JSON.stringify(oldItem.split_config);
-          }
-          // 显示名、参数说明、默认值变更不要求重新调试
-          return structureChanged
-            || item.var_name !== oldItem.var_name;
-        });
-
-        if (hasChanged) {
-          emits('configChange', true);
-        } else {
-          emits('configChange', false);
-        }
-      }
-    }
-  }, {
-    deep: true,
-  });
-
-
   watch(paramList, (list) => {
     seedBaselines(list);
   }, { immediate: true });
@@ -986,10 +936,6 @@ Body: 请求体中,一般用于Post请求参数,例如：{ "name": "Tom", "age":
           isDefaultValuePass: true,
         };
       });
-      setTimeout(() => {
-        isSetConfigsSuccess.value = true;
-        initList.value = JSON.parse(JSON.stringify(paramList.value));
-      }, 0);
     }
   });
   defineExpose<Exposes>({
