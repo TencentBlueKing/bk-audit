@@ -47,10 +47,13 @@
     </div>
   </teleport>
 
-  <div v-if="!isCreating && !isFailed && !isSuccessful">
+  <div
+    v-if="formData.tool_type === 'api' || (!isCreating && !isFailed && !isSuccessful)"
+    v-show="!isCreating && !isFailed && !isSuccessful">
     <!-- 步骤1：工具配置 -->
     <div
-      v-if="currentStep === 1"
+      v-if="currentStep === 1 || formData.tool_type === 'api'"
+      v-show="currentStep === 1"
       class="step-content">
       <smart-action
         class="create-tools-page"
@@ -111,6 +114,7 @@
             <component
               :is="ToolTypeComMap[formData.tool_type]"
               v-else-if="isShowComponent && ToolTypeComMap[formData.tool_type]"
+              :key="formData.uid"
               ref="comRef"
               :data-search-config-type="formData.data_search_config_type"
               :form-data-config="formData"
@@ -317,7 +321,6 @@
     { height: 96, width: 480 },
     { height: 32, width: 320 },
   ];
-  const isSkippingStepValidation = ref(false);
 
   const formRef = ref();
   const validatePageForm = () => formRef.value?.validate?.() ?? Promise.resolve();
@@ -402,14 +405,16 @@
   const allSceneList = ref<Array<{ id: number; name: string }>>([]);
   const allSystemList = ref<Array<{ id: string; name: string }>>([]);
 
-  const getSmartActionOffsetTarget = () => document.querySelector('.create-tools-page');
+  const getSmartActionOffsetTarget = () => document.querySelector(currentStep.value === 2
+    ? '.step2-content .create-tools-page'
+    : '.create-tools-page');
 
   // 等待工具类型子组件挂载后再回填配置（编辑时 tool_type 会从默认值切换为接口返回值）
-  const restoreToolComponentConfig = (options?: { needsRedebug?: boolean }) => {
+  const restoreToolComponentConfig = () => {
     nextTick(() => {
       nextTick(() => {
         if (comRef.value?.setConfigs && formData.value.config) {
-          comRef.value.setConfigs(_.cloneDeep(formData.value.config), options);
+          comRef.value.setConfigs(_.cloneDeep(formData.value.config));
         }
       });
     });
@@ -497,7 +502,9 @@
         allSystemList.value,
       );
       if (!(data as any).visibility) {
-        await loadEditVisibility(route.params.id as string);
+        const uid = route.params.id as string;
+        await loadEditVisibility(uid);
+        if (uid !== route.params.id) return;
       }
       if (formData.value.config) {
         formData.value.config.usage_restrictions = usageLimitsToRestrictions(data.config?.usage_limits);
@@ -506,17 +513,16 @@
       restoreToolComponentConfig();
       isEditDataReady.value = true;
     },
-    onFinally: () => {
-      isEditDataReady.value = true;
-    },
   });
-  const showDetailSkeleton = computed(() => isEditMode && !isEditDataReady.value);
+  const showDetailSkeleton = computed(() => isEditMode
+    && (!isEditDataReady.value || formData.value.uid !== route.params.id));
 
   const handleApplyPermission = () => {
     window.open(`${configData.value.tool.vision_share_permission_url}`);
   };
 
   const validateStep1 = async (): Promise<boolean> => {
+    if (showDetailSkeleton.value) return false;
     if (formData.value.tool_type === 'smart_page') {
       if (!formData.value.name?.trim() || !formData.value.description?.trim()) {
         messageWarn(t('请完善基础信息'));
@@ -539,34 +545,8 @@
       if (comRef.value && formData.value.tool_type !== 'api') {
         tastQueue.push(comRef.value.getValue());
       }
-      // 新建/编辑：参数名、传参方式等变更后均需重新调试成功才能进入下一步
-      if (formData.value.tool_type === 'api') {
-        // 步骤条异步切换时 comRef 可能已卸载，回退到父级调试态
-        if (comRef.value?.getDebugResult) {
-          const debugResult = comRef.value.getDebugResult();
-          const skipDebug = debugResult.skipDebug;
-          if (!skipDebug) {
-            if (!debugResult.isDoneDeBug) {
-              messageWarn(t('请先进行接口调试'));
-              return false;
-            }
-            if (!debugResult.isSuccess) {
-              messageWarn(t('接口调试失败'));
-              return false;
-            }
-          }
-        } else if (isApiDoneDeBug.value) {
-          messageWarn(t('请先进行接口调试'));
-          return false;
-        }
-      }
-      if (comRef.value && formData.value.tool_type === 'api' && comRef.value.validate) {
-        if (!comRef.value.validate()) {
-          return false;
-        }
-      }
       await Promise.all(tastQueue);
-      return true;
+      return formData.value.tool_type !== 'api' || !!comRef.value?.validate?.();
     } catch {
       return false;
     }
@@ -602,48 +582,33 @@
     );
   };
 
-  const syncApiDebugSubmitState = () => {
-    if (formData.value.tool_type === 'api') {
-      const output = formData.value.config?.output_config;
-      const kind = output?.result_schema?.kind;
-      const hasDebug = !!output?.last_debug_execution_id
-        || kind === 'json'
-        || kind === 'files'
-        || kind === 'mixed'
-        || !!output?.result_schema?.tree_data;
-      isApiDoneDeBug.value = !hasDebug;
-    }
-  };
-
   const applyStep2EntrySync = () => {
     const previousInputDefaults = buildInputDefaultSnapshot(formData.value.config?.input_variable || []);
     syncStep1Config();
     reconcileStep2ParamOverrides(previousInputDefaults);
-    syncApiDebugSubmitState();
-  };
-
-  // 下一步：校验步骤1表单后进入步骤2
-  const handleStepClick = (step: number) => {
-    const nextStep = step as 1 | 2;
-    if (nextStep === currentStep.value) {
-      return;
-    }
-    currentStep.value = nextStep;
   };
 
   const handleNextStep = async () => {
     const isValid = await validateStep1();
-    if (!isValid) {
+    if (!isValid || currentStep.value !== 1) {
       return;
     }
     applyStep2EntrySync();
-    isSkippingStepValidation.value = true;
     currentStep.value = 2;
   };
 
   // 上一步
   const handlePreviousStep = () => {
     currentStep.value = 1;
+    if (formData.value.tool_type !== 'api' && formData.value.tool_type !== 'bk_vision') {
+      restoreToolComponentConfig();
+    }
+  };
+
+  const handleStepClick = (step: number) => {
+    if (step === currentStep.value) return;
+    if (step === 2) handleNextStep();
+    else handlePreviousStep();
   };
 
   // 可见范围数据变更
@@ -711,11 +676,19 @@
     isCreating.value = false;
     isFailed.value = false;
     isSuccessful.value = false;
-    restoreToolComponentConfig();
+    if (formData.value.tool_type !== 'api') restoreToolComponentConfig();
   };
 
-  // 执行提交（步骤2直接使用 formData，步骤1已在「下一步」时校验并写入配置）
+  // API 编辑器跨步骤保留，最终以同一实例的实时调试资格和配置为准。
   const doSubmit = () => {
+    if (showDetailSkeleton.value) return;
+    if (formData.value.tool_type === 'api') {
+      if (!comRef.value?.canSubmit?.()) {
+        messageWarn(t('请先进行接口调试'));
+        return;
+      }
+      syncStep1Config();
+    }
     const data = _.cloneDeep(formData.value);
     const groups = data.config.output_config?.groups || [];
     const enableGrouping = data.config.output_config?.enable_grouping || false;
@@ -790,7 +763,7 @@
 
   // 提交
   const handleSubmit = async () => {
-    // 步骤2：formRef/comRef 已卸载，校验覆盖参数后提交 formData
+    // 步骤2：校验可见范围和覆盖参数
     if (currentStep.value === 2) {
       try {
         await visibleRangeFormRef.value?.validate('visibility_type');
@@ -801,7 +774,7 @@
         && !sceneParamConfigRef.value.validate()) {
         return;
       }
-      submitWithUsageValidation();
+      if (currentStep.value === 2) submitWithUsageValidation();
       return;
     }
 
@@ -814,23 +787,8 @@
   };
 
   const isApiDoneDeBug = ref(false);
-  /** 步骤条校验失败回退时，避免 remount 把「需重新调试」冲成调试成功 */
-  const pendingRestoreNeedsRedebug = ref(false);
-  // api工具获取是否调试成功
-  const getIsDoneDeBug = (val: boolean, isEditInfo: boolean, isSuccess: boolean, isSame: boolean) => {
-    if (!isEditMode) {
-      isApiDoneDeBug.value = !val || !isSuccess;
-    } else {
-      if (isSame) {
-        isApiDoneDeBug.value = false;
-      } else if (!isEditInfo && !isSuccess) {
-        isApiDoneDeBug.value = true;
-      } else if (!isEditInfo) {
-        isApiDoneDeBug.value = false;
-      } else {
-        isApiDoneDeBug.value = !val || !isSuccess;
-      }
-    }
+  const getIsDoneDeBug = (passed: boolean) => {
+    isApiDoneDeBug.value = !passed;
   };
 
   watch(() => formData.value.tool_type, (val, oldVal) => {
@@ -853,39 +811,6 @@
   }, {
     deep: true,
     immediate: true,
-  });
-
-  // 监听步骤变化：步骤条点击也走校验与同步；返回步骤1时恢复子组件状态
-  watch(currentStep, async (val, oldVal) => {
-    if (isSkippingStepValidation.value) {
-      isSkippingStepValidation.value = false;
-      return;
-    }
-
-    if (val === 2 && oldVal === 1) {
-      // 异步校验前先记下调试态：校验失败回退 remount 时需保留「需重新调试」
-      const needsRedebugOnRollback = formData.value.tool_type === 'api' && isApiDoneDeBug.value;
-      // 子组件可能在 await 期间卸载，先同步当前配置，避免回退丢失参数修改
-      if (comRef.value?.getFields) {
-        syncStep1Config();
-      }
-      const isValid = await validateStep1();
-      if (!isValid) {
-        pendingRestoreNeedsRedebug.value = needsRedebugOnRollback;
-        currentStep.value = 1;
-        return;
-      }
-      applyStep2EntrySync();
-      return;
-    }
-
-    if (val === 1 && oldVal === 2 && formData.value.tool_type !== 'bk_vision') {
-      const needsRedebug = pendingRestoreNeedsRedebug.value;
-      pendingRestoreNeedsRedebug.value = false;
-      restoreToolComponentConfig({
-        needsRedebug: needsRedebug && formData.value.tool_type === 'api',
-      });
-    }
   });
 
   // 加载场景列表（用于参数配置区域）
@@ -921,6 +846,7 @@
   const loadEditVisibility = async (uid: string) => {
     try {
       const tools = await ToolManageService.fetchToolsList({});
+      if (uid !== route.params.id) return;
       const tool = tools.find(item => item.uid === uid);
       if (tool?.visibility) {
         const visibilityFields = applyVisibilityToFormData(tool.visibility);
@@ -973,11 +899,22 @@
       loadSceneListForParams(),
       loadSystemListForParams(),
     ]);
-    if (isEditMode) {
-      fetchToolsDetail({
-        uid: route.params.id,
-      });
-    }
+    if (isEditMode) loadToolDetail();
+  });
+
+  const loadToolDetail = () => {
+    const uid = route.params.id;
+    fetchToolsDetail({ uid }).catch(() => {
+      if (uid === route.params.id) messageWarn('工具详情加载失败，请刷新页面重试');
+    });
+  };
+
+  // 同一路由切换工具时 Vue 会复用页面，先卸载旧编辑器并停止其轮询。
+  watch(() => route.params.id, (uid) => {
+    if (!uid || route.name !== 'platformToolEdit') return;
+    isEditDataReady.value = false;
+    currentStep.value = 1;
+    loadToolDetail();
   });
 
   watch(

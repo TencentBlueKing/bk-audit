@@ -18,7 +18,7 @@
   <div
     ref="rootRef"
     class="tool-time-range-picker"
-    :class="{ 'is-filled': Boolean(rangeText) }">
+    :class="{ 'is-filled': Boolean(rangeText), 'is-icon-only': !rangeText && !placeholder }">
     <date-picker
       v-bind="attrs"
       :disabled="disabled"
@@ -104,6 +104,16 @@
 
   .tool-time-range-picker :deep(.__bk_date_picker__) {
     width: 100%;
+  }
+
+  .tool-time-range-picker.is-icon-only :deep(.__bk_date_picker__ .date-content) {
+    flex: 1;
+    justify-content: center;
+    margin-inline: 0;
+  }
+
+  .tool-time-range-picker.is-icon-only :deep(.date-content-icon) {
+    margin-right: 0;
   }
 
   .tool-time-range-picker.is-filled :deep(.__bk_date_picker__) {
