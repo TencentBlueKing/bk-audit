@@ -149,6 +149,7 @@
 
   import { DateRange } from '@blueking/date-picker';
 
+  import { getSearchItemDefaultValue } from '@views/tools/tools-square/utils/search-item-default';
   import { toEpochRange } from '@views/tools/tools-square/utils/time-range-value';
 
   import GameLinkedSelect from '@views/tools/api-tool/components/game-linked-select.vue';
@@ -204,6 +205,11 @@
     inputPlaceholder: '请输入默认值',
   });
   const emits = defineEmits<Emits>();
+  // 批量重置由父级一次性更新表单，单个控件回显时不触发下游参数清空。
+  let resetting = false;
+  const emitChange = (value: unknown) => {
+    if (!resetting) emits('change', value);
+  };
   const { t } = useI18n();
   const fieldDisabled = computed(() => Boolean(props.dataConfig.disabled) || props.locked);
   const disabledTip = computed(() => (
@@ -236,60 +242,60 @@
   const handleInputDataChange = (value: string) => {
     const val =  handleShowText(value);
     inputData.value = val;
-    emits('change', val || '');
+    emitChange(val || '');
   };
   const handleNumberInputDataChange = (value: number | string) => {
     if (value === '' || value === null || value === undefined || Number.isNaN(Number(value))) {
       numberInputData.value = Number.NaN;
-      emits('change', null);
+      emitChange(null);
       return;
     }
     const number = Number(value);
     numberInputData.value = number;
-    emits('change', number);
+    emitChange(number);
   };
   const handleUserChange = (value: Array<string> | string) => {
     const val =  handleShowText(value);
     if (props.dataConfig.field_category === 'single_person_select') {
       const one = val === '' ? '' : val.split(',')[0].trim();
       user.value = one;
-      emits('change', one);
+      emitChange(one);
       return;
     }
     const formattedValue = val === '' ? [] :  val.split(',');
     user.value = formattedValue;
-    emits('change', formattedValue || []);
+    emitChange(formattedValue);
   };
   const handleRangeChange = (value: unknown) => {
     const range = Array.isArray(value) ? value.map(item => String(item)) : [];
     // 新增工具配置默认值，只用原始值
     if (props.originModel) {
       pickerRangeValue.value = range;
-      emits('change', range);
+      emitChange(range);
       return;
     }
     // 工具使用查询，使用format值
     const date = new DateRange(range, 'YYYY-MM-DD HH:mm:ss', window.timezone);
     pickerRangeValue.value = range;
     // 如果值为空，则返回空数组
-    range.length > 0 ? emits('change', [date.startDisplayText, date.endDisplayText]) : emits('change', []);
+    emitChange(range.length > 0 ? [date.startDisplayText, date.endDisplayText] : []);
   };
   const handleTimeChange = (value: string) => {
     pickerValue.value = value;
-    emits('change', value || '');
+    emitChange(value || '');
   };
   const handleEnumChange = (value: Array<string>) => {
     enumValue.value = value;
-    emits('change', value || []);
+    emitChange(value || []);
   };
   const handleGameChange = (value: unknown) => {
     const next = typeof value === 'string' || typeof value === 'number' ? value : null;
     gameValue.value = next;
-    emits('change', next ?? '');
+    emitChange(next ?? '');
   };
   const handleSelectorChange = (value: Array<string>) => {
     selectorValue.value = value;
-    emits('change', value || []);
+    emitChange(value || []);
   };
 
   // 时间戳转换为格式化字符串
@@ -357,7 +363,7 @@
       }
     }
     // 3. 其他情况直接返回原值
-    return value || '';
+    return value == null ? '' : String(value);
   };
   const setData = (val: any) => {
     const type = props.dataConfig.field_category;
@@ -387,6 +393,7 @@
       multiselect: () => handleEnumChange(val),
       game_business: () => handleGameChange(val),
       game_account: () => handleGameChange(val),
+      dynamic_select: () => handleGameChange(val),
     };
 
     // 执行对应的处理器，未匹配则使用默认的 selector 处理
@@ -412,13 +419,12 @@
 
   defineExpose<Exposes>({
     resetValue() {
-      inputData.value = '';
-      numberInputData.value = NaN;
-      pickerRangeValue.value = [];
-      pickerValue.value = '';
-      user.value = [];
-      enumValue.value = [];
-      gameValue.value = null;
+      resetting = true;
+      try {
+        setData(getSearchItemDefaultValue(props.dataConfig));
+      } finally {
+        resetting = false;
+      }
     },
     setData(val: any) {
       setData(val);
@@ -442,20 +448,8 @@
 </script>
 <style lang="postcss" scoped> /* stylelint-disable */
   .form-item {
-    :deep(.__bk_date_picker__) {
-       .date-icon {
-        background-color: transparent;
-       }
-      .date-icon-right{
-        display: inline-block;
-        position: absolute;
-        right: 0;
-      }
-      .date-content{
-       position: absolute;
-       width: 85%;
-       margin-left: var(--bk-theme-space-16);
-      }
+    :deep(.__bk_date_picker__ .date-icon) {
+      background-color: transparent;
     }
 
     :deep(.date-wrapper) {
@@ -473,15 +467,5 @@
       min-width: 0;
     }
 
-    .date-content {
-      flex: 1;
-      justify-content: space-between;
-
-      span {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-    }
   }
 </style>
