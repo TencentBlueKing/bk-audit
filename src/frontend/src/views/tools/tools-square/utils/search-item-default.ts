@@ -1,3 +1,5 @@
+import { cloneDeep } from 'lodash';
+
 import type { ToolDetailScopeQuery } from '@/utils/assist/scene-system-params';
 
 export const isEmptySearchValue = (value: unknown): boolean => {
@@ -19,16 +21,30 @@ export const getSearchItemDefaultValue = (item: {
   field_category?: string;
 }): unknown => {
   const { default_value: defaultValue, field_category: fieldCategory } = item;
-  if (defaultValue !== undefined && defaultValue !== null) {
-    return defaultValue;
+  if (!isEmptySearchValue(defaultValue)) {
+    // 多选、时间区间等控件可能原地修改数组，不能污染再次重置的依据。
+    return cloneDeep(defaultValue);
   }
   if (fieldCategory === 'single_person_select') {
     return '';
   }
-  if (fieldCategory === 'person_select' || fieldCategory === 'time_range_select') {
+  if (fieldCategory === 'person_select' || fieldCategory === 'time_range_select'
+    || fieldCategory === 'time-ranger' || fieldCategory === 'multiselect') {
     return [];
   }
-  return null;
+  return defaultValue === '' ? '' : null;
+};
+
+// 人员/业务联动会清空下游行的临时 default_value，重置时必须从工具详情取回配置值。
+export const restoreSearchDefaults = <T extends { raw_name: string; field_category: string; default_value?: unknown }>(
+  items: T[],
+  configured: Array<{ raw_name: string; default_value?: unknown }> = [],
+) => {
+  const defaults = new Map(configured.map(item => [item.raw_name, item.default_value]));
+  return items.map((item) => {
+    const field = defaults.has(item.raw_name) ? { ...item, default_value: defaults.get(item.raw_name) } : item;
+    return { ...field, value: getSearchItemDefaultValue(field) };
+  });
 };
 
 /** 下钻映射值为空时回退到工具详情默认值，避免 execute 传 null */

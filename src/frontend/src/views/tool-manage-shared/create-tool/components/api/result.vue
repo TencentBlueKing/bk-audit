@@ -20,17 +20,16 @@
     quick-close
     :title="t('接口调试')"
     transfer
-    :width="640"
-    @close="handleClose">
+    :width="640">
     <div class="debug-body">
       <div class="request-panel">
         <div class="request-row">
           <span>URL：</span>
-          <span>{{ designMode ? 'https://mock.invalid/employee-behavior' : (apiConfig.url || 'https://mock.invalid/employee-behavior') }}</span>
+          <span>{{ designMode ? 'https://mock.invalid/employee-behavior' : (displayApi.url || 'https://mock.invalid/employee-behavior') }}</span>
         </div>
         <div class="request-row">
           <span>请求方法：</span>
-          <span>{{ designMode ? 'POST' : (apiConfig.method || 'POST') }}</span>
+          <span>{{ designMode ? 'POST' : (displayApi.method || 'POST') }}</span>
         </div>
         <div class="request-row">
           <span>认证方式：</span>
@@ -90,14 +89,6 @@
             <audit-icon type="angle-fill-down" />
           </div>
         </div>
-        <button
-          class="debug-submit"
-          :class="{ 'is-disabled': !designAccount }"
-          :disabled="!designAccount"
-          type="button"
-          @click="handleDebug">
-          调试
-        </button>
       </template>
       <bk-form
         v-if="!designMode && isParams"
@@ -196,14 +187,22 @@
         class="debug-field-error is-static">
         {{ hiddenDefaultError }}
       </div>
-      <bk-button
-        v-if="!designMode"
-        class="debug-submit"
-        :loading="processing"
-        theme="primary"
-        @click="handleDebug">
-        {{ t('调试') }}
-      </bk-button>
+      <div class="debug-actions">
+        <bk-button
+          class="debug-submit"
+          :disabled="designMode && !designAccount"
+          :loading="processing"
+          theme="primary"
+          @click="handleDebug">
+          {{ t('调试') }}
+        </bk-button>
+        <bk-button
+          class="w88"
+          :disabled="processing"
+          @click="handleReset">
+          {{ t('重置') }}
+        </bk-button>
+      </div>
     </div>
     <div class="response-panel">
       <div
@@ -343,6 +342,7 @@
   </bk-sideslider>
 </template>
 <script setup lang="ts">
+  import { cloneDeep } from 'lodash';
   import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
   import { useI18n } from 'vue-i18n';
 
@@ -364,9 +364,10 @@
   import GameLinkedSelect from '@views/tools/api-tool/components/game-linked-select.vue';
   import ReportPreviewDrawer from '@views/tools/api-tool/components/report-preview-drawer.vue';
   import ToolTimeRangePicker from '@views/tools/api-tool/components/tool-time-range-picker.vue';
+  import { getSearchItemDefaultValue } from '@views/tools/tools-square/utils/search-item-default';
   import { formatTimeRangeFieldLabel, isTimeRangeCategory } from '@views/tools/tools-square/utils/time-range-value';
   import { attachmentsToFiles, isRunningStatus, saveAttachment } from '@views/tools/api-tool/execution-map';
-  import { executionListOrigin, publishExecutionDetail, subscribeExecutionDetail } from '@views/tools/api-tool/execution-sync';
+  import { publishExecutionDetail } from '@views/tools/api-tool/execution-sync';
   import { clearDownstream } from '@views/tools/api-tool/selector-link';
   import { type ResultFile } from '@views/tools/api-tool/ui-extension';
 
@@ -400,53 +401,43 @@
   };
   interface Props {
     apiConfig: Record<string, any>,
+    configChanged: boolean,
     isParams: boolean,
     authList:Array<{
       id: string,
       name: string
     }>,
-    isSuccess: boolean,
     responseMode?: 'sync' | 'async',
     toolUid?: string,
     getDraftConfig?: () => Record<string, any>,
     pollExtras?: Array<{ name: string; value: string }>,
   }
   interface Exposes {
-    init: (data: FormItem[]) => void;
-    open: (data: FormItem[], resumeId?: string) => void;
-    runningExecutionId: () => string;
-    isProcessing: () => boolean;
+    open: (data: FormItem[]) => void;
     requestSample: (data: FormItem[], payload?: { stage?: 'submit' | 'poll'; taskId?: string; values?: Record<string, unknown> }) => Promise<unknown> | undefined;
-    clearPreview: () => void;
   }
 
   interface Emits {
-    (e: 'deBugDone', id: string, is: boolean, executionId?: string, resultKind?: 'json' | 'files' | 'mixed', conditions?: Array<{ label: string; value: string; hidden: boolean }>): void;
+    (e: 'deBugDone', result: string, is: boolean, executionId?: string, resultKind?: 'json' | 'files' | 'mixed'): void;
     (e: 'debugStart'): void;
-    (e: 'sample', payload: unknown): void;
   }
 
   const props = defineProps<Props>();
   const toolManageScope = useToolManageContext().scope;
   const emits = defineEmits<Emits>();
-  const isErr = ref(false);
   const isNoSuccess = ref(false);
   const failureMessage = ref('');
-  const isDebug = ref(false);
   const isNOJson = ref(false);
   const { t } = useI18n();
-  const { messageSuccess, messageError } = useMessage();
+  const { messageSuccess, messageError, messageWarn } = useMessage();
   const responseOpen = ref(false);
   const responsePhases = ['empty', 'settled-empty', 'processing', 'failed', 'json', 'files'] as const;
   const responsePhase = ref<(typeof responsePhases)[number]>('empty');
   let debugSeq = 0;
   const resultFiles = ref<ResultFile[]>([]);
-  const debugStage = ref<'submit' | 'poll' | 'full'>('full');
-  const pollTaskId = ref('');
   let pollTimer = 0;
   const processing = ref(false);
   const runningExecutionId = ref('');
-  const sampleOnly = ref(false);
   const reportShow = ref(false);
   const previewFile = ref<ResultFile | null>(null);
   const formRef = ref();
@@ -455,7 +446,10 @@
   const designAccount = ref('');
   const designBusiness = computed(() => (designAccount.value ? '146（146b）' : '146（146a）'));
   const formModel = ref<Record<string, any>>({});
-  const lastDebugValues = ref<{ uid: string; values: Record<string, any> } | null>(null);
+  // 只保留本次编辑中实际发送过的值，不缓存关闭抽屉前未发送的修改。
+  const lastDebugValues = new Map<string, { type: string; value: unknown }>();
+  const displayApi = ref<{ url?: string; method?: string; authMethod?: string }>({});
+  let viewingExecution = false;
   const rules = ref({});
 
   const list = ref<FormItem[]>([]);
@@ -474,19 +468,12 @@
   const handleDeleteTimeRange = (rawName: string) => {
     formModel.value[rawName] = [];
   };
-  const {
-    run: fetchToolsDebug,
-  } = useRequest(ToolManageService.fetchToolsDebug, {
-    defaultValue: {},
-    onSuccess: () => {
-    },
-  });
+  const { run: fetchToolsDebug } = useRequest(ToolManageService.fetchToolsDebug, { defaultValue: {} });
+  const { run: fetchSample } = useRequest(ToolManageService.fetchToolsDebug, { defaultValue: {} });
 
   const handleIsShow = (val: boolean | string) => val === true || val === 'true';
   // 处理表单字段值转换
-  const processFieldValue = (field: FormItem) => {
-    const value = formModel.value[field.raw_name];
-
+  const processFieldValue = (field: FormItem, value: any) => {
     if (field.field_category === 'time_range_select' || field.field_category === 'time-ranger') {
       const date = new DateRange(value, 'YYYY-MM-DD HH:mm:ss', window.timezone);
       const start = date.startDate?.valueOf();
@@ -543,31 +530,11 @@
   };
 
   // 构建调试请求参数
-  const buildDebugParams = () => list.value.flatMap((field) => {
-    const value = processFieldValue(field);
+  const buildDebugParams = (fields: FormItem[], values: Record<string, any>) => fields.flatMap((field) => {
+    const value = processFieldValue(field, values[field.raw_name]);
     if (!isParamRequired(field.required) && isBlankValue(value)) return [];
     return [{ raw_name: field.raw_name, value }];
   });
-
-  const sentConditions = () => list.value.map((field) => {
-    const hidden = !handleIsShow(field.is_show);
-    const raw = processFieldValue(field);
-    const value = raw == null || raw === ''
-      ? ''
-      : Array.isArray(raw) ? raw.join(',') : String(raw);
-    return {
-      label: fieldLabel(field),
-      value: hidden ? '' : value,
-      hidden,
-    };
-  });
-
-  // 处理调试响应结果
-  const showFiles = (files: ResultFile[]) => {
-    resultFiles.value = files;
-    responsePhase.value = files.length ? 'files' : 'json';
-    isDebug.value = true;
-  };
 
   const toPrettyJson = (payload: unknown) => {
     if (typeof payload === 'string') {
@@ -586,8 +553,6 @@
 
   const finishSuccess = (payload: unknown, executionId = '') => {
     runningExecutionId.value = '';
-    messageSuccess('调试成功');
-    isErr.value = false;
     isNoSuccess.value = false;
     isNOJson.value = false;
     failureMessage.value = '';
@@ -601,18 +566,17 @@
       : (resultFiles.value.length ? 'files' : 'json');
     if (!hasJson && resultFiles.value.length === 0) result.value = '';
     const resultKind = resultFiles.value.length ? (hasJson ? 'mixed' : 'files') : 'json';
-    emits('deBugDone', result.value, true, executionId, resultKind, sentConditions());
+    emits('deBugDone', result.value, true, executionId, resultKind);
   };
 
   const finishFailure = (reason: string) => {
     runningExecutionId.value = '';
     processing.value = false;
-    isErr.value = true;
     isNoSuccess.value = false;
     failureMessage.value = '';
     responsePhase.value = 'failed';
     result.value = reason;
-    emits('deBugDone', '', false, '', 'json', sentConditions());
+    emits('deBugDone', '', false);
   };
 
   const pollExecution = async (executionId: string) => {
@@ -622,16 +586,8 @@
       const detail = await ToolManageService.fetchExecutionDetail(executionId);
       if (seq !== debugSeq) return;
       resultFiles.value = attachmentsToFiles(detail?.attachments || []);
-      const published = publishExecutionDetail(detail);
-      if (!published) {
-        if (processing.value && isRunningStatus(detail?.status)) {
-          pollTimer = window.setTimeout(() => {
-            if (seq !== debugSeq) return;
-            pollExecution(executionId);
-          }, 5000);
-        }
-        return;
-      }
+      // 仅向历史视图广播本次任务；历史视图的查询不能反向驱动编辑态。
+      publishExecutionDetail(detail);
       if (!processing.value) return;
       if (isRunningStatus(detail?.status)) {
         responsePhase.value = 'processing';
@@ -655,24 +611,6 @@
 
   const handleDebugResponse = (res: any) => {
     const body = res?.data || {};
-    if (sampleOnly.value || debugStage.value === 'submit' || debugStage.value === 'poll') {
-      sampleOnly.value = false;
-      const sample = body.result ?? body;
-      const files = attachmentsToFiles(body.attachments || []);
-      if (body.http_status && body.http_status >= 400) {
-        emits('sample', null);
-        const upstreamText = [res?.message, body?.message]
-          .find(item => typeof item === 'string' && item.trim()) || '';
-        // 三方状态含 403 只展示外层 message，不按审计权限申请处理。
-        messageError(upstreamText || '发送请求失败');
-        return;
-      }
-      if (files.length) showFiles(files);
-      emits('sample', sample);
-      result.value = toPrettyJson(sample ?? {});
-      responsePhase.value = files.length ? 'files' : 'json';
-      return;
-    }
     if (body.execution_id && (body.response_mode === 'async' || isRunningStatus(body.status))) {
       runningExecutionId.value = body.execution_id;
       responsePhase.value = 'processing';
@@ -683,21 +621,19 @@
     if (res && res.data) {
       switch (res.data.err_type) {
       case 'non_json_response':
-        isErr.value = false;
         isNoSuccess.value = false;
         isNOJson.value = true;
         failureMessage.value = '';
         processing.value = false;
         result.value = toPrettyJson(res.data);
         responsePhase.value = 'failed';
-        emits('deBugDone', '', false, '', 'json', sentConditions());
+        emits('deBugDone', '', false);
         break;
       case 'request_error':
         finishFailure('请求失败');
         break;
       case 'none':
         if (res.data.status_code !== 200) {
-          isErr.value = false;
           isNoSuccess.value = true;
           isNOJson.value = false;
           processing.value = false;
@@ -706,7 +642,7 @@
           failureMessage.value = upstreamText || '工具调试接口失败';
           result.value = toPrettyJson(res.data);
           responsePhase.value = 'failed';
-          emits('deBugDone', '', false, '', 'json', sentConditions());
+          emits('deBugDone', '', false);
         } else {
           resultFiles.value = attachmentsToFiles(res.data.attachments || []);
           finishSuccess(res.data.result, res.data.execution_id || '');
@@ -751,7 +687,7 @@
     return false;
   });
   const authLabel = computed(() => props.authList
-    ?.find(item => item.id === props.apiConfig?.auth_config?.method)?.name || '服务端配置');
+    ?.find(item => item.id === displayApi.value.authMethod)?.name || '服务端配置');
   const jsonSegments = computed(() => tokenizeJson(formattedResult.value));
   const failReason = computed(() => {
     if (isNOJson.value) return '工具目前仅支持解析Json格式的数据';
@@ -822,81 +758,80 @@
     }
   };
 
-  const clearPreview = () => {
-    debugSeq += 1;
-    window.clearTimeout(pollTimer);
-    runningExecutionId.value = '';
-    result.value = '';
-    failureMessage.value = '';
-    resultFiles.value = [];
-    isDebug.value = false;
-    processing.value = false;
-    previewFile.value = null;
-    responsePhase.value = 'empty';
-  };
-
-  const executeDebugRequest = () => {
-    const seq = ++debugSeq;
-    window.clearTimeout(pollTimer);
-    runningExecutionId.value = '';
-    const isFullDebug = !sampleOnly.value && debugStage.value === 'full';
-    if (isFullDebug) rememberDebugValues();
-    isDebug.value = isFullDebug;
-    processing.value = isFullDebug;
-    responsePhase.value = isFullDebug ? 'processing' : 'empty';
-    if (isFullDebug) emits('debugStart');
-    result.value = null;
-    failureMessage.value = '';
-    resultFiles.value = [];
-
+  const buildRequest = (
+    stage: 'full' | 'submit' | 'poll',
+    fields: FormItem[],
+    values: Record<string, any>,
+    taskId = '',
+  ) => {
     const draft = props.getDraftConfig?.() || {};
     const config = {
       api_config: draft.api_config || props.apiConfig,
-      input_variable: draft.input_variable || (props.isParams ? list.value : []),
+      input_variable: draft.input_variable || (props.isParams ? fields : []),
       output_config: draft.output_config || {
         enable_grouping: false,
         groups: [],
         response_mode: props.responseMode || 'sync',
       },
     };
-    if (sampleOnly.value && Array.isArray(config.input_variable)) {
+    if (stage !== 'full' && Array.isArray(config.input_variable)) {
       config.input_variable = config.input_variable.map((item: any) => (
-        Object.prototype.hasOwnProperty.call(formModel.value, item.raw_name)
-          ? { ...item, default_value: formModel.value[item.raw_name] }
+        Object.prototype.hasOwnProperty.call(values, item.raw_name)
+          ? { ...item, default_value: values[item.raw_name] }
           : item
       ));
     }
     const sceneId = toolManageScope === 'scene' ? getConcreteSceneId() : undefined;
-    const params = buildDebugParams();
-    const pollParams = debugStage.value === 'poll'
+    const pollParams = stage === 'poll'
       ? (config.output_config?.polling?.poll_request?.parameters || [])
         .filter((item: any) => item?.name)
         .map((item: any) => ({
           position: item.position,
           name: item.name,
-          value: item.source === 'task_id' ? pollTaskId.value : String(item.value ?? item.path ?? ''),
+          value: item.source === 'task_id' ? taskId : String(item.value ?? item.path ?? ''),
         }))
       : undefined;
 
-    return fetchToolsDebug({
+    return {
       tool_type: 'api',
       ...(props.toolUid ? { uid: props.toolUid } : {}),
       ...(sceneId ? { scene_id: sceneId } : {}),
       config,
       params: {
-        debug_stage: debugStage.value,
-        ...(props.isParams && debugStage.value !== 'poll' ? { tool_variables: params } : {}),
+        debug_stage: stage,
+        ...(props.isParams && stage !== 'poll' ? { tool_variables: buildDebugParams(fields, values) } : {}),
         ...(pollParams ? { poll_params: pollParams } : {}),
       },
-    }).then((res) => {
+    };
+  };
+
+  const executeDebugRequest = () => {
+    const request = buildRequest('full', list.value, formModel.value);
+    const seq = ++debugSeq;
+    lastDebugValues.clear();
+    list.value.forEach((field) => {
+      if (handleIsShow(field.is_show)) {
+        lastDebugValues.set(field.raw_name, {
+          type: field.field_category,
+          value: cloneDeep(formModel.value[field.raw_name]),
+        });
+      }
+    });
+    viewingExecution = true;
+    processing.value = true;
+    responsePhase.value = 'processing';
+    result.value = null;
+    resultFiles.value = [];
+    isNOJson.value = false;
+    isNoSuccess.value = false;
+    failureMessage.value = '';
+    emits('debugStart');
+    return fetchToolsDebug(request).then((res) => {
       if (seq !== debugSeq) return;
       handleDebugResponse(res);
     })
       .catch((error: any) => {
         if (seq !== debugSeq) return;
-        if (sampleOnly.value || debugStage.value === 'submit' || debugStage.value === 'poll') {
-          emits('sample', null);
-        }
         finishFailure(error?.message || '调试失败');
       })
       .finally(() => {
@@ -907,6 +842,12 @@
 
   // 调试
   const handleDebug = () => {
+    if (processing.value) return;
+    // 查看进行中的旧任务时，抽屉仍是发起时的参数，不能直接把它们发给修改后的接口。
+    if (viewingExecution && props.configChanged) {
+      messageWarn('配置已修改，请重新打开接口调试');
+      return;
+    }
     const errors: Record<string, string> = {};
     const hiddenMissing: string[] = [];
     list.value.forEach((item) => {
@@ -923,149 +864,82 @@
     hiddenDefaultError.value = hiddenMissing.length ? `${hiddenMissing.join('、')}的默认值不能为空` : '';
     if (Object.keys(errors).length || hiddenMissing.length) return;
     responseOpen.value = true;
-    debugStage.value = 'full';
-    sampleOnly.value = false;
     executeDebugRequest();
   };
 
-  const rememberDebugValues = () => {
-    const values = JSON.parse(JSON.stringify(formModel.value));
-    lastDebugValues.value = { uid: props.toolUid || '', values };
-  };
-  const savedDebugValues = () => {
-    const saved = lastDebugValues.value;
-    if (!saved || saved.uid !== (props.toolUid || '')) return {};
-    return saved.values;
-  };
-  const debugHistoryScope = () => {
-    if (toolManageScope !== 'scene') return { scope_type: '' };
-    const sceneId = getConcreteSceneId();
-    return {
-      scope_type: 'scene',
-      ...(sceneId ? { scope_id: String(sceneId) } : {}),
-    };
-  };
-  const restoreFieldValue = (field: FormItem, value: unknown) => {
-    if (field.field_category === 'single_person_select') {
-      const text = Array.isArray(value) ? String(value[0] ?? '') : String(value ?? '');
-      return text.split(',')[0].trim();
-    }
-    if (field.field_category === 'person_select') {
-      if (Array.isArray(value)) return value.map(item => String(item)).filter(Boolean);
-      const text = String(value ?? '').trim();
-      return text ? text.split(',').map(item => item.trim()).filter(Boolean) : [];
-    }
-    if (field.field_category === 'time_range_select' || field.field_category === 'time-ranger') {
-      return Array.isArray(value) ? value.slice(0, 2) : [];
-    }
-    return value;
-  };
-  let restoreTicket = 0;
-  const restoreFromLatestExecution = async (data: FormItem[]) => {
-    if (!props.toolUid || Object.keys(savedDebugValues()).length) return;
-    const ticket = restoreTicket + 1;
-    restoreTicket = ticket;
-    try {
-      const result = await ToolManageService.fetchExecutions({
-        source: 'debug',
-        tool_uid: props.toolUid,
-        ...debugHistoryScope(),
-        page: 1,
-        page_size: 1,
-      });
-      if (ticket !== restoreTicket || !isShow.value) return;
-      const row = Array.isArray(result?.results) ? result.results[0] : undefined;
-      const summary = Array.isArray(row?.input_summary) ? row.input_summary : [];
-      const saved = { ...savedDebugValues() };
-      summary.forEach((item: { raw_name?: string; refillable?: boolean; hidden?: boolean; value?: unknown }) => {
-        if (!item?.refillable || item.hidden === true || !item.raw_name) return;
-        if (Object.prototype.hasOwnProperty.call(saved, item.raw_name)) return;
-        const field = data.find(entry => entry.raw_name === item.raw_name);
-        if (!field) return;
-        const current = formModel.value[field.raw_name];
-        if (!isBlankValue(current)) return;
-        const next = restoreFieldValue(field, item.value);
-        if (isBlankValue(next)) return;
-        formModel.value[field.raw_name] = next;
-        saved[field.raw_name] = next;
-      });
-      if (Object.keys(saved).length) {
-        lastDebugValues.value = { uid: props.toolUid, values: saved };
-      }
-    } catch (error: any) {
-      if (error?.code === 'CANCEL') return;
-    }
-  };
-  const initWithData = (data: FormItem[]) => {
-    isShow.value = true;
-    list.value = JSON.parse(JSON.stringify(data));
-    const saved = savedDebugValues();
-    formModel.value = data.reduce((obj: Record<string, any>, item: Record<string, any>) => {
-      const preset = item.field_category === 'time_range_select' || item.field_category === 'time-ranger'
-        ? item.time_range
-        : item.default_value;
+  // 运行时的人员、业务联动会清空下游默认值，单独保留打开时的草稿。
+  let draftFields: FormItem[] = [];
+  const defaultValueOf = (item: FormItem) => getSearchItemDefaultValue(
+    isTimeRangeCategory(item.field_category) && item.time_range != null
+      ? { ...item, default_value: item.time_range }
+      : item,
+  );
+  const fillParams = (restoreSent: boolean) => {
+    debugErrors.value = {};
+    hiddenDefaultError.value = '';
+    list.value = cloneDeep(draftFields);
+    formModel.value = list.value.reduce((obj: Record<string, any>, item) => {
+      const saved = restoreSent ? lastDebugValues.get(item.raw_name) : undefined;
       // eslint-disable-next-line no-param-reassign
-      obj[item.raw_name] = Object.prototype.hasOwnProperty.call(saved, item.raw_name)
-        ? saved[item.raw_name]
-        : preset;
+      obj[item.raw_name] = handleIsShow(item.is_show) && saved?.type === item.field_category
+        ? cloneDeep(saved.value)
+        : defaultValueOf(item);
       return obj;
     }, {});
   };
-  // 关闭初始化数据
-  const handleClose = () => {
-    if (props.isSuccess) {
-      return;
-    }
-    isShow.value = false;
-    list.value = [];
-    formModel.value = {};
-    isErr.value = false;
-    isNoSuccess.value = false;
-    result.value = '';
-    isDebug.value = false;
-    isNOJson.value = false;
+
+  const handleReset = () => {
+    if (processing.value) return;
+    designAccount.value = '';
+    fillParams(false);
+    formRef.value?.clearValidate();
   };
-  const requestSample = (data: FormItem[], payload?: { stage?: 'submit' | 'poll'; taskId?: string; values?: Record<string, unknown> }) => {
-    sampleOnly.value = true;
-    debugStage.value = payload?.stage || 'submit';
-    pollTaskId.value = payload?.taskId || '';
-    if (debugStage.value === 'poll' && !pollTaskId.value) return Promise.resolve();
-    list.value = JSON.parse(JSON.stringify(data));
+
+  const open = (data: FormItem[]) => {
+    isShow.value = true;
+    responseOpen.value = responsePhase.value !== 'empty';
+    if (processing.value) return;
+    viewingExecution = false;
+    displayApi.value = {
+      url: props.apiConfig.url,
+      method: props.apiConfig.method,
+      authMethod: props.apiConfig.auth_config?.method,
+    };
+    draftFields = cloneDeep(data);
+    fillParams(true);
+  };
+
+  // 试发只使用弹窗的局部参数，不重置完整调试的序号、定时器或响应面板。
+  const requestSample = async (data: FormItem[], payload?: { stage?: 'submit' | 'poll'; taskId?: string; values?: Record<string, unknown> }) => {
+    const stage = payload?.stage || 'submit';
+    if (stage === 'poll' && !payload?.taskId) return;
     const typed = payload?.values || {};
     const dialogValue = (item: FormItem) => {
       const keys = [item.var_name, item.raw_name, `${item.var_name || ''}${item.position || ''}`];
       const matched = keys.find(key => key && Object.prototype.hasOwnProperty.call(typed, key));
       return matched ? typed[matched] : undefined;
     };
-    formModel.value = list.value.reduce((model: Record<string, any>, item) => {
+    const values = data.reduce((model: Record<string, any>, item) => {
       const fromDialog = dialogValue(item);
-      const preset = item.field_category === 'time_range_select' || item.field_category === 'time-ranger'
-        ? (item as FormItem & { time_range?: unknown }).time_range
-        : item.default_value;
-      const next = fromDialog !== undefined ? fromDialog : preset;
-      model[item.raw_name] = next;
-      if (fromDialog !== undefined) item.default_value = next;
+      model[item.raw_name] = fromDialog !== undefined ? fromDialog : defaultValueOf(item);
       return model;
     }, {});
-    if (debugStage.value !== 'poll' && list.value.some(item => (
-      isParamRequired(item.required) && isBlankValue(formModel.value[item.raw_name])
-    ))) {
-      return Promise.resolve();
+    if (stage !== 'poll' && data.some(item => (
+      isParamRequired(item.required) && isBlankValue(values[item.raw_name])
+    ))) return;
+    const res: any = await fetchSample(buildRequest(stage, data, values, payload?.taskId));
+    const body = res?.data;
+    if (!body) return null;
+    if (body.http_status >= 400) {
+      const message = [res.message, body.message].find(item => typeof item === 'string' && item.trim());
+      messageError(message || '发送请求失败');
+      return null;
     }
-    return executeDebugRequest();
+    return body.result ?? body;
   };
 
-  const stopExecutionSync = subscribeExecutionDetail((detail, origin) => {
-    if (origin === executionListOrigin) return;
-    if (String(detail?.execution_id || '') !== runningExecutionId.value || !processing.value) return;
-    if (isRunningStatus(detail?.status)) return;
-    window.clearTimeout(pollTimer);
-    if (detail?.status === 'succeeded') finishSuccess(detail.result, runningExecutionId.value);
-    else finishFailure(detail?.message || '调试失败');
-  });
-
   onUnmounted(() => {
-    stopExecutionSync();
+    debugSeq += 1;
     window.clearTimeout(pollTimer);
   });
 
@@ -1081,52 +955,7 @@
     });
   };
 
-  const resetFreshDebug = () => {
-    window.clearTimeout(pollTimer);
-    runningExecutionId.value = '';
-    processing.value = false;
-    responseOpen.value = false;
-    responsePhase.value = 'empty';
-    result.value = '';
-    resultFiles.value = [];
-    isErr.value = false;
-    isNoSuccess.value = false;
-    isDebug.value = false;
-    isNOJson.value = false;
-    failureMessage.value = '';
-    debugErrors.value = {};
-    hiddenDefaultError.value = '';
-  };
-
-  const open = (data: FormItem[], resumeId = '') => {
-    initWithData(data);
-    restoreFromLatestExecution(data);
-    if (!resumeId) return;
-    responseOpen.value = true;
-    emits('debugStart');
-    if (processing.value && runningExecutionId.value === resumeId) return;
-    window.clearTimeout(pollTimer);
-    runningExecutionId.value = resumeId;
-    responseOpen.value = true;
-    responsePhase.value = 'processing';
-    processing.value = true;
-    isErr.value = false;
-    failureMessage.value = '';
-    pollExecution(resumeId);
-  };
-
-  defineExpose<Exposes>({
-    init(data: FormItem[]) {
-      resetFreshDebug();
-      initWithData(data);
-      restoreFromLatestExecution(data);
-    },
-    open,
-    runningExecutionId: () => runningExecutionId.value,
-    isProcessing: () => processing.value,
-    requestSample,
-    clearPreview,
-  });
+  defineExpose<Exposes>({ open, requestSample });
 
   const tokenizeJson = (source: string) => {
     const segments: Array<{ text: string; kind: string }> = [];
@@ -1236,6 +1065,12 @@
   min-width: 0;
   color: var(--bk-theme-text-strong);
   word-break: break-all;
+}
+
+.debug-actions {
+  display: flex;
+  gap: var(--bk-theme-space-8);
+  align-items: center;
 }
 
 button.debug-submit {

@@ -376,18 +376,24 @@
             接口调试
           </bk-button>
           <span
-            v-if="redebugHint && !debugState.processing"
-            class="response-debug-result is-warning">
-            <audit-icon type="alert" />
-            配置已修改，请重新调试
-          </span>
-          <span
             v-if="debugState.processing"
             class="response-debug-result is-processing">
             <audit-icon
               class="rotate-loading"
               type="loading" />
             调试中
+          </span>
+          <span
+            v-else-if="redebugHint"
+            class="response-debug-result is-warning">
+            <audit-icon type="alert" />
+            配置已修改，请重新调试
+          </span>
+          <span
+            v-else-if="debugState.missingExecution"
+            class="response-debug-result is-warning">
+            <audit-icon type="alert" />
+            请先完成一次成功的完整调试
           </span>
           <span
             v-else-if="debugState.done && debugState.success"
@@ -439,7 +445,7 @@
   </card-part>
 </template>
 <script setup lang="ts">
-  import { computed, nextTick, ref } from 'vue';
+  import { computed, nextTick, ref, watch } from 'vue';
 
   import CardPart from '@views/tool-manage-shared/create-tool/components/card-part.vue';
 
@@ -447,15 +453,22 @@
 
   import FieldPathDialog from './field-path-dialog.vue';
 
+  interface SampleRequest {
+    stage?: 'submit' | 'poll';
+    taskId?: string;
+    values?: Record<string, unknown>;
+  }
+
   const props = withDefaults(defineProps<{
     config: ResponseConfig;
     submitUrl: string;
     submitMethod: string;
     redebugHint: boolean;
     formError?: string;
-    debugState: { done: boolean; success: boolean; processing?: boolean };
+    debugState: { done: boolean; success: boolean; processing?: boolean; missingExecution?: boolean };
     isEditMode?: boolean;
     getParams?: () => Array<Record<string, unknown>>;
+    requestSample: (payload?: SampleRequest) => Promise<unknown>;
   }>(), {
     isEditMode: false,
     formError: '',
@@ -465,16 +478,7 @@
   const emit = defineEmits<{
     (e: 'debug'): void;
     (e: 'open-records'): void;
-    (e: 'request-sample', payload?: { stage?: 'submit' | 'poll'; taskId?: string; values?: Record<string, unknown> }): void;
   }>();
-
-  const onRequestSample = (payload?: {
-    stage?: 'submit' | 'poll';
-    taskId?: string;
-    values?: Record<string, unknown>;
-  }) => {
-    emit('request-sample', payload);
-  };
 
   const pickerShow = ref(false);
   const extraTouchTick = ref(0);
@@ -628,15 +632,23 @@
     props.config.extra_params.push({ name: '', source: 'fixed', value: '' });
   };
 
-  const setSample = (payload: unknown) => {
-    dialogRef.value?.setSample(payload);
-  };
+  // 关闭后再打开的是新一轮试发，旧响应不能更新新弹窗或提前解除禁用。
+  let sampleSeq = 0;
+  watch(pickerShow, () => {
+    sampleSeq += 1;
+  }, { flush: 'sync' });
 
-  const finishSampleRequest = () => {
-    dialogRef.value?.finishSend();
+  const onRequestSample = async (payload?: SampleRequest) => {
+    const seq = ++sampleSeq;
+    try {
+      const sample = await props.requestSample(payload);
+      if (seq === sampleSeq && sample !== undefined) dialogRef.value?.setSample(sample);
+    } catch {
+      if (seq === sampleSeq) dialogRef.value?.setSample(null);
+    } finally {
+      if (seq === sampleSeq) dialogRef.value?.finishSend();
+    }
   };
-
-  defineExpose({ setSample, finishSampleRequest });
 </script>
 <style lang="postcss" scoped>
   .response-settings {

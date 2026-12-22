@@ -335,11 +335,13 @@
   import DataSearchResult from './dialog/data-search-result.vue';
 
   import ToolFormItem from '@/views/tools/tools-square/components/tool-form-item.vue';
+  import { restoreSearchDefaults } from '@/views/tools/tools-square/utils/search-item-default';
   import { hasVisibleSearchParams, isParamRequired, isSearchFieldValueFilled, shouldAutoExecuteToolOnLoad } from '@/views/tools/tools-square/utils/tool-url-params';
   import { formatTimeRangeFieldLabel, isTimeRangeCategory } from '@/views/tools/tools-square/utils/time-range-value';
 
   interface SearchItem {
     value: any;
+    default_value?: unknown;
     raw_name: string;
     required: boolean;
     description: string;
@@ -987,26 +989,11 @@
 
   const handleReset = () => {
     if (analysisLocked.value) return;
-    // 检查 searchList 中的所有 value 是否为空
-    const allValuesEmpty = localSearchList.value.every(item => item.value === null
-      || (Array.isArray(item.value) && item.value.length === 0));
-    if (allValuesEmpty) {
-      return;
-    }
-
-    const newList = localSearchList.value.map(item => ({
-      ...item,
-      value: (item.field_category === 'person_select' || item.field_category === 'time_range_select') ? [] : null,
-    }));
-    emit('update:searchList', newList);
-
-    if (formItemRef.value) {
-      formItemRef.value.forEach((item: any) => {
-        item?.resetValue();
-      });
-    }
-
-    formRef.value?.clearValidate();
+    localSearchList.value = restoreSearchDefaults(localSearchList.value, props.toolDetails?.config?.input_variable);
+    nextTick(() => {
+      formItemRef.value?.forEach((item: InstanceType<typeof ToolFormItem>) => item?.resetValue());
+      formRef.value?.clearValidate();
+    });
   };
 
   const handleFieldDownClick = (
