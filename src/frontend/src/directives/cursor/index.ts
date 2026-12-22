@@ -20,13 +20,16 @@ import type {
 
 import './index.css';
 
+interface CursorState {
+  mouseEnterHandler: (event: MouseEvent) => void;
+  mouseMoveHandler: (event: MouseEvent) => void;
+  mouseLeaveHandler: (event: MouseEvent) => void;
+  docMoveHandler?: (event: MouseEvent) => void;
+  element?: HTMLElement;
+}
+
 interface Cursor {
-  __bk_audit_cursor__: {
-    mouseEnterHandler: (event: MouseEvent) => void;
-    mouseMoveHandler: (event: MouseEvent) => void;
-    mouseLeaveHandler: (event: MouseEvent) => void;
-    element: HTMLElement;
-  }
+  __bk_audit_cursor__: CursorState;
 }
 
 type TargetEl = HTMLElement & Cursor
@@ -34,42 +37,67 @@ type TargetEl = HTMLElement & Cursor
 
 /* eslint-disable no-param-reassign,no-underscore-dangle */
 
+const removeLock = function (el: HTMLElement & Cursor) {
+  const state = el.__bk_audit_cursor__;
+  if (!state) {
+    return;
+  }
+  state.element?.remove();
+  state.element = undefined;
+  if (state.mouseMoveHandler) {
+    el.removeEventListener('mousemove', state.mouseMoveHandler);
+  }
+  if (state.docMoveHandler) {
+    document.removeEventListener('mousemove', state.docMoveHandler);
+    state.docMoveHandler = undefined;
+  }
+};
+
 const init = function (el: HTMLElement & Cursor) {
   el.__bk_audit_cursor__.mouseMoveHandler = function (event: MouseEvent): void {
-    const { pageX, pageY } = event;
-    const elLeft = pageX + 12;
-    const elTop = pageY;
-    el.__bk_audit_cursor__.element.style.left = `${elLeft}px`;
-    el.__bk_audit_cursor__.element.style.top = `${elTop}px`;
+    const lock = el.__bk_audit_cursor__.element;
+    if (!lock) {
+      return;
+    }
+    lock.style.left = `${event.pageX + 12}px`;
+    lock.style.top = `${event.pageY}px`;
   };
-  el.__bk_audit_cursor__.mouseEnterHandler = function () {
+  el.__bk_audit_cursor__.mouseEnterHandler = function (event: MouseEvent) {
+    removeLock(el);
     const element = document.createElement('div');
-    element.id = 'directive-ele';
     element.style.position = 'absolute';
     element.style.zIndex = '999999';
     element.style.width = '18px';
     element.style.height = '18px';
+    element.style.left = `${event.pageX + 12}px`;
+    element.style.top = `${event.pageY}px`;
+    element.classList.add('cursor-element');
     el.__bk_audit_cursor__.element = element;
     document.body.appendChild(element);
-
-    element.classList.add('cursor-element');
     el.addEventListener('mousemove', el.__bk_audit_cursor__.mouseMoveHandler);
+    el.__bk_audit_cursor__.docMoveHandler = function () {
+      if (!el.isConnected || !el.matches(':hover')) {
+        removeLock(el);
+      }
+    };
+    document.addEventListener('mousemove', el.__bk_audit_cursor__.docMoveHandler);
   };
 
   el.__bk_audit_cursor__.mouseLeaveHandler = function () {
-    el.__bk_audit_cursor__.element && el.__bk_audit_cursor__.element.remove();
-    el.__bk_audit_cursor__ = {} as Cursor['__bk_audit_cursor__'];
-    el.removeEventListener('mousemove', el.__bk_audit_cursor__.mouseMoveHandler);
+    removeLock(el);
   };
   el.addEventListener('mouseenter', el.__bk_audit_cursor__.mouseEnterHandler);
   el.addEventListener('mouseleave', el.__bk_audit_cursor__.mouseLeaveHandler);
 };
 
 const destroy = function (el: HTMLElement & Cursor) {
-  el.__bk_audit_cursor__.element && el.__bk_audit_cursor__.element.remove();
-  el.removeEventListener('mouseenter', el.__bk_audit_cursor__.mouseEnterHandler);
-  el.removeEventListener('mousemove', el.__bk_audit_cursor__.mouseMoveHandler);
-  el.removeEventListener('mouseleave', el.__bk_audit_cursor__.mouseLeaveHandler);
+  const state = el.__bk_audit_cursor__;
+  if (!state) {
+    return;
+  }
+  removeLock(el);
+  el.removeEventListener('mouseenter', state.mouseEnterHandler);
+  el.removeEventListener('mouseleave', state.mouseLeaveHandler);
   el.__bk_audit_cursor__ = {} as Cursor['__bk_audit_cursor__'];
 };
 

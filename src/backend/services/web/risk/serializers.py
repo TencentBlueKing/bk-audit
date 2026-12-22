@@ -34,6 +34,7 @@ from core.utils.distutils import strtobool
 from core.utils.time import mstimestamp_to_date_string
 from services.web.common.constants import ScopeQueryField
 from services.web.common.serializers import OptionalScopeQuerySerializer
+from services.web.query.utils.es_search import reject_es_target_fields
 from services.web.risk.constants import (
     RAW_EVENT_ID_REMARK,
     AnalyseReportStatus,
@@ -205,6 +206,7 @@ class ListEventRequestSerializer(serializers.Serializer):
     risk_id = serializers.CharField(label=gettext_lazy("Risk ID"))
 
     def to_internal_value(self, data: dict) -> dict:
+        reject_es_target_fields(data)
         new_data = super().to_internal_value(data)
         for key, val in data.items():
             if key not in new_data.keys() and key not in ["_request"]:

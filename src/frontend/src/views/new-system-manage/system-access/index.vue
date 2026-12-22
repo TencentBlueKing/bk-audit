@@ -219,7 +219,10 @@
     activeItemId.value = activeItemId.value === id ? '' : id;
     router.push({
       name: 'systemAccessSteps',
-      params: withSidebar.value ? { isShowSideBar: 'true' } : undefined,
+      params: {
+        id,
+        ...(withSidebar.value ? { isShowSideBar: 'true' } : {}),
+      },
       query: {
         step: '1',  // 改为字符串类型
         showModelType: 'false',  // 改为字符串类型

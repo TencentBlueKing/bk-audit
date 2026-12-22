@@ -21,6 +21,7 @@
     "@blueking/login-modal": "^1.0.1",
     "@blueking/notice-component": "2.0.5",
     "@blueking/platform-config": "^1.0.5",
+    "@blueking/rum-web": "^0.1.6",
     "@blueking/tdesign-ui": "^0.0.2-beta.13",
     "@types/sortablejs": "1.15.4",
     "@types/yamljs": "0.2.33",

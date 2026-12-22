@@ -5,6 +5,7 @@ from bk_resource.viewsets import ResourceRoute
 from apps.permission.handlers.actions import ActionEnum
 from apps.permission.handlers.resource_types import ResourceEnum
 from core.view_sets import UserAPIGWViewSet
+from services.web.query.utils.es_search import reject_es_target_query_params
 from services.web.risk.permissions import RiskViewPermission
 
 
@@ -49,7 +50,7 @@ class MCPUserEventViewSet(UserAPIGWViewSet):
             ),
         ]
 
-    resource_routes = [ResourceRoute("GET", resource.risk.list_event_apigw)]
+    resource_routes = [ResourceRoute("GET", resource.risk.list_event_apigw, decorators=[reject_es_target_query_params])]
 
 
 class MCPUserAnalyseReportViewSet(UserAPIGWViewSet):

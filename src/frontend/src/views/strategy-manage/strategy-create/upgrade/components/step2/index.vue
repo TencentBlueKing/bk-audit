@@ -59,7 +59,7 @@
 </template>
 
 <script setup lang='ts'>
-  import { InfoBox } from 'bkui-vue';
+  import { openAuditConfirm } from '@utils/assist/audit-confirm';
   import _ from 'lodash';
   import {
     ref,
@@ -267,14 +267,12 @@
         // eslint-disable-next-line max-len
         params.tags = params.tags.map((item: string) => (strategyTagMap.value[item] ? strategyTagMap.value[item] : item));
       }
-      InfoBox({
+      openAuditConfirm({
+        kind: 'danger',
         title: t('升级确认'),
-        subTitle: t('升级后将按照方案新版本设定的最新输出字段输出审计风险，请确认是否升级？'),
+        description: t('升级后将按照方案新版本设定的最新输出字段输出审计风险，请确认是否升级？'),
         cancelText: t('取消'),
         confirmText: t('确定'),
-        headerAlign: 'center',
-        contentAlign: 'center',
-        footerAlign: 'center',
         onConfirm() {
           updateStrategy(params);
         },

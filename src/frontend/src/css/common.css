@@ -261,3 +261,284 @@
 .risk-status-creating .audit-icon-loading {
   margin-right: var(--bk-theme-space-6, 6px);
 }
+
+/* 统一确认框。只作用在 .audit-confirm，不改其他 Dialog。对齐 Figma 弹窗梳理 848:3906 */
+
+/*
+ * 全局浮层约定（项目覆盖，非 bkui 默认）：
+ *   侧滑常见 ≤9999 < audit-confirm 10060 < Message 10100
+ * InfoBox 默认约 2000，低于侧滑；抬到 10060 才能盖住抽屉。
+ * Message 默认约 6000，抬确认框后会被遮罩盖住；同步抬到 10100，弹窗内反馈仍可见。
+ */
+.bk-infobox.audit-confirm,
+.bk-infobox.audit-confirm .bk-modal-wrapper,
+.bk-infobox.audit-confirm .bk-modal-mask {
+  z-index: 10060 !important;
+}
+
+.bk-message {
+  z-index: 10100 !important;
+}
+
+.audit-confirm .bk-infobox-header {
+  padding-top: var(--bk-theme-space-24);
+  padding-right: var(--bk-theme-space-32);
+  padding-left: var(--bk-theme-space-32);
+}
+
+.audit-confirm--leave .bk-infobox-header {
+  padding-top: calc(var(--bk-theme-space-32) + var(--bk-theme-space-16));
+}
+
+/* 不用 bkui type 图标；标题槽自绘稿面 SVG */
+.audit-confirm .bk-infobox-type {
+  display: none !important;
+}
+
+.audit-confirm .bk-infobox-title {
+  width: 100%;
+  padding-right: 0;
+  padding-left: 0;
+  margin-top: 0;
+  font-size: inherit;
+  font-weight: inherit;
+  line-height: inherit;
+  color: inherit;
+}
+
+.audit-confirm-heading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+}
+
+/* 稿面 48 框 + inset 6.25% ≈ 42 图形 */
+.audit-confirm-icon {
+  display: block;
+  width: 42px;
+  height: 42px;
+  margin: 0;
+  border: 0;
+  outline: none;
+  box-shadow: none;
+  pointer-events: none;
+  user-select: none;
+}
+
+.audit-confirm-title-text {
+  width: 100%;
+  margin-top: var(--bk-theme-space-16);
+  font-size: var(--bk-theme-font-size-xl);
+  font-weight: var(--bk-theme-font-weight-regular);
+  line-height: var(--bk-theme-line-height-xl);
+  color: var(--bk-theme-text-strong);
+  text-align: center;
+  word-break: break-word;
+}
+
+.audit-confirm--leave .audit-confirm-title-text {
+  margin-top: 0;
+}
+
+.audit-confirm .bk-infobox-content {
+  padding-right: var(--bk-theme-space-32);
+  padding-left: var(--bk-theme-space-32);
+  margin-top: var(--bk-theme-space-16);
+  font-size: var(--bk-theme-font-size-base);
+  line-height: var(--bk-theme-line-height-base);
+  color: var(--bk-theme-text-default);
+}
+
+/* 输入删除：标题区稿面 pb 20 */
+.audit-confirm--delete-input .bk-infobox-content {
+  margin-top: 20px;
+}
+
+.audit-confirm .bk-infobox-footer {
+  padding-right: var(--bk-theme-space-32);
+  padding-bottom: var(--bk-theme-space-24);
+  padding-left: var(--bk-theme-space-32);
+  margin-top: var(--bk-theme-space-24);
+}
+
+.audit-confirm-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--bk-theme-space-16);
+  font-size: var(--bk-theme-font-size-base);
+  line-height: var(--bk-theme-line-height-base);
+  color: var(--bk-theme-text-default);
+}
+
+/* Figma Descriptions 左对齐铺满，不是水平居中；与下方说明间距约 8 */
+.audit-confirm-metas {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: var(--bk-theme-space-8);
+  align-items: start;
+  width: 100%;
+  max-width: 100%;
+  margin-bottom: calc(var(--bk-theme-space-8) - var(--bk-theme-space-16));
+}
+
+.audit-confirm-meta {
+  display: contents;
+}
+
+.audit-confirm-meta-label {
+  padding: 9px 0;
+  font-size: var(--bk-theme-font-size-base);
+  line-height: var(--bk-theme-line-height-base);
+  color: var(--bk-theme-text-default);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.audit-confirm-meta-value {
+  min-width: 0;
+  padding: 9px 0;
+  font-size: var(--bk-theme-font-size-base);
+  line-height: var(--bk-theme-line-height-base);
+  color: var(--bk-theme-text-strong);
+  text-align: left;
+  white-space: pre-line;
+}
+
+.audit-confirm-plain {
+  font-size: var(--bk-theme-font-size-base);
+  line-height: var(--bk-theme-line-height-base);
+  color: var(--bk-theme-text-default);
+  text-align: center;
+  white-space: pre-line;
+}
+
+.audit-confirm-desc {
+  padding: var(--bk-theme-space-12) var(--bk-theme-space-16);
+  font-size: var(--bk-theme-font-size-base);
+  line-height: var(--bk-theme-line-height-base);
+  color: var(--bk-theme-text-default);
+  text-align: left;
+  white-space: pre-line;
+  background: var(--bk-theme-surface-muted);
+  border-radius: var(--bk-theme-radius-8);
+}
+
+.audit-confirm-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+
+.audit-confirm-hint-row {
+  display: flex;
+  gap: 2px;
+  align-items: center;
+}
+
+.audit-confirm-hint {
+  font-size: var(--bk-theme-font-size-sm);
+  line-height: var(--bk-theme-line-height-sm);
+  color: var(--bk-theme-text-default);
+  text-align: left;
+  white-space: pre-line;
+}
+
+.audit-confirm-required {
+  font-size: var(--bk-theme-font-size-sm);
+  line-height: var(--bk-theme-line-height-sm);
+  color: var(--bk-theme-color-danger-2);
+}
+
+.audit-confirm-body .is-danger {
+  color: var(--bk-theme-color-danger-2);
+}
+
+.audit-confirm-body .is-link {
+  color: var(--bk-theme-color-brand-2);
+  cursor: pointer;
+}
+
+.audit-confirm-body .is-strong {
+  font-weight: var(--bk-theme-font-weight-bold);
+  color: var(--bk-theme-text-strong);
+}
+
+/* 输入确认：方括号内名称为加粗标准色（稿面 Bold + text/2），可点击复制 */
+.audit-confirm-hint .is-strong {
+  color: var(--bk-theme-text-default);
+  cursor: pointer;
+}
+
+/* 关联信息 / 批量已选列表 */
+.audit-confirm-list {
+  overflow: hidden;
+  width: 100%;
+  border: 1px solid var(--bk-theme-border-default);
+  border-radius: var(--bk-theme-radius-8);
+}
+
+.audit-confirm-list__head {
+  display: flex;
+  box-sizing: border-box;
+  height: var(--bk-theme-space-32);
+  padding: 0 var(--bk-theme-space-16);
+  font-size: var(--bk-theme-font-size-sm);
+  line-height: var(--bk-theme-line-height-sm);
+  color: var(--bk-theme-text-strong);
+  background: var(--bk-theme-surface-soft);
+  border-bottom: 1px solid var(--bk-theme-border-default);
+  align-items: center;
+}
+
+.audit-confirm-list__body {
+  overflow: auto;
+  background: var(--bk-theme-surface-default);
+}
+
+.audit-confirm-list__row {
+  box-sizing: border-box;
+  height: var(--bk-theme-space-32);
+  padding: 0 var(--bk-theme-space-16);
+  overflow: hidden;
+  font-size: var(--bk-theme-font-size-sm);
+  line-height: var(--bk-theme-space-32);
+  color: var(--bk-theme-text-default);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: var(--bk-theme-surface-default);
+}
+
+.audit-confirm-list__row.is-stripe {
+  background: var(--bk-theme-surface-subtle);
+}
+
+.audit-confirm-input {
+  box-sizing: border-box;
+  width: 100%;
+  height: var(--bk-theme-space-32);
+  padding: 6px var(--bk-theme-space-8);
+  font-size: var(--bk-theme-font-size-sm);
+  line-height: var(--bk-theme-line-height-sm);
+  color: var(--bk-theme-text-strong);
+  background: var(--bk-theme-surface-default);
+  border: 1px solid var(--bk-theme-border-strong);
+  border-radius: var(--bk-theme-control-radius);
+  outline: none;
+}
+
+.audit-confirm-input::placeholder {
+  color: var(--bk-theme-text-disabled);
+}
+
+.audit-confirm-actions {
+  display: flex;
+  gap: var(--bk-theme-space-8);
+  align-items: center;
+  justify-content: center;
+}
+
+.audit-confirm-actions .bk-button {
+  min-width: 88px;
+}

@@ -45,8 +45,7 @@
       <!-- 输入数据 -->
       <div
         class="content-section"
-        style="width: 460px; padding-left: 24px; border-left: 1px solid rgb(0 0 0 / 16%);"
-        v-bk-tooltips="t('输入数据')">
+        style="width: 460px; padding-left: 24px; border-left: 1px solid var(--bk-theme-border-weak);">
         <div class="section-header">
           <span class="section-title">{{ t('原始日志') }}</span>
           <span class="section-divider" />
@@ -199,9 +198,15 @@
     </div>
     <template #action>
       <bk-button
+       
+        @click="handleLast">
+        {{ t('上一步') }}
+      </bk-button>
+      <bk-button
         v-if="isPreview"
         v-bk-tooltips="t('请先调试并映射字段')"
         class="w88 is-disabled"
+        style="margin-left: var(--bk-theme-space-8)"
         theme="primary">
         {{ isEditMode ? t('保存') : t('提交') }}
       </bk-button>
@@ -209,14 +214,10 @@
         v-else
         class="w88"
         :loading="isSubmiting"
+        style="margin-left: var(--bk-theme-space-8)"
         theme="primary"
         @click="handleSubmit">
         {{ isEditMode ? t('保存') : t('提交') }}
-      </bk-button>
-      <bk-button
-       
-        @click="handleLast" style="margin-left: var(--bk-theme-space-8)">
-        {{ t('上一步') }}
       </bk-button>
       <bk-button
        
@@ -491,7 +492,7 @@
         width: 1px;
         height: 12px;
         margin: 0 var(--bk-theme-space-12);
-        background: var(--bk-theme-text-weak);
+        background: var(--bk-theme-border-weak);
       }
 
       .section-desc {

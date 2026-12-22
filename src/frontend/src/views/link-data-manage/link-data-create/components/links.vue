@@ -67,7 +67,7 @@
                   v-if="link.left_table.table_type && link.left_table.table_type !== 'EventLog'"
                   class="view-icon"
                   type="view"
-                  @click="dataStructurePreview(link.left_table.rt_id, link.left_table.table_type)" />
+                  @click="dataStructurePreview(link.left_table)" />
               </select-verify>
               <template v-if="link.left_table.table_type === 'EventLog'">
                 <select-verify
@@ -85,7 +85,7 @@
                   <audit-icon
                     class="view-icon"
                     type="view"
-                    @click="dataStructurePreview(link.left_table.rt_id, link.left_table.table_type)" />
+                    @click="dataStructurePreview(link.left_table)" />
                 </select-verify>
               </template>
             </div>
@@ -135,7 +135,7 @@
                   v-if="link.right_table.table_type && link.right_table.table_type !== 'EventLog'"
                   class="view-icon"
                   type="view"
-                  @click="dataStructurePreview(link.right_table.rt_id, link.right_table.table_type)" />
+                  @click="dataStructurePreview(link.right_table)" />
               </select-verify>
               <template v-if="link.right_table.table_type === 'EventLog'">
                 <select-verify
@@ -153,7 +153,7 @@
                   <audit-icon
                     class="view-icon"
                     type="view"
-                    @click="dataStructurePreview(link.right_table.rt_id, link.right_table.table_type)" />
+                    @click="dataStructurePreview(link.right_table)" />
                 </select-verify>
               </template>
             </div>
@@ -185,14 +185,14 @@
   </bk-loading>
   <structure-preview
     v-model:show-structure="showStructure"
+    :preview-params="rtPreviewParams"
     :rt-id="currentViewRtId" />
 </template>
 <script setup lang="ts">
-  import { InfoBox } from 'bkui-vue';
-  import { computed, type Directive, h, inject, nextTick, type Ref, ref, watch } from 'vue';
+  import { computed, type Directive, inject, nextTick, type Ref, ref, watch } from 'vue';
   import { useI18n } from 'vue-i18n';
 
-  import StrategyManageService from '@service/strategy-manage';
+  import StrategyManageService, { type RtPreviewParams } from '@service/strategy-manage';
 
   import LinkDataDetailModel from '@model/link-data/link-data-detail';
   import CommonDataModel from '@model/strategy/common-data';
@@ -201,6 +201,8 @@
   import EventLogComponent from './components/scheme-input/event-log.vue';
   import StructurePreview from './components/structure-preview.vue';
   import TableField from './components/table-field.vue';
+
+  import { openAuditConfirm } from '@utils/assist/audit-confirm';
 
   import useRequest from '@/hooks/use-request';
   import useProjectTable, { encodeProjectNamespace, isProjectTableLazyEnabled, isProjectTableType } from '@/hooks/use-project-table';
@@ -233,6 +235,10 @@
       }>
     }>
   }
+
+  const props = defineProps<{
+    linkTableUid?: string;
+  }>();
 
   // 与策略创建一致：MineBizRt 点击第二列后再带 bk_biz_id 懒加载第三列
   // cascader 按单层 id 展开，跨类型重复 bizId/rtId 会串选，二/三级 value 需绑上 tableType
@@ -335,12 +341,22 @@
     return resultHeight > (windowHeight - 450) ? windowHeight - 450 : resultHeight;
   });
 
-  const dataStructurePreview = (rtId: Array<string> | string, tableType = '') => {
+  const rtPreviewParams = ref<RtPreviewParams>();
+
+  const dataStructurePreview = (table: LinkDataDetailModel['config']['links'][number]['left_table']) => {
+    const tableId = getRealRtId(table.table_type, table.rt_id);
+    if (!tableId) return;
+    currentViewRtId.value = tableId;
+    rtPreviewParams.value = {
+      table_id: tableId,
+      table_type: table.table_type,
+      preview_context: 'link_table',
+      binding_type: 'scene_binding',
+      scene_id: props.linkTableUid ? undefined : getSceneSystemParams().scope_id,
+      link_table_uid: props.linkTableUid || undefined,
+      system_ids: table.system_ids?.join(',') || undefined,
+    };
     showStructure.value = true;
-    const last = Array.isArray(rtId) && rtId.length > 0 ? rtId[rtId.length - 1] : '';
-    currentViewRtId.value = tableType && last
-      ? getRealRtId(tableType, last)
-      : last;
   };
 
   const setDeepestLeafDisabled = (node: any, selectedRtIds: Set<string>, tableType = '') => {
@@ -687,27 +703,6 @@
       || node.data.value.toLowerCase().includes(lowercaseSearchKey));
   };
 
-  const createInfoBoxConfig = (overrides: {onConfirm: () => void, onClose: () => void}): any => ({
-    type: 'warning',
-    title: t('切换数据源请注意'),
-    subTitle: () => h('div', {
-      style: {
-        color: '#4D4F56',
-        backgroundColor: '#f5f6fa',
-        padding: '12px 16px',
-        borderRadius: '2px',
-        fontSize: '14px',
-        textAlign: 'left',
-      },
-    }, t('切换后，已配置的数据将被清空。是否继续？')),
-    confirmText: t('继续切换'),
-    cancelText: t('取消'),
-    headerAlign: 'center',
-    contentAlign: 'center',
-    footerAlign: 'center',
-    ...overrides,
-  });
-
   /**
    * 重置链接的字段和表信息
    * @param link 链接对象
@@ -753,21 +748,26 @@
     );
 
     if (shouldShowConfirm) {
-      InfoBox(createInfoBoxConfig({
+      openAuditConfirm({
+        kind: 'danger',
+        title: t('切换数据源请注意'),
+        description: t('切换后，已配置的数据将被清空。是否继续？'),
+        confirmText: t('继续切换'),
+        cancelText: t('取消'),
         onConfirm() {
           const newLinks = links.value.map(item => resetLink(item));
           newLinks[0].left_table.table_type = configType;
           newLinks[0].left_table.rt_id = value;
           links.value = newLinks;
         },
-        onClose() {
+        onCancel() {
           // 恢复旧的左表数据（包括rt_id和table_type）
           const newLinks = [...links.value];
           newLinks[0].left_table.rt_id = oldFirstLefTable.value;
           newLinks[0].left_table.table_type = oldFirstLefTable.value[0] || '';
           links.value = newLinks;
         },
-      }));
+      });
       return;
     }
 
@@ -1036,6 +1036,7 @@
 }
 
 .add-link {
+  font-size: var(--bk-theme-font-size-sm);
   color: var(--bk-theme-color-brand-2);
   cursor: pointer;
 }

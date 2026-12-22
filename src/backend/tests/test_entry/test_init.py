@@ -383,7 +383,9 @@ class SystemInitAgentConfigTests(TestCase):
             mock.patch.object(self.handler, "init_doc_config"),
             mock.patch.object(self.handler, "init_sdk_config"),
             mock.patch.object(self.handler, "init_agent_config") as mock_init_agent_config,
+            mock.patch.object(self.handler, "init_rum_config") as mock_init_rum_config,
         ):
             self.handler.init_global_meta_config()
 
         mock_init_agent_config.assert_called_once_with()
+        mock_init_rum_config.assert_called_once_with()

@@ -118,3 +118,17 @@ class InvalidRuleConfigError(SQLGeneratorError):
     def __init__(self, reason):
         message = self.MESSAGE.format(reason=reason)
         super().__init__(message)
+
+
+class InvalidIdentifierError(SQLGeneratorError):
+    """当标识符不满足白名单时抛出。
+
+    PyPika 的 format_quotes 只包裹引号、不转义标识符内部的引号字符，
+    因此标识符统一走白名单校验，不满足的标识符在构造层直接拒绝。
+    """
+
+    MESSAGE = gettext_lazy("非法的 SQL 标识符：'{name}'。只允许字母、数字与下划线。")
+
+    def __init__(self, name):
+        message = self.MESSAGE.format(name=name)
+        super().__init__(message)

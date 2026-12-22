@@ -66,6 +66,8 @@
     tip?: string,   // 自定义 tooltip 提示内容（有值时 tooltip 显示此内容，不影响文本溢出判断）
     /** 空间不足时是否自动翻转到对侧，默认 true */
     flip?: boolean,
+    /** 定位参考选择器：从触发元素向上查找该祖先作为 tippy 定位参考，气泡贴该容器边缘展示 */
+    referenceSelector?: string,
   }
 
   const props = withDefaults(defineProps<Props>(), {
@@ -78,6 +80,7 @@
     line: 1,
     tip: '',
     flip: true,
+    referenceSelector: '',
   });
 
   const resolvedMaxWidth = computed(() => {
@@ -182,8 +185,21 @@
     if (!root || !props.isShow) {
       return;
     }
+    // 指定定位参考时，用虚拟矩形定位：垂直跟随 hover 行，水平贴该容器（侧栏）右边缘，
+    // 气泡既在 hover 项右侧、又不遮挡侧栏内的任何区域
+    const referenceEl = props.referenceSelector
+      ? (root.closest(props.referenceSelector) as HTMLElement | null)
+      : null;
+    const getReferenceClientRect = referenceEl
+      ? () => {
+        const row = root.getBoundingClientRect();
+        const side = referenceEl.getBoundingClientRect();
+        return new DOMRect(side.right, row.top, 0, row.height);
+      }
+      : null;
     tippyIns = tippy(root as SingleTarget, {
       content: syncTippyContent(),
+      getReferenceClientRect,
       placement: props.placement as Placement || 'top',
       allowHTML: true,
       appendTo: () => document.body,

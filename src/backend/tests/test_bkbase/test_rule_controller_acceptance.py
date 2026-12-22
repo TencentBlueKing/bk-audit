@@ -167,7 +167,7 @@ class RuleControllerAcceptanceTests(FastTransactionTestCase):
             "services.web.bkbase.metadata.api.bk_base_v4.dataset_detail",
             return_value={"dataset_name": "1_input_rt", "fields": []},
         ), mock.patch(
-            "services.web.bkbase.metadata.api.bk_base_v4.dataset_list",
+            "services.web.bkbase.metadata.api.bk_base_v4.dataset_list_raw",
             return_value={"pages_num": 0, "total": 0, "list": []},
         ), mock.patch(
             "services.web.bkbase.flow.bk_resource_settings",

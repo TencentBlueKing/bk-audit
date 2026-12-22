@@ -77,6 +77,7 @@
             <links
               ref="linksRef"
               v-model:links="formData.config.links"
+              :link-table-uid="editUid"
               @structure-open="structurePreviewOpen = $event" />
           </bk-form-item>
         </audit-form>

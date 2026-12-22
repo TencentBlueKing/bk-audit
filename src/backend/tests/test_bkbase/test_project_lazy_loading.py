@@ -82,10 +82,11 @@ class ProjectLazyLoadingTests(SimpleTestCase):
                 for i in range(62)
             ],
         )
-        lists = [c for c in self.calls if c["kind"] == "DatasetList"]
-        self.assertEqual([c["params"]["page"] for c in lists], [1, 2])
+        lists = [c for c in self.calls if c["kind"] == "DatasetListRaw"]
+        self.assertEqual(len(lists), 1)
+        self.assertEqual(lists[0]["params"], {"page": 1, "page_size": table.RAW_PAGE_SIZE, "permissions": ["query"]})
         self.assertTrue(all("/project_999/" in c["path"] for c in lists))
-        self.assertFalse(any(c["kind"] == "NamespacesList" for c in self.calls))
+        self.assertFalse(any(c["kind"] in ("DatasetList", "NamespacesList") for c in self.calls))
         self.assertEqual(len({c["deadline"] for c in self.calls}), 1)
         self.assertIsNotNone(self.calls[0]["deadline"])
 
@@ -106,17 +107,12 @@ class ProjectLazyLoadingTests(SimpleTestCase):
         self.assertEqual(len(details), 1)
         self.assertIn(self.rt_id(0), details[0])
 
-    def test_later_page_failure_never_returns_partial_success(self):
-        original = metadata._dataset_page
-
-        def fail(*args, **kwargs):
-            if args[1] == 2:
-                raise BKBaseResourceMappingError(message="synthetic failure")
-            return original(*args, **kwargs)
-
-        with mock.patch.object(metadata, "_dataset_page", side_effect=fail), self.assertRaises(
-            BKBaseResourceMappingError
-        ):
+    def test_raw_read_failure_never_returns_partial_success(self):
+        with mock.patch.object(
+            table,
+            "list_platform_raw_tables",
+            side_effect=BKBaseResourceMappingError(message="synthetic failure"),
+        ), self.assertRaises(BKBaseResourceMappingError):
             self.request_resource(
                 "ListProjectTables", namespace="default", table_type="BizRt", bkbase_namespace="project_999"
             )
@@ -131,18 +127,17 @@ class ProjectLazyLoadingTests(SimpleTestCase):
 
     def test_scene_echo_reads_finite_ids_without_namespace_or_unfiltered_scan(self):
         # 精确查询的 API 可模糊匹配，服务必须再做逻辑 ID 和 query=True 校验。
-        def exact_datasets(context, **kwargs):
-            wanted = kwargs["dataset_name"]
-            return [self.row(0), self.row(1), {**self.row(2), "dataset_name": wanted + "_suffix"}]
+        def exact_datasets(context, namespaces, **kwargs):
+            fuzzy = {**self.row(1), "dataset_name": self.rt_id(1) + "_suffix"}
+            return [[self.row(0), self.row(1), fuzzy]]
 
         with mock.patch(
             "services.web.scene.data_filter.SceneDataFilter.get_table_ids", return_value=[self.rt_id(1)]
-        ), mock.patch.object(metadata, "list_datasets", side_effect=exact_datasets) as dataset:
+        ), mock.patch.object(metadata, "list_project_datasets", side_effect=exact_datasets) as dataset:
             data = resources.GetScenePermissionTables().request(scene_id=8, table_type="BizRt")
         self.assertEqual(data[0]["children"], [dict(label="Alias 1", value=self.rt_id(1))])
         dataset.assert_called_once()
-        self.assertEqual(dataset.call_args.kwargs["dataset_name"], self.rt_id(1))
-        self.assertEqual(dataset.call_args.args[0]["namespace"], "project_999")
+        self.assertEqual(dataset.call_args.args[1], ["project_999"])
         self.assertFalse(any(c["kind"] in ("NamespacesList", "DatasetList") for c in self.calls))
 
     def test_scene_read_failure_propagates_and_empty_scene_reads_nothing(self):
@@ -176,7 +171,9 @@ class ProjectLazyLoadingTests(SimpleTestCase):
     def test_scene_query_denied_table_is_not_expanded_to_binding(self):
         with mock.patch(
             "services.web.scene.data_filter.SceneDataFilter.get_table_ids", return_value=[self.rt_id(1)]
-        ), mock.patch.object(metadata, "list_datasets", return_value=[self.row(1, query=False)]), mock.patch.object(
+        ), mock.patch.object(
+            metadata, "list_project_datasets", return_value=[[self.row(1, query=False)]]
+        ), mock.patch.object(
             metadata, "get_result_tables_with_capabilities", wraps=metadata.get_result_tables_with_capabilities
         ) as caps:
             self.assertEqual(resources.GetScenePermissionTables().request(scene_id=8, table_type="BizRt"), [])

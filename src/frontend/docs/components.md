@@ -79,9 +79,9 @@
 | **multiple-line-clamp** | 多行截断文本，溢出时自动出现「复制全部」。 |
 | **render-sensitivity-level** ★ | 敏感等级色块（1 灰 / 2 绿 / 3 橙 / 4 红）。 |
 | **relation-ship** ★ | 用双圆交叠可视化 SQL Join 类型（inner / left / right / full outer）。 |
-| **audit-popconfirm** ★ | 基于 tippy 的二次确认气泡，支持异步确认/取消；props `title` / `content` / `confirmHandler` / `placement`；expose `hide()`。 |
+| **audit-popconfirm** ★ | 基于 tippy 的轻量就近二次确认气泡，支持异步确认/取消；props `title` / `content` / `confirmHandler` / `placement`；expose `hide()`。离开、删除、危险启停等模态确认用 `openAuditConfirm`，见 [Hooks 与工具函数](./hooks-and-utils.md)。 |
 | **audit-collapse-panel** ★ | 轻量折叠面板，标题可自定义；插槽 `label` 暴露 `handleClick` 与 `isCollapseActive`。 |
-| **audit-sideslider** ★ | 侧滑弹层模板：内置确定/取消、离开确认，通过 `useModelProvider` 自动查找子组件 `submit` 方法。 |
+| **audit-sideslider** ★ | 侧滑弹层模板：内置确定/取消、离开确认，通过 `useModelProvider` 自动查找子组件 `submit` 方法。离开确认走 `changeConfirm()`。 |
 
 ## 全局场景类
 

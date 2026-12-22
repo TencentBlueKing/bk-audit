@@ -15,6 +15,7 @@
   to the current version of the project delivered to anyone in the future.
 */
 export default {
+  样例数据暂不可用: '样例数据暂不可用',
   '': ' ',
   ' ': ' ',
   蓝鲸审计中心: '蓝鲸审计中心',
@@ -499,6 +500,7 @@ export default {
   正常: '正常',
   异常: '异常',
   '确认离开当前页？': '确认离开当前页？',
+  离开: '离开',
   离开将会导致未保存信息丢失: '离开将会导致未保存信息丢失',
   是否启用该策略: '是否启用该策略',
   暂不启用: '暂不启用',

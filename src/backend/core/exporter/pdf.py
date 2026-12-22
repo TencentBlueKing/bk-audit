@@ -10,6 +10,12 @@ from collections.abc import Callable
 from reportlab.lib.units import cm
 from reportlab.platypus import Frame
 from reportlab.platypus.paragraph import cjkFragSplit
+from xhtml2pdf.config.resources import (
+    ResourceAccessPolicy,
+    default_policy,
+    render_budget,
+    use_policy,
+)
 from xhtml2pdf.context import pisaContext
 from xhtml2pdf.document import pisaStory
 from xhtml2pdf.files import cleanFiles
@@ -57,33 +63,41 @@ class _ReportContext(pisaContext):
         super().addStory(data)
 
 
-def render_report_pdf(document: str, resource_callback: Callable[[str, str | None], str]) -> bytes:
+def render_report_pdf(
+    document: str,
+    resource_callback: Callable[[str, str | None], str],
+    resource_policy: ResourceAccessPolicy | None = None,
+) -> bytes:
     """将公共报告模板生成 PDF；保留原 1cm 页边距，解析/排版失败由业务层映射。
 
     仅接收后端的受控模板，不接收任意 @page、脚本或外部样式。
+    解析与 ReportLab 构建阶段共用同一资源策略与渲染预算。
     """
+    policy = resource_policy or default_policy()
     try:
-        context = _ReportContext()
-        # 已提供 context 时 pisaStory 不会设置回调，必须显式接入字体/图片资源策略。
-        context.pathCallback = resource_callback
-        context = pisaStory(document, context=context, encoding="utf-8")
-        if context.err:
-            raise RuntimeError("xhtml2pdf 解析失败")
-        buffer = io.BytesIO()
-        pdf = PmlBaseDoc(buffer, pagesize=context.pageSize, allowSplitting=1)
-        width, height = context.pageSize
-        frame = Frame(
-            cm,
-            cm,
-            width - 2 * cm,
-            height - 2 * cm,
-            leftPadding=0,
-            rightPadding=0,
-            topPadding=0,
-            bottomPadding=0,
-        )
-        pdf.addPageTemplates(PmlPageTemplate(id="body", frames=[frame], pagesize=context.pageSize))
-        pdf.build(context.story)
-        return buffer.getvalue()
+        with use_policy(policy), render_budget(policy):
+            context = _ReportContext()
+            # 已提供 context 时 pisaStory 不会设置回调，必须显式接入字体/图片资源策略。
+            context.pathCallback = resource_callback
+            context.resource_policy = policy
+            context = pisaStory(document, context=context, encoding="utf-8", resource_policy=policy)
+            if context.err:
+                raise RuntimeError("xhtml2pdf 解析失败")
+            buffer = io.BytesIO()
+            pdf = PmlBaseDoc(buffer, pagesize=context.pageSize, allowSplitting=1)
+            width, height = context.pageSize
+            frame = Frame(
+                cm,
+                cm,
+                width - 2 * cm,
+                height - 2 * cm,
+                leftPadding=0,
+                rightPadding=0,
+                topPadding=0,
+                bottomPadding=0,
+            )
+            pdf.addPageTemplates(PmlPageTemplate(id="body", frames=[frame], pagesize=context.pageSize))
+            pdf.build(context.story)
+            return buffer.getvalue()
     finally:
         cleanFiles()

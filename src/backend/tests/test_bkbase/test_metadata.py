@@ -23,7 +23,7 @@ class MetadataTests(SimpleTestCase):
             "services.web.bkbase.metadata.api.bk_base_v4.dataset_detail",
             side_effect=lambda **kw: {"dataset_name": kw["dataset_name"], "fields": []},
         ), mock.patch(
-            "services.web.bkbase.metadata.api.bk_base_v4.dataset_list",
+            "services.web.bkbase.metadata.api.bk_base_v4.dataset_list_raw",
             return_value={"pages_num": 0, "total": 0, "list": []},
         ):
             self.assertEqual(
@@ -79,23 +79,42 @@ class MetadataTests(SimpleTestCase):
 
     def test_dataset_total_is_record_count_not_page_count(self):
         pages = [
-            {"pages_num": 101, "total": 101, "list": [{"dataset_name": str(i)} for i in range(100)]},
-            {"pages_num": 101, "total": 101, "list": [{"dataset_name": "100"}]},
+            {
+                "pages_num": 2,
+                "total": 101,
+                "list": [
+                    {"name": str(i), "alias": str(i), "type": "doris", "permission_result": {"query": True}}
+                    for i in range(100)
+                ],
+            },
+            {
+                "pages_num": 2,
+                "total": 101,
+                "list": [{"name": "100", "alias": "100", "type": "doris", "permission_result": {"query": True}}],
+            },
         ]
-        with mock.patch("services.web.bkbase.metadata.api.bk_base_v4.dataset_list", side_effect=pages) as call:
+        with mock.patch("services.web.bkbase.metadata.api.bk_base_v4.dataset_list_raw", side_effect=pages) as call:
             self.assertEqual(len(metadata.list_datasets(self.context)), 101)
             self.assertEqual([c.kwargs["page"] for c in call.call_args_list], [1, 2])
 
     def test_empty_page_before_total_and_bad_response_are_rejected(self):
         with mock.patch.object(
-            metadata.api.bk_base_v4, "dataset_list", return_value={"total": 200, "list": []}
+            metadata.api.bk_base_v4,
+            "dataset_list_raw",
+            side_effect=[{"pages_num": 2, "list": []}, {"pages_num": 1, "list": []}],
         ) as call:
             with self.assertRaises(BKBaseResourceMappingError):
                 metadata.list_datasets(self.context)
-            call.assert_called_once()
-        for invalid in (None, {}, {"total": -1, "list": []}, {"total": True, "list": []}, {"total": 1, "list": "x"}):
+            self.assertEqual([c.kwargs["page"] for c in call.call_args_list], [1, 2])
+        for invalid in (
+            None,
+            {},
+            {"pages_num": -1, "list": []},
+            {"pages_num": True, "list": []},
+            {"pages_num": 1, "list": "x"},
+        ):
             with self.subTest(invalid=invalid), mock.patch.object(
-                metadata.api.bk_base_v4, "dataset_list", return_value=invalid
+                metadata.api.bk_base_v4, "dataset_list_raw", return_value=invalid
             ), self.assertRaises(BKBaseResourceMappingError):
                 metadata.list_datasets(self.context)
 

@@ -163,12 +163,15 @@ class CleanLogicalResultTableTests(SimpleTestCase):
             self.assertEqual(kwargs["headers"]["X-Bk-Tenant-Id"], "default")
             payload = self.remote_rt
         elif "/dataset/" in url:
-            self.assertEqual(method, "GET")
             self.assertEqual(kwargs["headers"]["X-Bk-Tenant-Id"], "default")
-            if "/dataset_list/" in url:
-                self.assertEqual(kwargs["params"]["dataset_name"], self.logical_id)
             row = {"dataset_name": self.logical_id, "storage_type": "doris"}
-            payload = row if "/detail/" in url else {"list": [row], "total": 1}
+            if "/dataset_list_raw/" in url:
+                self.assertEqual(method, "POST")
+                self.assertNotIn("dataset_name", kwargs["json"])
+                payload = {"pages_num": 1, "list": [row]}
+            else:
+                self.assertEqual(method, "GET")
+                payload = row if "/detail/" in url else {"list": [row], "total": 1}
         else:
             self.fail(f"Unexpected endpoint {method} {url}")
         response = requests.Response()

@@ -19,7 +19,6 @@ to the current version of the project delivered to anyone in the future.
 import abc
 from typing import Dict, List, Optional, Tuple
 
-from blueapps.utils.logger import logger
 from blueapps.utils.request_provider import get_local_request
 from django.conf import settings
 from iam.collection import FancyDict
@@ -78,12 +77,6 @@ class IAMResourceProvider(ResourceProvider, abc.ABC):
         """
         查询某个资源类型可用于配置权限的属性列表
         """
-        logger.info(
-            "%s list_attr: headers= %s, options = %s",
-            self.__class__.__name__,
-            dict(self.get_local_request().headers),
-            options,
-        )
 
         if self.attr_names:
             language = options.get("language", settings.LANGUAGE_CODE)
@@ -95,7 +88,6 @@ class IAMResourceProvider(ResourceProvider, abc.ABC):
         else:
             results = []
         count = len(results)
-        logger.info("%s list_attr response results = %s, count = %s", self.__class__.__name__, results, count)
 
         return ListResult(results=results, count=count)
 
@@ -103,21 +95,8 @@ class IAMResourceProvider(ResourceProvider, abc.ABC):
         """
         获取一个资源类型某个属性的值列表
         """
-        logger.info(
-            "%s list_attr_value: headers= %s, filters = %s, page = %s, options = %s",
-            self.__class__.__name__,
-            dict(self.get_local_request().headers),
-            filters,
-            page.__dict__,
-            options,
-        )
-        try:
-            results = self.list_attr_value_choices(filters.attr, page)
-        except Exception as exc_info:  # pylint: disable=broad-except
-            logger.exception(exc_info)
-            raise
+        results = self.list_attr_value_choices(filters.attr, page)
         count = len(results)
-        logger.info("%s list_attr_value response results = %s, count = %s", self.__class__.__name__, results, count)
         return ListResult(results=results, count=count)
 
     @abc.abstractmethod
@@ -131,14 +110,6 @@ class IAMResourceProvider(ResourceProvider, abc.ABC):
         """
         根据过滤条件查询实例
         """
-        logger.info(
-            "%s list_instance: headers= %s, filters = %s, page = %s, options = %s",
-            self.__class__.__name__,
-            dict(self.get_local_request().headers),
-            filters,
-            page.__dict__,
-            options,
-        )
         # 获得父节点
         parent = filters.parent
         if parent:
@@ -151,12 +122,7 @@ class IAMResourceProvider(ResourceProvider, abc.ABC):
             resource_type = None
 
         # 查询资源实例列表
-        try:
-            results, count = self.filter_list_instance_results(parent_id, resource_type, page)
-        except Exception as exc_info:  # pylint: disable=broad-except
-            logger.exception(exc_info)
-            raise
-        logger.info("%s list_instance response results = %s, count = %s", self.__class__.__name__, results, count)
+        results, count = self.filter_list_instance_results(parent_id, resource_type, page)
 
         return ListResult(results=results, count=count)
 
@@ -171,13 +137,6 @@ class IAMResourceProvider(ResourceProvider, abc.ABC):
         """
         批量获取资源实例详情
         """
-        logger.info(
-            "%s fetch_instance_info: headers= %s, filters = %s, options = %s",
-            self.__class__.__name__,
-            dict(self.get_local_request().headers),
-            filters,
-            options,
-        )
 
         if not filters.ids:
             # 搜索条件必填
@@ -186,13 +145,8 @@ class IAMResourceProvider(ResourceProvider, abc.ABC):
         # 获得资源实例IDs
         ids = [str(i) for i in filters.ids]
         # 查询指定的资源实例
-        try:
-            results, count = self.filter_fetch_instance_results(ids)
-        except Exception as exc_info:  # pylint: disable=broad-except
-            logger.exception(exc_info)
-            raise
+        results, count = self.filter_fetch_instance_results(ids)
 
-        logger.info("%s fetch_instance_info response = %s", self.__class__.__name__, results)
         return ListResult(results=results, count=count)
 
     @abc.abstractmethod
@@ -206,14 +160,6 @@ class IAMResourceProvider(ResourceProvider, abc.ABC):
         """
         根据过滤条件和搜索关键字查询实例
         """
-        logger.info(
-            "%s search_instance: headers= %s, filters = %s, page = %s, options = %s",
-            self.__class__.__name__,
-            dict(self.get_local_request().headers),
-            filters,
-            page.__dict__,
-            options,
-        )
         # 获得父节点
         parent = filters.parent
         if parent:
@@ -227,12 +173,7 @@ class IAMResourceProvider(ResourceProvider, abc.ABC):
         # 获得搜索词
         keyword = filters.keyword
         # 查询资源实例
-        try:
-            results, count = self.filter_search_instance_results(parent_id, resource_type, keyword, page)
-        except Exception as exc_info:  # pylint: disable=broad-except
-            logger.exception(exc_info)
-            raise
-        logger.info("%s search_instance response results = %s, count = %s", self.__class__.__name__, results, count)
+        results, count = self.filter_search_instance_results(parent_id, resource_type, keyword, page)
 
         return ListResult(results=results, count=count)
 

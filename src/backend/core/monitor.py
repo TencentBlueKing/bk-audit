@@ -22,12 +22,14 @@ from typing import Any, ClassVar, Dict, List, Mapping, Optional
 
 from bk_resource import api
 from blueapps.core.celery import celery_app
+from celery import Task
 from django.conf import settings
 
 from core.utils.service import get_service_name
 
 __all__ = [
     "Event",
+    "ExpiringMonitorTask",
     "Metric",
     "MetricDimension",
     "MetricField",
@@ -36,6 +38,18 @@ __all__ = [
 ]
 
 logger = logging.getLogger(__name__)
+
+
+class ExpiringMonitorTask(Task):
+    """监控异步上报任务基类：未显式传入 expires 时注入默认过期时间，避免异常积压过期点位。"""
+
+    abstract = True
+    default_expires: Optional[int] = None
+
+    def apply_async(self, args=None, kwargs=None, **options):
+        if self.default_expires and "expires" not in options:
+            options["expires"] = self.default_expires
+        return super().apply_async(args=args, kwargs=kwargs, **options)
 
 
 class Event:
@@ -116,7 +130,12 @@ class Event:
             return None
 
 
-@celery_app.task(time_limit=settings.MONITOR_EVENT_TASK_TIMEOUT)
+@celery_app.task(
+    base=ExpiringMonitorTask,
+    ignore_result=True,
+    time_limit=settings.MONITOR_EVENT_TASK_TIMEOUT,
+    default_expires=settings.MONITOR_EVENT_TASK_EXPIRES,
+)
 def report_event_to_bk_monitor(payload: Dict):
     """统一的监控事件异步上报任务。"""
 
@@ -237,7 +256,12 @@ class Metric:
             return None
 
 
-@celery_app.task(time_limit=settings.MONITOR_METRIC_TASK_TIMEOUT)
+@celery_app.task(
+    base=ExpiringMonitorTask,
+    ignore_result=True,
+    time_limit=settings.MONITOR_METRIC_TASK_TIMEOUT,
+    default_expires=settings.MONITOR_METRIC_TASK_EXPIRES,
+)
 def report_metric_to_bk_monitor(payload: Dict):
     """统一的监控指标异步上报任务。"""
 

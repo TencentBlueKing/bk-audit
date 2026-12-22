@@ -131,7 +131,7 @@
             {{ t('查看关联规则') }}
           </auth-button>
 
-          <bk-dropdown>
+          <bk-dropdown trigger="click">
             <bk-button>
               <audit-icon type="more" />
             </bk-button>
