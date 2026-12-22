@@ -37,7 +37,10 @@ def send_notice_from_db():
 
     # 获取聚合键
     schedule_configs = (
-        NoticeLogV2.objects.values("relate_type", "agg_key").order_by("relate_type", "agg_key").distinct()
+        NoticeLogV2.objects.filter(event_type__isnull=True)
+        .values("relate_type", "agg_key")
+        .order_by("relate_type", "agg_key")
+        .distinct()
     )
 
     # 逐个执行
@@ -49,6 +52,7 @@ def send_notice_from_db():
             notice_logs=NoticeLogV2.objects.filter(
                 relate_type=schedule_config["relate_type"],
                 agg_key=schedule_config["agg_key"],
+                event_type__isnull=True,
                 schedule_at__isnull=True,
             ).order_by("create_at"),
         ).send()

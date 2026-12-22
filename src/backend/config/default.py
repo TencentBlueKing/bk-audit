@@ -519,6 +519,8 @@ FEATURE_TOGGLE = {
     "enable_doris": os.getenv("BKAPP_FEATURE_ENABLE_DORIS", "on"),
     "check_bkvision_share_permission": os.getenv("BKAPP_FEATURE_CHECK_BKVISION_SHARE_PERMISSION", "on"),
     "bksec": os.getenv("BKAPP_FEATURE_BKSEC", "on"),
+    "notice_wecom_group": os.getenv("BKAPP_FEATURE_NOTICE_WECOM_GROUP", "deny"),
+    "notice_external_email": os.getenv("BKAPP_FEATURE_NOTICE_EXTERNAL_EMAIL", "deny"),
 }
 
 # BkLog

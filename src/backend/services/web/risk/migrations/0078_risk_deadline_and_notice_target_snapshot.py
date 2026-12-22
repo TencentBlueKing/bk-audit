@@ -14,7 +14,7 @@ DEADLINE_STATUS_CHOICES = [("pending", "待确认/未开始计时"), ("active", 
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("risk", "0077_ticketnode_last_synced_at.py"),
+        ("risk", "0077_ticketnode_last_synced_at"),
     ]
 
     operations = [

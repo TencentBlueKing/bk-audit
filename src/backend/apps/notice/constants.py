@@ -57,6 +57,25 @@ class MsgType(TextChoices):
     WECOM_GROUP = "wecom_group", gettext_lazy("企业微信群")
 
 
+class TemplateChannel(TextChoices):
+    """平台通知模板渠道（wecom_group 复用 rtx，不单独建模板行）。"""
+
+    RTX = "rtx", gettext_lazy("企业微信")
+    MAIL = "mail", gettext_lazy("邮件")
+    VOICE = "voice", gettext_lazy("语音")
+    SMS = "sms", gettext_lazy("短信")
+
+
+class NoticeChannel(TextChoices):
+    """新链路通知渠道（不含已退出的历史 weixin）。"""
+
+    RTX = "rtx", gettext_lazy("企业微信")
+    MAIL = "mail", gettext_lazy("邮件")
+    VOICE = "voice", gettext_lazy("语音")
+    SMS = "sms", gettext_lazy("短信")
+    WECOM_GROUP = "wecom_group", gettext_lazy("企业微信群")
+
+
 class WecomGroupMode(TextChoices):
     """
     企业微信群绑定模式（wecom_groups[].mode）
@@ -99,6 +118,12 @@ class TemplateType(TextChoices):
     def converge_able(cls):
         """可配置进入收敛规则的事件类型（即 6 类业务事件）。"""
         return list(EventType.values)
+
+
+ROLE_OPERATOR = "责任人"
+ROLE_OPERATOR_LEADER = "责任人上级"
+ROLE_SCENE_ADMIN = "场景管理员"
+ROLE_SCENE_USER = "场景使用者"
 
 
 class MemberType(TextChoices):

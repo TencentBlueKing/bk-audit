@@ -19,9 +19,12 @@ to the current version of the project delivered to anyone in the future.
 import re
 from typing import List
 
+from blueapps.utils.request_provider import get_local_request
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.utils.translation import gettext, gettext_lazy
 from rest_framework import serializers
 
+from apps.audit.sanitizers import MASK_VALUE
 from apps.meta.constants import OrderTypeChoices
 from apps.meta.models import GlobalMetaConfig
 from apps.notice.constants import (
@@ -34,7 +37,12 @@ from apps.notice.constants import (
     get_supported_msg_types,
 )
 from apps.notice.exceptions import NoticeGroupNameDuplicate
+from apps.notice.feature import is_wecom_group_enabled
 from apps.notice.models import NoticeGroup, NoticeLogV2
+from apps.notice.utils import decrypt_bot_key, encrypt_bot_key, normalize_group_member
+from apps.permission.handlers.actions import ActionEnum
+from apps.permission.handlers.resource_types import ResourceEnum
+from apps.permission.handlers.service import PermissionService
 from core.serializers import ChoiceListSerializer
 
 
@@ -54,6 +62,34 @@ class GetMsgTypeResponseSerializer(serializers.Serializer):
         return super().to_internal_value({"id": data.get("type"), "name": data.get("label"), "icon": data.get("icon")})
 
 
+def _can_view_wecom_secret(instance: NoticeGroup) -> bool:
+    """仅平台管理员或该通知组编辑权限用户可查看完整 bot_key。"""
+    try:
+        request = get_local_request()
+        if not request:
+            return False
+        cache = getattr(request, "_notice_group_secret_permission", None)
+        if cache is None:
+            cache = {}
+            setattr(request, "_notice_group_secret_permission", cache)
+        if "platform_admin" not in cache:
+            cache["platform_admin"] = PermissionService(request=request).has_action_any_permission(
+                ActionEnum.MANAGE_PLATFORM
+            )
+        if cache["platform_admin"]:
+            return True
+        group_id = str(instance.group_id)
+        if group_id not in cache:
+            cache[group_id] = PermissionService(request=request).is_allowed(
+                ActionEnum.EDIT_NOTICE_GROUP_V2,
+                resources=[ResourceEnum.NOTICE_GROUP.create_instance(group_id)],
+                raise_exception=False,
+            )
+        return cache[group_id]
+    except Exception:
+        return False
+
+
 class NoticeGroupInfoSerializer(serializers.ModelSerializer):
     """
     通知组信息
@@ -62,6 +98,16 @@ class NoticeGroupInfoSerializer(serializers.ModelSerializer):
     class Meta:
         model = NoticeGroup
         fields = "__all__"
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        can_view_secret = _can_view_wecom_secret(instance)
+        groups = data.get("wecom_groups")
+        if isinstance(groups, list):
+            for item in groups:
+                if isinstance(item, dict) and item.get("bot_key"):
+                    item["bot_key"] = decrypt_bot_key(item["bot_key"]) if can_view_secret else MASK_VALUE
+        return data
 
 
 class ListNoticeGroupRequestSerializer(serializers.Serializer):
@@ -133,9 +179,33 @@ class NoticeConfigSerializer(serializers.Serializer):
     msg_type = serializers.CharField(label=gettext_lazy("通知方式"))
 
     def validate_msg_type(self, value):
-        """保存时拒绝已退出渠道，存量详情仍按原配置返回。"""
-        if value == MsgType.WEIXIN and value not in get_supported_msg_types():
-            raise serializers.ValidationError(WEIXIN_UNAVAILABLE_MESSAGE)
+        """保存时拒绝已退出渠道及非个人渠道，存量详情仍按原配置返回。"""
+        if value == MsgType.WEIXIN.value:
+            if value not in get_supported_msg_types():
+                raise serializers.ValidationError(WEIXIN_UNAVAILABLE_MESSAGE)
+            return value
+        if value == MsgType.WECOM_GROUP.value:
+            raise serializers.ValidationError(gettext("企业微信群请通过群聊绑定单独配置"))
+        if value not in {
+            MsgType.RTX.value,
+            MsgType.MAIL.value,
+            MsgType.SMS.value,
+            MsgType.VOICE.value,
+        }:
+            raise serializers.ValidationError(gettext("不支持的通知方式"))
+        return value
+
+
+class GroupMemberField(serializers.Field):
+    """兼容旧字符串成员，并统一转为 {type, value} 后落库。"""
+
+    def to_internal_value(self, data):
+        try:
+            return normalize_group_member(data)
+        except DjangoValidationError as error:
+            raise serializers.ValidationError(getattr(error, "messages", [str(error)]))
+
+    def to_representation(self, value):
         return value
 
 
@@ -168,6 +238,8 @@ class WecomGroupSerializer(serializers.Serializer):
             raise serializers.ValidationError({"mode": gettext("一键拉群暂不支持")})
         if not data.get("chat_id"):
             raise serializers.ValidationError({"chat_id": gettext("绑定已有群时群会话ID不能为空")})
+        if data.get("bot_key"):
+            data["bot_key"] = encrypt_bot_key(data["bot_key"])
         return data
 
 
@@ -177,9 +249,7 @@ class EditNoticeGroupSerializer(serializers.ModelSerializer):
     """
 
     group_name = serializers.CharField(label=gettext_lazy("通知组名称"))
-    group_member = serializers.ListField(
-        label=gettext_lazy("通知组成员"), child=serializers.CharField(label=gettext_lazy("RTX"))
-    )
+    group_member = serializers.ListField(label=gettext_lazy("通知组成员"), child=GroupMemberField())
     notice_config = NoticeConfigSerializer(label=gettext_lazy("通知配置"), many=True)
     wecom_groups = WecomGroupSerializer(label=gettext_lazy("群聊绑定"), many=True, required=False)
 
@@ -192,6 +262,11 @@ class EditNoticeGroupSerializer(serializers.ModelSerializer):
         if match is not None:
             raise serializers.ValidationError(gettext("通知组名称不能包含特殊字符 %s") % match.group())
         return group_name
+
+    def validate_wecom_groups(self, value):
+        if value and not is_wecom_group_enabled():
+            raise serializers.ValidationError(gettext("企业微信群通知未启用"))
+        return value
 
 
 class CreateNoticeGroupRequestSerializer(EditNoticeGroupSerializer):

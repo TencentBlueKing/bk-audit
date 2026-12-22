@@ -47,7 +47,9 @@ class NoticeConfig(AppConfig):
             group_id=ADMIN_NOTICE_GROUP_ID,
             defaults={
                 "group_name": ADMIN_NOTICE_GROUP_NAME,
-                "group_member": [u for u in get_env_or_raise("BKAPP_ADMIN_USERNAMES").split(",") if u],
+                "group_member": [
+                    {"type": "user", "value": u} for u in get_env_or_raise("BKAPP_ADMIN_USERNAMES").split(",") if u
+                ],
                 "notice_config": get_default_notice_config(),
             },
         )

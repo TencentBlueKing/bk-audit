@@ -25,9 +25,12 @@ from django.db import transaction
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django.utils.translation import gettext_lazy
+from rest_framework.exceptions import ValidationError
 
 from apps.audit.resources import AuditMixinResource
-from apps.notice.constants import MemberVariable, get_supported_msg_types
+from apps.audit.sanitizers import mask_sensitive_data
+from apps.notice.constants import MemberVariable, MsgType, get_supported_msg_types
+from apps.notice.feature import is_wecom_group_enabled
 from apps.notice.models import NoticeGroup, NoticeLogV2
 from apps.notice.serializers import (
     CreateNoticeGroupRequestSerializer,
@@ -46,12 +49,19 @@ from apps.notice.serializers import (
     UpdateNoticeGroupRequestSerializer,
     UpdateNoticeGroupResponseSerializer,
 )
+from apps.notice.utils import encrypt_bot_key
 from apps.permission.handlers.actions import ActionEnum
 from apps.permission.handlers.resource_types import ResourceEnum
 from apps.permission.handlers.service import PermissionService
 from core.utils.data import choices_to_dict
 from services.web.scene.constants import ResourceVisibilityType
 from services.web.scene.filters import BindingMetadataHelper, SceneScopeFilter
+
+
+def _ensure_wecom_group_bot_keys(wecom_groups):
+    for item in wecom_groups or []:
+        if isinstance(item, dict) and not item.get("bot_key"):
+            raise ValidationError({"wecom_groups": "企业微信群机器人 Key 不能为空"})
 
 
 class NoticeMeta(AuditMixinResource, abc.ABC):
@@ -65,11 +75,21 @@ class GetMsgType(NoticeMeta):
     many_response_data = True
 
     def perform_request(self, validated_request_data):
-        local_msg_type = get_supported_msg_types()
+        local_msg_type = [value for value in get_supported_msg_types() if value != MsgType.WECOM_GROUP.value]
         cc_msg_type = api.bk_cmsi.get_msg_type()["data"]
-        return [
+        result = [
             _msg_type for _msg_type in cc_msg_type if _msg_type["type"] in local_msg_type and _msg_type["is_active"]
         ]
+        if is_wecom_group_enabled():
+            result.append(
+                {
+                    "type": MsgType.WECOM_GROUP.value,
+                    "label": str(MsgType.WECOM_GROUP.label),
+                    "icon": f"{MsgType.WECOM_GROUP.value}.svg",
+                    "is_active": True,
+                }
+            )
+        return result
 
 
 class ListNoticeGroup(NoticeMeta):
@@ -151,6 +171,7 @@ class CreateNoticeGroup(NoticeMeta):
     def _create_local(self, validated_request_data):
         # 场景权限校验
         scene_id = validated_request_data.pop("scene_id", None)
+        _ensure_wecom_group_bot_keys(validated_request_data.get("wecom_groups"))
         # 存入数据库
         notice_group = NoticeGroup.objects.create(**validated_request_data)
         # 创建 ResourceBinding 关联（scene_id 必传，序列化器已校验）
@@ -200,7 +221,23 @@ class UpdateNoticeGroup(NoticeMeta):
     def perform_request(self, validated_request_data):
         # 获取实例
         notice_group = get_object_or_404(NoticeGroup, group_id=validated_request_data.pop("group_id"))
-        notice_group_origin_data = NoticeGroupInfoSerializer(notice_group).data
+        notice_group_origin_data = mask_sensitive_data(NoticeGroupInfoSerializer(notice_group).data)
+        if "wecom_groups" in validated_request_data:
+            existing_bot_keys = {
+                item.get("chat_id"): item.get("bot_key")
+                for item in (notice_group.wecom_groups or [])
+                if isinstance(item, dict) and item.get("chat_id")
+            }
+            merged_wecom_groups = []
+            for item in validated_request_data["wecom_groups"]:
+                item = dict(item)
+                if not item.get("bot_key"):
+                    old_bot_key = existing_bot_keys.get(item.get("chat_id"))
+                    if old_bot_key:
+                        item["bot_key"] = encrypt_bot_key(old_bot_key)
+                merged_wecom_groups.append(item)
+            _ensure_wecom_group_bot_keys(merged_wecom_groups)
+            validated_request_data["wecom_groups"] = merged_wecom_groups
         # 更新
         for key, val in validated_request_data.items():
             setattr(notice_group, key, val)

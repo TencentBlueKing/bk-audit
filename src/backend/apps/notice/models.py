@@ -27,10 +27,12 @@ from apps.notice.constants import (
     ConvergeBucketStatus,
     ConvergeStatus,
     EventType,
-    MsgType,
+    NoticeChannel,
     RelateType,
+    TemplateChannel,
     TemplateType,
 )
+from apps.notice.utils import validate_new_chain_notice_log
 from core.models import OperateRecordModel, SoftDeleteModel
 from core.sanitiers import BaseSanitizer
 
@@ -110,9 +112,10 @@ class NoticeGroupAuditInstance(AuditInstance):
 
     @property
     def instance_data(self):
+        from apps.audit.sanitizers import mask_sensitive_data
         from apps.notice.serializers import NoticeGroupInfoSerializer
 
-        return NoticeGroupInfoSerializer(self.instance).data
+        return mask_sensitive_data(NoticeGroupInfoSerializer(self.instance).data)
 
 
 class NoticeGroup(SoftDeleteModel):
@@ -203,10 +206,20 @@ class NoticeLog(OperateRecordModel):
         return get_md5({"receiver": receivers, "msg_type": msg_type, "title": title, "content": content.to_string()})
 
 
+class NoticeLogV2QuerySet(models.QuerySet):
+    def bulk_create(self, objs, *args, **kwargs):
+        objs = list(objs)
+        for obj in objs:
+            obj.validate_new_chain_fields()
+        return super().bulk_create(objs, *args, **kwargs)
+
+
 class NoticeLogV2(models.Model):
     """
     消息记录 V2
     """
+
+    objects = NoticeLogV2QuerySet.as_manager()
 
     id = models.BigAutoField(gettext_lazy("ID"), primary_key=True)
     relate_type = models.CharField(gettext_lazy("关联类型"), choices=RelateType.choices, max_length=16, db_index=True)
@@ -239,6 +252,28 @@ class NoticeLogV2(models.Model):
         index_together = [
             ["relate_type", "agg_key", "schedule_at", "create_at"],
         ]
+        constraints = [
+            models.CheckConstraint(
+                check=models.Q(event_type__isnull=True) | ~models.Q(event_type=""),
+                name="notice_logv2_event_type_not_empty",
+            )
+        ]
+
+    def validate_new_chain_fields(self):
+        if self.event_type is not None:
+            validate_new_chain_notice_log(
+                event_type=self.event_type,
+                msg_type=self.msg_type,
+                converge_status=self.converge_status,
+            )
+
+    def clean(self):
+        super().clean()
+        self.validate_new_chain_fields()
+
+    def save(self, *args, **kwargs):
+        self.validate_new_chain_fields()
+        super().save(*args, **kwargs)
 
 
 class NoticeConvergenceRule(OperateRecordModel):
@@ -272,7 +307,7 @@ class NoticeConvergenceBucket(models.Model):
     id = models.BigAutoField(gettext_lazy("ID"), primary_key=True, auto_created=True, serialize=False)
     event_type = models.CharField(gettext_lazy("事件类型"), choices=EventType.choices, max_length=32)
     final_recipient = models.CharField(gettext_lazy("最终接收对象"), max_length=128)
-    channel = models.CharField(gettext_lazy("渠道"), choices=MsgType.choices, max_length=16)
+    channel = models.CharField(gettext_lazy("渠道"), choices=NoticeChannel.choices, max_length=16)
     # 无场景用固定占位 0，不用 NULL
     scene_id = models.IntegerField(gettext_lazy("场景ID"), default=0)
     rule_snapshot = models.JSONField(gettext_lazy("收敛规则快照"), default=dict)
@@ -306,7 +341,7 @@ class NoticePlatformTemplate(OperateRecordModel):
 
     id = models.BigAutoField(gettext_lazy("ID"), primary_key=True, auto_created=True, serialize=False)
     template_type = models.CharField(gettext_lazy("模板类型"), choices=TemplateType.choices, max_length=32)
-    channel = models.CharField(gettext_lazy("渠道"), choices=MsgType.choices, max_length=16)
+    channel = models.CharField(gettext_lazy("渠道"), choices=TemplateChannel.choices, max_length=16)
     title = models.TextField(gettext_lazy("模板标题"), null=True, blank=True)
     body = models.TextField(gettext_lazy("模板正文"))
 

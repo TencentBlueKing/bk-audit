@@ -38,14 +38,13 @@ EVENT_TYPE_CHOICES = [
     ("package_failed", "套餐执行失败"),
 ]
 TEMPLATE_TYPE_CHOICES = EVENT_TYPE_CHOICES + [("convergence", "消息收敛")]
-CHANNEL_CHOICES = [
-    ("weixin", "微信"),
+TEMPLATE_CHANNEL_CHOICES = [
     ("rtx", "企业微信"),
     ("mail", "邮件"),
     ("voice", "语音"),
     ("sms", "短信"),
-    ("wecom_group", "企业微信群"),
 ]
+NOTICE_CHANNEL_CHOICES = TEMPLATE_CHANNEL_CHOICES + [("wecom_group", "企业微信群")]
 CONVERGE_STATUS_CHOICES = [("normal", "正常"), ("held", "收敛窗口暂扣"), ("summary", "收敛后的摘要行")]
 CONVERGE_BUCKET_STATUS_CHOICES = [("active", "活跃"), ("sending", "出窗发送中"), ("failed", "失败")]
 
@@ -225,7 +224,7 @@ class Migration(migrations.Migration):
                 ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
                 ("event_type", models.CharField(choices=EVENT_TYPE_CHOICES, max_length=32, verbose_name="事件类型")),
                 ("final_recipient", models.CharField(max_length=128, verbose_name="最终接收对象")),
-                ("channel", models.CharField(choices=CHANNEL_CHOICES, max_length=16, verbose_name="渠道")),
+                ("channel", models.CharField(choices=NOTICE_CHANNEL_CHOICES, max_length=16, verbose_name="渠道")),
                 ("scene_id", models.IntegerField(default=0, verbose_name="场景ID")),
                 ("rule_snapshot", models.JSONField(default=dict, verbose_name="收敛规则快照")),
                 ("notice_log_ids", models.JSONField(default=list, verbose_name="关联通知行ID列表")),
@@ -276,7 +275,7 @@ class Migration(migrations.Migration):
                     "template_type",
                     models.CharField(choices=TEMPLATE_TYPE_CHOICES, max_length=32, verbose_name="模板类型"),
                 ),
-                ("channel", models.CharField(choices=CHANNEL_CHOICES, max_length=16, verbose_name="渠道")),
+                ("channel", models.CharField(choices=TEMPLATE_CHANNEL_CHOICES, max_length=16, verbose_name="渠道")),
                 ("title", models.TextField(blank=True, null=True, verbose_name="模板标题")),
                 ("body", models.TextField(verbose_name="模板正文")),
             ],
@@ -323,6 +322,13 @@ class Migration(migrations.Migration):
             model_name="noticelogv2",
             name="dedup_key",
             field=models.CharField(blank=True, max_length=64, null=True, unique=True, verbose_name="幂等键"),
+        ),
+        migrations.AddConstraint(
+            model_name="noticelogv2",
+            constraint=models.CheckConstraint(
+                check=models.Q(event_type__isnull=True) | ~models.Q(event_type=""),
+                name="notice_logv2_event_type_not_empty",
+            ),
         ),
         # ---------- 数据迁移：group_member 结构升级 + 系统组对账 ----------
         migrations.RunPython(forwards, backwards),
