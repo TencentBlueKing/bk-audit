@@ -183,7 +183,7 @@
                 </div>
               </div>
               <div class="card-footer">
-                <!-- 失败、成功、未完成 -->
+                <!-- 失败、成功、未完成、配置中、配置失败 -->
                 <div
                   class="card-status"
                   :class="[
@@ -201,11 +201,17 @@
                     svg
                     :type="statusMap[item.collector_config_id]?.icon" />
                   <span
+                    v-bk-tooltips="{
+                      content: item.clean_status_msg,
+                      disabled: item.clean_status !== 'failed' || !item.clean_status_msg,
+                    }"
                     class="status-text">
-                    {{ statusTextMap[statusMap[item.collector_config_id]?.icon] }}
+                    {{ statusTextMap[statusMap[item.collector_config_id]?.status]
+                      || statusTextMap[statusMap[item.collector_config_id]?.icon] }}
                   </span>
                   <bk-button
-                    v-if="statusMap[item.collector_config_id]?.icon === 'weiwancheng'"
+                    v-if="statusMap[item.collector_config_id]?.icon === 'weiwancheng'
+                      || statusMap[item.collector_config_id]?.status === 'CONFIG_FAILED'"
                     text
                     theme="primary"
                     @click="handleCollectorConfig(item.collector_config_id)">
@@ -261,24 +267,35 @@
                 </div>
               </div>
               <div class="card-footer">
-                <!-- 只有成功和未完成 -->
+                <!-- 成功、未完成、配置中、配置失败 -->
                 <div
                   class="card-status"
                   :class="[
-                    dataIdStatusMap[item.bk_data_id]?.icon === 'completed'
-                      ? 'status-success'
-                      : 'status-warning',
+                    dataIdStatusMap[item.bk_data_id]?.icon === 'cuo'
+                      ? 'status-danger'
+                      : dataIdStatusMap[item.bk_data_id]?.icon === 'completed'
+                        ? 'status-success'
+                        : 'status-warning',
                   ]">
                   <audit-icon
+                    :class="{
+                      'rotate-loading': dataIdStatusMap[item.bk_data_id]?.isRunning,
+                    }"
                     style="font-size: 14px;"
                     svg
                     :type="dataIdStatusMap[item.bk_data_id]?.icon" />
                   <span
+                    v-bk-tooltips="{
+                      content: item.clean_status_msg,
+                      disabled: item.clean_status !== 'failed' || !item.clean_status_msg,
+                    }"
                     class="status-text">
-                    {{ statusTextMap[dataIdStatusMap[item.bk_data_id]?.icon] }}
+                    {{ statusTextMap[dataIdStatusMap[item.bk_data_id]?.status]
+                      || statusTextMap[dataIdStatusMap[item.bk_data_id]?.icon] }}
                   </span>
                   <bk-button
-                    v-if="dataIdStatusMap[item.bk_data_id]?.icon === 'weiwancheng'"
+                    v-if="dataIdStatusMap[item.bk_data_id]?.icon === 'weiwancheng'
+                      || dataIdStatusMap[item.bk_data_id]?.status === 'CONFIG_FAILED'"
                     text
                     theme="primary"
                     @click="handleDataIdConfig(item.bk_data_id)">
@@ -344,8 +361,10 @@
     type Component,
     computed,
     nextTick,
+    onBeforeUnmount,
     onMounted,
     ref,
+    watch,
   } from 'vue';
   import { useI18n } from 'vue-i18n';
   import { useRoute, useRouter } from 'vue-router';
@@ -417,6 +436,8 @@
     cuo: t('数据上报异常'),
     completed: t('数据上报正常'),
     weiwancheng: t('未完成配置，请'),
+    CONFIGURING: t('配置中'),
+    CONFIG_FAILED: t('配置失败'),
   });
   const statusCom: IStatus = {
     config: RenderConfig,
@@ -608,12 +629,18 @@
       result.forEach((item) => {
         statusMap.value[item.collector_id] = item;
       });
-      // log 有成功、失败和未完成
+      // log 下发成功后，再叠加清洗的未配置/配置中/配置失败状态
       collectorLists.value.forEach((item: CollectorModel) => {
-        if (statusMap.value[item.collector_config_id].status === 'SUCCESS') {
-          if (!item.bkbase_table_id) {
-            statusMap.value[item.collector_config_id].status = 'WARNING';
-          }
+        const currentStatus = statusMap.value[item.collector_config_id];
+        if (!currentStatus || currentStatus.status !== 'SUCCESS') {
+          return;
+        }
+        if (item.clean_status === 'configuring') {
+          currentStatus.status = 'CONFIGURING';
+        } else if (item.clean_status === 'failed') {
+          currentStatus.status = 'CONFIG_FAILED';
+        } else if (item.clean_status === 'unconfigured' || (!item.clean_status && !item.bkbase_table_id)) {
+          currentStatus.status = 'WARNING';
         }
       });
     },
@@ -628,7 +655,9 @@
       if (result.length) {
         const collectorIdLists = result.map(item => item.collector_config_id).join(',');
         result.forEach((item) => {
-          statusMap.value[item.collector_config_id] = {} as BatchSubscriptionStatusModel;
+          if (!statusMap.value[item.collector_config_id]) {
+            statusMap.value[item.collector_config_id] = {} as BatchSubscriptionStatusModel;
+          }
         });
         fetchBatchSubscriptionStatus({
           collector_id_list: collectorIdLists,
@@ -644,13 +673,20 @@
     defaultValue: [],
     onSuccess(result) {
       result.forEach((item) => {
-        dataIdStatusMap.value[item.bk_data_id] = new BatchSubscriptionStatusModel();
-        // bkbase 只有成功和未完成
-        if (!item.bkbase_table_id) {
-          dataIdStatusMap.value[item.bk_data_id].status = 'WARNING';
+        const statusItem = new BatchSubscriptionStatusModel();
+        if (item.clean_status === 'configuring') {
+          statusItem.status = 'CONFIGURING';
+        } else if (item.clean_status === 'failed') {
+          statusItem.status = 'CONFIG_FAILED';
+        } else if (item.clean_status === 'unconfigured') {
+          statusItem.status = 'WARNING';
+        } else if (item.clean_status === 'ready') {
+          statusItem.status = 'SUCCESS';
         } else {
-          dataIdStatusMap.value[item.bk_data_id].status = 'SUCCESS';
+          // 兼容旧后端未返回 clean_status 的情况
+          statusItem.status = item.bkbase_table_id ? 'SUCCESS' : 'WARNING';
         }
+        dataIdStatusMap.value[item.bk_data_id] = statusItem;
       });
     },
   });
@@ -682,7 +718,49 @@
     });
   };
 
-  onMounted(fetchAllData);
+  const hasConfiguring = computed(() => (
+    collectorLists.value.some((item: CollectorModel) => item.clean_status === 'configuring')
+    || dataIdList.value.some((item: CollectorModel) => item.clean_status === 'configuring')
+  ));
+
+  let configuringTimer: ReturnType<typeof setInterval> | null = null;
+  const refreshConfiguring = () => {
+    if (document.hidden) {
+      return;
+    }
+    fetchList({ system_id: routeSystemId.value });
+    fetchSystemDataIdList({ system_id: routeSystemId.value });
+  };
+  const stopConfiguringPolling = () => {
+    if (configuringTimer) {
+      clearInterval(configuringTimer);
+      configuringTimer = null;
+    }
+  };
+  const handleVisibilityChange = () => {
+    if (!document.hidden && hasConfiguring.value) {
+      refreshConfiguring();
+    }
+  };
+  watch(hasConfiguring, (value) => {
+    if (!value) {
+      stopConfiguringPolling();
+      return;
+    }
+    if (!configuringTimer) {
+      configuringTimer = setInterval(refreshConfiguring, 10000);
+    }
+  }, { immediate: true });
+
+  onMounted(() => {
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    fetchAllData();
+  });
+
+  onBeforeUnmount(() => {
+    stopConfiguringPolling();
+    document.removeEventListener('visibilitychange', handleVisibilityChange);
+  });
 
 </script>
 

@@ -482,5 +482,7 @@ export default {
     '支持汉字、数字、字母、下划线,长短5~50字符': 'Supports Chinese characters, numbers, letters, underscores, length 5-50 characters',
     '5~50字符': '5-50 characters',
     请输入关键字: 'Please enter keyword',
+    配置中: 'Configuring',
+    配置失败: 'Configuration failed',
   },
 };
