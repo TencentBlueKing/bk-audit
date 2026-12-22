@@ -210,9 +210,6 @@ def async_tool(file_tool, monkeypatch, request):
                     "success_values": ["SUCCESS"],
                     "failure_values": ["FAILED"],
                     "result_path": "data.payload",
-                    "retryable_errors": [
-                        {"http_status": 500, "error_code": "INTERNAL", "detail_code": "RESULT_UNAVAILABLE"}
-                    ],
                 },
             },
         }
@@ -852,8 +849,8 @@ def test_upstream_error_uses_safe_top_level_message(settings):
 @pytest.mark.parametrize(
     "status,body,expected",
     [
-        (404, {}, "轮询接口返回 404，请检查任务 ID 及轮询地址"),
-        (403, {"detail": "denied fixture-original"}, "denied ***"),
+        (404, {"data": {"status": "FAILED"}}, "轮询接口返回 404，请检查任务 ID 及轮询地址"),
+        (403, {"data": {"status": "FAILED"}, "detail": "denied fixture-original"}, "denied ***"),
         (200, {"data": {"status": "FAILED"}, "error": {"message": "task upstream-fixture failed"}}, "task *** failed"),
     ],
 )
@@ -912,8 +909,30 @@ def test_latest_poll_replaces_previous_snapshot_and_preserves_submit(async_tool)
         _due(record)
         poll_execution(record.pk)
     record.refresh_from_db()
-    assert record.status == "failed"
+    assert record.status == "processing"
     assert record.context_data["submit"]["response"]["data"] == {"id": "***", "count": 7}
     assert record.context_data["poll"]["response"]["error"]["details"] == ["missing field"]
-    assert "outcome" not in record.context_data["poll"]
+    assert record.context_data["poll"]["outcome"] == "retryable_upstream_error"
     assert "last_poll" not in record.context_data
+
+
+@pytest.mark.django_db
+def test_non_success_http_can_report_explicit_task_failure(async_tool):
+    tool, scene = async_tool
+    rules = tool.config["output_config"]["polling"]["poll_response"]
+    rules["failure_values"] = ["FAILURE"]
+    # 历史配置的错误码白名单不再覆盖明确终态。
+    rules["retryable_errors"] = [{"http_status": 500, "error_code": "INTERNAL"}]
+    tool.save(update_fields=["config"])
+    body = {"data": {"status": "FAILURE"}, "error": {"code": "INTERNAL", "message": "failed private-task"}}
+    with patch(
+        "services.web.tool.executor.tool.requests.request",
+        side_effect=[_response(202, {"data": {"id": "private-task"}}), _response(500, body)],
+    ) as upstream:
+        record = ToolExecution.objects.get(uid=_run(tool, scene, True)["data"]["execution_id"])
+        _due(record)
+        poll_execution(record.pk)
+        poll_execution(record.pk)
+    record.refresh_from_db()
+    assert record.status == "failed" and record.message == "failed ***"
+    assert record.next_poll_at is None and upstream.call_count == 2

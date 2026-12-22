@@ -19,7 +19,6 @@ class ApiToolConfigurationOpenApiExtension(PydanticExtension):
         "ApiDynamicSelectInputVariable",
         "ApiOutputConfiguration",
         "ApiPollResponse",
-        "ApiPollRetryableError",
         "ApiPollingParameter",
         "ApiResultSchema",
         "ApiTrialOutputConfig",

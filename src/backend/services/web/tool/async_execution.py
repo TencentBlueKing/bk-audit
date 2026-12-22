@@ -288,23 +288,6 @@ def submit_async(executor, params, *, namespace, tool_uid, username, scope, sour
     return _async_response(execution, ToolExecutionStatus.SUBMIT_UNKNOWN)
 
 
-def _retryable_http(http_status, result, rules):
-    """只将上游契约明确声明的错误视为任务仍可查询。"""
-    error = result.get("error") if isinstance(result, dict) else None
-    if not isinstance(error, dict):
-        return False
-    details = error.get("details")
-    detail_codes = (
-        {str(item.get("code")) for item in details if isinstance(item, dict)} if isinstance(details, list) else set()
-    )
-    return any(
-        http_status == rule.http_status
-        and str(error.get("code")) == rule.error_code
-        and (rule.detail_code is None or rule.detail_code in detail_codes)
-        for rule in rules.retryable_errors
-    )
-
-
 def _finish_poll_failure(execution, message, *, stage="poll_outcome", outcome="failed", error=None, http_status=None):
     if not finish_execution(execution, ToolExecutionStatus.FAILED, message=message):
         return
@@ -343,7 +326,12 @@ def _retry_poll(execution, snapshot, stage):
         report_execution_stage("poll_outcome", stage, using=execution._state.db)
         logger.info(
             "API tool poll remains pending",
-            extra={"execution_uid": str(execution.uid), "api_tool_stage": "poll", "outcome": stage},
+            extra={
+                "execution_uid": str(execution.uid),
+                "api_tool_stage": "poll",
+                "outcome": stage,
+                "upstream_http_status": execution.context_data.get("poll", {}).get("http_status"),
+            },
         )
 
 
@@ -446,29 +434,21 @@ def poll_execution(execution_id):
         if timezone.now() >= execution.deadline_at:
             _finish_poll_timeout(execution)
             return
-        if not 200 <= http_status < 300:
-            if _retryable_http(http_status, payload.result, rules):
-                _retry_poll(execution, snapshot, "retryable_upstream_error")
-            else:
-                _finish_poll_failure(
-                    execution,
-                    _upstream_error(payload.result, request, auth_config, snapshot["upstream_id"], status=http_status),
-                    http_status=http_status,
-                )
-            return
         value = _path_value(payload.result, rules.status_path)
         upstream_status = str(value) if value is not None and value is not _MISSING else None
-        # 明确的上游状态优先。文件可以独立表示完成，混合结果只有缺状态时才沿用文件语义。
-        if (
-            upstream_status in rules.failure_values
-            or payload.kind is None
-            or (upstream_status is None and upstream_failed(http_status, payload.result))
-        ):
+        # 查询接口的可用性与上游任务状态相互独立。错误响应也可能带有明确的任务失败状态。
+        if upstream_status in rules.failure_values:
             _finish_poll_failure(
                 execution,
                 _upstream_error(payload.result, request, auth_config, snapshot["upstream_id"], status=http_status),
                 http_status=http_status,
             )
+        elif (
+            not 200 <= http_status < 300
+            or payload.kind is None
+            or (upstream_status is None and upstream_failed(http_status, payload.result))
+        ):
+            _retry_poll(execution, snapshot, "retryable_upstream_error")
         elif (
             upstream_status in rules.success_values
             or payload.kind == ApiResultKind.FILES
@@ -490,7 +470,9 @@ def poll_execution(execution_id):
             _retry_poll(execution, snapshot, "processing")
     except (SoftTimeLimitExceeded, requests.RequestException, ApiHttpPayloadError) as error:
         save_poll(error=error)
-        if isinstance(error, SoftTimeLimitExceeded):
+        if timezone.now() >= execution.deadline_at:
+            _finish_poll_timeout(execution)
+        elif isinstance(error, SoftTimeLimitExceeded):
             _retry_poll(execution, snapshot, "task_soft_timeout")
         elif isinstance(error, requests.RequestException):
             _retry_poll(execution, snapshot, "transport_interrupted")

@@ -92,6 +92,10 @@ for orphan in reconcile_attachment_orphans(older_than=timezone.now() - timedelta
 | `failed`、`protocol_error`、`timed_out` | 明确失败、协议错误、发起请求后到达截止时间 |
 | `retryable_upstream_error`、`transport_interrupted`、`result_interrupted`、`task_soft_timeout` | 上游临时异常、网络中断、读取中断、Worker 软超时，已安排下次轮询 |
 
+轮询日志 `API tool poll remains pending` 记录执行 ID、结果分类和本轮收到的 `upstream_http_status`。其中 `processing` 表示收到非终态状态，`retryable_upstream_error` 包括未匹配明确失败状态的非 2xx、网关空响应等。网络中断可能没有状态码。收到 502 后恢复时，先计一次临时异常，后续成功再计一次成功，执行终态只计成功。按阶段告警可提前发现持续的鉴权或网关故障。
+
+排查超时时检查详情的 `upstream_response.poll`，该字段只保留最近一次查询。若上游仅返回 HTTP 500 和错误信息，未按配置返回失败状态，平台会持续查询至原截止时间。明确命中失败状态时即使 HTTP 为 500 也立即结束，不再派发。
+
 临时异常率用最后一行四类次数之和除以同窗口全部轮询结果次数。分母为零时不计算。调试与正式执行共用阶段指标。超时告警取 `api_tool_execution_terminal_count` 的 `status=timed_out`，覆盖扫描和单任务两个入口，勿与阶段次数相加。
 
 每次正常等待或成功完成额外异步投递一条监控消息，无额外业务库查询。按 10 秒间隔、100 个持续轮询任务估算，平均增加约 10 条消息/秒，集中派发时可能出现突发流量。关注监控队列等待时间、Worker 负载与指标采集延迟。
