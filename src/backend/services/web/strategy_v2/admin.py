@@ -109,6 +109,8 @@ class StrategyRuleAdmin(admin.ModelAdmin):
         "risk_title_short",
         "processor_short",
         "follower_short",
+        "deadline_short",
+        "notice_template_short",
         "is_deleted",
         "created_at",
         "updated_at",
@@ -144,6 +146,14 @@ class StrategyRuleAdmin(admin.ModelAdmin):
     def follower_short(self, inst: StrategyRule) -> str:
         return self._truncate_json(inst.follower)
 
+    @admin.display(description=gettext_lazy("时限配置"))
+    def deadline_short(self, inst: StrategyRule) -> str:
+        return self._truncate_json(inst.deadline_config)
+
+    @admin.display(description=gettext_lazy("通知模板配置"))
+    def notice_template_short(self, inst: StrategyRule) -> str:
+        return self._truncate_json(inst.notice_template_config)
+
     def _truncate_text(self, value: str, max_length: int = None) -> str:
         if not value:
             return "-"
@@ -170,6 +180,8 @@ class DispatchRuleAdmin(admin.ModelAdmin):
         "confirmer_short",
         "dispatch_mode",
         "is_default",
+        "deadline_short",
+        "notice_template_short",
         "is_deleted",
         "created_at",
         "updated_at",
@@ -204,6 +216,14 @@ class DispatchRuleAdmin(admin.ModelAdmin):
     @admin.display(description=gettext_lazy("Confirmer"))
     def confirmer_short(self, inst: DispatchRule) -> str:
         return self._truncate_json(inst.confirmer)
+
+    @admin.display(description=gettext_lazy("时限配置"))
+    def deadline_short(self, inst: DispatchRule) -> str:
+        return self._truncate_json(inst.deadline_config)
+
+    @admin.display(description=gettext_lazy("通知模板配置"))
+    def notice_template_short(self, inst: DispatchRule) -> str:
+        return self._truncate_json(inst.notice_template_config)
 
     def get_queryset(self, request):
         return super().get_queryset(request).select_related("strategy", "target_scene")

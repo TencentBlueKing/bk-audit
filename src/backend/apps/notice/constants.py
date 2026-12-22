@@ -53,6 +53,102 @@ class MsgType(TextChoices):
     MAIL = "mail", gettext_lazy("邮件")
     VOICE = "voice", gettext_lazy("语音")
     SMS = "sms", gettext_lazy("短信")
+    # 企业微信群（复用 rtx 模板；由 wecom_groups 单独配置，不写入 notice_config）
+    WECOM_GROUP = "wecom_group", gettext_lazy("企业微信群")
+
+
+class WecomGroupMode(TextChoices):
+    """
+    企业微信群绑定模式（wecom_groups[].mode）
+
+    - bind：绑定已有群（当前唯一可用模式）
+    - create：一键拉群（仅占位，暂不实现，保存时拒绝）
+    """
+
+    BIND = "bind", gettext_lazy("绑定已有群")
+    CREATE = "create", gettext_lazy("一键拉群")
+
+
+class EventType(TextChoices):
+    """
+    通知事件类型（6 类业务事件）
+    """
+
+    RISK_PROCESS = "risk_process", gettext_lazy("风险处理通知")
+    CONFIRM = "confirm", gettext_lazy("风险确认通知")
+    OVERDUE = "overdue", gettext_lazy("超时催单")
+    ESCALATE = "escalate", gettext_lazy("风险升级")
+    CLOSE_MISREPORT = "close_misreport", gettext_lazy("关闭/标记误报")
+    PACKAGE_FAILED = "package_failed", gettext_lazy("套餐执行失败")
+
+
+class TemplateType(TextChoices):
+    """
+    通知模板类型（7 类）
+    """
+
+    RISK_PROCESS = EventType.RISK_PROCESS.value, EventType.RISK_PROCESS.label
+    CONFIRM = EventType.CONFIRM.value, EventType.CONFIRM.label
+    OVERDUE = EventType.OVERDUE.value, EventType.OVERDUE.label
+    ESCALATE = EventType.ESCALATE.value, EventType.ESCALATE.label
+    CLOSE_MISREPORT = EventType.CLOSE_MISREPORT.value, EventType.CLOSE_MISREPORT.label
+    PACKAGE_FAILED = EventType.PACKAGE_FAILED.value, EventType.PACKAGE_FAILED.label
+    CONVERGENCE = "convergence", gettext_lazy("消息收敛")
+
+    @classmethod
+    def converge_able(cls):
+        """可配置进入收敛规则的事件类型（即 6 类业务事件）。"""
+        return list(EventType.values)
+
+
+class MemberType(TextChoices):
+    """用户组成员类型（不支持嵌套用户组）。"""
+
+    USER = "user", gettext_lazy("内部用户")
+    ROLE = "role", gettext_lazy("内置角色")
+    EMAIL = "email", gettext_lazy("邮箱")
+
+
+class CloseReason(TextChoices):
+    """
+    关闭原因（CloseRisk 调用参数/常量，不落库）。
+
+    后两者不发通知、只停计时。
+    """
+
+    MANUAL_CLOSE = "manual_close", gettext_lazy("人工关单")
+    MISREPORT = "misreport", gettext_lazy("标记误报")
+    AUTO_CLOSE = "auto_close", gettext_lazy("套餐成功自动关单")
+    WHITELIST_CLOSE = "whitelist_close", gettext_lazy("白名单审批通过关单")
+
+    @classmethod
+    def need_notice(cls):
+        """需要发送 close_misreport 通知的关闭原因。"""
+        return [cls.MANUAL_CLOSE.value, cls.MISREPORT.value]
+
+
+class ConvergeStatus(TextChoices):
+    """收敛状态（NoticeLogV2.converge_status）。"""
+
+    NORMAL = "normal", gettext_lazy("正常")
+    HELD = "held", gettext_lazy("收敛窗口暂扣")
+    SUMMARY = "summary", gettext_lazy("收敛后的摘要行")
+
+
+class ConvergeBucketStatus(TextChoices):
+    """收敛窗口状态（notice_convergence_bucket.status）。"""
+
+    ACTIVE = "active", gettext_lazy("活跃")
+    SENDING = "sending", gettext_lazy("出窗发送中")
+    FAILED = "failed", gettext_lazy("失败")
+
+
+class DeadlineStatus(TextChoices):
+    """风险时限实例状态（risk_deadline_instance.status）。"""
+
+    PENDING = "pending", gettext_lazy("待确认/未开始计时")
+    ACTIVE = "active", gettext_lazy("计时中")
+    STOPPED = "stopped", gettext_lazy("已停止")
 
 
 WEIXIN_UNAVAILABLE_MESSAGE = gettext_lazy("当前环境不支持微信通知，请移除微信后重新保存")

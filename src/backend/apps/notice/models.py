@@ -23,7 +23,14 @@ from django.db import models
 from django.db.models import QuerySet
 from django.utils.translation import gettext_lazy
 
-from apps.notice.constants import RelateType
+from apps.notice.constants import (
+    ConvergeBucketStatus,
+    ConvergeStatus,
+    EventType,
+    MsgType,
+    RelateType,
+    TemplateType,
+)
 from core.models import OperateRecordModel, SoftDeleteModel
 from core.sanitiers import BaseSanitizer
 
@@ -111,6 +118,10 @@ class NoticeGroupAuditInstance(AuditInstance):
 class NoticeGroup(SoftDeleteModel):
     """
     通知组
+
+    group_member 结构升级为带类型成员：
+    - 新结构：[{"type": "user|role|email", "value": "..."}]，type 取值见 MemberType
+    - 旧数据：["username", "$OPERATOR", "$OPERATOR_LEADER"]（依赖 MemberVariable 常量）
     """
 
     group_id = models.BigAutoField(gettext_lazy("通知组ID"), primary_key=True)
@@ -118,6 +129,11 @@ class NoticeGroup(SoftDeleteModel):
     group_member = models.JSONField(gettext_lazy("通知组成员"), default=list)
     notice_config = models.JSONField(gettext_lazy("通知配置"), default=list)
     description = models.TextField(gettext_lazy("描述"), null=True, blank=True)
+    # 群绑定列表：[{mode, chat_id, name, bot_key(服务端加密存储), last_error}]
+    # mode 取值见 WecomGroupMode：bind=绑定已有群（当前唯一可用模式）/ create=一键拉群（仅占位）
+    wecom_groups = models.JSONField(gettext_lazy("群聊绑定"), default=list, blank=True)
+    # 仅系统组为 true（不含仅靠名称判断）
+    is_system = models.BooleanField(gettext_lazy("是否系统组"), default=False)
 
     class Meta:
         verbose_name = gettext_lazy("通知组")
@@ -128,18 +144,32 @@ class NoticeGroup(SoftDeleteModel):
     def audit_instance(self):
         return NoticeGroupAuditInstance(self)
 
+    @staticmethod
+    def _member_value(member: Union[dict, str]) -> str:
+        """
+        从成员项提取用于去重/展示的原始 value。
+
+        兼容旧数据（纯字符串）与新数据（{"type": "user|role|email", "value": "..."}）；
+        dict 取 value，字符串原样返回，非预期结构返回空串避免集合推导不可哈希报错。
+        """
+        if isinstance(member, dict):
+            return str(member.get("value") or "")
+        if isinstance(member, str):
+            return member
+        return ""
+
     @property
     def members(self) -> List[str]:
         """
-        处理组成员
+        处理组成员（兼容新旧结构，去重后返回 value 列表）
         """
 
-        return list({member for member in self.group_member})
+        return list({self._member_value(member) for member in (self.group_member or []) if self._member_value(member)})
 
     @classmethod
     def parse_members(cls, groups: Union[QuerySet["NoticeGroup"], List["NoticeGroup"]]) -> List[str]:
         """
-        解析处理组成员
+        解析处理组成员（兼容新旧结构）
         """
 
         return list({member for group in groups for member in group.members})
@@ -190,6 +220,17 @@ class NoticeLogV2(models.Model):
     schedule_at = models.DateTimeField(gettext_lazy("发送时间"), null=True, blank=True, db_index=True)
     schedule_result = models.BooleanField(gettext_lazy("发送结果"), null=True, blank=True, db_index=True)
     debug_info = models.TextField(gettext_lazy("发送调试信息"), null=True, blank=True)
+    event_type = models.CharField(
+        gettext_lazy("事件类型"), choices=EventType.choices, max_length=32, null=True, blank=True, db_index=True
+    )
+    # 未展开的原始接收对象（审计用，带 type；receivers 为解析、展开、去重后的最终接收人列表）
+    original_receivers = models.JSONField(gettext_lazy("原始接收对象"), default=list, blank=True)
+    converge_status = models.CharField(
+        gettext_lazy("收敛状态"), choices=ConvergeStatus.choices, max_length=16, default=ConvergeStatus.NORMAL.value
+    )
+    is_test = models.BooleanField(gettext_lazy("是否测试发送"), default=False)
+    # 幂等键哈希（明文键 sha256 后的 64 位十六进制）；旧行/非幂等行为 NULL
+    dedup_key = models.CharField(gettext_lazy("幂等键"), max_length=64, null=True, blank=True, unique=True)
 
     class Meta:
         verbose_name = gettext_lazy("通知记录")
@@ -198,3 +239,79 @@ class NoticeLogV2(models.Model):
         index_together = [
             ["relate_type", "agg_key", "schedule_at", "create_at"],
         ]
+
+
+class NoticeConvergenceRule(OperateRecordModel):
+    """
+    消息收敛规则
+
+    配置平台级消息收敛规则（CRUD、启停、冲突校验、操作日志）。
+    同一 event_type 只能属于一条启用规则（服务层校验，不建唯一索引）。
+    """
+
+    id = models.BigAutoField(gettext_lazy("ID"), primary_key=True, auto_created=True, serialize=False)
+    name = models.CharField(gettext_lazy("规则名称"), max_length=64)
+    event_types = models.JSONField(gettext_lazy("适用通知类型"), default=list)
+    window_minutes = models.PositiveIntegerField(gettext_lazy("收敛窗口（分钟）"), default=5)
+    enabled = models.BooleanField(gettext_lazy("是否启用"), default=True)
+
+    class Meta:
+        verbose_name = gettext_lazy("消息收敛规则")
+        verbose_name_plural = verbose_name
+        ordering = ["-id"]
+
+
+class NoticeConvergenceBucket(models.Model):
+    """
+    持久化收敛窗口（活跃桶，临时表，不继承 OperateRecordModel）
+
+    保存收敛窗口状态、收敛规则快照与关联的通知批次引用，窗口落库、重启不丢；
+    成功结算后删除桶。
+    """
+
+    id = models.BigAutoField(gettext_lazy("ID"), primary_key=True, auto_created=True, serialize=False)
+    event_type = models.CharField(gettext_lazy("事件类型"), choices=EventType.choices, max_length=32)
+    final_recipient = models.CharField(gettext_lazy("最终接收对象"), max_length=128)
+    channel = models.CharField(gettext_lazy("渠道"), choices=MsgType.choices, max_length=16)
+    # 无场景用固定占位 0，不用 NULL
+    scene_id = models.IntegerField(gettext_lazy("场景ID"), default=0)
+    rule_snapshot = models.JSONField(gettext_lazy("收敛规则快照"), default=dict)
+    notice_log_ids = models.JSONField(gettext_lazy("关联通知行ID列表"), default=list)
+    window_start = models.DateTimeField(gettext_lazy("窗口开始时间"))
+    window_end = models.DateTimeField(gettext_lazy("窗口结束时间"), db_index=True)
+    status = models.CharField(
+        gettext_lazy("状态"),
+        choices=ConvergeBucketStatus.choices,
+        max_length=16,
+        default=ConvergeBucketStatus.ACTIVE.value,
+    )
+    # 活跃窗口唯一键（event_type:final_recipient:channel:scene_id）；结束时置 NULL
+    active_key = models.CharField(gettext_lazy("活跃窗口唯一键"), max_length=255, null=True, unique=True)
+    count = models.IntegerField(gettext_lazy("窗口内消息条数"), default=0)
+    updated_at = models.DateTimeField(gettext_lazy("更新时间"), auto_now=True, db_index=True)
+
+    class Meta:
+        verbose_name = gettext_lazy("收敛窗口")
+        verbose_name_plural = verbose_name
+        ordering = ["-id"]
+
+
+class NoticePlatformTemplate(OperateRecordModel):
+    """
+    平台通知模板（7 类型 × 4 渠道）
+
+    一行一格；只存用户覆盖行，内置模板放代码常量（无行 = 使用内置，恢复内置 = 删除覆盖行）。
+    企微群渠道复用 rtx 模板，不单独建行。
+    """
+
+    id = models.BigAutoField(gettext_lazy("ID"), primary_key=True, auto_created=True, serialize=False)
+    template_type = models.CharField(gettext_lazy("模板类型"), choices=TemplateType.choices, max_length=32)
+    channel = models.CharField(gettext_lazy("渠道"), choices=MsgType.choices, max_length=16)
+    title = models.TextField(gettext_lazy("模板标题"), null=True, blank=True)
+    body = models.TextField(gettext_lazy("模板正文"))
+
+    class Meta:
+        verbose_name = gettext_lazy("平台通知模板")
+        verbose_name_plural = verbose_name
+        ordering = ["-id"]
+        unique_together = [["template_type", "channel"]]

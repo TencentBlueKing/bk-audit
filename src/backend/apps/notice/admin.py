@@ -23,7 +23,7 @@ from apps.notice.models import NoticeGroup, NoticeLogV2
 
 @admin.register(NoticeGroup)
 class NoticeGroupAdmin(admin.ModelAdmin):
-    list_display = ["group_id", "group_name", "group_member", "description", "is_deleted"]
+    list_display = ["group_id", "group_name", "group_member", "is_system", "description", "is_deleted"]
     list_filter = ["is_deleted"]
     search_fields = ["group_id", "group_name"]
 

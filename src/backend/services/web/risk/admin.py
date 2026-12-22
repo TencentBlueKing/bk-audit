@@ -37,6 +37,7 @@ from services.web.risk.models import (
     NL2RiskFilterLog,
     ProcessApplication,
     Risk,
+    RiskDeadlineInstance,
     RiskEventSubscription,
     RiskExperience,
     RiskReport,
@@ -462,3 +463,24 @@ class RiskWhitelistHitAdmin(admin.ModelAdmin):
         "updated_by",
         "updated_at",
     ]
+
+
+@admin.register(RiskDeadlineInstance)
+class RiskDeadlineInstanceAdmin(admin.ModelAdmin):
+    list_display = [
+        "id",
+        "risk_id",
+        "strategy_id",
+        "cycle_no",
+        "status",
+        "due_at",
+        "next_reminder_at",
+        "escalation_at",
+        "escalation_sent_at",
+        "reminder_sent_count",
+        "created_at",
+    ]
+    list_filter = ["status", "cycle_no"]
+    search_fields = ["risk_id", "strategy_id"]
+    readonly_fields = ["created_at", "created_by", "updated_at", "updated_by"]
+    ordering = ["-id"]

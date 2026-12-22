@@ -30,6 +30,7 @@ from apps.notice.constants import (
     NOTICE_WHITELIST_USER_KEY,
     WEIXIN_UNAVAILABLE_MESSAGE,
     MsgType,
+    WecomGroupMode,
     get_supported_msg_types,
 )
 from apps.notice.exceptions import NoticeGroupNameDuplicate
@@ -138,6 +139,38 @@ class NoticeConfigSerializer(serializers.Serializer):
         return value
 
 
+class WecomGroupSerializer(serializers.Serializer):
+    """
+    企业微信群绑定项
+
+    mode 取值见 WecomGroupMode，当前仅支持 bind（绑定已有群）。
+    create（一键拉群）仅为占位枚举，暂不实现，保存时直接拒绝。
+    """
+
+    mode = serializers.ChoiceField(
+        label=gettext_lazy("绑定模式"),
+        choices=WecomGroupMode.choices,
+        default=WecomGroupMode.BIND.value,
+        required=False,
+    )
+    chat_id = serializers.CharField(label=gettext_lazy("群会话ID"), required=False, allow_blank=True, default="")
+    name = serializers.CharField(label=gettext_lazy("群名称"), required=False, allow_blank=True, default="")
+    bot_key = serializers.CharField(
+        label=gettext_lazy("机器人Key"), required=False, allow_blank=True, allow_null=True, default=""
+    )
+    last_error = serializers.CharField(label=gettext_lazy("最近发送失败信息"), required=False, allow_blank=True, default="")
+
+    def validate(self, attrs: dict) -> dict:
+        data = super().validate(attrs)
+        mode = data.get("mode") or WecomGroupMode.BIND.value
+        data["mode"] = mode
+        if mode == WecomGroupMode.CREATE.value:
+            raise serializers.ValidationError({"mode": gettext("一键拉群暂不支持")})
+        if not data.get("chat_id"):
+            raise serializers.ValidationError({"chat_id": gettext("绑定已有群时群会话ID不能为空")})
+        return data
+
+
 class EditNoticeGroupSerializer(serializers.ModelSerializer):
     """
     创建/编辑通知组
@@ -148,10 +181,11 @@ class EditNoticeGroupSerializer(serializers.ModelSerializer):
         label=gettext_lazy("通知组成员"), child=serializers.CharField(label=gettext_lazy("RTX"))
     )
     notice_config = NoticeConfigSerializer(label=gettext_lazy("通知配置"), many=True)
+    wecom_groups = WecomGroupSerializer(label=gettext_lazy("群聊绑定"), many=True, required=False)
 
     class Meta:
         model = NoticeGroup
-        fields = ["group_id", "group_name", "group_member", "notice_config", "description"]
+        fields = ["group_id", "group_name", "group_member", "notice_config", "description", "wecom_groups"]
 
     def validate_group_name(self, group_name: str) -> str:
         match = re.search(NOTICE_GROUP_NAME_REGEX, group_name)
