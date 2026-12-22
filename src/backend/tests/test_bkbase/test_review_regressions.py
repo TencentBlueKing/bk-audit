@@ -10,10 +10,15 @@ from services.web.databus.collector.etl.etl_config_handler.bk_base_json import (
     BkBaseJsonConfig,
 )
 from services.web.databus.collector.resources import (
+    GetCollectorsResource,
     GetDataIdDetail,
     GetSystemDataIdList,
 )
-from services.web.databus.collector.serializers import GetCollectorsResponseSerializer
+from services.web.databus.collector.serializers import (
+    CollectorCreateResponseSerializer,
+    GetCollectorInfoResponseSerializer,
+    GetCollectorsResponseSerializer,
+)
 from services.web.databus.constants import SourcePlatformChoices
 from services.web.databus.models import CollectorConfig, CollectorPlugin
 from services.web.strategy_v2.models import Strategy
@@ -80,12 +85,137 @@ class ReviewRegressionTests(TestCase):
         owner = self.make_collector()
         response = GetSystemDataIdList().request({"system_id": owner.system_id})
         self.assertEqual(response[0]["bkbase_table_id"], "1_logs")
+        self.assertEqual(response[0]["clean_status"], clean.CLEAN_STATUS_READY)
+        self.assertEqual(response[0]["clean_status_msg"], "")
         serialized = GetCollectorsResponseSerializer(owner).data
         self.assertEqual(serialized["bkbase_table_id"], "1_logs")
+        self.assertEqual(serialized["clean_status"], clean.CLEAN_STATUS_READY)
         self.assertNotIn("bkbase_v4_resources", serialized)
         owner.refresh_from_db()
         self.assertIsNone(owner.bkbase_table_id)
         self.assertNotIn("bkbase_v4_resources", response[0])
+
+    def test_clean_state_projects_v4_lifecycle(self):
+        def owner(binding):
+            return SimpleNamespace(bkbase_v4_resources=binding)
+
+        self.assertEqual(clean.clean_state(owner({})), (clean.CLEAN_STATUS_UNCONFIGURED, ""))
+        for binding in (
+            {"clean": self.ref, "clean_ready": False},
+            {"clean": self.ref, "clean_ready": False, "clean_pending_create": True},
+        ):
+            with self.subTest(binding=binding):
+                self.assertEqual(clean.clean_state(owner(binding)), (clean.CLEAN_STATUS_CONFIGURING, ""))
+        rejected = owner(
+            {
+                "clean": self.ref,
+                "clean_ready": False,
+                "clean_create_rejection": {"code": "1500102", "detail": "参数错误"},
+            }
+        )
+        self.assertEqual(clean.clean_state(rejected), (clean.CLEAN_STATUS_FAILED, "参数错误"))
+        rejected_without_detail = owner(
+            {"clean": self.ref, "clean_ready": False, "clean_create_rejection": {"code": "1500105"}}
+        )
+        self.assertEqual(clean.clean_state(rejected_without_detail), (clean.CLEAN_STATUS_FAILED, "1500105"))
+        blocked = owner(
+            {
+                "clean": self.ref,
+                "clean_ready": False,
+                "blocked": True,
+                "clean_message": "Clean operation timed out: timeout",
+            }
+        )
+        self.assertEqual(clean.clean_state(blocked), (clean.CLEAN_STATUS_FAILED, "Clean operation timed out: timeout"))
+        ready = owner({"clean": self.ref, "clean_ready": True, "result_table_id": "1_logs"})
+        self.assertEqual(clean.clean_state(ready), (clean.CLEAN_STATUS_READY, ""))
+        plugin_ready = owner({"clean": self.ref, "ready": True})
+        self.assertEqual(clean.clean_state(plugin_ready), (clean.CLEAN_STATUS_READY, ""))
+        deleting = {"clean": self.ref, "clean_ready": False, "pending_action": "delete"}
+        self.assertEqual(clean.clean_state(owner(deleting)), (clean.CLEAN_STATUS_UNCONFIGURED, ""))
+        deleting.update(clean_ready=True)
+        self.assertEqual(clean.clean_state(owner(deleting)), (clean.CLEAN_STATUS_READY, ""))
+
+    def test_clean_state_projects_v3_status(self):
+        def owner(bkbase_table_id, binding):
+            return SimpleNamespace(bkbase_table_id=bkbase_table_id, bkbase_v4_resources=binding)
+
+        with override_settings(BKBASE_API_VERSION="v3"):
+            self.assertEqual(clean.clean_state(owner(None, {})), (clean.CLEAN_STATUS_UNCONFIGURED, ""))
+            self.assertEqual(clean.clean_state(owner("1_logs", {})), (clean.CLEAN_STATUS_READY, ""))
+            pending = owner(None, {"v3_clean_start_pending": True, "v3_clean_start_message": "start failed"})
+            self.assertEqual(clean.clean_state(pending), (clean.CLEAN_STATUS_FAILED, "start failed"))
+
+    def test_collector_responses_expose_clean_status_while_configuring(self):
+        configuring = CollectorConfig.objects.create(
+            system_id="system_a",
+            bk_biz_id=1,
+            collector_plugin_id=1,
+            collector_config_id=2,
+            collector_config_name="configuring",
+            source_platform=SourcePlatformChoices.BKBASE,
+            bk_data_id=101,
+            bkbase_v4_resources={"clean": self.ref, "clean_ready": False},
+        )
+        failed = CollectorConfig.objects.create(
+            system_id="system_a",
+            bk_biz_id=1,
+            collector_plugin_id=1,
+            collector_config_id=3,
+            collector_config_name="failed",
+            source_platform=SourcePlatformChoices.BKBASE,
+            bk_data_id=102,
+            bkbase_v4_resources={
+                "clean": self.ref,
+                "clean_ready": False,
+                "clean_create_rejection": {"code": "1500102", "detail": "参数错误"},
+            },
+        )
+        response = {item["bk_data_id"]: item for item in GetSystemDataIdList().request({"system_id": "system_a"})}
+        self.assertIsNone(response[101]["bkbase_table_id"])
+        self.assertEqual(response[101]["clean_status"], clean.CLEAN_STATUS_CONFIGURING)
+        self.assertEqual(response[101]["clean_status_msg"], "")
+        self.assertIsNone(response[102]["bkbase_table_id"])
+        self.assertEqual(response[102]["clean_status"], clean.CLEAN_STATUS_FAILED)
+        self.assertEqual(response[102]["clean_status_msg"], "参数错误")
+        for serializer_class in (
+            GetCollectorsResponseSerializer,
+            GetCollectorInfoResponseSerializer,
+            CollectorCreateResponseSerializer,
+        ):
+            with self.subTest(serializer=serializer_class.__name__):
+                data = serializer_class(configuring).data
+                self.assertEqual(data["bkbase_table_id"], None)
+                self.assertEqual(data["clean_status"], clean.CLEAN_STATUS_CONFIGURING)
+                self.assertEqual(data["clean_status_msg"], "")
+        self.assertEqual(GetCollectorsResponseSerializer(failed).data["clean_status_msg"], "参数错误")
+
+    def test_collector_list_excludes_bkbase_data_id_sources(self):
+        CollectorConfig.objects.create(
+            system_id="system_a",
+            bk_biz_id=1,
+            collector_plugin_id=1,
+            collector_config_id=-1578584,
+            collector_config_name="bkbase_source",
+            source_platform=SourcePlatformChoices.BKBASE,
+            bk_data_id=1578584,
+            custom_type="log",
+        )
+        bklog_collector = CollectorConfig.objects.create(
+            system_id="system_a",
+            bk_biz_id=1,
+            collector_plugin_id=1,
+            collector_config_id=4154,
+            collector_config_name="bklog_collector",
+            source_platform=SourcePlatformChoices.BKLOG,
+            bk_data_id=1578585,
+            custom_type="log",
+        )
+        response = GetCollectorsResource().request({"system_id": "system_a"})
+        self.assertEqual(
+            [item["collector_config_id"] for item in response],
+            [bklog_collector.collector_config_id],
+        )
 
     def test_system_data_id_list_includes_registered_sources_without_ready_clean(self):
         def create_collector(bk_data_id, **overrides):
@@ -114,6 +244,14 @@ class ReviewRegressionTests(TestCase):
                 self.assertCountEqual(
                     [(item["bk_data_id"], item["bkbase_table_id"]) for item in response],
                     [(100, None), (101, None)],
+                )
+                statuses = {item["bk_data_id"]: item["clean_status"] for item in response}
+                expected_configuring = (
+                    clean.CLEAN_STATUS_CONFIGURING if version == "v4" else clean.CLEAN_STATUS_UNCONFIGURED
+                )
+                self.assertEqual(
+                    statuses,
+                    {100: clean.CLEAN_STATUS_UNCONFIGURED, 101: expected_configuring},
                 )
 
     def test_storage_keeps_key_and_chinese_analyzer_from_existing_config(self):

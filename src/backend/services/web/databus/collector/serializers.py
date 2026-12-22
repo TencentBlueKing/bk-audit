@@ -102,7 +102,20 @@ class CollectorCreateRequestSerializer(RecordLogTypeMixin):
     params = PluginParamSerializer()
 
 
-class CollectorCreateResponseSerializer(serializers.ModelSerializer):
+class CleanStateSerializerMixin(serializers.Serializer):
+    """向日志上报列表投影清洗配置状态，不改变旧结果表字段语义。"""
+
+    clean_status = serializers.SerializerMethodField()
+    clean_status_msg = serializers.SerializerMethodField()
+
+    def get_clean_status(self, obj):
+        return bkbase_clean.clean_state(obj)[0]
+
+    def get_clean_status_msg(self, obj):
+        return bkbase_clean.clean_state(obj)[1]
+
+
+class CollectorCreateResponseSerializer(CleanStateSerializerMixin, serializers.ModelSerializer):
     bkbase_table_id = serializers.SerializerMethodField()
 
     def get_bkbase_table_id(self, obj):
@@ -120,7 +133,7 @@ class GetCollectorsRequestSerializer(serializers.Serializer):
     system_id = serializers.CharField(label=gettext_lazy("系统ID"))
 
 
-class GetCollectorsResponseSerializer(serializers.ModelSerializer):
+class GetCollectorsResponseSerializer(CleanStateSerializerMixin, serializers.ModelSerializer):
     bkbase_table_id = serializers.SerializerMethodField()
 
     def get_bkbase_table_id(self, obj):
@@ -474,7 +487,7 @@ class GetSystemDataIdListRequestSerializer(serializers.Serializer):
     system_id = serializers.CharField(label=gettext_lazy("系统ID"))
 
 
-class GetSystemDataIdListResponseSerializer(serializers.ModelSerializer):
+class GetSystemDataIdListResponseSerializer(CleanStateSerializerMixin, serializers.ModelSerializer):
     """
     Get System Data ID List
     """

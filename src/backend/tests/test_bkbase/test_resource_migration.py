@@ -367,6 +367,11 @@ class ResourceMigrationTests(SimpleTestCase):
         self.assertFalse(self.collector.bkbase_v4_resources["clean_ready"])
         self.assertFalse(self.collector.bkbase_v4_resources["blocked"])
         self.assertEqual(self.collector.bkbase_v4_resources["poll_count"], 0)
+        self.assertTrue(self.collector.bkbase_v4_resources["clean_stopped"])
+        self.assertEqual(
+            resource_migration.clean.clean_state(self.collector),
+            (resource_migration.clean.CLEAN_STATUS_UNCONFIGURED, ""),
+        )
 
     def test_imported_plugin_readiness_requires_formal_running_state_and_identity(self):
         self.import_plugin()
