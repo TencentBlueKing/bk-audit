@@ -87,7 +87,7 @@ from services.web.entry.constants import (
     INIT_ES_FISHED_KEY,
     INIT_EVENT_FINISHED_KEY,
     INIT_FIELDS_FINISHED_KEY,
-    INIT_ITSM_V4_FINISHED_KEY,
+    INIT_ITSM_V4_MIGRATE_FINISHED_KEY,
     INIT_REDIS_FISHED_KEY,
     INIT_SDK_CONFIG_FINISHED_KEY,
     INIT_SNAPSHOT_FINISHED_KEY,
@@ -250,22 +250,25 @@ class SystemInitHandler:
         return True
 
     def init_itsm_v4(self):
-        """返回 True 表示迁移已完成；未完成时返回 False，由 init() 阻断发布"""
+        """返回 True 表示迁移包已导入；未完成时返回 False，由调用方阻断发布"""
         if not is_itsm_v4_enabled():
-            # 未升级 ITSM V4 的部署环境：不做套餐迁移，也不写完成标记，保留 V3 接口契约
+            # 未升级 ITSM V4 的部署环境：不导入迁移包，也不写完成标记，保留 V3 接口契约
             print("[InitItsmV4] Disabled by BKAPP_ENABLE_ITSM_V4, Skip")
             return True
-        if self.pre_check(INIT_ITSM_V4_FINISHED_KEY):
+        if not settings.BKAPP_ENABLE_ITSM_V4_MIGRATE:
+            # 未开启首装导入时跳过
+            print("[InitItsmV4] Disabled by BKAPP_ENABLE_ITSM_V4_MIGRATE, Skip")
+            return True
+        if self.pre_check(INIT_ITSM_V4_MIGRATE_FINISHED_KEY):
             print("[InitItsmV4] Already Finished, Skip")
             return True
         result = init_itsm_v4()
         if result:
-            self.post_init(INIT_ITSM_V4_FINISHED_KEY)
+            self.post_init(INIT_ITSM_V4_MIGRATE_FINISHED_KEY)
             return True
-        # ITSM V4 未迁移完成时，部分套餐仍保存 V3 id，而新版本审批链路统一按 V4 调用，
-        # 放行发布会导致这批审批直接失败，因此必须把未完成状态传播出去阻断发布。
-        print("[InitItsmV4] Unfinished: 仍有套餐保持 V3 id，下一轮 init_system 会继续迁移")
-        print("[Main] Init Unfinished: ITSM V4 迁移未完成，阻断发布；请排查后重试 init_system")
+        # 迁移包未导入时 ITSM V4 流程缺失，放行发布会让审批失败，故传播未完成状态阻断发布。
+        print("[InitItsmV4] Unfinished: 迁移包未导入，下一轮初始化会继续导入")
+        print("[Main] Init Unfinished: ITSM V4 迁移包导入未完成，阻断发布；请排查后重试初始化")
         return False
 
     def pre_init(self):
