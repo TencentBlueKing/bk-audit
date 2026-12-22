@@ -273,6 +273,7 @@
     type ResultFile,
     unpackInputVariables,
     validateDynamicFields,
+    validatePollSampleConfig,
     validateResponseConfig,
   } from '@views/tools/api-tool/ui-extension';
   import { keepKnownTimes, mapExecution } from '@views/tools/api-tool/execution-map';
@@ -817,7 +818,7 @@
 
   const sendSampleRequest = async (payload?: { stage?: 'submit' | 'poll'; taskId?: string; values?: Record<string, unknown> }) => {
     if (payload?.stage === 'poll') {
-      const error = validateResponseConfig(responseConfig.value);
+      const error = validatePollSampleConfig(responseConfig.value, payload.taskId || '');
       if (error) {
         responseFormError.value = error;
         return;
