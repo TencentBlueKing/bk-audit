@@ -17,6 +17,7 @@ to the current version of the project delivered to anyone in the future.
 """
 
 import datetime
+import json
 import traceback
 from collections import defaultdict
 
@@ -763,7 +764,8 @@ class UpdateTool(ToolBase):
             previous = ApiToolConfig.model_validate(previous_config)
         except ValidationError:
             return False
-        return previous.model_dump(mode="json") == config
+        # Python 字典比较会混淆 False 与 0、True 与 1。按 JSON 比较保留类型，排序消除键顺序差异。
+        return json.dumps(previous.model_dump(mode="json"), sort_keys=True) == json.dumps(config, sort_keys=True)
 
     @transaction.atomic
     def perform_request(self, validated_request_data: dict, *, scope=None, tool_binding=None, visibility_changed=False):
@@ -789,11 +791,10 @@ class UpdateTool(ToolBase):
             )
 
         config = validated_request_data.get("config")
-        config_changed = bool(config and config != tool.config)
         if tool.tool_type == ToolTypeEnum.API:
             # 场景和平台编辑都可写入新命名空间，来源和新采纳的样例须在目标命名空间核验。
             namespace = validated_request_data.get("namespace", tool.namespace)
-            config_changed = config_changed and not self._api_config_matches(tool.config, config)
+            config_changed = bool(config) and not self._api_config_matches(tool.config, config)
             publishing = (
                 validated_request_data.get("status") == PanelStatus.PUBLISHED and tool.status != PanelStatus.PUBLISHED
             )
@@ -825,6 +826,8 @@ class UpdateTool(ToolBase):
                     )
             if not config_changed:
                 validated_request_data.pop("config", None)
+        else:
+            config_changed = bool(config and config != tool.config)
         # 如果配置有变更则创建新版本
         if config_changed:
             new_tool = self.create_tool_new_version(
