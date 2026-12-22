@@ -1568,7 +1568,14 @@ def poll_clean_operations():
         if blocked and result.get("task_state") != TaskState.FAILED:
             message = "Clean operation timed out: " + message
         update_owner_binding(
-            collector, {"clean_ready": ready, "clean_message": message, "poll_count": count, "blocked": blocked}
+            collector,
+            {
+                "clean_ready": ready,
+                "clean_stopped": imported_stopped,
+                "clean_message": message,
+                "poll_count": count,
+                "blocked": blocked,
+            },
         )
 
 
@@ -1596,6 +1603,8 @@ def clean_state(owner):
         return CLEAN_STATUS_FAILED, str(binding.get("clean_message") or binding.get("message") or "")
     if ready:
         return CLEAN_STATUS_READY, ""
+    if binding.get("clean_stopped") is True:
+        return CLEAN_STATUS_UNCONFIGURED, ""
     return CLEAN_STATUS_CONFIGURING, ""
 
 
