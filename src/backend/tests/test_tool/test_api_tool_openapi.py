@@ -266,11 +266,12 @@ def test_builtin_candidate_dependencies_support_numbers_but_exclude_dynamic_sele
 
 def test_api_tool_configuration_components_are_valid_openapi_3_0(schema):
     components = schema["components"]["schemas"]
+    assert "retryable_errors" not in components["ApiPollResponse"]["properties"]
+    assert "非 2xx" in components["ApiPollResponse"]["properties"]["failure_values"]["description"]
     config_components = (
         "ApiDynamicSelectInputVariable",
         "ApiOutputConfiguration",
         "ApiPollResponse",
-        "ApiPollRetryableError",
         "ApiPollingParameter",
         "ApiResultSchema",
         "ApiToolTrialConfigRequest",

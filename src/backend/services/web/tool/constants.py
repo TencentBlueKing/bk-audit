@@ -916,18 +916,13 @@ class ApiPollRequest(BaseModel):
         return self
 
 
-class ApiPollRetryableError(BaseModel):
-    http_status: int = PydanticField(ge=400, le=599)
-    error_code: str = PydanticField(min_length=1)
-    detail_code: Optional[str] = PydanticField(default=None, min_length=1)
-
-
 class ApiPollResponse(BaseModel):
-    status_path: str = PydanticField(min_length=1)
-    success_values: List[str] = PydanticField(min_length=1)
-    failure_values: List[str] = PydanticField(default_factory=list)
+    status_path: str = PydanticField(min_length=1, description="任务状态路径，非 2xx 的 JSON 响应也会读取")
+    success_values: List[str] = PydanticField(min_length=1, description="仅 2xx 响应可按成功状态发布结果")
+    failure_values: List[str] = PydanticField(
+        default_factory=list, description="明确失败状态，优先于文件结果。非 2xx 未命中时按原间隔查询原任务，直至截止时间"
+    )
     result_path: Optional[str] = PydanticField(default=None, min_length=1)
-    retryable_errors: List[ApiPollRetryableError] = PydanticField(default_factory=list)
 
     @model_validator(mode="after")
     def validate_status_values(self):

@@ -552,3 +552,55 @@ def test_expired_before_request_only_reports_terminal(monitor, django_capture_on
     (terminal,) = _terminal_records(monitor)
     assert terminal["dimension"]["status"] == "timed_out"
     assert not any("api_tool_stage_count" in item["metrics"] for item in _metric_records(monitor))
+
+
+@pytest.mark.parametrize(
+    "status,body",
+    [
+        (502, b"<html>Bad Gateway</html>"),
+        (503, b""),
+        (404, b'{"error":{"message":"missing"}}'),
+        (500, b'{"data":{"status":"SUCCESS","payload":1}}'),
+        (200, b'{"result":false,"code":500,"message":"unavailable"}'),
+    ],
+)
+def test_poll_recovery_preserves_receipt_and_reports_once(
+    async_tool, monitor, django_capture_on_commit_callbacks, status, body
+):
+    tool, scene = async_tool
+    response = UpstreamResponse("text/html" if body.startswith(b"<") else "application/json", body)
+    response.status_code = status
+    with (
+        django_capture_on_commit_callbacks(execute=True),
+        patch("services.web.tool.async_execution.logger.info") as log,
+        patch(
+            "services.web.tool.executor.tool.requests.request",
+            side_effect=[
+                _response(202, {"data": {"id": "private-task"}}),
+                response,
+                _response(200, {"data": {"status": "SUCCESS", "payload": {"count": 3}}}),
+            ],
+        ) as upstream,
+    ):
+        record = ToolExecution.objects.get(uid=_run(tool, scene, True)["data"]["execution_id"])
+        deadline = record.deadline_at
+        _due(record)
+        poll_api_tool_execution.run(record.pk)
+        record.refresh_from_db()
+        assert record.status == "processing" and record.output_data is None
+        assert timezone.now() < record.next_poll_at <= record.deadline_at == deadline
+        assert record.context_data["poll"]["http_status"] == status
+        assert log.call_args.kwargs["extra"]["upstream_http_status"] == status
+        assert "private-task" not in str(log.call_args)
+        _due(record)
+        poll_api_tool_execution.run(record.pk)
+        poll_api_tool_execution.run(record.pk)
+    record.refresh_from_db()
+    assert record.status == "succeeded"
+    assert upstream.call_count == 3
+    for call in upstream.call_args_list[1:]:
+        assert call.kwargs["url"] == "https://files.example.invalid/status/private-task"
+    assert [
+        item["dimension"]["outcome"] for item in _metric_records(monitor) if "api_tool_stage_count" in item["metrics"]
+    ] == ["retryable_upstream_error", "succeeded"]
+    assert len(_terminal_records(monitor)) == 1
