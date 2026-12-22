@@ -10,6 +10,7 @@ from services.web.databus.collector.etl.etl_config_handler.bk_base_json import (
     BkBaseJsonConfig,
 )
 from services.web.databus.collector.resources import (
+    GetCollectorsResource,
     GetDataIdDetail,
     GetSystemDataIdList,
 )
@@ -188,6 +189,33 @@ class ReviewRegressionTests(TestCase):
                 self.assertEqual(data["clean_status"], clean.CLEAN_STATUS_CONFIGURING)
                 self.assertEqual(data["clean_status_msg"], "")
         self.assertEqual(GetCollectorsResponseSerializer(failed).data["clean_status_msg"], "参数错误")
+
+    def test_collector_list_excludes_bkbase_data_id_sources(self):
+        CollectorConfig.objects.create(
+            system_id="system_a",
+            bk_biz_id=1,
+            collector_plugin_id=1,
+            collector_config_id=-1578584,
+            collector_config_name="bkbase_source",
+            source_platform=SourcePlatformChoices.BKBASE,
+            bk_data_id=1578584,
+            custom_type="log",
+        )
+        bklog_collector = CollectorConfig.objects.create(
+            system_id="system_a",
+            bk_biz_id=1,
+            collector_plugin_id=1,
+            collector_config_id=4154,
+            collector_config_name="bklog_collector",
+            source_platform=SourcePlatformChoices.BKLOG,
+            bk_data_id=1578585,
+            custom_type="log",
+        )
+        response = GetCollectorsResource().request({"system_id": "system_a"})
+        self.assertEqual(
+            [item["collector_config_id"] for item in response],
+            [bklog_collector.collector_config_id],
+        )
 
     def test_system_data_id_list_includes_registered_sources_without_ready_clean(self):
         def create_collector(bk_data_id, **overrides):

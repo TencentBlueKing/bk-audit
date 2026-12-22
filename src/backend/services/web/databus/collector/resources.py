@@ -202,7 +202,12 @@ class GetCollectorsResource(CollectorMeta, ModelResource):
     RequestSerializer = GetCollectorsRequestSerializer
     serializer_class = GetCollectorsResponseSerializer
     many_response_data = True
-    view_set_attrs = {"queryset": CollectorConfig.objects.filter(custom_type=CustomTypeEnum.LOG.value)}
+    view_set_attrs = {
+        "queryset": CollectorConfig.objects.filter(
+            custom_type=CustomTypeEnum.LOG.value,
+            source_platform=SourcePlatformChoices.BKLOG.value,
+        )
+    }
 
 
 class GetCollectorResource(CollectorMeta, ModelResource):
