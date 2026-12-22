@@ -895,7 +895,7 @@ def ensure_clean(
             blocked=observed["task_state"] == TaskState.FAILED,
             clean_message=observed.get("message", ""),
         )
-    update_owner_binding(owner, patch, remove=["clean_pending_create"])
+    update_owner_binding(owner, patch, remove=["clean_pending_create", "clean_stopped"])
     return observed
 
 
