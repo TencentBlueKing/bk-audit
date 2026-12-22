@@ -6,7 +6,7 @@
 - 持久化收敛窗口表 notice_convergence_bucket
 - 平台通知模板表 notice_platform_template
 - NoticeLogV2 扩 5 个字段（event_type / original_receivers / converge_status / is_test / dedup_key）
-- 数据迁移：group_member 结构升级与系统组对账
+- 数据迁移：group_member 结构升级（仅改构造、不改成员内容）+ 存量系统组对账 + 内置管理员组（group_id=1）补标 is_system
 
 group_member 列类型不变（仍 JSONField），仅语义升级为带类型成员。
 """
@@ -18,7 +18,7 @@ from django.db import migrations, models
 
 logger = logging.getLogger(__name__)
 
-# 与 apps.notice.constants.MemberVariable / ResourceVisibilityType.NOTICE_GROUP 保持一致
+# 与 apps.notice.constants.MemberVariable / ADMIN_NOTICE_GROUP_ID / ResourceVisibilityType 保持一致
 OPERATOR_VARIABLE = "$OPERATOR"
 OPERATOR_LEADER_VARIABLE = "$OPERATOR_LEADER"
 ROLE_OPERATOR = "责任人"
@@ -26,6 +26,8 @@ ROLE_OPERATOR_LEADER = "责任人上级"
 ROLE_SCENE_ADMIN = "场景管理员"
 SYSTEM_GROUP_DESCRIPTION_MARK = "系统自动创建"
 NOTICE_GROUP_RESOURCE_TYPE = "notice_group"
+# 内置管理员通知组（默认场景 system_default 绑定的组）额外标记为系统组
+ADMIN_NOTICE_GROUP_ID = 1
 
 EVENT_TYPE_CHOICES = [
     ("risk_process", "风险处理通知"),
@@ -61,13 +63,8 @@ def _to_typed_member(member):
 
 def forwards(apps, schema_editor):
     NoticeGroup = apps.get_model("notice", "NoticeGroup")
-    # 通过 ResourceBinding 反查通知组所属场景。
-    try:
-        ResourceBindingScene = apps.get_model("scene", "ResourceBindingScene")
-    except LookupError:
-        ResourceBindingScene = None
 
-    # ---------- 第一步：group_member 结构升级（幂等） ----------
+    # ---------- 第一步：group_member 结构升级（幂等，仅改构造，不改成员内容） ----------
     normalized = 0
     for group in NoticeGroup.objects.all():
         members = group.group_member or []
@@ -78,49 +75,62 @@ def forwards(apps, schema_editor):
             normalized += 1
     logger.info("[migrate_group_member] normalized groups: %s", normalized)
 
-    # ---------- 第二步：系统组对账 ----------
+    # ---------- 第二步：存量系统组对账（按场景的已绑定通知组 + description 文案识别） ----------
+    # 场景管理员组：命中 description 含「系统自动创建」的非删除组，标记 is_system
+    # 并把成员改为角色「场景管理员」（避免抄死管理员）；多条或 0 条进人工修复清单。
+    try:
+        ResourceBindingScene = apps.get_model("scene", "ResourceBindingScene")
+    except LookupError:
+        ResourceBindingScene = None
+
     if ResourceBindingScene is None:
-        logger.warning("[migrate_group_member] ResourceBindingScene unavailable, skip system group reconcile")
-        return
+        logger.warning("[migrate_group_member] ResourceBindingScene unavailable, skip scene system group reconcile")
+    else:
+        # 场景 -> 已绑定通知组 ID 列表
+        scene_groups = {}
+        for binding in ResourceBindingScene.objects.filter(binding__resource_type=NOTICE_GROUP_RESOURCE_TYPE).values(
+            "scene_id", "binding__resource_id"
+        ):
+            scene_id = binding["scene_id"]
+            resource_id = binding["binding__resource_id"]
+            if resource_id is None:
+                continue
+            scene_groups.setdefault(scene_id, set()).add(str(resource_id))
 
-    # 场景 -> 已绑定通知组 ID 列表
-    scene_groups = {}
-    for binding in ResourceBindingScene.objects.filter(binding__resource_type=NOTICE_GROUP_RESOURCE_TYPE).values(
-        "scene_id", "binding__resource_id"
-    ):
-        scene_id = binding["scene_id"]
-        resource_id = binding["binding__resource_id"]
-        if resource_id is None:
-            continue
-        scene_groups.setdefault(scene_id, set()).add(str(resource_id))
-
-    manual_repair = []
-    for scene_id, group_ids in scene_groups.items():
-        candidates = list(
-            NoticeGroup.objects.filter(
-                group_id__in=[int(gid) for gid in group_ids if str(gid).isdigit()],
-                is_deleted=False,
-                description__contains=SYSTEM_GROUP_DESCRIPTION_MARK,
+        manual_repair = []
+        for scene_id, group_ids in scene_groups.items():
+            candidates = list(
+                NoticeGroup.objects.filter(
+                    group_id__in=[int(gid) for gid in group_ids if str(gid).isdigit()],
+                    is_deleted=False,
+                    description__contains=SYSTEM_GROUP_DESCRIPTION_MARK,
+                )
             )
-        )
-        if len(candidates) == 1:
-            group = candidates[0]
-            group.is_system = True
-            group.group_member = [{"type": "role", "value": ROLE_SCENE_ADMIN}]
-            group.save(update_fields=["is_system", "group_member"])
-        elif len(candidates) > 1:
-            manual_repair.append(
-                {
-                    "scene_id": scene_id,
-                    "group_ids": [c.group_id for c in candidates],
-                    "reason": "multiple_system_groups",
-                }
-            )
-        else:
-            manual_repair.append({"scene_id": scene_id, "group_ids": [], "reason": "no_system_group"})
+            if len(candidates) == 1:
+                group = candidates[0]
+                group.is_system = True
+                group.group_member = [{"type": "role", "value": ROLE_SCENE_ADMIN}]
+                group.save(update_fields=["is_system", "group_member"])
+            elif len(candidates) > 1:
+                manual_repair.append(
+                    {
+                        "scene_id": scene_id,
+                        "group_ids": [c.group_id for c in candidates],
+                        "reason": "multiple_system_groups",
+                    }
+                )
+            else:
+                manual_repair.append({"scene_id": scene_id, "group_ids": [], "reason": "no_system_group"})
 
-    if manual_repair:
-        logger.warning("[migrate_group_member] manual repair list: %s", manual_repair)
+        if manual_repair:
+            logger.warning("[migrate_group_member] manual repair list: %s", manual_repair)
+
+    # ---------- 第三步：内置管理员组（默认场景 system_default 绑定的 group_id=1）额外标记 ----------
+    # 该组 description 不含「系统自动创建」，不在第二步对账范围内，需单独补标 is_system。
+    admin_group = NoticeGroup.objects.filter(group_id=ADMIN_NOTICE_GROUP_ID).first()
+    if admin_group is not None and not admin_group.is_system:
+        admin_group.is_system = True
+        admin_group.save(update_fields=["is_system"])
 
 
 def backwards(apps, schema_editor):
