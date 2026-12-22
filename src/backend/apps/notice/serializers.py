@@ -32,7 +32,10 @@ from apps.notice.constants import (
     NOTICE_GROUP_NAME_REGEX,
     NOTICE_WHITELIST_USER_KEY,
     WEIXIN_UNAVAILABLE_MESSAGE,
+    EventType,
     MsgType,
+    TemplateChannel,
+    TemplateType,
     WecomGroupMode,
     get_supported_msg_types,
 )
@@ -359,3 +362,76 @@ class GetNoticeCommonResponseSerializer(serializers.Serializer):
     """
 
     member_variable = ChoiceListSerializer(label=gettext_lazy("Member Variable"), many=True)
+
+
+class ListPlatformTemplatesRequestSerializer(serializers.Serializer):
+    template_type = serializers.ChoiceField(label=gettext_lazy("模板类型"), choices=TemplateType.choices, required=False)
+    channel = serializers.ChoiceField(label=gettext_lazy("模板渠道"), choices=TemplateChannel.choices, required=False)
+
+
+class PlatformTemplateItemSerializer(serializers.Serializer):
+    template_type = serializers.ChoiceField(label=gettext_lazy("模板类型"), choices=TemplateType.choices)
+    channel = serializers.ChoiceField(label=gettext_lazy("模板渠道"), choices=TemplateChannel.choices)
+    title = serializers.CharField(label=gettext_lazy("模板标题"), allow_blank=True)
+    body = serializers.CharField(label=gettext_lazy("模板正文"), allow_blank=True)
+    source = serializers.ChoiceField(label=gettext_lazy("模板来源"), choices=("builtin", "platform"))
+    updated_by = serializers.CharField(label=gettext_lazy("最近更新人"), allow_blank=True, allow_null=True)
+    updated_at = serializers.DateTimeField(label=gettext_lazy("最近更新时间"), allow_null=True)
+
+
+class UpdatePlatformTemplateRequestSerializer(serializers.Serializer):
+    template_type = serializers.ChoiceField(label=gettext_lazy("模板类型"), choices=TemplateType.choices)
+    channel = serializers.ChoiceField(label=gettext_lazy("模板渠道"), choices=TemplateChannel.choices)
+    title = serializers.CharField(label=gettext_lazy("模板标题"), required=False, allow_blank=True, allow_null=True)
+    body = serializers.CharField(label=gettext_lazy("模板正文"), required=True, allow_blank=True)
+
+
+class RestorePlatformTemplateRequestSerializer(serializers.Serializer):
+    template_type = serializers.ChoiceField(label=gettext_lazy("模板类型"), choices=TemplateType.choices)
+    channel = serializers.ChoiceField(label=gettext_lazy("模板渠道"), choices=TemplateChannel.choices)
+
+
+class PreviewPlatformTemplateRequestSerializer(serializers.Serializer):
+    template_type = serializers.ChoiceField(label=gettext_lazy("模板类型"), choices=TemplateType.choices)
+    channel = serializers.ChoiceField(label=gettext_lazy("模板渠道"), choices=TemplateChannel.choices)
+    title = serializers.CharField(label=gettext_lazy("模板标题"), required=False, allow_blank=True, allow_null=True)
+    body = serializers.CharField(label=gettext_lazy("模板正文"), required=False, allow_blank=True, allow_null=True)
+    sample_type = serializers.ChoiceField(
+        label=gettext_lazy("样例类型"), choices=("risk", "convergence", "default"), default="default"
+    )
+    risk_id = serializers.CharField(label=gettext_lazy("风险ID"), required=False, allow_blank=True, allow_null=True)
+
+
+class PreviewPlatformTemplateResponseSerializer(serializers.Serializer):
+    title = serializers.CharField(label=gettext_lazy("渲染标题"), allow_blank=True)
+    body = serializers.CharField(label=gettext_lazy("渲染正文"), allow_blank=True)
+    missing_variables = serializers.ListField(child=serializers.CharField(), default=list)
+    errors = serializers.ListField(child=serializers.CharField(), default=list)
+    sample_source = serializers.CharField(label=gettext_lazy("样例来源"))
+
+
+class NotificationSettingsRuleSerializer(serializers.Serializer):
+    id = serializers.IntegerField(label=gettext_lazy("规则ID"), required=False)
+    name = serializers.CharField(label=gettext_lazy("规则名称"), max_length=64)
+    event_types = serializers.ListField(
+        label=gettext_lazy("适用通知类型"),
+        child=serializers.ChoiceField(choices=EventType.choices),
+        allow_empty=False,
+    )
+    window_minutes = serializers.IntegerField(label=gettext_lazy("收敛窗口（分钟）"), min_value=1, max_value=60)
+    enabled = serializers.BooleanField(label=gettext_lazy("是否启用"), default=True)
+
+    def validate_event_types(self, value):
+        if len(value) != len(set(value)):
+            raise serializers.ValidationError("event_types 不能重复")
+        return value
+
+
+class UpdateNotificationSettingsRequestSerializer(serializers.Serializer):
+    convergence_rules = NotificationSettingsRuleSerializer(label=gettext_lazy("收敛规则"), many=True)
+
+
+class NotificationSettingsResponseSerializer(serializers.Serializer):
+    convergence_rules = NotificationSettingsRuleSerializer(label=gettext_lazy("收敛规则"), many=True)
+    updated_by = serializers.CharField(label=gettext_lazy("最近更新人"), allow_blank=True, allow_null=True)
+    updated_at = serializers.DateTimeField(label=gettext_lazy("最近更新时间"), allow_null=True)

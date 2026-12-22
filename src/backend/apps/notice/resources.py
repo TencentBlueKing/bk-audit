@@ -29,9 +29,14 @@ from rest_framework.exceptions import ValidationError
 
 from apps.audit.resources import AuditMixinResource
 from apps.audit.sanitizers import mask_sensitive_data
-from apps.notice.constants import MemberVariable, MsgType, get_supported_msg_types
+from apps.notice.constants import (
+    EventType,
+    MemberVariable,
+    MsgType,
+    get_supported_msg_types,
+)
 from apps.notice.feature import is_wecom_group_enabled
-from apps.notice.models import NoticeGroup, NoticeLogV2
+from apps.notice.models import NoticeConvergenceRule, NoticeGroup, NoticeLogV2
 from apps.notice.serializers import (
     CreateNoticeGroupRequestSerializer,
     CreateNoticeGroupResponseSerializer,
@@ -42,12 +47,27 @@ from apps.notice.serializers import (
     ListAllNoticeGroupResponseSerializer,
     ListNoticeGroupRequestSerializer,
     ListNoticeGroupResponseSerializer,
+    ListPlatformTemplatesRequestSerializer,
     NoticeGroupInfoSerializer,
+    NotificationSettingsResponseSerializer,
+    PlatformTemplateItemSerializer,
+    PreviewPlatformTemplateRequestSerializer,
+    PreviewPlatformTemplateResponseSerializer,
+    RestorePlatformTemplateRequestSerializer,
     RetrieveNoticeGroupRequestSerializer,
     RetrieveNoticeGroupResponseSerializer,
     SendNoticeSerializer,
     UpdateNoticeGroupRequestSerializer,
     UpdateNoticeGroupResponseSerializer,
+    UpdateNotificationSettingsRequestSerializer,
+    UpdatePlatformTemplateRequestSerializer,
+)
+from apps.notice.template_engine import (
+    TemplateValidationError,
+    list_platform_templates,
+    preview_platform_template,
+    restore_platform_template,
+    save_platform_template,
 )
 from apps.notice.utils import encrypt_bot_key
 from apps.permission.handlers.actions import ActionEnum
@@ -283,3 +303,135 @@ class GetNoticeCommon(NoticeMeta):
         return {
             "member_variable": choices_to_dict(MemberVariable, val="value", name="label"),
         }
+
+
+class ListPlatformTemplates(NoticeMeta):
+    name = gettext_lazy("查询平台通知模板")
+    RequestSerializer = ListPlatformTemplatesRequestSerializer
+    ResponseSerializer = PlatformTemplateItemSerializer
+    many_response_data = True
+
+    def perform_request(self, validated_request_data):
+        try:
+            return list_platform_templates(
+                template_type=validated_request_data.get("template_type"),
+                channel=validated_request_data.get("channel"),
+            )
+        except TemplateValidationError as error:
+            raise ValidationError(error.errors)
+
+
+class UpdatePlatformTemplate(NoticeMeta):
+    name = gettext_lazy("保存平台通知模板")
+    RequestSerializer = UpdatePlatformTemplateRequestSerializer
+    ResponseSerializer = PlatformTemplateItemSerializer
+
+    def perform_request(self, validated_request_data):
+        try:
+            return save_platform_template(
+                template_type=validated_request_data["template_type"],
+                channel=validated_request_data["channel"],
+                title=validated_request_data.get("title"),
+                body=validated_request_data["body"],
+            )
+        except TemplateValidationError as error:
+            raise ValidationError(error.errors)
+
+
+class RestorePlatformTemplate(NoticeMeta):
+    name = gettext_lazy("恢复平台内置模板")
+    RequestSerializer = RestorePlatformTemplateRequestSerializer
+    ResponseSerializer = PlatformTemplateItemSerializer
+
+    def perform_request(self, validated_request_data):
+        try:
+            return restore_platform_template(
+                template_type=validated_request_data["template_type"],
+                channel=validated_request_data["channel"],
+            )
+        except TemplateValidationError as error:
+            raise ValidationError(error.errors)
+
+
+class PreviewPlatformTemplate(NoticeMeta):
+    name = gettext_lazy("预览平台通知模板")
+    RequestSerializer = PreviewPlatformTemplateRequestSerializer
+    ResponseSerializer = PreviewPlatformTemplateResponseSerializer
+
+    def perform_request(self, validated_request_data):
+        try:
+            return preview_platform_template(
+                template_type=validated_request_data["template_type"],
+                channel=validated_request_data["channel"],
+                title=validated_request_data.get("title"),
+                body=validated_request_data.get("body"),
+                sample_type=validated_request_data.get("sample_type", "default"),
+                risk_id=validated_request_data.get("risk_id"),
+            )
+        except TemplateValidationError as error:
+            raise ValidationError(error.errors)
+
+
+def _serialize_notification_settings():
+    rules = list(NoticeConvergenceRule.objects.all().order_by("id"))
+    latest = max(rules, key=lambda item: item.updated_at or item.created_at) if rules else None
+    return {
+        "convergence_rules": [
+            {
+                "id": item.id,
+                "name": item.name,
+                "event_types": item.event_types,
+                "window_minutes": item.window_minutes,
+                "enabled": item.enabled,
+            }
+            for item in rules
+        ],
+        "updated_by": latest.updated_by if latest else "",
+        "updated_at": latest.updated_at.strftime("%Y-%m-%d %H:%M:%S") if latest and latest.updated_at else None,
+    }
+
+
+class GetNotificationSettings(NoticeMeta):
+    name = gettext_lazy("查询平台通知设置")
+    ResponseSerializer = NotificationSettingsResponseSerializer
+
+    def perform_request(self, validated_request_data):
+        return _serialize_notification_settings()
+
+
+class UpdateNotificationSettings(NoticeMeta):
+    name = gettext_lazy("保存平台通知设置")
+    RequestSerializer = UpdateNotificationSettingsRequestSerializer
+    ResponseSerializer = NotificationSettingsResponseSerializer
+
+    @transaction.atomic
+    def perform_request(self, validated_request_data):
+        rules_data = validated_request_data.get("convergence_rules", [])
+        seen_event_types = set()
+        for item in rules_data:
+            if not item.get("enabled", True):
+                continue
+            for event_type in item.get("event_types", []):
+                if event_type not in EventType.values:
+                    raise ValidationError({"convergence_rules": f"不支持的事件类型: {event_type}"})
+                if event_type in seen_event_types:
+                    raise ValidationError({"convergence_rules": f"事件类型 {event_type} 冲突"})
+                seen_event_types.add(event_type)
+
+        existing = {item.id: item for item in NoticeConvergenceRule.objects.select_for_update().all()}
+        kept_ids = set()
+        for item in rules_data:
+            data = dict(item)
+            rule_id = data.pop("id", None)
+            if rule_id is not None:
+                rule = existing.get(int(rule_id))
+                if not rule:
+                    raise ValidationError({"convergence_rules": f"规则不存在: {rule_id}"})
+                for field, value in data.items():
+                    setattr(rule, field, value)
+                rule.save()
+            else:
+                rule = NoticeConvergenceRule.objects.create(**data)
+            kept_ids.add(rule.id)
+        NoticeConvergenceRule.objects.exclude(id__in=kept_ids).delete()
+        return _serialize_notification_settings()
