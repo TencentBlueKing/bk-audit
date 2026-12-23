@@ -106,6 +106,7 @@
 
   import { mapExecution, resolveToolElapsed } from '../execution-map';
   import { executionListOrigin, subscribeExecutionDetail } from '../execution-sync';
+  import { displayGameBusinessValue, type GameBusinessLabelMap } from '../game-business-label';
   import { usageCopy, type ResultFile } from '../ui-extension';
 
   export type RecordAudience = 'plaza' | 'debug';
@@ -113,6 +114,7 @@
   export interface HistoryCondition {
     label: string;
     value: string;
+    rawName?: string;
     hidden?: boolean;
   }
 
@@ -157,11 +159,14 @@
     }>;
     /** 当前工具实例已有执行在进行。其他记录不能再发起重新分析。 */
     refillLocked?: boolean;
+    /** 游戏业务 ID 到显示名。只影响条件展示，不改回填值。 */
+    businessLabels?: GameBusinessLabelMap;
   }>(), {
     audience: 'plaza',
     loading: false,
     error: '',
     refillLocked: false,
+    businessLabels: () => ({}),
   });
 
   const emit = defineEmits<Emits>();
@@ -318,7 +323,9 @@
     return '失败';
   };
 
-  const conditionValue = (item: HistoryCondition) => item.value || '--';
+  const conditionValue = (item: HistoryCondition) => (
+    displayGameBusinessValue(item.rawName, item.value, props.businessLabels || {}) || '--'
+  );
 
   const renderConditions = (row: HistoryRecord) => {
     const conditions = row.conditions.filter(item => !item.hidden);
@@ -347,7 +354,7 @@
                     class="audit-tag-no-ellipsis"
                     onMouseenter={() => openPop(key)}
                     onMouseleave={() => closePop(key)}>
-                    {`${item.label} ${item.value || '--'}`}
+                    {`${item.label} ${conditionValue(item)}`}
                   </bk-tag>
                 ),
                 content: () => (
@@ -382,6 +389,7 @@
     const clock = now.value;
     const patch = statusPatch.value;
     const currentRow = (row: HistoryRecord) => patch[row.id] || row;
+    void props.businessLabels;
     const isDebug = props.audience === 'debug';
     const showRefill = !isDebug;
     const listedIds = new Set(listedRows.value.map(row => row.id));

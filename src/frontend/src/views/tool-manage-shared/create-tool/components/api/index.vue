@@ -226,6 +226,7 @@
     :loading="debugRecordLoading"
     :records="debugHistoryRecords"
     :scene="debugScene"
+    :business-labels="businessLabels"
     @detail="openDebugDetail"
     @refill="debugRecordShow = false"
     @update:is-show="debugRecordShow = $event" />
@@ -237,6 +238,7 @@
     :record="activeDebugRecord"
     :scene="debugScene"
     :show-mask="!debugRecordShow"
+    :business-labels="businessLabels"
     @preview="openDebugReport"
     @update:is-show="debugDetailShow = $event" />
   <report-preview-drawer
@@ -255,7 +257,7 @@
 
   import ToolManageService from '@service/tool-manage';
 
-  import { getConcreteSceneId } from '@utils/assist/scene-system-params';
+  import { getConcreteSceneId, getSceneSystemParams } from '@utils/assist/scene-system-params';
 
   import { useToolManageContext } from '@views/tool-manage-shared/context';
 
@@ -278,6 +280,7 @@
     validateResponseConfig,
   } from '@views/tools/api-tool/ui-extension';
   import { keepKnownTimes, mapExecution } from '@views/tools/api-tool/execution-map';
+  import { collectGameBusinessFields, createGameBusinessLabelCache } from '@views/tools/api-tool/game-business-label';
   import { executionListOrigin, publishExecutionDetail, subscribeExecutionDetail } from '@views/tools/api-tool/execution-sync';
 
   import CardPartVue from '../card-part.vue';
@@ -490,6 +493,33 @@
   const debugHistoryRecords = computed(() => debugRecords.value);
   const debugReportShow = ref(false);
   const debugPreviewFile = ref<ResultFile | null>(null);
+  const businessLabelCache = createGameBusinessLabelCache();
+  const businessLabels = businessLabelCache.labels;
+  const ensureBusinessLabels = () => {
+    const fields = collectGameBusinessFields(readLiveParams());
+    const uid = props.formDataConfig?.uid || '';
+    const scope = getSceneSystemParams();
+    const sceneId = toolManageScope === 'scene' ? getConcreteSceneId() : undefined;
+    businessLabelCache.ensure({
+      fields,
+      toolUid: uid,
+      locate: uid ? 'tool' : 'draft',
+      scopeType: scope.scope_type,
+      scopeId: scope.scope_id,
+      sceneId,
+    });
+  };
+  watch(
+    [debugRecordShow, debugDetailShow],
+    () => {
+      if (!debugRecordShow.value && !debugDetailShow.value) return;
+      ensureBusinessLabels();
+    },
+  );
+  watch(() => props.formDataConfig?.uid, () => {
+    businessLabelCache.reset();
+    if (debugRecordShow.value || debugDetailShow.value) ensureBusinessLabels();
+  });
   const openDebugDetail = async (record: HistoryRecord) => {
     if (!record.id) return;
     const ticket = debugDetailTicket + 1;

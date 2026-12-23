@@ -178,6 +178,7 @@ export const mapExecution = (row: any): HistoryRecord => {
     conditions: summary.map((item: any) => ({
       label: item?.display_name || item?.raw_name || '',
       value: item?.hidden ? '' : formatConditionValue(item?.value, isTimeCondition(item)),
+      rawName: item?.raw_name ? String(item.raw_name) : '',
       hidden: item?.hidden === true,
     })),
     durationMs,
