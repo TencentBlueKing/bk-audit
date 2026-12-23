@@ -15,6 +15,7 @@ from apps.notice.serializers import (
 from apps.notice.template_engine import (
     TemplateRenderError,
     TemplateValidationError,
+    build_deadline_context,
     extract_template_variables,
     get_sample_context,
     list_platform_templates,
@@ -262,3 +263,35 @@ class RiskSampleContextTests(SimpleTestCase):
         ):
             result = preview_platform_template("risk_process", "rtx", sample_type="risk", risk_id="risk-1")
         self.assertEqual(result["sample_source"], "risk")
+
+
+class DeadlineContextTests(SimpleTestCase):
+    def test_missing_deadline_instance_raises_instead_of_sample(self):
+        with mock.patch("services.web.risk.models.RiskDeadlineInstance") as instance_model:
+            instance_model.objects.filter.return_value.order_by.return_value.first.return_value = None
+            with self.assertRaises(TemplateRenderError):
+                build_deadline_context("risk-1")
+
+    def test_deadline_query_error_raises_instead_of_sample(self):
+        with mock.patch("services.web.risk.models.RiskDeadlineInstance") as instance_model:
+            instance_model.objects.filter.side_effect = RuntimeError("db down")
+            with self.assertRaises(TemplateRenderError):
+                build_deadline_context("risk-1")
+
+    def test_preview_overdue_real_risk_requires_deadline_context(self):
+        with mock.patch(
+            "apps.notice.template_engine._effective_template",
+            return_value=(
+                {"title": "", "body": "{{deadline.limit}}"},
+                "builtin",
+                None,
+            ),
+        ), mock.patch(
+            "apps.notice.template_engine.get_sample_context",
+            return_value=DEFAULT_SAMPLE_CONTEXT,
+        ), mock.patch(
+            "apps.notice.template_engine.build_deadline_context",
+            side_effect=TemplateRenderError("风险缺少时限实例: risk-1"),
+        ):
+            with self.assertRaises(TemplateValidationError):
+                preview_platform_template("overdue", "rtx", sample_type="risk", risk_id="risk-1")

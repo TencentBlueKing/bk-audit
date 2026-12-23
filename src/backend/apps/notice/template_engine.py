@@ -22,6 +22,7 @@ from typing import Dict, List, Optional, Tuple
 
 import nh3
 from blueapps.utils.logger import logger
+from django.utils import timezone
 from jinja2 import TemplateSyntaxError
 
 from apps.notice.builtin_templates import BUILTIN_TEMPLATES
@@ -312,6 +313,48 @@ def _choice_label(choices_cls, value) -> str:
         return str(value)
 
 
+def _format_overdue(inst) -> str:
+    if not inst or not getattr(inst, "due_at", None):
+        return ""
+    delta_seconds = max(0, int((timezone.now() - inst.due_at).total_seconds()))
+    hours = delta_seconds // 3600
+    minutes = (delta_seconds % 3600) // 60
+    if hours >= 24:
+        return f"{hours // 24}天{hours % 24}小时"
+    return f"{hours}小时{minutes}分钟"
+
+
+def _format_limit(inst) -> str:
+    if not inst:
+        return ""
+    resolved = getattr(inst, "resolved_duration", None) or {}
+    if isinstance(resolved, dict):
+        value = resolved.get("display") or resolved.get("value") or resolved.get("duration")
+        unit = resolved.get("unit")
+        if value is not None:
+            return f"{value}{unit or ''}"
+    return str(resolved or "")
+
+
+def build_deadline_context(risk_id: str) -> dict:
+    """真实时限上下文；缺失或查询异常必须报错，禁止回退样例值。"""
+    try:
+        from services.web.risk.models import RiskDeadlineInstance
+
+        instance = RiskDeadlineInstance.objects.filter(risk_id=risk_id).order_by("-cycle_no").first()
+    except Exception as error:  # NOCC:broad-except(时限上下文错误需暴露，不能伪装发送成功)
+        logger.exception("[NoticeDeadlineContext] query failed, risk_id=%s, error=%s", risk_id, error)
+        raise TemplateRenderError(f"获取风险时限实例失败: {risk_id}") from error
+    if not instance:
+        raise TemplateRenderError(f"风险缺少时限实例: {risk_id}")
+    return {
+        "limit": _format_limit(instance),
+        "overdue": _format_overdue(instance),
+        "reminder_count": str(getattr(instance, "reminder_sent_count", 0) + 1),
+        "escalation_notice": "该风险已触发升级通知" if getattr(instance, "escalation_at", None) else "",
+    }
+
+
 def get_sample_context(sample_type: str = "default", risk_id: Optional[str] = None) -> dict:
     context = copy.deepcopy(DEFAULT_SAMPLE_CONTEXT)
     if sample_type != "risk" or not risk_id:
@@ -388,6 +431,11 @@ def preview_platform_template(
     if validated["errors"]:
         raise TemplateValidationError(validated["errors"])
     context = get_sample_context(sample_type=sample_type, risk_id=risk_id)
+    if template_type in (TemplateType.OVERDUE.value, TemplateType.ESCALATE.value) and sample_type == "risk" and risk_id:
+        try:
+            context["deadline"] = build_deadline_context(risk_id)
+        except TemplateRenderError as error:
+            raise TemplateValidationError([str(error)]) from error
     rendered = render_template(
         template_type,
         channel,

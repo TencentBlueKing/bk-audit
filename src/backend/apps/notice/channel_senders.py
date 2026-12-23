@@ -1,0 +1,311 @@
+# -*- coding: utf-8 -*-
+"""
+TencentBlueKing is pleased to support the open source community by making
+蓝鲸智云 - 审计中心 (BlueKing - Audit Center) available.
+Copyright (C) 2023 THL A29 Limited,
+a Tencent company. All rights reserved.
+Licensed under the MIT License (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at http://opensource.org/licenses/MIT
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on
+an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+either express or implied. See the License for the
+specific language governing permissions and limitations under the License.
+We undertake not to change the open source license (MIT license) applicable
+to the current version of the project delivered to anyone in the future.
+"""
+
+import hashlib
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List
+
+from bk_resource import api
+from blueapps.utils.logger import logger
+from django.conf import settings
+from django.core.cache import cache
+from django.db import transaction
+
+from apps.notice.constants import MsgType
+from apps.notice.feature import is_external_email_enabled, is_wecom_group_enabled
+from apps.notice.models import NoticeGroup
+from apps.notice.utils import decrypt_bot_key
+from core.lock import CacheLock
+
+
+@dataclass
+class ChannelSendResult:
+    success: bool = True
+    retryable: bool = False
+    failed_receivers: List[Any] = field(default_factory=list)
+    debug_info: List[Any] = field(default_factory=list)
+    error: str = ""
+
+
+def _is_retryable_error(error: Exception) -> bool:
+    status_code = getattr(error, "status_code", None)
+    if isinstance(status_code, int):
+        return status_code >= 500 or status_code == 429
+    result = getattr(error, "result", None)
+    if isinstance(result, dict):
+        code = result.get("code")
+        try:
+            code_int = int(code)
+        except (TypeError, ValueError):
+            code_int = None
+        if code_int is not None:
+            return code_int >= 500 or code_int == 429
+    return not isinstance(error, (TypeError, ValueError, KeyError))
+
+
+def _mask_error(error: Exception, secrets: List[str] = None) -> str:
+    message = str(error)
+    for secret in secrets or []:
+        if secret:
+            message = message.replace(secret, "******")
+    return message
+
+
+def _call_api(
+    api_func: Callable,
+    params: Dict[str, Any],
+    receivers: List[Any],
+    secrets: List[str] = None,
+) -> ChannelSendResult:
+    try:
+        response = api_func(**params)
+        return ChannelSendResult(success=True, debug_info=[response])
+    except Exception as error:  # NOCC:broad-except(外部发送异常需转为任务结果)
+        message = _mask_error(error, secrets)
+        logger.warning("[NoticeChannelSendFailed] error=%s", message)
+        return ChannelSendResult(
+            success=False,
+            retryable=_is_retryable_error(error),
+            failed_receivers=list(receivers),
+            debug_info=[{"error": message, "error_type": type(error).__name__}],
+            error=message,
+        )
+
+
+def _tof4_auth_payload() -> dict:
+    return {
+        "tof4_paasid": getattr(settings, "TOF4_PAASID", "") or settings.APP_CODE,
+        "tof4_token": getattr(settings, "TOF4_TOKEN", ""),
+    }
+
+
+def _registration_cache_keys(bot_key: str) -> tuple:
+    digest = hashlib.sha256(bot_key.encode("utf-8")).hexdigest()
+    return (
+        f"notice:wecom_group:sender:registered:{digest}",
+        f"notice:wecom_group:sender:register_lock:{digest}",
+    )
+
+
+def ensure_wecom_sender_registered(bot_key: str) -> None:
+    """new_wecom_sender 幂等：成功后在 Redis 记录，避免每次发送重复注册。"""
+    registered_key, lock_key = _registration_cache_keys(bot_key)
+    if cache.get(registered_key):
+        return
+    register_lock = CacheLock(lock_key)
+    if register_lock.locked:
+        raise RuntimeError("企业微信群机器人正在注册，请稍后重试")
+    try:
+        if cache.get(registered_key):
+            return
+        api.bk_cmsi.new_wecom_sender(
+            **_tof4_auth_payload(),
+            type="robot",
+            sender=bot_key,
+        )
+        cache.set(registered_key, 1, timeout=None)
+    finally:
+        register_lock.release()
+
+
+def _record_wecom_group_error(group_id: Any, chat_id: str, message: str) -> None:
+    """群发送失败时回写 NoticeGroup.wecom_groups[].last_error（行锁，不保存明文 Key）。"""
+    if not group_id:
+        return
+    try:
+        with transaction.atomic():
+            group = NoticeGroup.objects.select_for_update().filter(group_id=int(group_id)).first()
+            if not group:
+                return
+            updated = False
+            groups = [dict(item) if isinstance(item, dict) else item for item in (group.wecom_groups or [])]
+            for item in groups:
+                if isinstance(item, dict) and str(item.get("chat_id")) == str(chat_id):
+                    item["last_error"] = message[:500]
+                    updated = True
+            if updated:
+                group.wecom_groups = groups
+                group.save(update_fields=["wecom_groups", "updated_at", "updated_by"])
+    except Exception as error:  # NOCC:broad-except(回写失败不影响主发送结果)
+        logger.warning("[NoticeWecomGroupErrorSaveFailed] group_id=%s chat_id=%s error=%s", group_id, chat_id, error)
+
+
+def _normalize_group_target(receiver: Any) -> tuple:
+    if not isinstance(receiver, dict):
+        return "", "", None
+    chat_id = str(receiver.get("chat_id") or receiver.get("value") or "")
+    bot_key = receiver.get("bot_key") or receiver.get("sender") or ""
+    group_id = receiver.get("group_id")
+    if not bot_key:
+        return chat_id, "", group_id
+    return chat_id, decrypt_bot_key(str(bot_key)), group_id
+
+
+def _send_wecom_group(receivers: List[Any], body: str) -> ChannelSendResult:
+    failed = []
+    debug_info = []
+    retryable = False
+    errors = []
+    if len((body or "").encode("utf-8")) > 4096:
+        return ChannelSendResult(
+            success=False,
+            retryable=False,
+            failed_receivers=list(receivers),
+            debug_info=[{"error": "企业微信群消息超过4096字节"}],
+            error="企业微信群消息超过4096字节",
+        )
+    for receiver in receivers:
+        chat_id, bot_key, group_id = _normalize_group_target(receiver)
+        if not chat_id or not bot_key:
+            failed.append(receiver)
+            errors.append("企业微信群缺少 chat_id 或 bot_key")
+            debug_info.append({"error": "企业微信群缺少 chat_id 或 bot_key", "chat_id": chat_id})
+            continue
+        if not is_wecom_group_enabled():
+            failed.append(receiver)
+            errors.append("企业微信群通知未启用")
+            debug_info.append({"error": "企业微信群通知未启用", "chat_id": chat_id})
+            continue
+        try:
+            ensure_wecom_sender_registered(bot_key)
+            response = api.bk_cmsi.send_wecom_robot(
+                sender=bot_key,
+                group_receiver=[chat_id],
+                type="markdown",
+                markdown={"content": body or "", "at_short_name": False},
+            )
+            debug_info.append(response)
+        except Exception as error:  # NOCC:broad-except(群发送失败需逐群记录)
+            message = _mask_error(error, [bot_key])
+            failed.append(receiver)
+            errors.append(message)
+            if _is_retryable_error(error):
+                retryable = True
+            _record_wecom_group_error(group_id, chat_id, message)
+            debug_info.append({"error": message, "chat_id": chat_id, "error_type": type(error).__name__})
+    return ChannelSendResult(
+        success=not failed,
+        retryable=retryable if failed else False,
+        failed_receivers=failed,
+        debug_info=debug_info,
+        error="; ".join(errors),
+    )
+
+
+def _send_mail(receivers: List[str], title: str, body: str) -> ChannelSendResult:
+    internal = [item for item in receivers if "@" not in str(item)]
+    external = [item for item in receivers if "@" in str(item)]
+    debug_info = []
+    failed = []
+    retryable_flags = []
+    errors = []
+    if internal:
+        result = _call_api(
+            api.bk_cmsi.send_mail,
+            {"receiver__username": internal, "title": title or "", "content": body or ""},
+            internal,
+        )
+        debug_info.extend(result.debug_info)
+        if not result.success:
+            failed.extend(result.failed_receivers)
+            retryable_flags.append(result.retryable)
+            errors.append(result.error)
+    if external:
+        if not is_external_email_enabled():
+            failed.extend(external)
+            retryable_flags.append(False)
+            errors.append("外部邮箱通知未启用")
+            debug_info.append({"error": "外部邮箱通知未启用", "receivers": external})
+        else:
+            result = _call_api(
+                api.bk_tof.send_mail,
+                {
+                    "send_way": "tof4",
+                    "sender": getattr(settings, "TOF_MAIL_SENDER", "blueking@tencent.com"),
+                    "receiver": external,
+                    "title": title or "",
+                    "content": body or "",
+                    "body_format": "Html",
+                    "email_type": "SEND_TO_INTERNET",
+                    "priority": "Normal",
+                },
+                external,
+            )
+            debug_info.extend(result.debug_info)
+            if not result.success:
+                failed.extend(result.failed_receivers)
+                retryable_flags.append(result.retryable)
+                errors.append(result.error)
+    return ChannelSendResult(
+        success=not failed,
+        retryable=bool(retryable_flags) and all(retryable_flags),
+        failed_receivers=failed,
+        debug_info=debug_info,
+        error="; ".join(errors),
+    )
+
+
+def send_channel_batch(
+    channel: str,
+    receivers: List[Any],
+    title: str,
+    body: str,
+) -> ChannelSendResult:
+    """按渠道发送新链路批次通知。"""
+    if not receivers:
+        return ChannelSendResult(
+            success=False,
+            retryable=False,
+            failed_receivers=[],
+            debug_info=[{"error": "无接收人"}],
+            error="无接收人",
+        )
+    if channel == MsgType.RTX.value:
+        return _call_api(
+            api.bk_cmsi.send_rtx,
+            {"title": title or "", "receiver__username": receivers, "content": body or ""},
+            receivers,
+        )
+    if channel == MsgType.MAIL.value:
+        return _send_mail([str(item) for item in receivers], title, body)
+    if channel == MsgType.SMS.value:
+        return _call_api(
+            api.bk_cmsi.send_msg,
+            {
+                "msg_type": MsgType.SMS.value,
+                "receiver__username": receivers,
+                "title": title or "",
+                "content": body or "",
+            },
+            receivers,
+        )
+    if channel == MsgType.VOICE.value:
+        return _call_api(
+            api.bk_cmsi.send_voice,
+            {"auto_read_message": body or title or "", "receiver__username": receivers},
+            receivers,
+        )
+    if channel == MsgType.WECOM_GROUP.value:
+        return _send_wecom_group(receivers, body)
+    return ChannelSendResult(
+        success=False,
+        retryable=False,
+        failed_receivers=list(receivers),
+        debug_info=[{"error": f"不支持的渠道: {channel}"}],
+        error=f"不支持的渠道: {channel}",
+    )

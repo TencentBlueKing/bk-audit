@@ -41,6 +41,11 @@ urlpatterns = [
         name="platform-notification-template-preview",
     ),
     path(
+        "platform/notification-templates/<str:template_type>/<str:channel>/test-send/",
+        platform_views.PlatformNotificationTemplateTestSendView.as_view(),
+        name="platform-notification-template-test-send",
+    ),
+    path(
         "platform/notification-templates/<str:template_type>/<str:channel>/",
         platform_views.PlatformNotificationTemplateDetailView.as_view(),
         name="platform-notification-template-detail",

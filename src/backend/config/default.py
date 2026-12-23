@@ -236,6 +236,12 @@ BK_ITSM_V4_APIGW_NAME = os.getenv("BKAPP_BK_ITSM_V4_APIGW_NAME", "bk-itsm4")
 # 二者均为接入系统级凭据，由后端配置读取，前端不感知。
 BK_ITSM_V4_SYSTEM_ID = os.getenv("BKAPP_BK_ITSM_V4_SYSTEM_ID", "")
 BK_ITSM_V4_SYSTEM_TOKEN = os.getenv("BKAPP_BK_ITSM_V4_SYSTEM_TOKEN", os.getenv("SYSTEM_TOKEN", ""))
+
+# 通知外部渠道配置（凭证走环境变量/密钥，不写死）
+TOF4_PAASID = os.getenv("BKAPP_TOF4_PAASID", "bk_audit")
+TOF4_TOKEN = get_secret("BKAPP_TOF4_TOKEN", "")
+TOF_MAIL_SENDER = os.getenv("BKAPP_TOF_MAIL_SENDER", "blueking@tencent.com")
+BK_TOF_API_URL = os.getenv("BKAPP_TOF_API_URL", "")
 # ITSM V4 工单所属门户 ID，建单与受理（审批/驳回/终止）需保持一致，
 # 未配置时使用 ITSM 默认门户 DEFAULT。
 ITSM_V4_WORKFLOW_PORTAL_ID = os.getenv("BKAPP_ITSM_V4_WORKFLOW_PORTAL_ID", "DEFAULT")

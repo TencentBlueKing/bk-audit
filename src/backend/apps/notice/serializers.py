@@ -33,6 +33,7 @@ from apps.notice.constants import (
     NOTICE_WHITELIST_USER_KEY,
     WEIXIN_UNAVAILABLE_MESSAGE,
     EventType,
+    MemberType,
     MsgType,
     TemplateChannel,
     TemplateType,
@@ -408,6 +409,29 @@ class PreviewPlatformTemplateResponseSerializer(serializers.Serializer):
     missing_variables = serializers.ListField(child=serializers.CharField(), default=list)
     errors = serializers.ListField(child=serializers.CharField(), default=list)
     sample_source = serializers.CharField(label=gettext_lazy("样例来源"))
+
+
+class TestSendReceiverSerializer(serializers.Serializer):
+    type = serializers.ChoiceField(label=gettext_lazy("接收人类型"), choices=MemberType.choices)
+    value = serializers.CharField(label=gettext_lazy("接收人值"))
+
+
+class TestSendPlatformTemplateRequestSerializer(serializers.Serializer):
+    template_type = serializers.ChoiceField(label=gettext_lazy("模板类型"), choices=TemplateType.choices)
+    channel = serializers.ChoiceField(label=gettext_lazy("模板渠道"), choices=TemplateChannel.choices)
+    receivers = TestSendReceiverSerializer(label=gettext_lazy("测试接收人"), many=True, allow_empty=False)
+    title = serializers.CharField(label=gettext_lazy("模板标题"), required=False, allow_blank=True, allow_null=True)
+    body = serializers.CharField(label=gettext_lazy("模板正文"), required=False, allow_blank=True, allow_null=True)
+    sample_type = serializers.ChoiceField(
+        label=gettext_lazy("样例类型"), choices=("risk", "convergence", "default"), default="default"
+    )
+    risk_id = serializers.CharField(label=gettext_lazy("风险ID"), required=False, allow_blank=True, allow_null=True)
+
+
+class TestSendPlatformTemplateResponseSerializer(serializers.Serializer):
+    success = serializers.BooleanField(label=gettext_lazy("是否成功"))
+    message = serializers.CharField(label=gettext_lazy("结果信息"), allow_blank=True)
+    delivery_id = serializers.IntegerField(label=gettext_lazy("测试发送记录ID"), required=False, allow_null=True)
 
 
 class NotificationSettingsRuleSerializer(serializers.Serializer):

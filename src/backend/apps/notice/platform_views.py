@@ -59,3 +59,10 @@ class PlatformNotificationTemplatePreviewView(PlatformNotificationBaseView):
         data = dict(request.data)
         data.update({"template_type": template_type, "channel": channel})
         return Response(resource.notice.preview_platform_template.request(data, _request=request))
+
+
+class PlatformNotificationTemplateTestSendView(PlatformNotificationBaseView):
+    def post(self, request, template_type, channel):
+        data = dict(request.data)
+        data.update({"template_type": template_type, "channel": channel})
+        return Response(resource.notice.send_test_platform_template.request(data, _request=request))

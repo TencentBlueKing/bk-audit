@@ -33,10 +33,17 @@ from apps.notice.constants import (
     EventType,
     MemberVariable,
     MsgType,
+    RelateType,
+    TemplateType,
     get_supported_msg_types,
 )
-from apps.notice.feature import is_wecom_group_enabled
+from apps.notice.feature import is_external_email_enabled, is_wecom_group_enabled
 from apps.notice.models import NoticeConvergenceRule, NoticeGroup, NoticeLogV2
+from apps.notice.send_service import (
+    mark_notice_failure,
+    mark_notice_success,
+    send_notice_log,
+)
 from apps.notice.serializers import (
     CreateNoticeGroupRequestSerializer,
     CreateNoticeGroupResponseSerializer,
@@ -57,6 +64,8 @@ from apps.notice.serializers import (
     RetrieveNoticeGroupRequestSerializer,
     RetrieveNoticeGroupResponseSerializer,
     SendNoticeSerializer,
+    TestSendPlatformTemplateRequestSerializer,
+    TestSendPlatformTemplateResponseSerializer,
     UpdateNoticeGroupRequestSerializer,
     UpdateNoticeGroupResponseSerializer,
     UpdateNotificationSettingsRequestSerializer,
@@ -435,3 +444,59 @@ class UpdateNotificationSettings(NoticeMeta):
             kept_ids.add(rule.id)
         NoticeConvergenceRule.objects.exclude(id__in=kept_ids).delete()
         return _serialize_notification_settings()
+
+
+class SendTestPlatformTemplate(NoticeMeta):
+    name = gettext_lazy("测试发送平台通知模板")
+    RequestSerializer = TestSendPlatformTemplateRequestSerializer
+    ResponseSerializer = TestSendPlatformTemplateResponseSerializer
+
+    def perform_request(self, validated_request_data):
+        template_type = validated_request_data["template_type"]
+        channel = validated_request_data["channel"]
+        receivers = validated_request_data["receivers"]
+        receivers_values = [str(item["value"]) for item in receivers]
+        if channel == MsgType.MAIL.value and any("@" in value for value in receivers_values):
+            if not is_external_email_enabled():
+                raise ValidationError({"receivers": "外部邮箱通知未启用"})
+        if channel != MsgType.MAIL.value and any(item.get("type") == "email" for item in receivers):
+            raise ValidationError({"receivers": "外部邮箱仅支持邮件渠道"})
+        risk_id = validated_request_data.get("risk_id") or ""
+        sample_type = validated_request_data.get("sample_type") or "default"
+        if risk_id and sample_type == "default":
+            sample_type = "risk"
+        if sample_type == "risk" and not risk_id:
+            raise ValidationError({"risk_id": "使用风险样例时必须选择风险"})
+        try:
+            rendered = preview_platform_template(
+                template_type=template_type,
+                channel=channel,
+                title=validated_request_data.get("title"),
+                body=validated_request_data.get("body"),
+                sample_type=sample_type,
+                risk_id=risk_id or None,
+            )
+        except TemplateValidationError as error:
+            raise ValidationError(error.errors)
+
+        event_type = EventType.RISK_PROCESS.value if template_type == TemplateType.CONVERGENCE.value else template_type
+        notice_log = NoticeLogV2.objects.create(
+            relate_type=RelateType.RISK.value,
+            relate_id=risk_id,
+            agg_key=None,
+            msg_type=[channel],
+            receivers=receivers_values,
+            original_receivers=receivers,
+            title=rendered["title"],
+            content=rendered["body"],
+            event_type=event_type,
+            converge_status="normal",
+            is_test=True,
+            dedup_key=None,
+        )
+        result, title, body = send_notice_log(notice_log)
+        if result.success:
+            mark_notice_success(notice_log, title, body, result)
+            return {"success": True, "message": "测试发送成功", "delivery_id": notice_log.id}
+        mark_notice_failure(notice_log, title, body, result)
+        return {"success": False, "message": result.error or "测试发送失败", "delivery_id": notice_log.id}
