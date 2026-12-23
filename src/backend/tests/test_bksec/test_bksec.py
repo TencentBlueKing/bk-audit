@@ -1704,7 +1704,9 @@ class TestBkSecResources:
                 mock.Mock(return_value={"state": "FAILED"}),
             ):
                 result = resource.risk.get_task_status.perform_request({"task_id": "retry-task"})
-            assert result["state"] == "FAILED"
+            assert result["state"] == "RUNNING"
+            assert result["task_id"] == "retry-task"
+            assert "failure_hint" not in result
             node.refresh_from_db()
             assert node.status == TicketNodeStatus.RUNNING
             assert node.process_result["status"]["state"] == "RUNNING"

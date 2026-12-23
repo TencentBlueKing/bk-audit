@@ -384,6 +384,15 @@ class GetTaskStatus(TicketResourceMeta):
                             task_id,
                             decision,
                         )
+                        # 轮次不符或重试保护期跳过写入时，响应返回数据库当前有效状态，避免前端误判失败停止轮询。
+                        effective_status = (node.process_result or {}).get("status") or {}
+                        if effective_status.get("state"):
+                            result = dict(effective_status)
+                            result["task_id"] = task_id
+                            if result.get("state") in SOPSTaskStatus.get_failed_status():
+                                stored_hint = (node.process_result or {}).get("failure_hint") or ""
+                                if stored_hint:
+                                    result["failure_hint"] = stored_hint
         return result
 
     @staticmethod
