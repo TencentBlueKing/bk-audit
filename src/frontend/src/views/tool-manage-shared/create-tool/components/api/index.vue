@@ -214,7 +214,7 @@
     :auth-list="authList"
     :config-changed="redebugHint"
     :is-params="isParams"
-    :get-draft-config="packLiveConfig"
+    :get-draft-config="packDebugConfig"
     :poll-extras="responseConfig.extra_params"
     :response-mode="responseConfig.mode"
     :tool-uid="formDataConfig?.uid || ''"
@@ -270,6 +270,7 @@
     createResponseConfig,
     packApiToolConfig,
     readResponseConfig,
+    sanitizePaginationForDebug,
     type ResultFile,
     unpackInputVariables,
     validateDynamicFields,
@@ -814,6 +815,21 @@
     live.input_variable = readLiveParams();
     live.response_config = JSON.parse(JSON.stringify(responseConfig.value));
     return packApiToolConfig(live, lastDebugExecutionId.value);
+  };
+
+  /** 调试和试发读取当前分页草稿，只把完整配置发给后端。 */
+  const packDebugConfig = () => {
+    const live = JSON.parse(JSON.stringify(formData.value));
+    live.input_variable = readLiveParams();
+    live.response_config = JSON.parse(JSON.stringify(responseConfig.value));
+    const paginationData = paginationConfigRef.value?.getPaginationConfig?.();
+    if (paginationData) {
+      live.output_config = {
+        ...(live.output_config || {}),
+        ...paginationData,
+      };
+    }
+    return sanitizePaginationForDebug(packApiToolConfig(live, lastDebugExecutionId.value));
   };
 
   const sendSampleRequest = async (payload?: { stage?: 'submit' | 'poll'; taskId?: string; values?: Record<string, unknown> }) => {
