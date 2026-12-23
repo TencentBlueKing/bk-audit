@@ -747,6 +747,45 @@ class AutoProcessTest(TicketTest):
             self.assertEqual(node.process_result["duration"], 17)
             self.assertEqual(node.duration, 17)
 
+    def test_refresh_query_does_not_overwrite_concurrent_callback_terminal(self):
+        """回源查询期间回调已写入成功终态时，旧失败结果不能覆盖节点。"""
+        with RiskContext() as risk:
+            risk.status = RiskStatus.AUTO_PROCESS
+            risk.save(update_fields=["status"])
+            node = self._create_node(
+                risk,
+                AutoProcess.__name__,
+                1,
+                {
+                    "task": {"task_id": "query-race-task"},
+                    "status": {"state": SOPSTaskStatus.RUNNING.value},
+                },
+            )
+            handler = AutoProcess(risk_id=risk.risk_id, operator="admin")
+
+            def get_task_status(**kwargs):
+                current = TicketNode.objects.get(id=node.id)
+                process_result = dict(current.process_result or {})
+                process_result["status"] = {"state": SOPSTaskStatus.FINISHED.value}
+                process_result["duration"] = 17
+                TicketNode.objects.filter(id=node.id).update(
+                    status=TicketNodeStatus.FINISHED,
+                    process_result=process_result,
+                    duration=17,
+                )
+                return {"state": SOPSTaskStatus.FAILED.value}
+
+            with mock.patch(
+                "services.web.risk.handlers.ticket.api.bk_sops.get_task_status",
+                side_effect=get_task_status,
+            ), mock.patch.object(handler, "_attach_failure_hint", side_effect=lambda result, task_id="": result):
+                result = handler._refresh_existing_task()
+            node.refresh_from_db()
+            self.assertEqual(result["status"]["state"], SOPSTaskStatus.FINISHED.value)
+            self.assertEqual(node.status, TicketNodeStatus.FINISHED)
+            self.assertEqual(node.process_result["status"]["state"], SOPSTaskStatus.FINISHED.value)
+            self.assertEqual(node.duration, 17)
+
     def test_refresh_writes_terminal_state_to_owning_node(self):
         """自动轮询发现任务已结束时，终态写回持有任务的节点，不写到后来的人工节点，也不另建任务。"""
         with RuleContext(pa_info={"need_approve": False}) as (_, rule):

@@ -1260,9 +1260,34 @@ class AutoProcess(RiskFlowBaseHandler):
         process_result = self._attach_failure_hint(process_result, task_id=task_id)
         # 本地 RUNNING 只是候选。真实状态已结束时立刻标完成，后续不再凭这个字段复用。
         # 本轮仍返回终态，风险状态机才能离开自动处理，而不会另建一条任务。
-        if status.get("state") in SOPSTaskStatus.get_finished_status() and not (
-            reused_terminal and node is not None and node.status == TicketNodeStatus.FINISHED
-        ):
+        if status.get("state") in SOPSTaskStatus.get_finished_status():
+            if reused_terminal and node is not None and node.status == TicketNodeStatus.FINISHED:
+                return process_result
+            if not reused_terminal and node is not None:
+                # 回源期间回调可能已写入终态，保存前锁内重读并按轮次/终态保护裁决，避免旧查询覆盖新结果。
+                with transaction.atomic():
+                    locked_node = TicketNode.objects.select_for_update().get(id=node.id)
+                    locked_status = (locked_node.process_result or {}).get("status") or {}
+                    locked_decision = resolve_sops_status_write_decision(
+                        locked_node.process_result,
+                        locked_status,
+                        status,
+                    )
+                    if locked_decision in (SOP_STATUS_WRITE_CONFLICT, SOP_STATUS_WRITE_TERMINAL_KEEP):
+                        logger.warning(
+                            "[AutoProcess] query status write skipped decision=%s "
+                            "node_id=%s task_id=%s existing=%s incoming=%s",
+                            locked_decision,
+                            locked_node.id,
+                            task_id,
+                            locked_status.get("state"),
+                            status.get("state"),
+                        )
+                        return {"status": locked_status or status}
+                    if locked_decision == SOP_STATUS_WRITE_RETRY_GRACE:
+                        return {"status": {"state": SOPSTaskStatus.RUNNING.value}}
+                    self._close_finished_task_node(locked_node, process_result)
+                return process_result
             self._close_finished_task_node(node, process_result)
         return process_result
 
