@@ -28,7 +28,6 @@ from django.utils.translation import gettext_lazy
 from rest_framework.exceptions import ValidationError
 
 from apps.audit.resources import AuditMixinResource
-from apps.audit.sanitizers import mask_sensitive_data
 from apps.notice.constants import (
     EventType,
     MemberVariable,
@@ -78,7 +77,7 @@ from apps.notice.template_engine import (
     restore_platform_template,
     save_platform_template,
 )
-from apps.notice.utils import encrypt_bot_key
+from apps.notice.utils import encrypt_bot_key, mask_sensitive_data
 from apps.permission.handlers.actions import ActionEnum
 from apps.permission.handlers.resource_types import ResourceEnum
 from apps.permission.handlers.service import PermissionService
@@ -96,6 +95,10 @@ def _ensure_wecom_group_bot_keys(wecom_groups):
 class NoticeMeta(AuditMixinResource, abc.ABC):
     tags = ["Notice"]
     audit_resource_type = ResourceEnum.NOTICE_GROUP
+
+    def _init_audit_event(self, request_data=None, **kwargs):
+        """仅通知模块请求数据脱敏，不改动公共 AuditMixinResource 行为。"""
+        return super()._init_audit_event(request_data=mask_sensitive_data(request_data), **kwargs)
 
 
 class GetMsgType(NoticeMeta):

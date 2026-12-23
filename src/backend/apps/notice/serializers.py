@@ -24,7 +24,6 @@ from django.core.exceptions import ValidationError as DjangoValidationError
 from django.utils.translation import gettext, gettext_lazy
 from rest_framework import serializers
 
-from apps.audit.sanitizers import MASK_VALUE
 from apps.meta.constants import OrderTypeChoices
 from apps.meta.models import GlobalMetaConfig
 from apps.notice.constants import (
@@ -43,7 +42,12 @@ from apps.notice.constants import (
 from apps.notice.exceptions import NoticeGroupNameDuplicate
 from apps.notice.feature import is_wecom_group_enabled
 from apps.notice.models import NoticeGroup, NoticeLogV2
-from apps.notice.utils import decrypt_bot_key, encrypt_bot_key, normalize_group_member
+from apps.notice.utils import (
+    MASK_VALUE,
+    decrypt_bot_key,
+    encrypt_bot_key,
+    normalize_group_member,
+)
 from apps.permission.handlers.actions import ActionEnum
 from apps.permission.handlers.resource_types import ResourceEnum
 from apps.permission.handlers.service import PermissionService

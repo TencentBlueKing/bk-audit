@@ -32,7 +32,7 @@ from apps.notice.constants import (
     TemplateChannel,
     TemplateType,
 )
-from apps.notice.utils import validate_new_chain_notice_log
+from apps.notice.utils import mask_sensitive_data, validate_new_chain_notice_log
 from core.models import OperateRecordModel, SoftDeleteModel
 from core.sanitiers import BaseSanitizer
 
@@ -112,7 +112,6 @@ class NoticeGroupAuditInstance(AuditInstance):
 
     @property
     def instance_data(self):
-        from apps.audit.sanitizers import mask_sensitive_data
         from apps.notice.serializers import NoticeGroupInfoSerializer
 
         return mask_sensitive_data(NoticeGroupInfoSerializer(self.instance).data)
@@ -251,12 +250,6 @@ class NoticeLogV2(models.Model):
         ordering = ["-id"]
         index_together = [
             ["relate_type", "agg_key", "schedule_at", "create_at"],
-        ]
-        constraints = [
-            models.CheckConstraint(
-                check=models.Q(event_type__isnull=True) | ~models.Q(event_type=""),
-                name="notice_logv2_event_type_not_empty",
-            )
         ]
 
     def validate_new_chain_fields(self):

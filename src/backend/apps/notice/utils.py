@@ -104,3 +104,24 @@ def decrypt_bot_key(value: str) -> str:
         return asymmetric_cipher.decrypt(value[len(BOT_KEY_PREFIX) :])
     except Exception:
         return ""
+
+
+SENSITIVE_KEYS = frozenset({"bot_key", "webhook_key", "password", "token"})
+MASK_VALUE = "******"
+
+
+def mask_sensitive_data(value):
+    """递归脱敏通知请求/响应中的敏感字段，返回新对象，不修改原始数据。"""
+    if isinstance(value, dict):
+        masked = {}
+        for key, item in value.items():
+            if isinstance(key, str) and key.lower() in SENSITIVE_KEYS and item not in (None, ""):
+                masked[key] = MASK_VALUE
+            else:
+                masked[key] = mask_sensitive_data(item)
+        return masked
+    if isinstance(value, list):
+        return [mask_sensitive_data(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(mask_sensitive_data(item) for item in value)
+    return value

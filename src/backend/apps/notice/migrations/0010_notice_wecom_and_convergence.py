@@ -323,13 +323,6 @@ class Migration(migrations.Migration):
             name="dedup_key",
             field=models.CharField(blank=True, max_length=64, null=True, unique=True, verbose_name="幂等键"),
         ),
-        migrations.AddConstraint(
-            model_name="noticelogv2",
-            constraint=models.CheckConstraint(
-                check=models.Q(event_type__isnull=True) | ~models.Q(event_type=""),
-                name="notice_logv2_event_type_not_empty",
-            ),
-        ),
         # ---------- 数据迁移：group_member 结构升级 + 系统组对账 ----------
         migrations.RunPython(forwards, backwards),
     ]

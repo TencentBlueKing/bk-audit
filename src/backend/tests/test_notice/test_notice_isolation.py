@@ -126,9 +126,7 @@ class NoticeIsolationTests(SimpleTestCase):
                 [NoticeLogV2(event_type="risk_process", msg_type=["rtx", "mail"], converge_status="normal")]
             )
 
-    def test_model_channel_choices_and_non_empty_event_type_constraint(self):
-        constraint_names = {constraint.name for constraint in NoticeLogV2._meta.constraints}
-        self.assertIn("notice_logv2_event_type_not_empty", constraint_names)
+    def test_model_channel_choices(self):
         template_channels = {value for value, _ in NoticePlatformTemplate._meta.get_field("channel").choices}
         bucket_channels = {value for value, _ in NoticeConvergenceBucket._meta.get_field("channel").choices}
         self.assertEqual(template_channels, {"rtx", "mail", "voice", "sms"})

@@ -4,10 +4,10 @@ from unittest import mock
 
 from django.test import SimpleTestCase
 
-from apps.audit.sanitizers import mask_sensitive_data
 from apps.notice.models import NoticeGroup
 from apps.notice.parser import IgnoreMemberVariableParser
 from apps.notice.serializers import EditNoticeGroupSerializer, NoticeGroupInfoSerializer
+from apps.notice.utils import mask_sensitive_data
 from services.web.risk.parser import RiskNoticeParser
 
 

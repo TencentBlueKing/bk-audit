@@ -16,6 +16,8 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
+# 新链路通知渠道发送适配：将已渲染内容发送到各渠道并统一返回发送结果。
+
 import hashlib
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List
@@ -35,6 +37,8 @@ from core.lock import CacheLock
 
 @dataclass
 class ChannelSendResult:
+    """渠道发送统一结果。"""
+
     success: bool = True
     retryable: bool = False
     failed_receivers: List[Any] = field(default_factory=list)
@@ -43,6 +47,7 @@ class ChannelSendResult:
 
 
 def _is_retryable_error(error: Exception) -> bool:
+    """判断异常是否为临时可重试错误。"""
     status_code = getattr(error, "status_code", None)
     if isinstance(status_code, int):
         return status_code >= 500 or status_code == 429
@@ -59,6 +64,7 @@ def _is_retryable_error(error: Exception) -> bool:
 
 
 def _mask_error(error: Exception, secrets: List[str] = None) -> str:
+    """脱敏发送错误信息。"""
     message = str(error)
     for secret in secrets or []:
         if secret:
@@ -72,6 +78,7 @@ def _call_api(
     receivers: List[Any],
     secrets: List[str] = None,
 ) -> ChannelSendResult:
+    """调用外部发送接口并统一转换结果。"""
     try:
         response = api_func(**params)
         return ChannelSendResult(success=True, debug_info=[response])
@@ -88,6 +95,7 @@ def _call_api(
 
 
 def _tof4_auth_payload() -> dict:
+    """构建 TOF 鉴权参数。"""
     return {
         "tof4_paasid": getattr(settings, "TOF4_PAASID", "") or settings.APP_CODE,
         "tof4_token": getattr(settings, "TOF4_TOKEN", ""),
@@ -95,6 +103,7 @@ def _tof4_auth_payload() -> dict:
 
 
 def _registration_cache_keys(bot_key: str) -> tuple:
+    """生成企微机器人注册缓存与锁的 Key。"""
     digest = hashlib.sha256(bot_key.encode("utf-8")).hexdigest()
     return (
         f"notice:wecom_group:sender:registered:{digest}",
@@ -103,7 +112,7 @@ def _registration_cache_keys(bot_key: str) -> tuple:
 
 
 def ensure_wecom_sender_registered(bot_key: str) -> None:
-    """new_wecom_sender 幂等：成功后在 Redis 记录，避免每次发送重复注册。"""
+    """确保企微群机器人只注册一次。"""
     registered_key, lock_key = _registration_cache_keys(bot_key)
     if cache.get(registered_key):
         return
@@ -124,7 +133,7 @@ def ensure_wecom_sender_registered(bot_key: str) -> None:
 
 
 def _record_wecom_group_error(group_id: Any, chat_id: str, message: str) -> None:
-    """群发送失败时回写 NoticeGroup.wecom_groups[].last_error（行锁，不保存明文 Key）。"""
+    """回写企微群发送失败原因。"""
     if not group_id:
         return
     try:
@@ -146,6 +155,7 @@ def _record_wecom_group_error(group_id: Any, chat_id: str, message: str) -> None
 
 
 def _normalize_group_target(receiver: Any) -> tuple:
+    """解析并解密企微群接收目标。"""
     if not isinstance(receiver, dict):
         return "", "", None
     chat_id = str(receiver.get("chat_id") or receiver.get("value") or "")
@@ -157,6 +167,7 @@ def _normalize_group_target(receiver: Any) -> tuple:
 
 
 def _send_wecom_group(receivers: List[Any], body: str) -> ChannelSendResult:
+    """发送企业微信群机器人消息。"""
     failed = []
     debug_info = []
     retryable = False
@@ -208,6 +219,7 @@ def _send_wecom_group(receivers: List[Any], body: str) -> ChannelSendResult:
 
 
 def _send_mail(receivers: List[str], title: str, body: str) -> ChannelSendResult:
+    """按内部/外部邮箱拆分发送邮件。"""
     internal = [item for item in receivers if "@" not in str(item)]
     external = [item for item in receivers if "@" in str(item)]
     debug_info = []
@@ -266,7 +278,7 @@ def send_channel_batch(
     title: str,
     body: str,
 ) -> ChannelSendResult:
-    """按渠道发送新链路批次通知。"""
+    """按渠道发送新链路通知批次。"""
     if not receivers:
         return ChannelSendResult(
             success=False,

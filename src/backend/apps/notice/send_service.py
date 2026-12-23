@@ -16,6 +16,8 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
+# 新链路通知服务：处理模板渲染、批次发送、事件入队、消息收敛与失败告警。
+
 import json
 import re
 from dataclasses import dataclass
@@ -61,6 +63,8 @@ from services.web.common.monitor import NoticeSendFailedEvent
 
 @dataclass
 class RetryableNoticeBatchError(Exception):
+    """通知批次临时失败异常，用于触发任务重试。"""
+
     log_id: Any
     message: str
 
@@ -69,6 +73,7 @@ class RetryableNoticeBatchError(Exception):
 
 
 def build_notice_context(log: NoticeLogV2) -> dict:
+    """构建通知模板渲染上下文。"""
     if log.converge_status == ConvergeStatus.SUMMARY.value:
         raise TemplateRenderError("收敛摘要通知缺少渲染上下文")
     risk_id = log.relate_id
@@ -84,6 +89,7 @@ def build_notice_context(log: NoticeLogV2) -> dict:
 
 
 def load_strategy_rule(log: NoticeLogV2):
+    """加载风险处理通知使用的策略模板规则。"""
     if log.event_type != EventType.RISK_PROCESS.value or not log.relate_id:
         return None
     try:
@@ -110,6 +116,7 @@ def send_notice_log(
     context: Optional[dict] = None,
     rule=None,
 ) -> tuple:
+    """渲染并发送单条新链路通知。"""
     msg_type = log.msg_type or []
     if not isinstance(msg_type, list) or len(msg_type) != 1:
         raise TemplateRenderError("新链路通知必须且只能包含一个渠道")
@@ -141,10 +148,12 @@ def send_notice_log(
 
 
 def _debug_json(debug_info: Any) -> str:
+    """序列化发送调试信息。"""
     return json.dumps(debug_info, ensure_ascii=False, default=str)
 
 
 def mark_notice_success(log: NoticeLogV2, title: str, body: str, result: ChannelSendResult) -> None:
+    """回写发送成功结果。"""
     log.title = title
     log.content = body
     log.schedule_at = timezone.now()
@@ -154,6 +163,7 @@ def mark_notice_success(log: NoticeLogV2, title: str, body: str, result: Channel
 
 
 def mark_notice_failure(log: NoticeLogV2, title: str, body: str, result: ChannelSendResult) -> None:
+    """回写最终发送失败结果。"""
     log.title = title
     log.content = body
     log.schedule_at = timezone.now()
@@ -163,6 +173,7 @@ def mark_notice_failure(log: NoticeLogV2, title: str, body: str, result: Channel
 
 
 def mark_notice_retry(log: NoticeLogV2, title: str, body: str, result: ChannelSendResult) -> None:
+    """回写临时失败及待重试接收人。"""
     if result.failed_receivers:
         log.receivers = result.failed_receivers
     log.title = title
@@ -172,6 +183,7 @@ def mark_notice_retry(log: NoticeLogV2, title: str, body: str, result: ChannelSe
 
 
 def report_notice_send_failed_event(log: NoticeLogV2, result: ChannelSendResult) -> None:
+    """正式通知最终失败时上报监控事件。"""
     """新链路正式通知最终失败时上报监控事件；测试发送和旧链路不上报。"""
     if getattr(log, "is_test", False):
         return
@@ -208,11 +220,13 @@ def report_notice_send_failed_event(log: NoticeLogV2, result: ChannelSendResult)
 
 
 def _delete_bucket(bucket_id: Any) -> None:
+    """删除已完成的收敛桶。"""
     if bucket_id:
         NoticeConvergenceBucket.objects.filter(id=bucket_id).delete()
 
 
 def _mark_bucket_failed(bucket_id: Any) -> None:
+    """标记收敛桶为失败。"""
     if not bucket_id:
         return
     NoticeConvergenceBucket.objects.filter(id=bucket_id).update(
@@ -229,6 +243,7 @@ def process_notice_batch(
     max_retries: int = 3,
     bucket_id: Any = None,
 ) -> list:
+    """处理通知批次发送、重试和结果回写。"""
     if isinstance(log_ids, (int, str)):
         log_ids = [log_ids]
     logs = list(
@@ -270,6 +285,7 @@ def process_notice_batch(
 
 
 def _receiver_final_value(receiver: Any) -> str:
+    """提取接收对象的收敛标识。"""
     """提取接收对象用于收敛桶的唯一标识；企业微信群取 chat_id。"""
     if isinstance(receiver, dict):
         if receiver.get("chat_id") is not None:
@@ -287,6 +303,7 @@ def _receiver_final_value(receiver: Any) -> str:
 
 
 def _unique_final_recipients(receivers: List[Any]) -> List[str]:
+    """校验并去重最终接收人标识。"""
     result = []
     seen = set()
     for receiver in receivers:
@@ -305,6 +322,7 @@ def _unique_final_recipients(receivers: List[Any]) -> List[str]:
 
 
 def _validate_emit_batches(batches: Any) -> List[dict]:
+    """校验并规范化事件通知批次。"""
     if not isinstance(batches, list) or not batches:
         raise ValidationError({"batches": "batches 不能为空"})
     normalized = []
@@ -341,6 +359,7 @@ def _validate_emit_batches(batches: Any) -> List[dict]:
 
 
 def _find_enabled_convergence_rule(event_type: str) -> Optional[NoticeConvergenceRule]:
+    """查找事件类型启用的收敛规则。"""
     for rule in NoticeConvergenceRule.objects.filter(enabled=True).order_by("id"):
         if event_type in (rule.event_types or []):
             return rule
@@ -348,6 +367,7 @@ def _find_enabled_convergence_rule(event_type: str) -> Optional[NoticeConvergenc
 
 
 def _active_bucket_key(event_type: str, final_recipient: str, channel: str, scene_id: int) -> str:
+    """生成收敛活跃桶唯一键。"""
     return f"{event_type}:{final_recipient}:{channel}:{scene_id}"
 
 
@@ -361,6 +381,7 @@ def _append_log_to_convergence_bucket(
     log_id: int,
     now,
 ) -> NoticeConvergenceBucket:
+    """将源通知行追加到对应接收人的收敛桶。"""
     active_key = _active_bucket_key(event_type, final_recipient, channel, scene_id)
     bucket = (
         NoticeConvergenceBucket.objects.select_for_update()
@@ -411,6 +432,7 @@ def _append_log_to_convergence_bucket(
 
 
 def _enqueue_notice_batch(log_ids: List[int], context: Optional[dict] = None, bucket_id: Any = None) -> None:
+    """投递通知批次发送任务。"""
     from apps.notice.tasks import send_notice_batch
 
     if not log_ids:
@@ -428,6 +450,7 @@ def _build_emit_dedup_key(
     source_id: Any = None,
     reminder_seq: Any = None,
 ) -> str:
+    """按事件类型生成通知幂等键。"""
     """按事件类型生成幂等键：关闭/误报不带 source_id，催单/升级按方案专用键。"""
     if event_type == EventType.OVERDUE.value:
         return build_dedup_key("notice_event", event_type, risk_id, cycle_no, reminder_seq, channel)
@@ -453,6 +476,7 @@ def emit_notice_event(
     rule=None,
     reminder_seq: Any = None,
 ) -> dict:
+    """通知事件统一入队入口。"""
     """A 侧统一事件入队入口：校验、幂等写行、收敛入桶并投递发送任务。"""
     if event_type not in EventType.values:
         raise ValidationError({"event_type": f"不支持的事件类型: {event_type}"})
@@ -543,6 +567,7 @@ def emit_notice_event(
 
 
 def _bucket_output_dedup_key(bucket: NoticeConvergenceBucket) -> str:
+    """生成收敛出窗行幂等键。"""
     return build_dedup_key(
         "convergence_out",
         bucket.event_type,
@@ -554,10 +579,12 @@ def _bucket_output_dedup_key(bucket: NoticeConvergenceBucket) -> str:
 
 
 def _find_bucket_output_log(bucket: NoticeConvergenceBucket) -> Optional[NoticeLogV2]:
+    """查询收敛桶的出窗发送行。"""
     return NoticeLogV2.objects.filter(dedup_key=_bucket_output_dedup_key(bucket)).first()
 
 
 def _bucket_source_logs(bucket: NoticeConvergenceBucket) -> List[NoticeLogV2]:
+    """按桶记录顺序加载源通知行。"""
     log_ids = list(bucket.notice_log_ids or [])
     if not log_ids:
         return []
@@ -566,6 +593,7 @@ def _bucket_source_logs(bucket: NoticeConvergenceBucket) -> List[NoticeLogV2]:
 
 
 def _resolve_bucket_receiver(bucket: NoticeConvergenceBucket, source_logs: List[NoticeLogV2]) -> Any:
+    """还原收敛桶对应的发送接收对象。"""
     if bucket.channel != NoticeChannel.WECOM_GROUP.value:
         return bucket.final_recipient
     for source in source_logs:
@@ -576,6 +604,7 @@ def _resolve_bucket_receiver(bucket: NoticeConvergenceBucket, source_logs: List[
 
 
 def _format_local_datetime(value) -> str:
+    """格式化本地时间字符串。"""
     if not value:
         return ""
     if timezone.is_naive(value):
@@ -584,6 +613,7 @@ def _format_local_datetime(value) -> str:
 
 
 def _event_type_label(value: str) -> str:
+    """获取事件类型展示名称。"""
     try:
         return str(EventType(value).label)
     except Exception:
@@ -591,6 +621,7 @@ def _event_type_label(value: str) -> str:
 
 
 def _scene_name(scene_id: int) -> str:
+    """查询场景展示名称。"""
     if not scene_id:
         return ""
     try:
@@ -603,6 +634,7 @@ def _scene_name(scene_id: int) -> str:
 
 
 def _compact_summary_line(text: Any) -> str:
+    """提取正文首行作为摘要。"""
     """从正文提取首行有效摘要，去掉少量 Markdown/HTML 标记。"""
     for raw_line in str(text or "").splitlines():
         line = raw_line.strip()
@@ -617,6 +649,7 @@ def _compact_summary_line(text: Any) -> str:
 
 
 def _summary_source_title(log: NoticeLogV2) -> str:
+    """渲染源通知标题，空标题时回退正文或风险标题。"""
     """按最新模板渲染单条源通知标题；企业微信无标题时回退正文首行/风险标题。"""
     try:
         msg_type = log.msg_type or []
@@ -659,6 +692,7 @@ def _summary_source_title(log: NoticeLogV2) -> str:
 
 
 def _build_convergence_item_list(bucket: NoticeConvergenceBucket, source_logs: List[NoticeLogV2]) -> str:
+    """生成收敛摘要消息列表并处理截断。"""
     titles = []
     for source in source_logs:
         if len(titles) >= NOTICE_CONVERGENCE_ITEM_LIMIT:
@@ -681,6 +715,7 @@ def _build_convergence_item_list(bucket: NoticeConvergenceBucket, source_logs: L
 
 
 def _convergence_url() -> str:
+    """生成摘要查看全部消息链接。"""
     try:
         from apps.meta.utils.saas import get_saas_url
 
@@ -694,6 +729,7 @@ def build_convergence_context(
     bucket: NoticeConvergenceBucket,
     source_logs: List[NoticeLogV2],
 ) -> dict:
+    """构建收敛摘要模板上下文。"""
     snapshot = bucket.rule_snapshot or {}
     window_minutes = snapshot.get("window_minutes")
     window = f"{window_minutes}分钟" if window_minutes is not None else ""
@@ -713,6 +749,7 @@ def build_convergence_context(
 
 
 def _create_bucket_output_log(bucket: NoticeConvergenceBucket, source_logs: List[NoticeLogV2]) -> NoticeLogV2:
+    """创建或复用收敛桶出窗发送行。"""
     dedup_key = _bucket_output_dedup_key(bucket)
     existing = NoticeLogV2.objects.filter(dedup_key=dedup_key).first()
     if existing:
@@ -743,6 +780,7 @@ def _create_bucket_output_log(bucket: NoticeConvergenceBucket, source_logs: List
 
 
 def _dispatch_bucket_output(bucket: NoticeConvergenceBucket, source_logs: List[NoticeLogV2]) -> Optional[int]:
+    """为收敛桶出窗行准备上下文并投递发送。"""
     if not source_logs:
         _mark_bucket_failed(bucket.id)
         return None
@@ -761,6 +799,7 @@ def _dispatch_bucket_output(bucket: NoticeConvergenceBucket, source_logs: List[N
 
 
 def settle_convergence_bucket(bucket_id: Any) -> Optional[int]:
+    """抢占并结算单个到期收敛桶。"""
     """抢占并结算单个到期收敛桶。"""
     now = timezone.now()
     claimed = NoticeConvergenceBucket.objects.filter(id=bucket_id, status=ConvergeBucketStatus.ACTIVE.value,).update(
@@ -783,6 +822,7 @@ def settle_convergence_bucket(bucket_id: Any) -> Optional[int]:
 
 
 def recover_convergence_bucket(bucket: NoticeConvergenceBucket) -> Optional[int]:
+    """恢复发送超时的收敛桶。"""
     """恢复 sending 超时桶：复用已有出窗行，不重复插入。"""
     try:
         output = _find_bucket_output_log(bucket)
@@ -805,6 +845,7 @@ def recover_convergence_bucket(bucket: NoticeConvergenceBucket) -> Optional[int]
 
 
 def settle_due_convergence_buckets() -> dict:
+    """周期任务：结算到期桶并恢复超时桶。"""
     """周期任务：结算到期桶，并恢复 sending 超时桶。"""
     now = timezone.now()
     due_ids = list(
