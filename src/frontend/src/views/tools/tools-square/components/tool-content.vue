@@ -278,6 +278,7 @@
     :records="historyRecords"
     :refill-locked="analysisLocked || entryQuerying"
     :scene="usageScene || 'data_query'"
+    :business-labels="businessLabels"
     @detail="openHistoryDetail"
     @refill="refillHistory"
     @retry="loadHistory"
@@ -290,6 +291,7 @@
     :record="activeRecord"
     :scene="usageScene || 'data_query'"
     :show-mask="!historyShow"
+    :business-labels="businessLabels"
     @preview="openReport"
     @update:is-show="detailShow = $event" />
   <report-preview-drawer
@@ -325,8 +327,9 @@
   import { getSceneSystemParams } from '@utils/assist/scene-system-params';
 
   import { attachmentsToFiles, isRunningStatus, keepKnownTimes, mapExecution, mapStatus, resolveToolElapsed } from '@views/tools/api-tool/execution-map';
+  import { collectGameBusinessFields, createGameBusinessLabelCache } from '@views/tools/api-tool/game-business-label';
   import { clearDownstream } from '@views/tools/api-tool/selector-link';
-  import { extractResultFiles, readUsageScene, type ResultFile, usageCopy } from '@views/tools/api-tool/ui-extension';
+  import { extractResultFiles, readUsageScene, type ResultFile, unpackInputVariables, usageCopy } from '@views/tools/api-tool/ui-extension';
 
   import ApiSearchResult from './dialog/api-search-result.vue';
   import BkVisionResult from './dialog/bk-vision-result.vue';
@@ -764,6 +767,38 @@
     set: val => emit('update:searchList', val),
   });
 
+  const businessLabelCache = createGameBusinessLabelCache();
+  const businessLabels = businessLabelCache.labels;
+  const plazaBusinessFields = computed(() => {
+    const fromSearch = collectGameBusinessFields(localSearchList.value);
+    if (fromSearch.length) return fromSearch;
+    return collectGameBusinessFields(unpackInputVariables(
+      props.toolDetails?.config?.input_variable || [],
+      props.toolDetails?.config,
+    ));
+  });
+  const ensureBusinessLabels = () => {
+    if (!isApiTool.value || !props.uid) {
+      businessLabelCache.reset();
+      return;
+    }
+    const scope = getSceneSystemParams();
+    businessLabelCache.ensure({
+      fields: plazaBusinessFields.value,
+      toolUid: props.uid,
+      locate: 'tool',
+      scopeType: scope.scope_type,
+      scopeId: scope.scope_id,
+    });
+  };
+  watch(
+    [historyShow, detailShow, plazaBusinessFields, () => props.uid],
+    () => {
+      if (!historyShow.value && !detailShow.value) return;
+      ensureBusinessLabels();
+    },
+  );
+
   const searchFormData = computed(() => {
     const formData: Record<string, any> = {};
     localSearchList.value.forEach((item) => {
@@ -1055,6 +1090,8 @@
   );
 
   watch(() => props.uid, () => {
+    businessLabelCache.reset();
+    if (historyShow.value || detailShow.value) ensureBusinessLabels();
     analysisPhase.value = 'idle';
     entryQuerying.value = willAutoExecuteOnEnter();
     activeExecutionId.value = '';
