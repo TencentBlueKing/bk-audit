@@ -374,6 +374,50 @@ export const packApiToolConfig = (live: any, lastDebugExecutionId = '') => {
   return cloned;
 };
 
+const hasPaginationField = (field: any) => !!(
+  field
+  && typeof field === 'object'
+  && String(field.json_path || '').trim()
+);
+
+const hasPaginationParam = (param: any) => !!(
+  param
+  && String(param.raw_name || '').trim()
+  && String(param.var_name || '').trim()
+);
+
+const isCompletePaginationRow = (row: any) => (
+  hasPaginationField(row?.list_field)
+  && hasPaginationField(row?.total_field)
+  && hasPaginationParam(row?.page_param)
+  && hasPaginationParam(row?.page_size_param)
+  && String(row?.position || '').trim()
+  && row?.default_page !== null
+  && row?.default_page !== undefined
+  && String(row.default_page) !== ''
+  && Number(row.default_page) >= 0
+  && Number(row?.default_page_size) > 0
+);
+
+/** 调试/试发只发送完整分页行；未完成草稿留在页面，不写回保存包。 */
+export const sanitizePaginationForDebug = (config: any) => {
+  const output = config?.output_config;
+  if (!output) return config;
+  if (!output.enable_pagination) {
+    output.pagination_config = [];
+    return config;
+  }
+  const completeRows = (Array.isArray(output.pagination_config) ? output.pagination_config : [])
+    .filter(isCompletePaginationRow);
+  if (!completeRows.length) {
+    output.enable_pagination = false;
+    output.pagination_config = [];
+    return config;
+  }
+  output.pagination_config = completeRows;
+  return config;
+};
+
 const asFile = (item: any, index: number): ResultFile | null => {
   if (!item || typeof item !== 'object') return null;
   const name = item.name || item.filename || item.file_name || item.title;
