@@ -326,10 +326,10 @@ def get_user_rawdata_tail(*, bk_data_id):
 def _search_bklog_projects(owner, *, for_tail=False):
     if not isinstance(owner, CollectorConfig) or owner.source_platform != SourcePlatformChoices.BKLOG:
         return False
-    # 单租户仅在 API Push 首绑时跨项目查找；多租户普通日志也可能同步到 bklog。
-    if not use_multi_tenant_mode():
-        return not for_tail and owner.custom_type == CustomTypeEnum.OTLP_LOG
-    return owner.custom_type in (CustomTypeEnum.LOG, CustomTypeEnum.OTLP_LOG)
+    # 普通日志在两种租户模式下都可能同步到 bklog，单租户 API Push 仅在首绑时跨项目查找。
+    if owner.custom_type == CustomTypeEnum.LOG:
+        return True
+    return owner.custom_type == CustomTypeEnum.OTLP_LOG and (not for_tail or use_multi_tenant_mode())
 
 
 def resolve_synced_source(context, collector, *, raw_data_id=None):
