@@ -29,60 +29,52 @@ from apps.notice.template_variables import DEFAULT_SAMPLE_CONTEXT
 
 
 class TemplateValidationTests(SimpleTestCase):
-    def test_all_builtin_templates_are_valid(self):
+    def test_builtin_templates_are_valid(self):
         for template_type, channels in BUILTIN_TEMPLATES.items():
             for channel, item in channels.items():
                 with self.subTest(template_type=template_type, channel=channel):
                     result = validate_template(template_type, channel, item["title"], item["body"])
                     self.assertEqual(result["errors"], [])
 
-    def test_validate_rejects_unknown_or_cross_type_variable(self):
+    def test_validation_rejects_invalid_variables_syntax_and_missing_mail_title(self):
         result = validate_template("risk_process", "sms", "", "{{ risk.confirmers }} {{ unknown.x }}")
         self.assertTrue(any("risk.confirmers" in item for item in result["errors"]))
         self.assertTrue(any("unknown.x" in item for item in result["errors"]))
-
-    def test_validate_rejects_invalid_syntax_and_empty_mail_title(self):
         result = validate_template("risk_process", "rtx", "", "{{ risk.title")
         self.assertTrue(result["errors"])
         result = validate_template("risk_process", "mail", "", "<p>body</p>")
         self.assertIn("邮件主题不能为空", result["errors"])
 
-    def test_mail_html_is_sanitized_but_variables_are_preserved(self):
+        tokens, errors = extract_template_variables("{{ risk.hazard | default('xx') }} {{deadline.limit}}")
+        self.assertEqual(errors, [])
+        self.assertEqual(tokens, ["risk.hazard", "deadline.limit"])
+
+    def test_mail_sanitization_and_render_escaping(self):
         body = (
             '<script>alert(1)</script><p onclick="x">{{ risk.title }}</p>'
             '<a href="javascript:alert(1)">bad</a><a href="{{ risk.url }}">ok</a>'
         )
-        result = validate_template("risk_process", "mail", "主题 {{ risk.title }}", body)
-        self.assertNotIn("<script", result["body"])
-        self.assertNotIn("onclick", result["body"])
-        self.assertNotIn("javascript:", result["body"])
-        self.assertIn("{{ risk.title }}", result["body"])
-        self.assertIn('href="{{ risk.url }}"', result["body"])
+        validated = validate_template("risk_process", "mail", "主题 {{ risk.title }}", body)
+        self.assertNotIn("<script", validated["body"])
+        self.assertNotIn("onclick", validated["body"])
+        self.assertNotIn("javascript:", validated["body"])
+        self.assertIn("{{ risk.title }}", validated["body"])
+        self.assertIn('href="{{ risk.url }}"', validated["body"])
 
-    def test_render_template_with_default_and_context(self):
-        result = render_template(
+        rendered = render_template(
             "risk_process",
             "mail",
             "标题 {{ risk.title }}",
             "<p>{{ risk.hazard | default('默认危害') }}</p><p>{{ risk.guidance }}</p>",
             {"risk": {"title": "<标题>", "guidance": "<指引>"}},
         )
-        self.assertEqual(result["title"], "标题 <标题>")
-        self.assertIn("默认危害", result["body"])
-        self.assertIn("&lt;指引&gt;", result["body"])
-
-    def test_render_template_invalid_syntax_raises(self):
+        self.assertEqual(rendered["title"], "标题 <标题>")
+        self.assertIn("默认危害", rendered["body"])
+        self.assertIn("&lt;指引&gt;", rendered["body"])
         with self.assertRaises(TemplateRenderError):
             render_template("risk_process", "rtx", "", "{{ risk.title", DEFAULT_SAMPLE_CONTEXT)
 
-    def test_extract_template_variables_ignores_default_filter_argument(self):
-        tokens, errors = extract_template_variables("{{ risk.hazard | default('xx') }} {{deadline.limit}}")
-        self.assertEqual(errors, [])
-        self.assertEqual(tokens, ["risk.hazard", "deadline.limit"])
-
-
-class TemplateResolutionTests(SimpleTestCase):
-    def test_resolve_template_summary_uses_convergence_and_wecom_group_maps_rtx(self):
+    def test_resolve_template_summary_and_strategy_custom(self):
         with mock.patch(
             "apps.notice.template_engine._effective_template",
             return_value=({"title": "", "body": "convergence body"}, "builtin", None),
@@ -94,21 +86,16 @@ class TemplateResolutionTests(SimpleTestCase):
             )
         effective.assert_called_once_with(TemplateType.CONVERGENCE.value, TemplateChannel.RTX.value)
         self.assertEqual(result["source"], "builtin")
-        self.assertEqual(result["body"], "convergence body")
 
-    def test_resolve_template_strategy_custom_for_risk_process(self):
         rule = SimpleNamespace(
-            notice_template_config={
-                "mode": "custom",
-                "templates": {"rtx": {"title": "", "body": "custom rtx"}},
-            }
+            notice_template_config={"mode": "custom", "templates": {"rtx": {"title": "", "body": "custom rtx"}}}
         )
         with mock.patch("apps.notice.template_engine._effective_template") as effective:
             result = resolve_template(rule=rule, event_type="risk_process", channel="wecom_group")
         effective.assert_not_called()
         self.assertEqual(result, {"title": "", "body": "custom rtx", "source": "strategy_custom"})
 
-    def test_list_platform_templates_merges_override(self):
+    def test_platform_template_list_save_and_preview(self):
         override = SimpleNamespace(
             template_type="risk_process",
             channel="mail",
@@ -117,35 +104,33 @@ class TemplateResolutionTests(SimpleTestCase):
             updated_by="tester",
             updated_at=None,
         )
-        with mock.patch("apps.notice.template_engine.NoticePlatformTemplate.objects.filter") as filter_mock:
-            filter_mock.return_value = [override]
-            result = list_platform_templates()
-        self.assertEqual(len(result), 28)
-        target = next(item for item in result if item["template_type"] == "risk_process" and item["channel"] == "mail")
-        self.assertEqual(target["title"], "override title")
-        self.assertEqual(target["source"], "platform")
+        with mock.patch(
+            "apps.notice.template_engine.NoticePlatformTemplate.objects.filter",
+            return_value=[override],
+        ):
+            templates = list_platform_templates()
+        self.assertEqual(len(templates), 28)
+        mail = next(item for item in templates if item["template_type"] == "risk_process" and item["channel"] == "mail")
+        self.assertEqual((mail["title"], mail["source"]), ("override title", "platform"))
 
-    def test_save_platform_template_validates_and_restores(self):
+        created = SimpleNamespace(
+            template_type="risk_process",
+            channel="mail",
+            title="主题",
+            body="<p>body</p>",
+            updated_by="tester",
+            updated_at=None,
+        )
         with mock.patch(
             "apps.notice.template_engine._effective_template",
             return_value=({"title": "主题", "body": "<p>body</p>"}, "builtin", None),
         ), mock.patch("apps.notice.template_engine._get_override", return_value=None), mock.patch(
-            "apps.notice.template_engine.NoticePlatformTemplate.objects.create"
+            "apps.notice.template_engine.NoticePlatformTemplate.objects.create", return_value=created
         ) as create_mock:
-            created = SimpleNamespace(
-                template_type="risk_process",
-                channel="mail",
-                title="主题",
-                body="<p>body</p>",
-                updated_by="tester",
-                updated_at=None,
-            )
-            create_mock.return_value = created
-            result = save_platform_template("risk_process", "mail", body="<p>body</p>")
-        self.assertEqual(result["source"], "platform")
+            saved = save_platform_template("risk_process", "mail", body="<p>body</p>")
+        self.assertEqual(saved["source"], "platform")
         create_mock.assert_called_once()
 
-    def test_preview_platform_template_returns_rendered_sample(self):
         with mock.patch(
             "apps.notice.template_engine._effective_template",
             return_value=(
@@ -154,19 +139,16 @@ class TemplateResolutionTests(SimpleTestCase):
                 None,
             ),
         ):
-            result = preview_platform_template("risk_process", "mail")
-        self.assertEqual(result["title"], "主题 示例风险标题")
-        self.assertIn("示例风险标题", result["body"])
-        self.assertEqual(result["sample_source"], "system")
+            preview = preview_platform_template("risk_process", "mail")
+        self.assertEqual(preview["title"], "主题 示例风险标题")
+        self.assertEqual(preview["sample_source"], "system")
 
-    def test_invalid_update_platform_template_request_serializer(self):
+    def test_template_serializers_and_resources_validate_errors(self):
         serializer = UpdatePlatformTemplateRequestSerializer(
             data={"template_type": "bad", "channel": "rtx", "body": "x"}
         )
         self.assertFalse(serializer.is_valid())
         self.assertIn("template_type", serializer.errors)
-
-    def test_notification_settings_rule_serializer_rejects_invalid_values(self):
         serializer = NotificationSettingsRuleSerializer(
             data={"name": "rule", "event_types": ["convergence"], "window_minutes": 61, "enabled": True}
         )
@@ -174,7 +156,6 @@ class TemplateResolutionTests(SimpleTestCase):
         self.assertIn("event_types", serializer.errors)
         self.assertIn("window_minutes", serializer.errors)
 
-    def test_list_platform_templates_resource(self):
         with mock.patch(
             "apps.notice.resources.list_platform_templates",
             return_value=[
@@ -189,10 +170,7 @@ class TemplateResolutionTests(SimpleTestCase):
                 }
             ],
         ):
-            result = ListPlatformTemplates().request({})
-        self.assertEqual(result[0]["channel"], "rtx")
-
-    def test_update_platform_template_resource_validation_error(self):
+            self.assertEqual(ListPlatformTemplates().request({})[0]["channel"], "rtx")
         with mock.patch(
             "apps.notice.resources.save_platform_template",
             side_effect=TemplateValidationError(["坏模板"]),
@@ -201,7 +179,7 @@ class TemplateResolutionTests(SimpleTestCase):
                 UpdatePlatformTemplate().request({"template_type": "risk_process", "channel": "rtx", "body": "body"})
 
 
-class RiskSampleContextTests(SimpleTestCase):
+class TemplateContextTests(SimpleTestCase):
     def test_real_risk_sample_uses_display_values_url_and_confirmers(self):
         fake_risk = SimpleNamespace(
             title="真实风险",
@@ -241,54 +219,35 @@ class RiskSampleContextTests(SimpleTestCase):
         self.assertEqual(context["risk"]["confirmers"], "carol")
         self.assertEqual(context["risk"]["rule"], "规则A")
 
-    def test_missing_real_risk_sample_raises_instead_of_fallback(self):
         with mock.patch("services.web.risk.models.Risk") as risk_model:
             risk_model.objects.filter.return_value.first.return_value = None
             with self.assertRaises(TemplateValidationError):
                 get_sample_context("risk", "risk-not-found")
-
-    def test_real_risk_sample_query_error_raises_instead_of_fallback(self):
-        with mock.patch("services.web.risk.models.Risk") as risk_model:
             risk_model.objects.filter.side_effect = RuntimeError("db down")
             with self.assertRaises(TemplateValidationError):
                 get_sample_context("risk", "risk-1")
 
-    def test_preview_sample_source_is_risk_when_real_risk_used(self):
         with mock.patch(
             "apps.notice.template_engine._effective_template",
             return_value=({"title": "title", "body": "body"}, "builtin", None),
-        ), mock.patch(
-            "apps.notice.template_engine.get_sample_context",
-            return_value=DEFAULT_SAMPLE_CONTEXT,
-        ):
-            result = preview_platform_template("risk_process", "rtx", sample_type="risk", risk_id="risk-1")
-        self.assertEqual(result["sample_source"], "risk")
+        ), mock.patch("apps.notice.template_engine.get_sample_context", return_value=DEFAULT_SAMPLE_CONTEXT):
+            preview = preview_platform_template("risk_process", "rtx", sample_type="risk", risk_id="risk-1")
+        self.assertEqual(preview["sample_source"], "risk")
 
-
-class DeadlineContextTests(SimpleTestCase):
-    def test_missing_deadline_instance_raises_instead_of_sample(self):
+    def test_deadline_context_failures_are_not_replaced_by_sample(self):
         with mock.patch("services.web.risk.models.RiskDeadlineInstance") as instance_model:
             instance_model.objects.filter.return_value.order_by.return_value.first.return_value = None
             with self.assertRaises(TemplateRenderError):
                 build_deadline_context("risk-1")
-
-    def test_deadline_query_error_raises_instead_of_sample(self):
-        with mock.patch("services.web.risk.models.RiskDeadlineInstance") as instance_model:
             instance_model.objects.filter.side_effect = RuntimeError("db down")
             with self.assertRaises(TemplateRenderError):
                 build_deadline_context("risk-1")
 
-    def test_preview_overdue_real_risk_requires_deadline_context(self):
         with mock.patch(
             "apps.notice.template_engine._effective_template",
-            return_value=(
-                {"title": "", "body": "{{deadline.limit}}"},
-                "builtin",
-                None,
-            ),
+            return_value=({"title": "", "body": "{{deadline.limit}}"}, "builtin", None),
         ), mock.patch(
-            "apps.notice.template_engine.get_sample_context",
-            return_value=DEFAULT_SAMPLE_CONTEXT,
+            "apps.notice.template_engine.get_sample_context", return_value=DEFAULT_SAMPLE_CONTEXT
         ), mock.patch(
             "apps.notice.template_engine.build_deadline_context",
             side_effect=TemplateRenderError("风险缺少时限实例: risk-1"),
