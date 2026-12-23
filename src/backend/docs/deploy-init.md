@@ -121,7 +121,7 @@ V4 策略 Flow 的启停、重启及配置观察默认按 5 秒轮询，观察�
 - 每个部署空间的 `BKAPP_INIT_STRATEGY_STORAGE_CONFIG` 中，Kafka 与 HDFS 写端都声明 `cluster_id`；BKBase V4 还必须带与租户、namespace 和 kind 匹配的正式 Ref。Kafka 消费端连接参数由 `BKAPP_INIT_KAFKA_CONFIG` 独立提供。
 - `BKAPP_INIT_ES_CONFIG`、`BKAPP_INIT_DORIS_CONFIG` 和 `BKAPP_ASSET_RT_STORAGE_CLUSTER` 等当前版本所需存储声明。V4 的 `BKAPP_INIT_BKBASE_V4_CONFIG` 为正式 Ref/Flow 配置来源；事件 Doris 首装数据库优先复用已确认 Doris Ref 在 `doris_databases` 中的配置，不要求人工填写物理表名。
 - Redis 按实际版本和快照状态处理：V3 保持原有声明校验；已有同租户、同项目的 V4 IAM 快照登记继续使用原 Redis；只有实际新建的类型才需要显式 Redis Ref，或复用本审计空间唯一且已登记的同租户 Redis 候选（允许该 Redis 位于同租户的其他 BKBase 项目）。
-- ITSM V4 启用不要求 `BKAPP_INIT_ITSM_APPROVAL_CONFIG`、审批套餐 UUID、SOPS 模板 ID 或 workflow key；严格初始化不创建/绑定默认套餐。已存在的套餐及 ITSM/SOPS 运行时行为保持原样。仅在环境实际启用对应工单审批或 SOPS 处置动作时，才需在放量前现场验收远端流程、SOPS 执行及真实审批回写；init 不试单。
+- ITSM V4 启用不要求 `BKAPP_INIT_ITSM_APPROVAL_CONFIG`、审批套餐 UUID、SOPS 模板 ID 或 workflow key；严格初始化不创建/绑定默认套餐。首装[迁移包导入](#itsm-v4-首装迁移包导入)由独立开关控制，不属于这些配置声明。已存在的套餐及 ITSM/SOPS 运行时行为保持原样。仅在环境实际启用对应工单审批或 SOPS 处置动作时，才需在放量前现场验收远端流程、SOPS 执行及真实审批回写；init 不试单。
 
 以下 JSON 仅展示 Kafka/HDFS 写端的最小结构，值均为占位符，不能直接用于环境：
 
@@ -178,6 +178,38 @@ Doris 首装示例（`BKAPP_INIT_BKBASE_V4_CONFIG` 的片段）。`storage_refs.
 
 如需只看配置，设置 `BKAPP_INIT_SYSTEM=true` 后执行 `python manage.py init_system --strict --check-only`，不读库、不访问平台；显式按空库检查时再加 `--first-install`。这两个参数只属于 `init_system --strict`，不是 `deploy_init` 参数。
 
+## ITSM V4 首装迁移包导入
+
+适用于多租户、单租户的**新环境首装**；V3 存量数据迁移环境不需要开启。启用前按[初始化接口授权要求](../api/docs/identity-and-workflow.md#初始化导入接口与授权)申请 `system_migrate` 权限，并核对[内置流程模板](../support-files/migrate_files/README.md)。
+
+| 环境变量 | 默认值 | 作用 |
+| --- | --- | --- |
+| `BKAPP_ENABLE_ITSM_V4` | `False` | 部署级 ITSM 版本开关，仅 `True` 走 V4 接口契约；单租户和多租户均可显式启用 |
+| `BKAPP_ENABLE_ITSM_V4_MIGRATE` | `False` | 首装导入开关，仅 `True` 才上传迁移包；前一开关关闭时无效 |
+| `ITSM_V4_MIGRATE_FILE_PATH` | `support-files/migrate_files` | 迁移包：单个 JSON 文件路径，或仅含一份 JSON 的目录；相对路径按 `BASE_DIR` 解析，绝对路径按配置原值使用 |
+| `ITSM_V4_APPROVER` | `admin` | 固定审批节点的审批人；环境变量用英文逗号分隔字符串，例如 `alice,bob`，不加空格、不填 JSON 列表 |
+
+配置示例：
+
+```dotenv
+BKAPP_ENABLE_ITSM_V4=True
+BKAPP_ENABLE_ITSM_V4_MIGRATE=True
+ITSM_V4_MIGRATE_FILE_PATH=support-files/migrate_files
+ITSM_V4_APPROVER=alice,bob
+```
+
+`ITSM_V4_APPROVER` 由 `os.getenv` 读取，字符串分支按英文逗号拆分；`alice, bob` 会把空格带到第二个人名上，JSON 列表也不会被解析成列表。两个开关只把 `true/1/yes/on`（忽略大小写和首尾空格）识别为开启。目录下 `*.json` 必须恰好一份，其他文件忽略；文件缺失或多份 JSON 时不会调用网关。
+
+执行时机：`init.mode: post-deploy` 的后置 init Job 中，`deploy_init` 在严格初始化 finalize 的资源就绪等待之后调用 `SystemInitHandler.init_itsm_v4()`；旧入口 `python manage.py init_system` 在 `init_global_meta_config` 之后、初始化结束前调用同一方法。方法依次检查 `BKAPP_ENABLE_ITSM_V4`、`BKAPP_ENABLE_ITSM_V4_MIGRATE` 和 `GlobalMetaConfig` 完成标记 `init_itsm_v4_migrate_finished_check`：开关关闭时保留原有 ITSM 契约、不视为失败；开关都启用时，**命中本地完成标记才跳过上传**（不上传、不写标记）。无标记时先改写临时副本并调用 `system_migrate` 上传，只有遇到 `APIRequestError` 后才核对远端流程，不会用远端核对代替上传。
+
+导入时 `patch_migrate_data` 在临时目录生成副本，只改写 `workflows[].version.activities[].meta.processors`：带 `approver` 数组表单字段的流程改为 `DATA_TABLE[approver]` 取值规则（审批人来自建单的 `form_data["approver"]`），其余用 `ITSM_V4_APPROVER`。仓库内原文件不变，`portal_id` 保持 `DEFAULT`，不受 `BKAPP_ITSM_V4_WORKFLOW_PORTAL_ID` 影响。随后用 multipart `file` 调用 `api.bk_itsm_v4.system_migrate`，只有 `data.message == "ok"` 算导入成功，成功后写完成标记。
+
+重复部署：完成标记按实例保存于本租户 `GlobalMetaConfig`，命中后日志打印 `[InitItsmV4] Already Finished, Skip`，后续部署不再上传，也不会因为模板文件或 `ITSM_V4_APPROVER` 变化而重新导入或改写远端流程。已导入过的 V4 升级和 V3 存量迁移保持 `BKAPP_ENABLE_ITSM_V4_MIGRATE=False`；要更新已有环境的流程须走 ITSM 侧流程维护，不要用清除标记或删登记的方式强制重导。
+
+失败与重试：找不到唯一文件、`message` 不是 `ok`，或 `APIRequestError` 后远端流程核对未通过，`init_itsm_v4()` 都返回未完成；`deploy_init` 在 finalize 抛 `CommandError`，`init_system` 抛「禁止发布」，均以非零退出阻断本轮发布（不适用[旧入口默认策略失败继续](#调用与严格校验)的豁免）。完成标记不写，排查后重跑同一 Helm 发布或同一命令即可续跑，无需手拼阶段命令。
+
+仅当上传抛出 `APIRequestError` 时，才用 `system_workflow_list(system_id=模板 system.code, page=1, page_size=200, is_enable=True)` 核对目标系统下已启用流程是否覆盖模板全部 `workflows[].workflow.name`；全部命中视为远端已导入，写完成标记并放行（典型触发是「表单模型名称不唯一」等重复导入报错）。流程未启用、属于其他系统、只部分命中或核对接口失败，仍保持失败。排查看初始化日志的 `导入失败:`、`核对流程失败:`、`[InitItsmV4]` 与网关 `err.data`，先核对 API 授权、模板文件和审批人配置；`deploy_check --scope local` 只核对本地审批配置，不验证远端流程是否已导入。
+
 ## 谁负责、在哪里配置、失败与续跑
 
 | 责任 | 配置/动作位置 | 缺失或不一致时 | 重跑方式 |
@@ -185,6 +217,7 @@ Doris 首装示例（`BKAPP_INIT_BKBASE_V4_CONFIG` 的片段）。`storage_refs.
 | Helm | 前置迁移、工作负载启动、现有业务 Job 按 `init.mode: post-deploy` 改为后置；单租户/system 跑 `sync_apigw --strict`，多租户非 system 跑 `fetch_apigw_public_key` | Pod 不等后置业务 Job；初始化超时或失败算本次发布失败 | 修复本租户配置或平台依赖后重跑同一 Helm 发布，不手拼阶段命令 |
 | 环境配置负责人 | PaaS/部署声明与密钥配置；按部署空间与已启用能力填写 Kafka/HDFS、存储、V4 Ref 与计算集群 | 预检给出变量及字段位置并非零退出，不输出凭据；校验在业务初始化写入前完成 | 修正同一租户配置后重跑同一 Helm 发布；已有一致登记会复用，冲突不自动覆盖 |
 | 审计初始化 | 本租户现有 Helm Job 调用 `deploy_init`，统一检查配置、初始化资源并按原登记续跑 | 明确错误、业务资源等待超时或配置错误均非零退出 | 重跑同一命令，由初始化按资源状态续跑；不要手动删除登记或更换 Ref |
+| ITSM V4 首装导入 | 目标租户 values 配 `BKAPP_ENABLE_ITSM_V4_MIGRATE`、`ITSM_V4_APPROVER`，镜像带[内置模板](../support-files/migrate_files/README.md)；网关侧申请 `system_migrate` | 未导入或远端核对不通过阻断发布，完成标记不写 | 修复授权、模板或审批人后重跑同一 Helm 发布；命中完成标记才跳过上传，无标记先上传、仅 `APIRequestError` 后核对远端已启用流程，核对通过则写标记放行 |
 | 运维验收 | 隔离环境及放量前现场验收 | 本地单测不等于 Chart 已接线或平台真实可用 | 验证空库 Doris、原 Ref 失败恢复、API/Puller 回调（及实际启用审批时的 ITSM 审批回写）后，再按发布流程放量 |
 
 本仓库只交付后端命令和接入契约；外部发布仓仍须将旧业务 init 与新入口二选一，并在真实镜像/编排验证后自动接入。没有该接线前，不能声称命令会被每次部署自动触发。
