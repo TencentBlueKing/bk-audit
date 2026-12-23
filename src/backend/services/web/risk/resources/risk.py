@@ -51,6 +51,7 @@ from apps.audit.resources import AuditMixinResource
 from apps.itsm.constants import TicketOperate, TicketStatus
 from apps.meta.constants import ConfigLevelChoices
 from apps.meta.models import GlobalMetaConfig, Tag
+from apps.notice.constants import CloseReason
 from apps.permission.handlers.actions import ActionEnum
 from apps.permission.handlers.drf import wrapper_permission_field
 from apps.permission.handlers.resource_types import ResourceEnum
@@ -1223,7 +1224,9 @@ class CustomCloseRisk(RiskMeta):
         CustomProcess(risk_id=risk.risk_id, operator=username).run(
             custom_action=CloseRisk.__name__, description=validated_request_data["description"]
         )
-        CloseRisk(risk_id=risk.risk_id, operator=username).run(description=gettext("%s 人工关单") % username)
+        close_handler = CloseRisk(risk_id=risk.risk_id, operator=username)
+        close_handler.close_reason = CloseReason.MANUAL_CLOSE.value
+        close_handler.run(description=gettext("%s 人工关单") % username)
         setattr(risk, "instance_origin_data", origin_data)
         self.add_audit_instance_to_context(instance=RiskAuditInstance(risk))
 

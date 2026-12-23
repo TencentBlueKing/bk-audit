@@ -63,6 +63,7 @@ dependencies = [
     "arrow==1.2.2",
     "requests==2.32.4",
     "certifi==2026.10.19",
+    "chinesecalendar==1.12.1",
     "mistune>=3.3.4",
     "markdownify>=1.2.2",
     "xhtml2pdf>=0.2.29",

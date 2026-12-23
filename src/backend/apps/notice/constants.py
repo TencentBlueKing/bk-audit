@@ -42,6 +42,17 @@ DEFAULT_NOTICE_AGG_MAX_NOTICE = 0  # 默认不聚合
 
 NOTICE_LAST_AGG_TIME_KEY = "notice:last_agg_time:{relate_type}:{agg_key}"
 
+# 用户组成员角色值（落库为明文，与 0010 迁移保持一致）
+ROLE_OPERATOR = "责任人"
+ROLE_OPERATOR_LEADER = "责任人上级"
+ROLE_SCENE_ADMIN = "场景管理员"
+ROLE_SCENE_USER = "场景使用者"
+ROLE_SYSTEM_ADMIN = "系统管理员"
+
+# 审计与日志中敏感字段的掩码
+SENSITIVE_FIELD_MASK = "******"
+SENSITIVE_FIELD_KEYS = ("bot_key", "password", "tof4_token", "webhook_key")
+
 
 class MsgType(TextChoices):
     """
@@ -74,6 +85,10 @@ class NoticeChannel(TextChoices):
     VOICE = "voice", gettext_lazy("语音")
     SMS = "sms", gettext_lazy("短信")
     WECOM_GROUP = "wecom_group", gettext_lazy("企业微信群")
+
+
+# 个人通知渠道（写入 notice_config）；wecom_group 由 wecom_groups 单独表达，不写入
+PERSONAL_NOTICE_CHANNELS = (MsgType.RTX.value, MsgType.MAIL.value, MsgType.SMS.value, MsgType.VOICE.value)
 
 
 class WecomGroupMode(TextChoices):

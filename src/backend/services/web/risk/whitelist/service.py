@@ -729,9 +729,11 @@ def _close_source_risk(rule: RiskWhitelist) -> None:
         risk.status = RiskStatus.AWAIT_PROCESS
         risk.save(update_fields=["status"])
     try:
-        CloseRisk(risk_id=risk.risk_id, operator=rule.updated_by or rule.created_by or "").run(
-            description=gettext("白名单审批通过，关闭风险单")
-        )
+        from apps.notice.constants import CloseReason
+
+        close_handler = CloseRisk(risk_id=risk.risk_id, operator=rule.updated_by or rule.created_by or "")
+        close_handler.close_reason = CloseReason.WHITELIST_CLOSE.value
+        close_handler.run(description=gettext("白名单审批通过，关闭风险单"))
     except Exception:
         logger.exception("[RiskWhitelist] close risk failed, rule=%s risk=%s", rule.id, rule.risk_id)
 

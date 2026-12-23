@@ -9,6 +9,11 @@ from apps.notice.parser import IgnoreMemberVariableParser
 from apps.notice.serializers import EditNoticeGroupSerializer, NoticeGroupInfoSerializer
 from apps.notice.utils import mask_sensitive_data
 from services.web.risk.parser import RiskNoticeParser
+from services.web.strategy_v2.notice_config_validator import (
+    NoticeConfigError,
+    validate_deadline_config,
+    validate_notice_template_config,
+)
 
 
 class NoticeGroupCompatibilityTests(SimpleTestCase):
@@ -84,3 +89,46 @@ class NoticeGroupCompatibilityTests(SimpleTestCase):
         masked = mask_sensitive_data(request_data)
         self.assertEqual(masked["wecom_groups"][0]["bot_key"], "******")
         self.assertEqual(request_data["wecom_groups"][0]["bot_key"], "secret")
+
+
+class NoticeConfigValidatorTests(SimpleTestCase):
+    def test_valid_deadline_config(self):
+        validate_deadline_config(
+            {
+                "enabled": True,
+                "duration": {"value": 7, "unit": "day"},
+                "reminder": {"interval": 1, "unit": "day", "max_count": 7},
+                "escalation": {"enabled": True, "delay": 14, "unit": "day", "user_group_id": 1},
+            }
+        )
+
+    def test_disabled_deadline_allows_empty(self):
+        validate_deadline_config({"enabled": False})
+
+    def test_enabled_deadline_requires_duration(self):
+        with self.assertRaises(NoticeConfigError):
+            validate_deadline_config({"enabled": True})
+
+    def test_invalid_duration_unit(self):
+        with self.assertRaises(NoticeConfigError):
+            validate_deadline_config({"enabled": True, "duration": {"value": 7, "unit": "week"}})
+
+    def test_reminder_requires_max_count_when_not_unlimited(self):
+        with self.assertRaises(NoticeConfigError):
+            validate_deadline_config(
+                {"enabled": True, "duration": {"value": 7, "unit": "day"}, "reminder": {"interval": 1, "unit": "day"}}
+            )
+        validate_deadline_config(
+            {
+                "enabled": True,
+                "duration": {"value": 7, "unit": "day"},
+                "reminder": {"interval": 1, "unit": "day", "unlimited": True},
+            }
+        )
+
+    def test_custom_template_requires_four_channels(self):
+        with self.assertRaises(NoticeConfigError):
+            validate_notice_template_config({"mode": "custom", "templates": {"rtx": {"body": "x"}}})
+
+    def test_default_template_without_templates_ok(self):
+        validate_notice_template_config({"mode": "default"})

@@ -1,0 +1,136 @@
+# -*- coding: utf-8 -*-
+"""
+TencentBlueKing is pleased to support the open source community by making
+蓝鲸智云 - 审计中心 (BlueKing - Audit Center) available.
+Copyright (C) 2023 THL A29 Limited,
+a Tencent company. All rights reserved.
+Licensed under the MIT License (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at http://opensource.org/licenses/MIT
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on
+an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+either express or implied. See the License for the
+specific language governing permissions and limitations under the License.
+We undertake not to change the open source license (MIT license) applicable
+to the current version of the project delivered to anyone in the future.
+"""
+from typing import Any, Dict, List
+
+from django.utils.translation import gettext
+
+VALID_DURATION_UNITS = {"hour", "day"}
+VALID_TEMPLATE_CHANNELS = {"rtx", "mail", "sms", "voice"}
+VALID_TEMPLATE_MODES = {"default", "custom"}
+
+
+class NoticeConfigError(ValueError):
+    """通知配置校验失败。"""
+
+
+def _check_positive_int(value: Any, empty_msg: str, invalid_msg: str) -> None:
+    """校验必填正整数；缺失、非整数或非正数均抛 NoticeConfigError。"""
+    if value is None:
+        raise NoticeConfigError(gettext(empty_msg))
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        raise NoticeConfigError(gettext(invalid_msg))
+    if parsed <= 0:
+        raise NoticeConfigError(gettext(invalid_msg))
+
+
+def _validate_duration(duration: Any) -> None:
+    if not isinstance(duration, dict):
+        raise NoticeConfigError(gettext("启用时限时必须填写完成时限 duration"))
+    _check_positive_int(
+        duration.get("value"),
+        "完成时限必须填写 value",
+        "完成时限必须为正整数",
+    )
+    if duration.get("unit") not in VALID_DURATION_UNITS:
+        raise NoticeConfigError(gettext("完成时限 unit 仅支持 hour/day"))
+
+
+def _validate_reminder(reminder: Any) -> None:
+    if not isinstance(reminder, dict):
+        raise NoticeConfigError(gettext("催单配置必须为对象"))
+    _check_positive_int(
+        reminder.get("interval"),
+        "催单必须填写间隔 interval",
+        "催单间隔必须为正整数",
+    )
+    if reminder.get("unit") not in VALID_DURATION_UNITS:
+        raise NoticeConfigError(gettext("催单单位仅支持 hour/day"))
+    if not reminder.get("unlimited"):
+        max_count = reminder.get("max_count")
+        if not isinstance(max_count, int) or max_count <= 0:
+            raise NoticeConfigError(gettext("催单次数上限必须为正整数（不限次时请勾选不限）"))
+
+
+def _validate_escalation(escalation: Any) -> None:
+    if not isinstance(escalation, dict):
+        raise NoticeConfigError(gettext("升级配置必须为对象"))
+    if not escalation.get("enabled"):
+        return
+    _check_positive_int(
+        escalation.get("delay"),
+        "启用升级时必须填写延迟 delay",
+        "升级延迟必须为正整数",
+    )
+    if escalation.get("unit") not in VALID_DURATION_UNITS:
+        raise NoticeConfigError(gettext("升级单位仅支持 hour/day"))
+    if escalation.get("user_group_id") is None:
+        raise NoticeConfigError(gettext("启用升级时必须提供升级用户组"))
+
+
+def validate_deadline_config(config: Dict[str, Any]) -> None:
+    """校验时限配置结构；空配置表示不启用。启用时限时 duration 必填。"""
+    if not config:
+        return
+    if not isinstance(config, dict):
+        raise NoticeConfigError(gettext("时限配置必须为对象"))
+    if "enabled" in config and not isinstance(config["enabled"], bool):
+        raise NoticeConfigError(gettext("时限配置 enabled 必须为布尔值"))
+    if not config.get("enabled"):
+        return
+
+    _validate_duration(config.get("duration"))
+    if config.get("reminder") is not None:
+        _validate_reminder(config["reminder"])
+    if config.get("escalation") is not None:
+        _validate_escalation(config["escalation"])
+
+
+def validate_notice_template_config(config: Dict[str, Any]) -> None:
+    """校验策略模板配置；mode=custom 需完整四渠道快照。"""
+    if not config:
+        return
+    if not isinstance(config, dict):
+        raise NoticeConfigError(gettext("通知模板配置必须为对象"))
+    mode = config.get("mode")
+    if mode not in VALID_TEMPLATE_MODES:
+        raise NoticeConfigError(gettext("通知模板 mode 仅支持 default/custom"))
+    if mode == "custom":
+        templates = config.get("templates")
+        if not isinstance(templates, dict):
+            raise NoticeConfigError(gettext("自定义模板必须提供 templates"))
+        missing = VALID_TEMPLATE_CHANNELS - set(templates.keys())
+        if missing:
+            raise NoticeConfigError(gettext("自定义模板缺少渠道：%s") % ", ".join(sorted(missing)))
+        for channel, item in templates.items():
+            if not isinstance(item, dict) or not item.get("body"):
+                raise NoticeConfigError(gettext("模板渠道 %s 缺少正文") % channel)
+
+
+def validate_rule_notice_configs(rule_data: Dict[str, Any]) -> None:
+    """校验单条规则的两个通知配置字段。"""
+    validate_deadline_config(rule_data.get("deadline_config") or {})
+    validate_notice_template_config(rule_data.get("notice_template_config") or {})
+
+
+def validate_all_notice_configs(rules: List[Dict], dispatch_rules: List[Dict]) -> None:
+    for rule in rules or []:
+        validate_rule_notice_configs(rule)
+    for rule in dispatch_rules or []:
+        validate_rule_notice_configs(rule)

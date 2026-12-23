@@ -411,6 +411,8 @@ class RiskHandler:
             else:
                 # 场景策略：生成时固化关注人名单与通知组快照（含通知方式，供后续通知与追溯）
                 self._snapshot_scene_followers(risk)
+            # 创建时限实例（含未启用占位），固化原始配置与解析有效值
+            self._create_deadline(risk, dispatch_result)
         logger.info("[CreateRisk] Risk created. risk_id=%s", risk.risk_id)
         self._record(counter, event, RiskEventProcessResult.CREATED.value)
 
@@ -418,6 +420,7 @@ class RiskHandler:
             # 待确认阶段不渲染报告、不通知关注人/处理人、不自动流转（确认后触发），
             # 仅通知确认人；事务提交后发送，保证接收人收到通知时数据已落库
             self._send_confirm_notice(risk, risk.confirmer)
+            self._emit_confirm_event(risk)
             return False, risk
         # 直接分派（direct）与场景策略一致：进入 NewRisk 流转
         return True, risk
@@ -474,6 +477,7 @@ class RiskHandler:
         risk.dispatch_rule_id = dispatch_result.rule.rule_id
         update_fields = ["dispatch_rule"]
         parser = RiskNoticeParser(risk=risk)
+        confirmers = []
         if dispatch_result.dispatch_mode == DispatchMode.AFTER_CONFIRM:
             confirmers = list(NoticeGroup.objects.filter(group_id__in=dispatch_result.confirmer))
             risk.confirmer = parser.parse_groups(confirmers)
@@ -489,6 +493,16 @@ class RiskHandler:
         # 快照关注人通知组完整信息（发送通知按快照的用户与通知方式）
         risk.notice_group_snapshot = parser.parse_groups_snapshot(followers)
         update_fields += ["current_operator", "notice_users", "notice_group_snapshot"]
+        # 新链路：按角色固化用户组配置快照（含机器人群绑定）
+        from services.web.risk.notice_target import build_target_snapshot
+
+        risk.notice_target_snapshot = build_target_snapshot(
+            processor=processors,
+            follower=followers,
+            confirmer=confirmers if dispatch_result.dispatch_mode == DispatchMode.AFTER_CONFIRM else [],
+            escalation=[],
+        )
+        update_fields += ["notice_target_snapshot"]
         risk.save(update_fields=update_fields)
         # 为确认人授予查看权限，使其能打开详情核实
         if risk.confirmer:
@@ -520,7 +534,34 @@ class RiskHandler:
         parser = RiskNoticeParser(risk=risk)
         risk.notice_users = parser.parse_groups(notice_groups)
         risk.notice_group_snapshot = parser.parse_groups_snapshot(notice_groups)
-        risk.save(update_fields=["notice_users", "notice_group_snapshot"])
+        # 新链路：场景策略固化关注人；处理人由后续流转补入
+        from services.web.risk.notice_target import build_target_snapshot
+
+        risk.notice_target_snapshot = build_target_snapshot(follower=notice_groups)
+        risk.save(update_fields=["notice_users", "notice_group_snapshot", "notice_target_snapshot"])
+
+    def _create_deadline(self, risk: Risk, dispatch_result) -> None:
+        """固化时限配置到 RiskDeadlineInstance；未启用也写占位。"""
+        from services.web.risk.deadline import create_deadline_instance
+
+        config = {}
+        matched_rule_id = None
+        if dispatch_result is not None:
+            config = getattr(dispatch_result.rule, "deadline_config", None) or {}
+            matched_rule_id = dispatch_result.rule.rule_id
+        elif getattr(risk, "strategy_rule_id", None):
+            from services.web.strategy_v2.models import StrategyRule
+
+            rule = StrategyRule._base_manager.filter(rule_id=risk.strategy_rule_id).first()
+            if rule:
+                config = rule.deadline_config or {}
+                matched_rule_id = rule.rule_id
+        create_deadline_instance(
+            risk=risk,
+            config=config,
+            strategy_id=risk.strategy_id,
+            matched_rule_id=matched_rule_id,
+        )
 
     def _get_strategy_scene_id(self, strategy_id) -> Optional[int]:
         """
@@ -567,6 +608,27 @@ class RiskHandler:
             )
         except Exception as err:  # NOCC:broad-except(通知失败不阻断主流程)
             logger.exception("[SendConfirmNoticeFailed] risk_id=%s, err=%s", risk.risk_id, err)
+
+    def _emit_confirm_event(self, risk: Risk) -> None:
+        """新链路：进入待确认时向确认人发送 confirm 事件。"""
+        from apps.notice.constants import EventType
+        from apps.notice.send_service import emit_notice_event
+        from services.web.risk.deadline import get_current_cycle_no
+        from services.web.risk.notice_target import build_notice_batches
+
+        batches = build_notice_batches(risk, "confirmer", scene_id=risk.scene_id)
+        if not batches:
+            return
+        try:
+            emit_notice_event(
+                event_type=EventType.CONFIRM.value,
+                risk_id=risk.risk_id,
+                scene_id=risk.scene_id or 0,
+                cycle_no=get_current_cycle_no(risk.risk_id),
+                batches=batches,
+            )
+        except Exception as err:  # NOCC:broad-except(通知失败不阻断主流程)
+            logger.exception("[EmitConfirmEventFailed] risk_id=%s, err=%s", risk.risk_id, err)
 
     def trigger_render_task(self, risk: Risk):
         """

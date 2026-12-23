@@ -16,8 +16,10 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 import hashlib
+from typing import Any, Dict, List
 
 from django.core.exceptions import ValidationError
+from django.db.models import Q
 
 from apps.notice.constants import (
     ROLE_OPERATOR,
@@ -125,3 +127,52 @@ def mask_sensitive_data(value):
     if isinstance(value, tuple):
         return tuple(mask_sensitive_data(item) for item in value)
     return value
+
+
+def get_group_references(group_id: int) -> List[Dict[str, Any]]:
+    """
+    查询用户组被策略规则/分派规则/策略引用的策略清单。
+
+    仅返回引用来源的策略类型与策略名称（同策略去重），供列表/详情展示引用；
+    引用数按同策略去重后的策略条数计算。
+    """
+    from services.web.strategy_v2.models import DispatchRule, Strategy, StrategyRule
+
+    seen = {}
+    strategy_ids = set()
+
+    rule_q = Q(processor__contains=group_id) | Q(follower__contains=group_id)
+    strategy_ids.update(
+        StrategyRule.objects.filter(is_deleted=False).filter(rule_q).values_list("strategy_id", flat=True)
+    )
+
+    dispatch_q = Q(processor__contains=group_id) | Q(follower__contains=group_id) | Q(confirmer__contains=group_id)
+    strategy_ids.update(
+        DispatchRule.objects.filter(is_deleted=False).filter(dispatch_q).values_list("strategy_id", flat=True)
+    )
+
+    strategy_q = Q(processor_groups__contains=group_id) | Q(notice_groups__contains=group_id)
+    strategy_ids.update(
+        Strategy.objects.filter(is_deleted=False).filter(strategy_q).values_list("strategy_id", flat=True)
+    )
+
+    for strategy in Strategy.objects.filter(strategy_id__in=strategy_ids).only("strategy_id", "strategy_name"):
+        seen[strategy.strategy_id] = {
+            "resource_type": "strategy",
+            "resource_name": strategy.strategy_name,
+        }
+    return list(seen.values())
+
+
+def validate_wecom_group_unique(wecom_groups: List[Dict]) -> None:
+    """校验同一用户组内 (bot_key, chat_id) 组合不重复；跨用户组允许相同群。"""
+    from django.utils.translation import gettext
+
+    existing = set()
+    for item in wecom_groups or []:
+        if not isinstance(item, dict):
+            continue
+        key = (item.get("bot_key"), item.get("chat_id"))
+        if key in existing:
+            raise ValueError(gettext("同一用户组内机器人 Key 与群会话 ID 的组合不能重复"))
+        existing.add(key)

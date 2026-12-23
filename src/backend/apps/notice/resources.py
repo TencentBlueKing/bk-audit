@@ -24,7 +24,8 @@ from blueapps.utils.request_provider import get_request_username
 from django.db import transaction
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
-from django.utils.translation import gettext_lazy
+from django.utils.translation import gettext, gettext_lazy
+from rest_framework import serializers
 from rest_framework.exceptions import ValidationError
 
 from apps.audit.resources import AuditMixinResource
@@ -77,7 +78,12 @@ from apps.notice.template_engine import (
     restore_platform_template,
     save_platform_template,
 )
-from apps.notice.utils import encrypt_bot_key, mask_sensitive_data
+from apps.notice.utils import (
+    encrypt_bot_key,
+    get_group_references,
+    mask_sensitive_data,
+    validate_wecom_group_unique,
+)
 from apps.permission.handlers.actions import ActionEnum
 from apps.permission.handlers.resource_types import ResourceEnum
 from apps.permission.handlers.service import PermissionService
@@ -153,12 +159,52 @@ class ListNoticeGroup(NoticeMeta):
             except ValueError:
                 pass
             notice_groups = notice_groups.filter(q)
+        if validated_request_data.get("group_id") is not None:
+            notice_groups = notice_groups.filter(group_id=validated_request_data["group_id"])
+        if validated_request_data.get("group_name"):
+            notice_groups = notice_groups.filter(group_name__icontains=validated_request_data["group_name"])
+        if validated_request_data.get("member"):
+            notice_groups = notice_groups.filter(group_member__icontains=validated_request_data["member"])
+        if validated_request_data.get("notice_config"):
+            notice_groups = notice_groups.filter(notice_config__icontains=validated_request_data["notice_config"])
+        if validated_request_data.get("updated_by"):
+            notice_groups = notice_groups.filter(updated_by=validated_request_data["updated_by"])
+        if validated_request_data.get("strategy_id") is not None:
+            strategy_id = validated_request_data["strategy_id"]
+            notice_groups = notice_groups.filter(group_id__in=self._group_ids_referenced_by_strategy(strategy_id))
         # 排序
         order_field = validated_request_data.get("order_field")
         if order_field:
             notice_groups = notice_groups.order_by(order_field)
-        # 响应
-        return notice_groups
+        # 引用信息（列表返回引用策略类型+名称，引用数为去重后的策略条数）
+        groups = list(notice_groups)
+        for group in groups:
+            references = get_group_references(group.group_id)
+            setattr(group, "reference_count", len(references))
+            setattr(group, "references", references)
+        return groups
+
+    @staticmethod
+    def _group_ids_referenced_by_strategy(strategy_id: int) -> set:
+        from services.web.strategy_v2.models import DispatchRule, Strategy, StrategyRule
+
+        group_ids = set()
+        for rule in StrategyRule.objects.filter(strategy_id=strategy_id, is_deleted=False).only(
+            "processor", "follower"
+        ):
+            group_ids.update(rule.processor or [])
+            group_ids.update(rule.follower or [])
+        for rule in DispatchRule.objects.filter(strategy_id=strategy_id, is_deleted=False).only(
+            "processor", "follower", "confirmer"
+        ):
+            group_ids.update(rule.processor or [])
+            group_ids.update(rule.follower or [])
+            group_ids.update(rule.confirmer or [])
+        strategy = Strategy.objects.filter(strategy_id=strategy_id, is_deleted=False).first()
+        if strategy:
+            group_ids.update(strategy.processor_groups or [])
+            group_ids.update(strategy.notice_groups or [])
+        return group_ids
 
 
 class ListAllNoticeGroup(NoticeMeta):
@@ -190,6 +236,8 @@ class RetrieveNoticeGroup(NoticeMeta):
     def perform_request(self, validated_request_data):
         notice_group = get_object_or_404(NoticeGroup, group_id=validated_request_data.pop("group_id"))
         self.add_audit_instance_to_context(instance=notice_group.audit_instance)
+        references = get_group_references(notice_group.group_id)
+        setattr(notice_group, "reference_count", len(references))
         return notice_group
 
 
@@ -204,6 +252,9 @@ class CreateNoticeGroup(NoticeMeta):
         # 场景权限校验
         scene_id = validated_request_data.pop("scene_id", None)
         _ensure_wecom_group_bot_keys(validated_request_data.get("wecom_groups"))
+        wecom_groups = validated_request_data.get("wecom_groups") or []
+        if wecom_groups:
+            validate_wecom_group_unique(wecom_groups)
         # 存入数据库
         notice_group = NoticeGroup.objects.create(**validated_request_data)
         # 创建 ResourceBinding 关联（scene_id 必传，序列化器已校验）
@@ -269,6 +320,7 @@ class UpdateNoticeGroup(NoticeMeta):
                         item["bot_key"] = encrypt_bot_key(old_bot_key)
                 merged_wecom_groups.append(item)
             _ensure_wecom_group_bot_keys(merged_wecom_groups)
+            validate_wecom_group_unique(merged_wecom_groups)
             validated_request_data["wecom_groups"] = merged_wecom_groups
         # 更新
         for key, val in validated_request_data.items():
@@ -289,6 +341,11 @@ class DeleteNoticeGroup(NoticeMeta):
     def perform_request(self, validated_request_data):
         # 获取实例
         notice_group = get_object_or_404(NoticeGroup, group_id=validated_request_data.pop("group_id"))
+        if notice_group.is_system:
+            raise serializers.ValidationError(gettext("系统组禁止删除"))
+        references = get_group_references(notice_group.group_id)
+        if references:
+            raise serializers.ValidationError(gettext("用户组被策略引用，禁止删除"))
         # 删除
         self.add_audit_instance_to_context(instance=notice_group.audit_instance)
 

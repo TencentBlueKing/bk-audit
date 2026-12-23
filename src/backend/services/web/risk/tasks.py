@@ -46,7 +46,9 @@ from apps.exceptions import MetaConfigNotExistException
 from apps.itsm.constants import TicketStatus
 from apps.meta.constants import ConfigLevelChoices
 from apps.meta.models import GlobalMetaConfig
+from apps.notice.constants import DeadlineStatus, EventType
 from apps.notice.handlers import ErrorMsgHandler
+from apps.notice.send_service import emit_notice_event
 from apps.sops.constants import SOPSTaskStatus
 from core.lock import CacheLock, lock
 from core.observability import (
@@ -79,6 +81,7 @@ from services.web.risk.constants import (
     RiskStatus,
     TicketNodeStatus,
 )
+from services.web.risk.deadline import _add_interval
 from services.web.risk.exceptions import (
     AnalyseReportTitleGenerationError,
     ReportConfigError,
@@ -104,8 +107,10 @@ from services.web.risk.models import (
     AnalyseReportExtraInfo,
     ManualEvent,
     Risk,
+    RiskDeadlineInstance,
     TicketNode,
 )
+from services.web.risk.notice_target import build_notice_batches
 from services.web.risk.report import AIProvider
 from services.web.risk.report.markdown import render_ai_markdown
 from services.web.risk.report.markdown_extract import extract_markdown_report_body
@@ -1435,3 +1440,76 @@ def expire_risk_whitelists():
     from services.web.risk.whitelist.service import expire_whitelists
 
     expire_whitelists()
+
+
+@periodic_task(queue="notice", run_every=(crontab(minute="*")))
+@lock(lock_name="celery:risk_deadline_dispatch")
+def dispatch_risk_deadline_notices():
+    """时间驱动：扫描到期催单/升级，构造批次并投递 A 的发送入口。"""
+    now = timezone.now()
+    instances = RiskDeadlineInstance.objects.filter(status=DeadlineStatus.ACTIVE.value).select_for_update()
+    for instance in instances:
+        risk = Risk.objects.filter(risk_id=instance.risk_id).first()
+        if risk is None or risk.is_deleted:
+            continue
+        scene_id = risk.scene_id or 0
+
+        # 催单：到期后按间隔重复，受次数上限约束
+        if instance.next_reminder_at and now >= instance.next_reminder_at:
+            max_count = instance.reminder_max_count
+            if max_count is None or instance.reminder_sent_count < max_count:
+                batches = build_notice_batches(risk, "processor", scene_id=scene_id)
+                if batches:
+                    emit_notice_event(
+                        event_type=EventType.OVERDUE.value,
+                        risk_id=risk.risk_id,
+                        scene_id=scene_id,
+                        cycle_no=instance.cycle_no,
+                        batches=batches,
+                        reminder_seq=instance.reminder_sent_count + 1,
+                    )
+                instance.reminder_sent_count += 1
+                reminder = instance.reminder_interval or {}
+                if reminder.get("interval") and reminder.get("unit"):
+                    instance.next_reminder_at = _add_interval(now, reminder["interval"], reminder["unit"])
+                else:
+                    instance.next_reminder_at = None
+                instance.save(update_fields=["reminder_sent_count", "next_reminder_at"])
+
+        # 升级：到期+延迟，只发一次
+        if (
+            instance.escalation_at
+            and instance.escalation_sent_at is None
+            and now >= instance.escalation_at
+            and instance.escalation_user_group_id
+        ):
+            batches = build_notice_batches(risk, "escalation", scene_id=scene_id)
+            if not batches:
+                from services.web.risk.notice_target import (
+                    get_groups_by_ids,
+                    resolve_recipients,
+                )
+
+                groups = get_groups_by_ids([instance.escalation_user_group_id])
+                receivers = resolve_recipients(
+                    [{"members": list(group.group_member or [])} for group in groups], risk=risk
+                )
+                if receivers:
+                    batches = [
+                        {
+                            "channel": "mail",
+                            "batch_key": "escalation:mail",
+                            "receivers": receivers,
+                            "original_receivers": [{"type": "user", "value": r} for r in receivers],
+                        }
+                    ]
+            if batches:
+                emit_notice_event(
+                    event_type=EventType.ESCALATE.value,
+                    risk_id=risk.risk_id,
+                    scene_id=scene_id,
+                    cycle_no=instance.cycle_no,
+                    batches=batches,
+                )
+            instance.escalation_sent_at = now
+            instance.save(update_fields=["escalation_sent_at"])

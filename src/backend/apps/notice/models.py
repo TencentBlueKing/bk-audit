@@ -24,9 +24,13 @@ from django.db.models import QuerySet
 from django.utils.translation import gettext_lazy
 
 from apps.notice.constants import (
+    ROLE_OPERATOR,
+    ROLE_OPERATOR_LEADER,
     ConvergeBucketStatus,
     ConvergeStatus,
     EventType,
+    MemberType,
+    MemberVariable,
     NoticeChannel,
     RelateType,
     TemplateChannel,
@@ -145,6 +149,18 @@ class NoticeGroup(SoftDeleteModel):
     @property
     def audit_instance(self):
         return NoticeGroupAuditInstance(self)
+
+    @staticmethod
+    def normalize_member(member: Union[dict, str]) -> dict:
+        """把成员归一化为 {"type", "value"}；兼容旧字符串与成员变量。"""
+        if isinstance(member, dict):
+            member_type = member.get("type") or MemberType.USER.value
+            return {"type": member_type, "value": str(member.get("value") or "")}
+        if member == MemberVariable.OPERATOR.value:
+            return {"type": MemberType.ROLE.value, "value": ROLE_OPERATOR}
+        if member == MemberVariable.OPERATOR_LEADER.value:
+            return {"type": MemberType.ROLE.value, "value": ROLE_OPERATOR_LEADER}
+        return {"type": MemberType.USER.value, "value": str(member)}
 
     @staticmethod
     def _member_value(member: Union[dict, str]) -> str:

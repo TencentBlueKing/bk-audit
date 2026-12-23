@@ -407,6 +407,8 @@ class StrategyV2Base(AuditMixinResource, abc.ABC):
                 "risk_guidance": rule_data.get("risk_guidance"),
                 "processor": rule_data.get("processor") or [],
                 "follower": rule_data.get("follower") or [],
+                "deadline_config": rule_data.get("deadline_config") or {},
+                "notice_template_config": rule_data.get("notice_template_config") or {},
             }
             if rule_id:
                 rule = strategy.rules.filter(rule_id=rule_id, is_deleted=False).first()
@@ -458,6 +460,8 @@ class StrategyV2Base(AuditMixinResource, abc.ABC):
                 "confirmer": rule_data.get("confirmer") or [],
                 "dispatch_mode": rule_data.get("dispatch_mode"),
                 "is_default": bool(rule_data.get("is_default")),
+                "deadline_config": rule_data.get("deadline_config") or {},
+                "notice_template_config": rule_data.get("notice_template_config") or {},
             }
             if rule_id:
                 rule = strategy.dispatch_rules.filter(rule_id=rule_id, is_deleted=False).first()

@@ -98,10 +98,25 @@ def _can_view_wecom_secret(instance: NoticeGroup) -> bool:
         return False
 
 
+class GroupMemberField(serializers.Field):
+    """兼容旧字符串成员，并统一转为 {type, value} 后落库。"""
+
+    def to_internal_value(self, data):
+        try:
+            return normalize_group_member(data)
+        except DjangoValidationError as error:
+            raise serializers.ValidationError(getattr(error, "messages", [str(error)]))
+
+    def to_representation(self, value):
+        return normalize_group_member(value)
+
+
 class NoticeGroupInfoSerializer(serializers.ModelSerializer):
     """
     通知组信息
     """
+
+    group_member = serializers.ListField(child=GroupMemberField(), required=False)
 
     class Meta:
         model = NoticeGroup
@@ -127,6 +142,12 @@ class ListNoticeGroupRequestSerializer(serializers.Serializer):
         label=gettext_lazy("场景ID"), required=False, allow_null=True, help_text="按场景过滤通知组，不传时返回全部通知组"
     )
     keyword = serializers.CharField(label=gettext_lazy("关键字"), required=False)
+    group_id = serializers.IntegerField(label=gettext_lazy("通知组ID"), required=False)
+    group_name = serializers.CharField(label=gettext_lazy("通知组名称"), required=False)
+    member = serializers.CharField(label=gettext_lazy("成员"), required=False)
+    notice_config = serializers.CharField(label=gettext_lazy("通知渠道"), required=False)
+    strategy_id = serializers.IntegerField(label=gettext_lazy("引用策略ID"), required=False)
+    updated_by = serializers.CharField(label=gettext_lazy("更新人"), required=False)
     order_field = serializers.CharField(label=gettext_lazy("排序字段"), required=False)
     order_type = serializers.CharField(label=gettext_lazy("排序方式"), required=False)
 
@@ -143,16 +164,21 @@ class ListNoticeGroupResponseSerializer(NoticeGroupInfoSerializer):
     通知组列表
     """
 
-    ...
+    reference_count = serializers.IntegerField(label=gettext_lazy("引用数"), required=False, default=0)
+    references = serializers.ListField(
+        label=gettext_lazy("引用策略"), child=serializers.DictField(), required=False, default=list
+    )
 
 
 class ListAllNoticeGroupResponseSerializer(serializers.Serializer):
     """
-    通知组详情
+    通知组精简列表（供策略选择）
     """
 
     id = serializers.IntegerField(label=gettext_lazy("通知组ID"), source="group_id")
     name = serializers.CharField(label=gettext_lazy("通知组名称"), source="group_name")
+    is_system = serializers.BooleanField(label=gettext_lazy("是否系统组"))
+    notice_config = serializers.JSONField(label=gettext_lazy("通知配置"))
 
 
 class ListAllNoticeGroupRequestSerializer(serializers.Serializer):
@@ -176,7 +202,7 @@ class RetrieveNoticeGroupResponseSerializer(NoticeGroupInfoSerializer):
     通知组详情
     """
 
-    ...
+    reference_count = serializers.IntegerField(label=gettext_lazy("引用数"), required=False, default=0)
 
 
 class NoticeConfigSerializer(serializers.Serializer):
@@ -201,19 +227,6 @@ class NoticeConfigSerializer(serializers.Serializer):
             MsgType.VOICE.value,
         }:
             raise serializers.ValidationError(gettext("不支持的通知方式"))
-        return value
-
-
-class GroupMemberField(serializers.Field):
-    """兼容旧字符串成员，并统一转为 {type, value} 后落库。"""
-
-    def to_internal_value(self, data):
-        try:
-            return normalize_group_member(data)
-        except DjangoValidationError as error:
-            raise serializers.ValidationError(getattr(error, "messages", [str(error)]))
-
-    def to_representation(self, value):
         return value
 
 
@@ -275,6 +288,14 @@ class EditNoticeGroupSerializer(serializers.ModelSerializer):
         if value and not is_wecom_group_enabled():
             raise serializers.ValidationError(gettext("企业微信群通知未启用"))
         return value
+
+    def validate(self, attrs: dict) -> dict:
+        data = super().validate(attrs)
+        if not data.get("group_member"):
+            raise serializers.ValidationError({"group_member": gettext("成员不能为空")})
+        if not data.get("notice_config"):
+            raise serializers.ValidationError({"notice_config": gettext("通知渠道不能为空")})
+        return data
 
 
 class CreateNoticeGroupRequestSerializer(EditNoticeGroupSerializer):

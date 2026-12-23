@@ -273,13 +273,7 @@ class Risk(StrategyTagMixin, SoftDeleteModel):
         gettext_lazy("通知目标快照"),
         default=dict,
         blank=True,
-        help_text=gettext_lazy(
-            "按角色固化用户组引用快照："
-            "{processor: [...], follower: [...], confirmer: [...], escalation: [...]}；"
-            "每项为组快照 {group_id, group_name, members: [{type, value}], channels, wecom_groups}。"
-            "存量风险无该快照时，关注人回退旧 notice_group_snapshot，其余角色用 "
-            "current_operator / notice_users / confirmer 兜底"
-        ),
+        help_text=gettext_lazy("按角色固化用户组引用快照"),
     )
     bksec_push_status = models.CharField(
         gettext_lazy("BKSEC Push Status"),
