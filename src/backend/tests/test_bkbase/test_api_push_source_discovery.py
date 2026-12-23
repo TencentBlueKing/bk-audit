@@ -1,14 +1,17 @@
 """BKLog 采集项跨项目来源查找的回归测试。"""
 
 from copy import deepcopy
+from types import SimpleNamespace
 from unittest import mock
 
 from bk_resource.exceptions import APIRequestError
+from django.core.exceptions import PermissionDenied
 from django.test import TestCase, override_settings
 
 from api.bk_base_v4.default import DataSourceList
 from services.web.bkbase import source
 from services.web.bkbase.exceptions import BKBaseResourceMappingError
+from services.web.databus.collector import resources
 from services.web.databus.constants import CustomTypeEnum, SourcePlatformChoices
 from services.web.databus.models import CollectorConfig
 
@@ -152,12 +155,40 @@ class ApiPushSourceDiscoveryTests(TestCase):
         self.assert_unbound()
 
     @override_settings(BKPAAS_MULTI_TENANT_MODE=False, BKBASE_V4_NAMESPACE="audit")
-    def test_single_tenant_log_keeps_configured_project_scope(self):
+    def test_single_tenant_log_clean_binds_bklog_source(self):
         self.collector.custom_type = CustomTypeEnum.LOG
-        with self.assertRaises(BKBaseResourceMappingError):
-            source.resolve_synced_source(self.context, self.collector)
-        self.assert_searched("audit", "audit_ingest")
-        self.get_data.assert_not_called()
+        source.resolve_synced_source(self.context, self.collector, raw_data_id=631)
+        self.assert_searched("audit", "audit_ingest", "bklog")
+        self.collector.refresh_from_db()
+        self.assertEqual(
+            self.collector.bkbase_v4_resources,
+            {"data_source": self.source_ref, "data_id": self.data_ref, "source_raw_data_id": 631},
+        )
+
+    @override_settings(
+        BKPAAS_MULTI_TENANT_MODE=False,
+        BKBASE_API_VERSION="v4",
+        BKBASE_V4_TENANT="tenant_a",
+        BKBASE_V4_NAMESPACE="audit",
+    )
+    def test_single_tenant_log_tail_discovers_bklog_source_without_binding(self):
+        self.collector.custom_type = CustomTypeEnum.LOG
+        self.collector.save(update_fields=["custom_type"])
+        tail = self.patch_api("data_id_tail", return_value=["sample"])
+        request = SimpleNamespace(user=SimpleNamespace(is_authenticated=True))
+        with mock.patch.object(resources, "get_local_request", return_value=request), mock.patch.object(
+            resources.SystemPermissionHandler, "generate_permission"
+        ) as permission:
+            permission.return_value.has_permission.return_value = False
+            with self.assertRaises(PermissionDenied):
+                resources.GetDataIdTail().request({"bk_data_id": 631})
+            self.list_sources.assert_not_called()
+            tail.assert_not_called()
+            permission.return_value.has_permission.return_value = True
+            result = resources.GetDataIdTail().request({"bk_data_id": 631})
+        self.assertEqual(result, [{"value": "sample"}])
+        self.assert_searched("audit", "audit_ingest", "bklog")
+        tail.assert_called_once_with(namespace="shared_raw", name="data_opaque")
         self.assert_unbound()
 
     def test_non_matching_source_is_rejected_without_native_scan(self):
