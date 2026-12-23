@@ -93,7 +93,7 @@
             </div>
             <show-tooltips-text
               class="task-value"
-              :data="item.value || '--'"
+              :data="conditionValue(item)"
               :max-width="480" />
           </div>
         </div>
@@ -147,6 +147,7 @@
   import ShowTooltipsText from '@components/show-tooltips-text/index.vue';
 
   import { attachmentsToFiles, resolveToolElapsed } from '../execution-map';
+  import { displayGameBusinessValue, type GameBusinessLabelMap } from '../game-business-label';
   import { usageCopy, type ResultFile } from '../ui-extension';
 
   import FileResultList from './file-result-list.vue';
@@ -165,11 +166,13 @@
     showMask?: boolean;
     loading?: boolean;
     error?: string;
+    businessLabels?: GameBusinessLabelMap;
   }>(), {
     audience: 'plaza',
     showMask: true,
     loading: false,
     error: '',
+    businessLabels: () => ({}),
   });
 
   const emit = defineEmits<Emits>();
@@ -207,6 +210,10 @@
   });
 
   const detailConditionOrder = ['时间范围', '企微ID', '游戏业务', '游戏账号'];
+
+  const conditionValue = (item: { rawName?: string; value: string }) => (
+    displayGameBusinessValue(item.rawName, item.value, props.businessLabels || {}) || '--'
+  );
 
   const detailConditions = computed(() => {
     const rows = (props.record?.conditions || []).filter(item => !item.hidden);
