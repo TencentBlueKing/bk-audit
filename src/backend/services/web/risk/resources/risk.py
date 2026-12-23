@@ -214,12 +214,15 @@ from services.web.risk.tasks import (
     sync_auto_result,
 )
 from services.web.risk.utils import (
+    SOP_STATUS_WRITE_APPLY,
+    apply_sops_status_to_node,
     dispatch_node_sync,
     extract_attempt_records,
     fill_failure_info,
     flush_pending_callback,
     is_callback_pending,
     iter_status_nodes,
+    resolve_sops_status_write_decision,
     store_callback_retry,
 )
 from services.web.scene.constants import ResourceVisibilityType
@@ -1480,6 +1483,10 @@ class RetryAutoProcess(RiskMeta):
             # 回源补齐各失败节点的 error_message，保证重试快照固化到真实的失败现场（锁内、复检之后）
             fill_failure_info(status, task_id=task_id)
             process_result = node.process_result or {}
+            # 手动重试进入新一轮执行：回调消费据此校验轮次，避免上一轮迟到失败回调污染本轮。
+            new_execution_round = int(process_result.get("execution_round") or 1) + 1
+            process_result["execution_round"] = new_execution_round
+            process_result["last_retry_at"] = timezone.now().timestamp()
             # 截至本次之前已被重试过的节点：快照是"上一轮执行"的现场，
             # 因此首次执行现场（第一条快照）不存在任何重试，标记全为 false
             retried_before = set(process_result.get("retried_node_ids") or [])
@@ -1529,8 +1536,6 @@ class RetryAutoProcess(RiskMeta):
                 risk.status = RiskStatus.AUTO_PROCESS
                 risk.current_operator = []
                 risk.save(update_fields=["status", "current_operator"])
-        # 手动重试会再次收到 SOPS 回调：清掉上次失败回调的 30s 分发去重锁，避免新回调被误判重复。
-        cache.delete(f"risk:callback:dispatch:{node.id}")
         # 回源一次最新状态：让 sops_state/attempts 反映本次重试（重试时刻 = 被重试节点的最新 start_time）。
         # SOPS 尚未翻转时（仍为失败态）保留"已发起重试"的执行中标记，由兜底同步修正
         try:
@@ -1538,17 +1543,43 @@ class RetryAutoProcess(RiskMeta):
         except Exception as err:  # NOCC:broad-except(回源失败不影响已发起的重试)
             logger.exception("[RetryAutoProcess] get_task_status error, node_id=%s, err=%s", node.id, err)
             latest_status = None
+        trigger_flow_node_id = ""
         if latest_status:
-            # SOPS 尚未翻转（状态与重试前一致）时，保留"已发起重试"的执行中标记，避免显示成"重试没生效"；
-            # 状态已变化则信任回源值（例如已真的转为 REVOKED/EXPIRED），由兜底同步校准
-            if latest_status.get("state") == round_state and round_state in SOPSTaskStatus.get_failed_status():
-                latest_status["state"] = SOPSTaskStatus.RUNNING
-            node.refresh_from_db(fields=["process_result"])
-            process_result = node.process_result or {}
-            process_result["status"] = latest_status
-            node.process_result = process_result
-            node.last_synced_at = timezone.now()
-            node.save(update_fields=["process_result", "last_synced_at"])
+            try:
+                with transaction.atomic():
+                    locked_node = TicketNode.objects.select_for_update().get(id=node.id)
+                    existing_status = (locked_node.process_result or {}).get("status") or {}
+                    decision = resolve_sops_status_write_decision(
+                        locked_node.process_result,
+                        existing_status,
+                        latest_status,
+                        expected_execution_round=new_execution_round,
+                    )
+                    if decision == SOP_STATUS_WRITE_APPLY:
+                        apply_sops_status_to_node(locked_node, latest_status, task_id=str(task_id))
+                        locked_node.last_synced_at = timezone.now()
+                        locked_node.save(
+                            update_fields=[
+                                "process_result",
+                                "status",
+                                "duration",
+                                "sops_start_time",
+                                "last_synced_at",
+                            ]
+                        )
+                        if not locked_node.is_test and locked_node.status == TicketNodeStatus.FINISHED:
+                            trigger_flow_node_id = str(locked_node.id)
+                    else:
+                        logger.info(
+                            "[RetryAutoProcess] skip latest status write node_id=%s decision=%s round=%s",
+                            node.id,
+                            decision,
+                            new_execution_round,
+                        )
+            except Exception as err:  # NOCC:broad-except(回查落库失败不影响已发起的重试)
+                logger.exception("[RetryAutoProcess] apply latest status error, node_id=%s, err=%s", node.id, err)
+        if trigger_flow_node_id:
+            process_one_risk.delay(risk_id=risk.risk_id, trigger_node_id=trigger_flow_node_id)
         # 兜底同步：SOPS 状态翻转有延迟，稍后再校准一次
         sync_auto_result.apply_async(countdown=10, kwargs={"node_id": node.id})
 

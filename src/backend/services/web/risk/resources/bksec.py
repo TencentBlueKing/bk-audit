@@ -66,13 +66,16 @@ from services.web.risk.serializers import (
     SendTestTicketResponseSerializer,
 )
 from services.web.risk.utils import (
+    SOP_STATUS_WRITE_APPLY,
+    apply_sops_status_to_node,
     build_pa_constants,
     build_sops_task_callback_url,
-    calc_task_duration,
     calc_task_start_timestamp,
     fill_failure_info,
     flush_pending_callback,
+    get_execution_round,
     mark_callback_pending,
+    resolve_sops_status_write_decision,
 )
 from services.web.strategy_v2.models import Strategy
 
@@ -329,6 +332,7 @@ class GetTaskStatus(TicketResourceMeta):
         # 回源 SOPS 前校验关联风险查看权限，与预览、试发入口口径对齐，
         # 防止同策略编辑者持他人测试任务 ID 越权读取任务状态与节点失败原文
         ensure_risk_view_permission(node.risk_id)
+        expected_execution_round = get_execution_round(node.process_result)
         status = api.bk_sops.get_task_status(task_id=task_id, bk_biz_id=settings.DEFAULT_BK_BIZ_ID)
         result = dict(status)
         # 回传 task_id：strategy_id 恢复场景下前端据此接续后续轮询
@@ -348,23 +352,38 @@ class GetTaskStatus(TicketResourceMeta):
             with transaction.atomic():
                 node = TicketNode.objects.select_for_update().get(id=node.id)
                 if node.status != TicketNodeStatus.FINISHED:
-                    node.process_result["status"] = dict(status)
-                    if failure_hint:
-                        node.process_result["failure_hint"] = failure_hint
-                    # 冗余存储 duration（秒）：同步到独立整数字段用于数值排序，JSON 数值排序会按字符串比较出错
-                    # 复用统一实现：任务级时间缺失时退化为子节点时间，且兼容有时区/无时区混用
-                    duration = calc_task_duration(status)
-                    node.process_result["duration"] = duration
-                    node.duration = duration
-                    start_ts = calc_task_start_timestamp(status)
-                    node.sops_start_time = (
-                        start_ts if start_ts is not None else (node.sops_start_time or node.timestamp)
+                    existing_status = (node.process_result or {}).get("status") or {}
+                    decision = resolve_sops_status_write_decision(
+                        node.process_result,
+                        existing_status,
+                        dict(status),
+                        expected_execution_round=expected_execution_round,
                     )
-                    node.status = TicketNodeStatus.FINISHED
-                    node.last_synced_at = timezone.now()
-                    node.save(
-                        update_fields=["process_result", "status", "duration", "sops_start_time", "last_synced_at"]
-                    )
+                    if decision == SOP_STATUS_WRITE_APPLY:
+                        apply_sops_status_to_node(
+                            node,
+                            dict(status),
+                            task_id=task_id,
+                            failure_hint=failure_hint or None,
+                            mark_node_status=True,
+                        )
+                        node.last_synced_at = timezone.now()
+                        node.save(
+                            update_fields=[
+                                "process_result",
+                                "status",
+                                "duration",
+                                "sops_start_time",
+                                "last_synced_at",
+                            ]
+                        )
+                    else:
+                        logger.info(
+                            "[BkSecTestTaskStatus] skip status write node_id=%s task_id=%s decision=%s",
+                            node.id,
+                            task_id,
+                            decision,
+                        )
         return result
 
     @staticmethod

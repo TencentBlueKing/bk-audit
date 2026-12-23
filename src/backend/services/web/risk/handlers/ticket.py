@@ -64,6 +64,9 @@ from services.web.risk.models import (
 )
 from services.web.risk.parser import RiskNoticeParser
 from services.web.risk.utils import (
+    SOP_STATUS_WRITE_CONFLICT,
+    SOP_STATUS_WRITE_RETRY_GRACE,
+    SOP_STATUS_WRITE_TERMINAL_KEEP,
     build_itsm_approve_callback_url,
     build_pa_constants,
     build_sops_task_callback_url,
@@ -72,6 +75,7 @@ from services.web.risk.utils import (
     flush_pending_callback,
     is_user_input_constant,
     mark_callback_pending,
+    resolve_sops_status_write_decision,
 )
 from services.web.strategy_v2.constants import StrategyType
 from services.web.strategy_v2.models import Strategy
@@ -183,9 +187,10 @@ class RiskFlowBaseHandler:
         RiskStatus.AWAIT_PROCESS: RiskDisplayStatus.PROCESSING,  # 默认"处理中"
     }
 
-    def __init__(self, risk_id: str, operator: str):
+    def __init__(self, risk_id: str, operator: str, trigger_node_id: Optional[str] = None):
         self.risk: Risk = Risk.objects.get(risk_id=risk_id)
         self.operator = operator
+        self.trigger_node_id = str(trigger_node_id or "")
         self.rule: RiskRule = None
         self.process_application: ProcessApplication = None
         self._sops_task_id = ""
@@ -312,6 +317,21 @@ class RiskFlowBaseHandler:
         locked = Risk.objects.select_for_update().filter(risk_id=self.risk.risk_id).only("status").first()
         if locked is not None:
             self.risk.status = locked.status
+        if self.trigger_node_id:
+            current_history = self.risk.last_history
+            if (
+                current_history is None
+                or getattr(current_history._state, "adding", True)
+                or str(current_history.id) != self.trigger_node_id
+            ):
+                logger.info(
+                    "[RiskFlow] skip stale trigger node risk_id=%s trigger_node_id=%s current_node_id=%s",
+                    self.risk.risk_id,
+                    self.trigger_node_id,
+                    getattr(current_history, "id", None),
+                )
+                self.next_step_required = False
+                return
         self.pre_check(*args, **kwargs)
         process_result = self.process(*args, **kwargs)
         self.update_operator(process_result=process_result, *args, **kwargs)
@@ -1203,6 +1223,8 @@ class AutoProcess(RiskFlowBaseHandler):
         node, task_id = self._locate_open_task()
         if not task_id:
             return None
+        # 无论后续提前返回还是正常回写，状态都归属该任务节点，避免落到 last_history 的其他节点。
+        self._reused_task_node = node
         # 查询状态是幂等操作。异常统一抛出，由 process_one_risk 计数并封顶转人工，
         # 避免依赖不稳定的错误码/HTTP 状态码分类。
         existing_status = ((node.process_result or {}).get("status") or {}) if node is not None else {}
@@ -1211,10 +1233,30 @@ class AutoProcess(RiskFlowBaseHandler):
             status = existing_status
         else:
             status = api.bk_sops.get_task_status(task_id=task_id, bk_biz_id=settings.DEFAULT_BK_BIZ_ID)
+        decision = resolve_sops_status_write_decision(
+            node.process_result if node is not None else None,
+            existing_status,
+            status,
+        )
+        if decision in (SOP_STATUS_WRITE_CONFLICT, SOP_STATUS_WRITE_TERMINAL_KEEP):
+            logger.warning(
+                "[AutoProcess] status write skipped decision=%s node_id=%s task_id=%s existing=%s incoming=%s",
+                decision,
+                getattr(node, "id", None),
+                task_id,
+                existing_status.get("state"),
+                status.get("state"),
+            )
+            return {"status": existing_status or status}
+        if decision == SOP_STATUS_WRITE_RETRY_GRACE:
+            logger.info(
+                "[AutoProcess] retry grace skip stale failure node_id=%s task_id=%s",
+                getattr(node, "id", None),
+                task_id,
+            )
+            return {"status": {"state": SOPSTaskStatus.RUNNING.value}}
         process_result = {"status": status}
         process_result = self._attach_failure_hint(process_result, task_id=task_id)
-        # 状态写回任务所属节点，避免落到后来插入的人工处理节点上。
-        self._reused_task_node = node
         # 本地 RUNNING 只是候选。真实状态已结束时立刻标完成，后续不再凭这个字段复用。
         # 本轮仍返回终态，风险状态机才能离开自动处理，而不会另建一条任务。
         if status.get("state") in SOPSTaskStatus.get_finished_status():
@@ -1226,6 +1268,17 @@ class AutoProcess(RiskFlowBaseHandler):
         # last_history 会被人工处理/新建等节点顶掉，只看它会误判为"没有任务"从而重复建单。
         # is_test=False：测试单同样记为 AutoProcess 且乐观写入执行中，
         # 若不排除，发过测试单的风险单会被判定为"已有任务"，正式派单不建任务。
+        if self.trigger_node_id:
+            trigger_node = TicketNode.objects.filter(
+                id=self.trigger_node_id,
+                risk_id=self.risk.risk_id,
+                action=AutoProcess.__name__,
+                is_test=False,
+            ).first()
+            if trigger_node:
+                task_id = str((trigger_node.process_result or {}).get("task", {}).get("task_id", "") or "")
+                if task_id:
+                    return trigger_node, task_id
         running_node = (
             TicketNode.objects.filter(
                 risk_id=self.risk.risk_id,

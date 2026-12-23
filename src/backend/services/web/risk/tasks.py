@@ -113,9 +113,13 @@ from services.web.risk.report.markdown import render_ai_markdown
 from services.web.risk.report.markdown_extract import extract_markdown_report_body
 from services.web.risk.serializers import CreateEventSerializer
 from services.web.risk.utils import (
-    calc_task_duration,
-    calc_task_start_timestamp,
-    fill_failure_info,
+    SOP_STATUS_WRITE_APPLY,
+    SOP_STATUS_WRITE_CONFLICT,
+    SOP_STATUS_WRITE_RETRY_GRACE,
+    SOP_STATUS_WRITE_TERMINAL_KEEP,
+    apply_sops_status_to_node,
+    get_retry_grace_remaining,
+    resolve_sops_status_write_decision,
 )
 from services.web.strategy_v2.constants import StrategyType
 from services.web.strategy_v2.models import Strategy, StrategyRule
@@ -802,7 +806,7 @@ _AUTO_FLOW_STATUSES = (RiskStatus.NEW, RiskStatus.FOR_APPROVE, RiskStatus.AUTO_P
     queue="risk",
     time_limit=settings.DEFAULT_CACHE_LOCK_TIMEOUT,
 )
-def process_one_risk(*, risk_id: str, chain_depth: int = 0):
+def process_one_risk(*, risk_id: str, chain_depth: int = 0, trigger_node_id: Optional[str] = None):
     """
     处理单个风险的单个流转步骤。
 
@@ -825,8 +829,11 @@ def process_one_risk(*, risk_id: str, chain_depth: int = 0):
                     timeout=(_PROCESS_LOCK_RETRY_MAX + 1) * _PROCESS_LOCK_RETRY_DELAY_SECONDS,
                 )
                 try:
+                    retry_kwargs = {"risk_id": risk_id, "chain_depth": chain_depth}
+                    if trigger_node_id:
+                        retry_kwargs["trigger_node_id"] = trigger_node_id
                     process_one_risk.apply_async(
-                        kwargs={"risk_id": risk_id, "chain_depth": chain_depth},
+                        kwargs=retry_kwargs,
                         countdown=_PROCESS_LOCK_RETRY_DELAY_SECONDS,
                     )
                 except Exception as err:  # NOCC:broad-except(投递失败仍由周期兜底)
@@ -848,7 +855,11 @@ def process_one_risk(*, risk_id: str, chain_depth: int = 0):
             process_name = process_class.__name__
             logger_celery.info("[ProcessRiskTicket] %s Start %s", process_name, risk.risk_id)
             # 每个任务只推进一个 handler，避免长事务和 handler 内嵌套调用。
-            handler = process_class(risk_id=risk.risk_id, operator=get_platform_operator())
+            handler = process_class(
+                risk_id=risk.risk_id,
+                operator=get_platform_operator(),
+                trigger_node_id=trigger_node_id,
+            )
             handler.run()
         except Exception as err:  # NOCC:broad-except(需要处理所有错误)
             # 没有匹配到 handler 时，异常来自查询/代码本身，交给上层处理
@@ -951,59 +962,147 @@ def _sync_approve_node_status(node: TicketNode, ticket: dict) -> None:
 
 def _apply_auto_process_status(node: TicketNode, status: dict, task_id: str) -> None:
     """回填 AutoProcess 节点任务状态及派生展示字段，不修改节点终态/流转状态。"""
-    node.process_result["status"] = status
-    if status.get("state") in SOPSTaskStatus.get_failed_status():
-        node.process_result["failure_hint"] = fill_failure_info(status, task_id=task_id)
-    else:
-        # 重试成功等非失败终态需清理上一次尝试遗留的失败提示。
-        node.process_result.pop("failure_hint", None)
-    # 耗时（秒）：冗余到独立整数字段，保证列表按数值排序（JSON 数值排序会按字符串比较出错）
-    node.process_result["duration"] = calc_task_duration(status)
-    node.duration = node.process_result["duration"]
-    # 实际开始时间物化到独立字段，供执行记录筛选/排序；缺失时回退记录创建时间
-    start_ts = calc_task_start_timestamp(status)
-    node.sops_start_time = start_ts if start_ts is not None else (node.sops_start_time or node.timestamp)
+    apply_sops_status_to_node(node, status, task_id=task_id, mark_node_status=False)
 
 
 _SYNC_ONE_FAIL_PREFIX = "risk:sync_one_fail:"
 _SYNC_ONE_FAIL_TTL = 24 * 60 * 60
 _RISK_LONG_TERM_CLOSE_DAYS = 365
-_LONG_TERM_REVOKE_COOLDOWN_SECONDS = 60 * 60
-_LONG_TERM_REVOKE_COOLDOWN_PREFIX = "risk:long_term_revoke_cooldown:"
 _LONG_TERM_REVOKED_TTL = 24 * 60 * 60
 _LONG_TERM_REVOKED_PREFIX = "risk:long_term_revoked:"
+_LONG_TERM_CLEANUP_ATTEMPTS_PREFIX = "risk:long_term_cleanup_attempts:"
+_LONG_TERM_CLEANUP_GIVEUP_PREFIX = "risk:long_term_cleanup_giveup:"
+_LONG_TERM_CLEANUP_MAX_ATTEMPTS = 3
+_LONG_TERM_CLEANUP_ATTEMPTS_TTL = 7 * 24 * 60 * 60
+_LONG_TERM_CLEANUP_GIVEUP_TTL = 30 * 24 * 60 * 60
+
+_SYNC_FAILURE_RATE_LIMITED = "rate_limited"
+_SYNC_FAILURE_TRANSIENT = "transient"
+_SYNC_FAILURE_EXTERNAL_DATA = "external_data_error"
+_SYNC_FAILURE_TASK_NOT_FOUND = "task_not_found"
+_SYNC_FAILURE_UNKNOWN = "unknown"
+_LONG_TERM_CLEANUP_ERROR_TYPES = {_SYNC_FAILURE_EXTERNAL_DATA, _SYNC_FAILURE_TASK_NOT_FOUND}
+
+
+class _SopsSyncQueryError(Exception):
+    """仅包裹 SOPS get_task_status 调用异常，用于和本地处理异常隔离。"""
+
+    def __init__(self, original: Exception, *, task_id: str, execution_round: int):
+        self.original = original
+        self.task_id = task_id
+        self.execution_round = execution_round
+        super().__init__(str(original))
 
 
 def _sync_one_fail_key(node_id: str) -> str:
     return f"{_SYNC_ONE_FAIL_PREFIX}{node_id}"
 
 
-def _long_term_revoke_cooldown_key(risk_id: str) -> str:
-    return f"{_LONG_TERM_REVOKE_COOLDOWN_PREFIX}{risk_id}"
-
-
 def _long_term_revoked_key(risk_id: str) -> str:
     return f"{_LONG_TERM_REVOKED_PREFIX}{risk_id}"
 
 
-def _revoke_long_term_auto_process_nodes(risk_id: str) -> tuple[bool, dict[str, str]]:
-    """自动关单前先撤销风险下仍在执行的 SOPS 套餐任务；任一失败则放弃关单。
+def _long_term_cleanup_attempts_key(risk_id: str) -> str:
+    return f"{_LONG_TERM_CLEANUP_ATTEMPTS_PREFIX}{risk_id}"
 
-    返回 (是否全部处理成功, 各节点对应的终态 state)，用于回写执行记录，避免节点已结束但
-    process_result.status.state 仍显示执行中。
-    """
 
-    nodes = list(
-        TicketNode.objects.filter(
-            risk_id=risk_id,
-            action=AutoProcess.__name__,
-            status=TicketNodeStatus.RUNNING,
-            is_test=False,
-        ).only("id", "process_result")
+def _long_term_cleanup_giveup_key(risk_id: str) -> str:
+    return f"{_LONG_TERM_CLEANUP_GIVEUP_PREFIX}{risk_id}"
+
+
+def _extract_api_error_fields(err: Exception) -> tuple[Optional[int], object, Optional[str], Optional[str]]:
+    status_code = getattr(err, "status_code", None)
+    data = getattr(err, "data", None)
+    code = None
+    message = None
+    request_id = None
+    if isinstance(data, dict):
+        code = data.get("code")
+        message = data.get("message")
+        request_id = data.get("request_id") or data.get("requestId")
+    return status_code, code, message, request_id
+
+
+def _classify_sops_sync_error(err: Exception) -> str:
+    """按当前线上已知文案分类 SOPS 查询错误；未知错误不触发自动清理。"""
+
+    message = str(err or "")
+    status_code, data_code, _, _ = _extract_api_error_fields(err)
+    if "API rate limit exceeded by resource strategy" in message or status_code == 429:
+        return _SYNC_FAILURE_RATE_LIMITED
+    if "add node name error" in message:
+        return _SYNC_FAILURE_EXTERNAL_DATA
+    if "数据不存在错误" in message or ("TaskFlowInstance(" in message and "does not exist" in message):
+        return _SYNC_FAILURE_TASK_NOT_FOUND
+    if (
+        "The server did not send any data in the allotted time." in message
+        or "Request backend service timeout" in message
+        or "[1650401]" in message
+        or "[1650200]" in message
+        or "Bad Gateway" in message
+        or status_code in (502, 503, 504)
+    ):
+        return _SYNC_FAILURE_TRANSIENT
+    if data_code is not None and str(data_code) in ("429",):
+        return _SYNC_FAILURE_RATE_LIMITED
+    return _SYNC_FAILURE_UNKNOWN
+
+
+def _log_sops_sync_error(node_id: str, task_id: str, err: Exception, failure_type: str) -> None:
+    status_code, data_code, data_message, request_id = _extract_api_error_fields(err)
+    logger_celery.error(
+        "[SyncAutoResult] Error node_id=%s task_id=%s error_type=%s exception=%s "
+        "status_code=%s code=%s request_id=%s message=%s error=%s",
+        node_id,
+        task_id,
+        failure_type,
+        type(err).__name__,
+        status_code,
+        data_code,
+        request_id,
+        data_message,
+        str(err),
     )
+
+
+def _node_effective_execution_ts(node: TicketNode) -> float:
+    base_ts = float(node.timestamp or 0)
+    last_retry_at = (node.process_result or {}).get("last_retry_at")
+    if last_retry_at is None:
+        return base_ts
+    try:
+        return max(base_ts, float(last_retry_at))
+    except (TypeError, ValueError):
+        return base_ts
+
+
+def _is_long_term_eligible_auto_node(node: TicketNode, cutoff_ts: float) -> bool:
+    process_result = node.process_result or {}
+    if process_result.get("retry_history") and process_result.get("last_retry_at") is None:
+        return False
+    return (
+        node.action == AutoProcess.__name__
+        and not node.is_test
+        and node.status == TicketNodeStatus.RUNNING
+        and _node_effective_execution_ts(node) <= cutoff_ts
+    )
+
+
+def _revoke_long_term_auto_process_nodes(
+    risk_id: str,
+    nodes: list[TicketNode],
+    *,
+    confirmed_missing_node_ids: Optional[set[str]] = None,
+) -> tuple[bool, dict[str, str]]:
+    """自动关单前撤销本轮确定的老节点；查询/撤销遇到非不可恢复错误时放弃本次清理。"""
+
+    confirmed_missing_node_ids = confirmed_missing_node_ids or set()
     terminal_states: dict[str, str] = {}
     for node in nodes:
         node_key = str(node.id)
+        if node_key in confirmed_missing_node_ids:
+            terminal_states[node_key] = SOPSTaskStatus.EXPIRED.value
+            continue
         task_id = str((node.process_result or {}).get("task", {}).get("task_id", "") or "")
         if not task_id:
             logger_celery.warning(
@@ -1015,8 +1114,22 @@ def _revoke_long_term_auto_process_nodes(risk_id: str) -> tuple[bool, dict[str, 
             continue
         try:
             status = api.bk_sops.get_task_status(task_id=task_id, bk_biz_id=settings.DEFAULT_BK_BIZ_ID)
-        except Exception:
-            # 前置查询失败时保持原策略继续尝试撤销；撤销本身失败再转人工。
+        except Exception as err:  # NOCC:broad-except(仅不可恢复外部错误继续撤销)
+            failure_type = _classify_sops_sync_error(err)
+            if failure_type == _SYNC_FAILURE_TASK_NOT_FOUND:
+                terminal_states[node_key] = SOPSTaskStatus.EXPIRED.value
+                continue
+            if failure_type not in _LONG_TERM_CLEANUP_ERROR_TYPES:
+                logger_celery.warning(
+                    "[SyncAutoResult] long-term revoke pre-query non-cleanup error "
+                    "risk_id=%s node_id=%s task_id=%s type=%s err=%s",
+                    risk_id,
+                    node.id,
+                    task_id,
+                    failure_type,
+                    err,
+                )
+                return False, {}
             status = None
         if isinstance(status, dict) and _is_sops_terminal_state(status.get("state")):
             # 任务实际已结束（已结束任务调用撤销可能报错），无需撤销，按已结束继续关单。
@@ -1028,7 +1141,7 @@ def _revoke_long_term_auto_process_nodes(risk_id: str) -> tuple[bool, dict[str, 
                 task_id=task_id,
                 action=SOPSTaskOperation.REVOKE,
             )
-        except Exception as err:  # NOCC:broad-except(撤销失败不自动关单，留待后续重试/人工)
+        except Exception as err:  # NOCC:broad-except(撤销失败计入清理失败次数)
             logger_celery.warning(
                 "[SyncAutoResult] long-term failure revoke failed risk_id=%s node_id=%s task_id=%s err=%s",
                 risk_id,
@@ -1041,45 +1154,67 @@ def _revoke_long_term_auto_process_nodes(risk_id: str) -> tuple[bool, dict[str, 
     return True, terminal_states
 
 
-def _transfer_long_term_failure_to_manual(risk_id: str, node_id: str) -> bool:
-    """长期失败且套餐撤销失败时转安全接口人处理，并结束节点停止继续轮询。"""
+def _finish_long_term_nodes(nodes: list[TicketNode], terminal_states: dict[str, str]) -> None:
+    now = timezone.now()
+    for node in nodes:
+        result = dict(node.process_result or {})
+        status_info = dict(result.get("status") or {})
+        terminal_state = terminal_states.get(str(node.id))
+        if terminal_state:
+            status_info["state"] = terminal_state
+            result["status"] = status_info
+        node.process_result = result
+        node.status = TicketNodeStatus.FINISHED
+        node.last_synced_at = now
+    if nodes:
+        TicketNode.objects.bulk_update(nodes, ["process_result", "status", "last_synced_at"])
 
-    failure_hint = str(gettext("外部状态查询长期失败且任务撤销失败，已转人工处理"))
-    with transaction.atomic():
-        current = Risk.objects.select_for_update().filter(risk_id=risk_id).only("risk_id", "status").first()
-        if current is None or current.status in (RiskStatus.CLOSED, RiskStatus.PENDING_CONFIRM):
-            return False
-        TransOperator(risk_id=risk_id, operator=bk_resource_settings.PLATFORM_AUTH_ACCESS_USERNAME).run(
-            new_operators=TransOperator.load_security_person(),
-            description=gettext("外部状态查询长期失败且任务撤销失败，转为安全接口人处理"),
+
+def _record_long_term_cleanup_failure(risk_id: str, node_id: str, err: Exception) -> None:
+    attempts_key = _long_term_cleanup_attempts_key(risk_id)
+    attempts = int(cache.get(attempts_key, default=0) or 0) + 1
+    cache.set(attempts_key, attempts, timeout=_LONG_TERM_CLEANUP_ATTEMPTS_TTL)
+    if attempts >= _LONG_TERM_CLEANUP_MAX_ATTEMPTS:
+        cache.set(
+            _long_term_cleanup_giveup_key(risk_id),
+            1,
+            timeout=_LONG_TERM_CLEANUP_GIVEUP_TTL,
         )
-        locked_nodes = list(
-            TicketNode.objects.select_for_update().filter(
-                risk_id=risk_id,
-                action=AutoProcess.__name__,
-                status=TicketNodeStatus.RUNNING,
-                is_test=False,
-            )
+        logger_celery.warning(
+            "[SyncAutoResult] long-term cleanup give up risk_id=%s node_id=%s attempts=%s err=%s",
+            risk_id,
+            node_id,
+            attempts,
+            err,
         )
-        now = timezone.now()
-        for locked_node in locked_nodes:
-            result = dict(locked_node.process_result or {})
-            result.setdefault("failure_hint", failure_hint)
-            locked_node.process_result = result
-            locked_node.status = TicketNodeStatus.FINISHED
-            locked_node.last_synced_at = now
-        if locked_nodes:
-            TicketNode.objects.bulk_update(locked_nodes, ["process_result", "status", "last_synced_at"])
+        return
     logger_celery.warning(
-        "[SyncAutoResult] long-term failure transfer to operator risk_id=%s node_id=%s", risk_id, node_id
+        "[SyncAutoResult] long-term cleanup failed risk_id=%s node_id=%s attempts=%s/%s err=%s",
+        risk_id,
+        node_id,
+        attempts,
+        _LONG_TERM_CLEANUP_MAX_ATTEMPTS,
+        err,
     )
-    return True
 
 
-def _handle_sync_one_failure(node_id: str) -> None:
-    """外部状态查询多次失败时，对超过一年的存量风险执行撤销并自动关单。"""
+def _clear_long_term_cleanup_markers(risk_id: str, node_id: str) -> None:
+    cache.delete(_long_term_cleanup_attempts_key(risk_id))
+    cache.delete(_long_term_cleanup_giveup_key(risk_id))
+    cache.delete(_long_term_revoked_key(risk_id))
+    cache.delete(_sync_one_fail_key(node_id))
 
-    if not node_id:
+
+def _handle_sync_one_failure(
+    node_id: str,
+    *,
+    failure_type: str = _SYNC_FAILURE_EXTERNAL_DATA,
+    task_id: str = "",
+    execution_round: Optional[int] = None,
+) -> None:
+    """仅对不可恢复外部错误、超期且当前轮次的存量风险执行简化清理（最多失败 3 次）。"""
+
+    if not node_id or failure_type not in _LONG_TERM_CLEANUP_ERROR_TYPES:
         return
     retry_key = _sync_one_fail_key(node_id)
     try:
@@ -1088,96 +1223,146 @@ def _handle_sync_one_failure(node_id: str) -> None:
         max_retry = max(int(settings.PROCESS_RISK_MAX_RETRY or 0), 1)
         if retry_times < max_retry:
             return
-        node = (
+        trigger = (
             TicketNode.objects.filter(id=node_id)
             .only("id", "risk_id", "action", "status", "is_test", "timestamp")
             .first()
         )
         if (
-            node is None
-            or node.is_test
-            or node.status != TicketNodeStatus.RUNNING
-            or node.action not in (ForApprove.__name__, AutoProcess.__name__)
+            trigger is None
+            or trigger.is_test
+            or trigger.status != TicketNodeStatus.RUNNING
+            or trigger.action != AutoProcess.__name__
         ):
             return
-        risk = Risk.objects.filter(risk_id=node.risk_id).only("risk_id", "status", "created_at").first()
-        if risk is None or risk.status not in (RiskStatus.FOR_APPROVE, RiskStatus.AUTO_PROCESS):
-            return
-        one_year_ago = timezone.now() - datetime.timedelta(days=_RISK_LONG_TERM_CLOSE_DAYS)
-        if risk.created_at > one_year_ago or node.timestamp > one_year_ago.timestamp():
-            return
-        if node.action == ForApprove.__name__:
-            # 审批节点无本链路可用的撤销动作，保留给人工/后续处理，避免风险已关审批单仍在途。
-            logger_celery.warning(
-                "[SyncAutoResult] long-term failure skip auto close for approval node risk_id=%s node_id=%s",
-                risk.risk_id,
-                node.id,
+        risk_id = trigger.risk_id
+        if cache.get(_long_term_cleanup_giveup_key(risk_id)):
+            logger_celery.info(
+                "[SyncAutoResult] long-term cleanup giveup skip risk_id=%s node_id=%s failure_type=%s",
+                risk_id,
+                node_id,
+                failure_type,
             )
             return
-        revoked_key = _long_term_revoked_key(risk.risk_id)
-        revoked_marker = cache.get(revoked_key)
-        terminal_states: dict[str, str] = revoked_marker.get("nodes", {}) if isinstance(revoked_marker, dict) else {}
-        if revoked_marker is None:
-            revoke_cooldown_key = _long_term_revoke_cooldown_key(risk.risk_id)
-            if cache.get(revoke_cooldown_key):
-                logger_celery.info(
-                    "[SyncAutoResult] long-term failure revoke cooldown risk_id=%s node_id=%s",
-                    risk.risk_id,
-                    node.id,
-                )
-                # 冷却只跳过 SOPS 撤销写调用，不阻止转人工重试，避免转人工失败后被冷却卡死。
-                if _transfer_long_term_failure_to_manual(risk.risk_id, node.id):
-                    cache.delete(retry_key)
-                    cache.delete(revoke_cooldown_key)
-                return
-            revoke_ok, terminal_states = _revoke_long_term_auto_process_nodes(risk.risk_id)
-            if not revoke_ok:
-                cache.set(revoke_cooldown_key, 1, timeout=_LONG_TERM_REVOKE_COOLDOWN_SECONDS)
-                if _transfer_long_term_failure_to_manual(risk.risk_id, node.id):
-                    cache.delete(retry_key)
-                    cache.delete(revoke_cooldown_key)
-                return
-            cache.set(revoked_key, {"nodes": terminal_states}, timeout=_LONG_TERM_REVOKED_TTL)
+        revoked_key = _long_term_revoked_key(risk_id)
         with transaction.atomic():
-            # 统一锁顺序：先锁风险单，再锁套餐节点，与人工关单/重试链路一致，避免 AB-BA 死锁。
+            # 统一锁顺序：先锁风险单再锁节点，与派单/重试/关单一致。
             current_risk = (
-                Risk.objects.select_for_update().filter(risk_id=risk.risk_id).only("risk_id", "status").first()
+                Risk.objects.select_for_update().filter(risk_id=risk_id).only("risk_id", "status", "created_at").first()
             )
-            if current_risk is None:
+            if current_risk is None or current_risk.status != RiskStatus.AUTO_PROCESS:
                 return
-            locked_nodes = list(
-                TicketNode.objects.select_for_update().filter(
-                    risk_id=risk.risk_id,
-                    action=AutoProcess.__name__,
-                    status=TicketNodeStatus.RUNNING,
-                    is_test=False,
+            locked_trigger = TicketNode.objects.select_for_update().filter(id=node_id).first()
+            if (
+                locked_trigger is None
+                or locked_trigger.is_test
+                or locked_trigger.status != TicketNodeStatus.RUNNING
+                or locked_trigger.action != AutoProcess.__name__
+            ):
+                return
+            current_history = current_risk.last_history
+            if current_history is not None and getattr(current_history._state, "adding", True):
+                current_history = None
+            if current_history is None or current_history.id != locked_trigger.id:
+                logger_celery.warning(
+                    "[SyncAutoResult] long-term cleanup skip trigger not current flow risk_id=%s node_id=%s",
+                    risk_id,
+                    node_id,
                 )
+                return
+            if execution_round is not None and _get_execution_round(locked_trigger) != execution_round:
+                logger_celery.info(
+                    "[SyncAutoResult] long-term cleanup skip stale round "
+                    "risk_id=%s node_id=%s callback_round=%s current_round=%s",
+                    risk_id,
+                    node_id,
+                    execution_round,
+                    _get_execution_round(locked_trigger),
+                )
+                return
+            one_year_ago = timezone.now() - datetime.timedelta(days=_RISK_LONG_TERM_CLOSE_DAYS)
+            if current_risk.created_at > one_year_ago:
+                return
+            cutoff_ts = one_year_ago.timestamp()
+            running_nodes = list(
+                TicketNode.objects.select_for_update()
+                .filter(
+                    risk_id=risk_id,
+                    is_test=False,
+                    status=TicketNodeStatus.RUNNING,
+                    action__in=[ForApprove.__name__, AutoProcess.__name__],
+                )
+                .order_by("id")
             )
-            now = timezone.now()
-            for locked_node_item in locked_nodes:
-                result = dict(locked_node_item.process_result or {})
-                status_info = dict(result.get("status") or {})
-                terminal_state = terminal_states.get(str(locked_node_item.id))
-                if terminal_state and not _is_sops_terminal_state(status_info.get("state")):
-                    status_info["state"] = terminal_state
-                    result["status"] = status_info
-                    locked_node_item.process_result = result
-                locked_node_item.status = TicketNodeStatus.FINISHED
-                locked_node_item.last_synced_at = now
-            if locked_nodes:
-                TicketNode.objects.bulk_update(locked_nodes, ["process_result", "status", "last_synced_at"])
-            if current_risk.status != RiskStatus.CLOSED:
-                CloseRisk(
-                    risk_id=risk.risk_id,
-                    operator=bk_resource_settings.PLATFORM_AUTH_ACCESS_USERNAME,
-                ).run(description=gettext("外部状态查询长期失败且风险/任务超过一年，系统自动关单"))
-        cache.delete(retry_key)
-        cache.delete(revoked_key)
-        if current_risk.status == RiskStatus.CLOSED:
-            return
-        logger_celery.warning(
-            "[SyncAutoResult] long-term failure auto closed risk_id=%s node_id=%s", risk.risk_id, node.id
-        )
+            if any(node.action == ForApprove.__name__ for node in running_nodes):
+                logger_celery.warning(
+                    "[SyncAutoResult] long-term cleanup skip in-flight approval risk_id=%s node_id=%s",
+                    risk_id,
+                    node_id,
+                )
+                return
+            auto_nodes = [node for node in running_nodes if node.action == AutoProcess.__name__]
+            eligible_nodes = [node for node in auto_nodes if _is_long_term_eligible_auto_node(node, cutoff_ts)]
+            if not eligible_nodes or len(eligible_nodes) != len(auto_nodes):
+                logger_celery.warning(
+                    "[SyncAutoResult] long-term cleanup skip newer execution "
+                    "risk_id=%s node_id=%s total=%s eligible=%s",
+                    risk_id,
+                    node_id,
+                    len(auto_nodes),
+                    len(eligible_nodes),
+                )
+                return
+            if locked_trigger.id not in {node.id for node in eligible_nodes}:
+                logger_celery.warning(
+                    "[SyncAutoResult] long-term cleanup skip trigger not eligible risk_id=%s node_id=%s",
+                    risk_id,
+                    node_id,
+                )
+                return
+            revoked_marker = cache.get(revoked_key)
+            try:
+                with transaction.atomic():
+                    terminal_states: dict[str, str] = {}
+                    confirmed_missing_node_ids: set[str] = set()
+                    if failure_type == _SYNC_FAILURE_TASK_NOT_FOUND:
+                        if task_id:
+                            confirmed_missing_node_ids = {
+                                str(node.id)
+                                for node in eligible_nodes
+                                if str((node.process_result or {}).get("task", {}).get("task_id", "") or "")
+                                == str(task_id)
+                            }
+                        if not confirmed_missing_node_ids:
+                            confirmed_missing_node_ids = {str(locked_trigger.id)}
+                    if isinstance(revoked_marker, dict):
+                        terminal_states = revoked_marker.get("nodes", {}) or {}
+                    else:
+                        revoke_ok, terminal_states = _revoke_long_term_auto_process_nodes(
+                            risk_id,
+                            eligible_nodes,
+                            confirmed_missing_node_ids=confirmed_missing_node_ids,
+                        )
+                        if not revoke_ok:
+                            raise RuntimeError("long-term revoke failed")
+                        cache.set(revoked_key, {"nodes": terminal_states}, timeout=_LONG_TERM_REVOKED_TTL)
+                    _finish_long_term_nodes(eligible_nodes, terminal_states)
+                    if current_risk.status != RiskStatus.CLOSED:
+                        CloseRisk(
+                            risk_id=risk_id,
+                            operator=bk_resource_settings.PLATFORM_AUTH_ACCESS_USERNAME,
+                        ).run(description=gettext("外部状态查询长期失败且风险/任务超过一年，系统自动关单"))
+            except Exception as cleanup_err:  # NOCC:broad-except(清理失败回滚并计数，不转人工)
+                _record_long_term_cleanup_failure(risk_id, node_id, cleanup_err)
+                return
+            _clear_long_term_cleanup_markers(risk_id, node_id)
+            logger_celery.warning(
+                "[SyncAutoResult] long-term cleanup closed risk_id=%s node_id=%s failure_type=%s failed_task_id=%s",
+                risk_id,
+                node_id,
+                failure_type,
+                task_id,
+            )
     except Exception:  # NOCC:broad-except(失败兜底不能反过来阻断任务)
         logger_celery.exception("[SyncAutoResult] Handle failure error %s", node_id)
 
@@ -1204,13 +1389,43 @@ def sync_one_auto_result(node_id: str):
                 task_id = node.process_result.get("task", {}).get("task_id", "")
                 if task_id:
                     existing_status = (node.process_result or {}).get("status") or {}
-                    status = api.bk_sops.get_task_status(task_id=task_id, bk_biz_id=settings.DEFAULT_BK_BIZ_ID)
-                    if _is_sops_terminal_state(existing_status.get("state")) and not _is_sops_terminal_state(
-                        status.get("state")
-                    ):
-                        # 终态单调保护：回调已落终态后，随后一次查询返回 RUNNING 不能把节点拉回处理中。
+                    try:
+                        status = api.bk_sops.get_task_status(task_id=task_id, bk_biz_id=settings.DEFAULT_BK_BIZ_ID)
+                    except Exception as err:
+                        raise _SopsSyncQueryError(
+                            err,
+                            task_id=str(task_id),
+                            execution_round=_get_execution_round(node),
+                        ) from err
+                    retry_grace_remaining = _retry_grace_remaining(node)
+                    decision = resolve_sops_status_write_decision(node.process_result, existing_status, status)
+                    if decision == SOP_STATUS_WRITE_CONFLICT:
+                        logger_celery.warning(
+                            "[SyncAutoResult] terminal conflict keep existing "
+                            "node_id=%s task_id=%s existing=%s incoming=%s",
+                            node_id,
+                            task_id,
+                            existing_status.get("state"),
+                            status.get("state"),
+                        )
+                        return
+                    if decision == SOP_STATUS_WRITE_RETRY_GRACE:
+                        # 手动重试后 SOPS 可能仍返回上一轮的失败态；保护窗口内不落终态，
+                        # 由延迟复核和周期同步拿到本轮结果。
+                        node.last_synced_at = timezone.now()
+                        node.save(update_fields=["last_synced_at"])
+                        logger_celery.info(
+                            "[SyncAutoResult] retry grace skip stale failure node_id=%s task_id=%s remaining=%s",
+                            node_id,
+                            task_id,
+                            retry_grace_remaining,
+                        )
+                        cache.delete(_sync_one_fail_key(node_id))
+                        _schedule_retry_grace_recheck(node_id, _get_execution_round(node), retry_grace_remaining)
+                        return
+                    if decision == SOP_STATUS_WRITE_TERMINAL_KEEP:
                         node.status = TicketNodeStatus.FINISHED
-                    else:
+                    elif decision == SOP_STATUS_WRITE_APPLY:
                         _apply_auto_process_status(node, status, task_id=task_id)
                         node.status = (
                             TicketNodeStatus.FINISHED
@@ -1237,9 +1452,20 @@ def sync_one_auto_result(node_id: str):
             node.last_synced_at = timezone.now()
             node.save(update_fields=["process_result", "status", "duration", "sops_start_time", "last_synced_at"])
             cache.delete(_sync_one_fail_key(node_id))
-    except Exception as err:  # NOCC:broad-except(需要处理所有错误)
-        logger_celery.exception("[SyncAutoResult] Error %s %s", node_id, err)
-        _handle_sync_one_failure(node_id)
+    except _SopsSyncQueryError as query_err:
+        original_err = query_err.original
+        failure_type = _classify_sops_sync_error(original_err)
+        _log_sops_sync_error(node_id, query_err.task_id, original_err, failure_type)
+        if failure_type in _LONG_TERM_CLEANUP_ERROR_TYPES:
+            _handle_sync_one_failure(
+                node_id,
+                failure_type=failure_type,
+                task_id=query_err.task_id,
+                execution_round=query_err.execution_round,
+            )
+        return
+    except Exception as err:  # NOCC:broad-except(本地异常只记录，不计入外部长期失败)
+        logger_celery.exception("[SyncAutoResult] Local error %s %s", node_id, err)
         return
     # 回写后 delay 链式 process_one_risk：审批通过→同链建任务、套餐结束→同链关单或转人工。
     # 测试单只回写执行记录，不驱动真实风险流转。
@@ -1248,14 +1474,55 @@ def sync_one_auto_result(node_id: str):
         and node.action in (ForApprove.__name__, AutoProcess.__name__)
         and node.status == TicketNodeStatus.FINISHED
     ):
-        process_one_risk.delay(risk_id=node.risk_id)
+        process_one_risk.delay(risk_id=node.risk_id, trigger_node_id=str(node.id))
 
 
 _CALLBACK_DETAIL_RETRY_DELAYS = (5, 15, 30)
+_RETRY_CALLBACK_GRACE_SECONDS = 30
+_RETRY_GRACE_RECHECK_PREFIX = "risk:callback:retry_grace_recheck:"
 
 
 def _is_sops_terminal_state(state: Optional[str]) -> bool:
     return state in SOPSTaskStatus.get_finished_status()
+
+
+def _get_execution_round(node: TicketNode) -> int:
+    try:
+        return max(int((node.process_result or {}).get("execution_round") or 1), 1)
+    except (TypeError, ValueError):
+        return 1
+
+
+def _retry_grace_remaining(node: TicketNode) -> int:
+    return get_retry_grace_remaining(node.process_result, grace_seconds=_RETRY_CALLBACK_GRACE_SECONDS)
+
+
+def _schedule_retry_grace_recheck(node_id: str, execution_round: int, remaining: int) -> None:
+    key = f"{_RETRY_GRACE_RECHECK_PREFIX}{node_id}:{execution_round}"
+    if not cache.add(key, 1, timeout=max(_RETRY_CALLBACK_GRACE_SECONDS * 2, remaining + 1)):
+        return
+    try:
+        sync_one_auto_result.apply_async(
+            kwargs={"node_id": str(node_id)},
+            countdown=max(remaining, 1),
+        )
+    except Exception:  # NOCC:broad-except(重试保护窗口复核投递失败由周期同步兜底)
+        cache.delete(key)
+        logger_celery.exception("[SopsTaskCallback] Schedule retry grace recheck failed node_id=%s", node_id)
+
+
+def _apply_callback_terminal(node: TicketNode, callback_success: bool) -> None:
+    node.process_result = node.process_result or {}
+    existing_status = node.process_result.get("status") or {}
+    status = dict(existing_status) if isinstance(existing_status, dict) else {}
+    if not _is_sops_terminal_state(status.get("state")):
+        status["state"] = SOPSTaskStatus.FINISHED.value if callback_success else SOPSTaskStatus.FAILED.value
+    node.process_result["status"] = status
+    # 新一次回调落终态时先清理旧失败提示，失败详情由后续详情补查回填。
+    node.process_result.pop("failure_hint", None)
+    node.status = TicketNodeStatus.FINISHED
+    node.last_synced_at = timezone.now()
+    node.save(update_fields=["process_result", "status", "last_synced_at"])
 
 
 def _schedule_callback_detail_refresh(node_id: str, retry: int) -> None:
@@ -1273,33 +1540,126 @@ def _schedule_callback_detail_refresh(node_id: str, retry: int) -> None:
 
 
 @celery_app.task(queue="risk", time_limit=settings.DEFAULT_CACHE_LOCK_TIMEOUT)
-def apply_sops_task_callback(node_id: str, callback_success: bool):
-    """应用 SOPS 回调结果：直接落终态并推进流转，不依赖即时 get_task_status。"""
+def apply_sops_task_callback(node_id: str, callback_success: bool, execution_round: Optional[int] = None):
+    """应用 SOPS 回调结果：首轮/成功回调落终态；重试后的失败回调先回源确认，避免旧回调污染新轮次。"""
 
+    needs_source_check = False
+    task_id = ""
+    current_round = 1
+    is_test = False
+    risk_id = ""
+    finalized = False
     try:
         with transaction.atomic():
             node = TicketNode.objects.select_for_update().get(id=node_id)
             if node.action != AutoProcess.__name__:
                 return
+            current_round = _get_execution_round(node)
+            if execution_round is not None and execution_round != current_round:
+                logger_celery.info(
+                    "[SopsTaskCallback] stale round callback ignored node_id=%s callback_round=%s current_round=%s",
+                    node_id,
+                    execution_round,
+                    current_round,
+                )
+                return
             existing_status = (node.process_result or {}).get("status") or {}
             if node.status == TicketNodeStatus.FINISHED and _is_sops_terminal_state(existing_status.get("state")):
                 return
-            status = dict(existing_status) if isinstance(existing_status, dict) else {}
-            if not _is_sops_terminal_state(status.get("state")):
-                status["state"] = SOPSTaskStatus.FINISHED.value if callback_success else SOPSTaskStatus.FAILED.value
-            node.process_result["status"] = status
-            # 新一次回调落终态时先清理旧失败提示，失败详情由后续详情补查回填。
-            node.process_result.pop("failure_hint", None)
-            node.status = TicketNodeStatus.FINISHED
-            node.last_synced_at = timezone.now()
-            node.save(update_fields=["process_result", "status", "last_synced_at"])
+            needs_source_check = not callback_success and (current_round > 1 or execution_round is None)
+            if needs_source_check:
+                task_id = str((node.process_result or {}).get("task", {}).get("task_id", "") or "")
+                if not task_id:
+                    needs_source_check = False
+            if not needs_source_check:
+                _apply_callback_terminal(node, callback_success)
+                finalized = True
+                is_test = node.is_test
+                risk_id = node.risk_id
     except Exception as err:  # NOCC:broad-except(回调落库失败交由周期补偿)
         logger_celery.exception("[SopsTaskCallback] Apply callback result error %s %s", node_id, err)
         return
-    # 详情异步补全，不阻塞关单/转人工。
-    _schedule_callback_detail_refresh(node_id, 0)
-    if not node.is_test:
-        process_one_risk.delay(risk_id=node.risk_id)
+    if not needs_source_check:
+        if finalized:
+            # 详情异步补全，不阻塞关单/转人工。
+            _schedule_callback_detail_refresh(node_id, 0)
+            if not is_test:
+                process_one_risk.delay(risk_id=risk_id, trigger_node_id=str(node_id))
+        return
+
+    try:
+        status = api.bk_sops.get_task_status(task_id=task_id, bk_biz_id=settings.DEFAULT_BK_BIZ_ID)
+    except Exception as err:  # NOCC:broad-except(回源失败不落失败终态，交给周期同步兜底)
+        logger_celery.exception(
+            "[SopsTaskCallback] Source check failed node_id=%s task_id=%s err=%s",
+            node_id,
+            task_id,
+            err,
+        )
+        return
+    if not isinstance(status, dict):
+        status = {}
+    deferred_remaining = 0
+    try:
+        with transaction.atomic():
+            node = TicketNode.objects.select_for_update().get(id=node_id)
+            if node.action != AutoProcess.__name__:
+                return
+            if _get_execution_round(node) != current_round:
+                logger_celery.info(
+                    "[SopsTaskCallback] stale round after source check ignored node_id=%s callback_round=%s",
+                    node_id,
+                    current_round,
+                )
+                return
+            existing_status = (node.process_result or {}).get("status") or {}
+            if node.status == TicketNodeStatus.FINISHED and _is_sops_terminal_state(existing_status.get("state")):
+                return
+            state = status.get("state")
+            if not _is_sops_terminal_state(state):
+                logger_celery.info(
+                    "[SopsTaskCallback] stale failure callback ignored, source state=%s node_id=%s task_id=%s",
+                    state,
+                    node_id,
+                    task_id,
+                )
+                return
+            if state in SOPSTaskStatus.get_failed_status():
+                remaining = _retry_grace_remaining(node)
+                if remaining > 0:
+                    logger_celery.info(
+                        "[SopsTaskCallback] retry grace defer failure node_id=%s task_id=%s remaining=%s",
+                        node_id,
+                        task_id,
+                        remaining,
+                    )
+                    deferred_remaining = remaining
+                else:
+                    _apply_auto_process_status(node, status, task_id=task_id)
+                    node.status = TicketNodeStatus.FINISHED
+                    node.last_synced_at = timezone.now()
+                    node.save(
+                        update_fields=["process_result", "status", "duration", "sops_start_time", "last_synced_at"]
+                    )
+                    finalized = True
+                    is_test = node.is_test
+                    risk_id = node.risk_id
+            else:
+                _apply_auto_process_status(node, status, task_id=task_id)
+                node.status = TicketNodeStatus.FINISHED
+                node.last_synced_at = timezone.now()
+                node.save(update_fields=["process_result", "status", "duration", "sops_start_time", "last_synced_at"])
+                finalized = True
+                is_test = node.is_test
+                risk_id = node.risk_id
+    except Exception as err:  # NOCC:broad-except(回源结果落库失败不写失败终态)
+        logger_celery.exception("[SopsTaskCallback] Apply source result error %s %s", node_id, err)
+        return
+    if deferred_remaining:
+        _schedule_retry_grace_recheck(node_id, current_round, deferred_remaining)
+        return
+    if finalized and not is_test:
+        process_one_risk.delay(risk_id=risk_id, trigger_node_id=str(node_id))
 
 
 @celery_app.task(queue="risk", time_limit=settings.DEFAULT_CACHE_LOCK_TIMEOUT)
@@ -1321,12 +1681,24 @@ def refresh_auto_process_detail(node_id: str, retry: int = 0):
             if not task_id:
                 return
             status = api.bk_sops.get_task_status(task_id=task_id, bk_biz_id=settings.DEFAULT_BK_BIZ_ID)
-            if status.get("state") in SOPSTaskStatus.get_finished_status():
+            existing_status = (node.process_result or {}).get("status") or {}
+            decision = resolve_sops_status_write_decision(node.process_result, existing_status, status)
+            if decision == SOP_STATUS_WRITE_APPLY and status.get("state") in SOPSTaskStatus.get_finished_status():
                 _apply_auto_process_status(node, status, task_id=task_id)
                 node.last_synced_at = timezone.now()
                 node.save(update_fields=["process_result", "duration", "sops_start_time", "last_synced_at"])
-            elif retry + 1 < len(_CALLBACK_DETAIL_RETRY_DELAYS):
-                next_retry = retry + 1
+            else:
+                if decision == SOP_STATUS_WRITE_CONFLICT:
+                    logger_celery.warning(
+                        "[SopsTaskCallback] detail terminal conflict skip "
+                        "node_id=%s task_id=%s existing=%s incoming=%s",
+                        node_id,
+                        task_id,
+                        existing_status.get("state"),
+                        status.get("state"),
+                    )
+                if retry + 1 < len(_CALLBACK_DETAIL_RETRY_DELAYS):
+                    next_retry = retry + 1
     except Exception as err:  # NOCC:broad-except(补详情失败不影响已关单/转人工)
         logger_celery.exception("[SopsTaskCallback] Refresh detail error %s %s", node_id, err)
         if retry + 1 < len(_CALLBACK_DETAIL_RETRY_DELAYS):

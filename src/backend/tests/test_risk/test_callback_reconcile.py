@@ -5,20 +5,26 @@ import datetime
 from typing import Optional
 from unittest import mock
 
+from bk_resource import resource
 from django.conf import settings
 from django.utils import timezone
 
+from apps.sops.constants import SOPSTaskStatus
 from services.web.risk.constants import RiskStatus, TicketNodeStatus
+from services.web.risk.handlers.ticket import AutoProcess
 from services.web.risk.models import Risk, TicketNode
 from services.web.risk.tasks import (
     _build_process_risk_candidates,
     apply_sops_task_callback,
     process_one_risk,
+    refresh_auto_process_detail,
     sync_auto_result,
     sync_one_auto_result,
 )
 from services.web.strategy_v2.models import Strategy
 from tests.base import TestCase
+
+LONG_TERM_DATA_ERROR = "task[id=old-task] add node name error: 'NoneType' object has no attribute 'data'"
 
 
 class CursorCache:
@@ -217,7 +223,404 @@ class CallbackReconcileTest(TestCase):
         self.assertNotIn("failure_hint", node.process_result)
         self.assertIsNotNone(node.last_synced_at)
         mock_refresh.assert_called_once_with(str(node.id), 0)
-        mock_process.assert_called_once_with(risk_id=risk.risk_id)
+        mock_process.assert_called_once_with(risk_id=risk.risk_id, trigger_node_id=str(node.id))
+
+    def test_local_save_error_does_not_trigger_long_term_cleanup(self):
+        risk = self._create_risk(RiskStatus.AUTO_PROCESS, "long-term-local-save")
+        old_dt = timezone.now() - datetime.timedelta(days=400)
+        Risk.objects.filter(pk=risk.pk).update(created_at=old_dt)
+        node = self._create_node(
+            risk,
+            "AutoProcess",
+            callback_token="",
+            timestamp=old_dt.timestamp(),
+        )
+        node.process_result = {"task": {"task_id": "old-task"}, "status": {"state": "RUNNING"}}
+        node.save(update_fields=["process_result"])
+
+        cache = CursorCache()
+        with (
+            mock.patch("services.web.risk.tasks.cache", cache),
+            mock.patch(
+                "services.web.risk.tasks.api.bk_sops.get_task_status",
+                mock.Mock(return_value={"state": SOPSTaskStatus.RUNNING.value}),
+            ),
+            mock.patch.object(TicketNode, "save", side_effect=RuntimeError("db failed")),
+            mock.patch("services.web.risk.tasks.api.bk_sops.operate_task") as mock_revoke,
+            mock.patch("services.web.risk.tasks.CloseRisk") as mock_close,
+        ):
+            for _ in range(settings.PROCESS_RISK_MAX_RETRY):
+                sync_one_auto_result(str(node.id))
+
+        mock_revoke.assert_not_called()
+        mock_close.assert_not_called()
+        self.assertNotIn(f"risk:sync_one_fail:{node.id}", cache.store)
+        node.refresh_from_db()
+        self.assertEqual(node.status, TicketNodeStatus.RUNNING)
+
+    def test_stale_callback_round_ignored_and_new_success_closes(self):
+        risk = self._create_risk(RiskStatus.AUTO_PROCESS, "callback-round")
+        node = self._create_node(risk, "AutoProcess", callback_token="round-token")
+        node.process_result = {
+            "task": {"task_id": "task-round"},
+            "status": {"state": SOPSTaskStatus.RUNNING.value},
+            "execution_round": 2,
+            "last_retry_at": timezone.now().timestamp(),
+        }
+        node.save(update_fields=["process_result"])
+
+        with (
+            mock.patch("services.web.risk.tasks.api.bk_sops.get_task_status") as mock_get,
+            mock.patch("services.web.risk.tasks._schedule_callback_detail_refresh") as mock_refresh,
+            mock.patch("services.web.risk.tasks.process_one_risk.delay") as mock_process,
+        ):
+            apply_sops_task_callback(str(node.id), callback_success=False, execution_round=1)
+            node.refresh_from_db()
+            self.assertEqual(node.status, TicketNodeStatus.RUNNING)
+            mock_get.assert_not_called()
+            mock_process.assert_not_called()
+
+            apply_sops_task_callback(str(node.id), callback_success=True, execution_round=2)
+
+        node.refresh_from_db()
+        self.assertEqual(node.status, TicketNodeStatus.FINISHED)
+        self.assertEqual(node.process_result["status"]["state"], "FINISHED")
+        mock_refresh.assert_called_once_with(str(node.id), 0)
+        mock_process.assert_called_once_with(risk_id=risk.risk_id, trigger_node_id=str(node.id))
+
+    def test_late_failure_callback_after_retry_requeries_source(self):
+        risk = self._create_risk(RiskStatus.AUTO_PROCESS, "callback-late-failure")
+        node = self._create_node(risk, "AutoProcess", callback_token="late-token")
+        node.process_result = {
+            "task": {"task_id": "task-late"},
+            "status": {"state": SOPSTaskStatus.RUNNING.value},
+            "execution_round": 2,
+            "last_retry_at": timezone.now().timestamp(),
+        }
+        node.save(update_fields=["process_result"])
+
+        with (
+            mock.patch(
+                "services.web.risk.tasks.api.bk_sops.get_task_status",
+                mock.Mock(return_value={"state": SOPSTaskStatus.RUNNING.value}),
+            ) as mock_get,
+            mock.patch("services.web.risk.tasks.process_one_risk.delay") as mock_process,
+        ):
+            apply_sops_task_callback(str(node.id), callback_success=False, execution_round=2)
+
+        mock_get.assert_called_once_with(task_id="task-late", bk_biz_id=settings.DEFAULT_BK_BIZ_ID)
+        mock_process.assert_not_called()
+        node.refresh_from_db()
+        self.assertEqual(node.status, TicketNodeStatus.RUNNING)
+        self.assertEqual(node.process_result["status"]["state"], "RUNNING")
+
+    def test_legacy_retry_history_without_retry_time_skips_cleanup(self):
+        risk = self._create_risk(RiskStatus.AUTO_PROCESS, "legacy-retry-history")
+        old_dt = timezone.now() - datetime.timedelta(days=400)
+        Risk.objects.filter(pk=risk.pk).update(created_at=old_dt)
+        node = self._create_node(
+            risk,
+            "AutoProcess",
+            callback_token="",
+            timestamp=old_dt.timestamp(),
+        )
+        node.process_result = {
+            "task": {"task_id": "old-task"},
+            "status": {"state": "RUNNING"},
+            "retry_history": [{"state": "FAILED", "operator": "admin", "attempts": []}],
+        }
+        node.save(update_fields=["process_result"])
+
+        cache = CursorCache()
+        with (
+            mock.patch("services.web.risk.tasks.cache", cache),
+            mock.patch(
+                "services.web.risk.tasks.api.bk_sops.get_task_status",
+                side_effect=RuntimeError(LONG_TERM_DATA_ERROR),
+            ),
+            mock.patch("services.web.risk.tasks.api.bk_sops.operate_task") as mock_revoke,
+            mock.patch("services.web.risk.tasks.CloseRisk") as mock_close,
+        ):
+            for _ in range(settings.PROCESS_RISK_MAX_RETRY):
+                sync_one_auto_result(str(node.id))
+
+        mock_revoke.assert_not_called()
+        mock_close.assert_not_called()
+        node.refresh_from_db()
+        self.assertEqual(node.status, TicketNodeStatus.RUNNING)
+
+    def test_finished_new_approval_blocks_old_package_cleanup(self):
+        risk = self._create_risk(RiskStatus.FOR_APPROVE, "finished-approval")
+        old_dt = timezone.now() - datetime.timedelta(days=400)
+        Risk.objects.filter(pk=risk.pk).update(created_at=old_dt)
+        old_node = self._create_node(
+            risk,
+            "AutoProcess",
+            callback_token="",
+            timestamp=old_dt.timestamp(),
+        )
+        old_node.process_result = {"task": {"task_id": "old-task"}, "status": {"state": "RUNNING"}}
+        old_node.save(update_fields=["process_result"])
+        approval = self._create_node(
+            risk,
+            "ForApprove",
+            status=TicketNodeStatus.FINISHED,
+            callback_token="approval-token",
+            timestamp=timezone.now().timestamp(),
+        )
+        approval.process_result = {"ticket": {"id": "ticket-new"}}
+        approval.save(update_fields=["process_result"])
+
+        cache = CursorCache()
+        with (
+            mock.patch("services.web.risk.tasks.cache", cache),
+            mock.patch(
+                "services.web.risk.tasks.api.bk_sops.get_task_status",
+                side_effect=RuntimeError(LONG_TERM_DATA_ERROR),
+            ),
+            mock.patch("services.web.risk.tasks.api.bk_sops.operate_task") as mock_revoke,
+            mock.patch("services.web.risk.tasks.CloseRisk") as mock_close,
+        ):
+            for _ in range(settings.PROCESS_RISK_MAX_RETRY):
+                sync_one_auto_result(str(old_node.id))
+
+        mock_revoke.assert_not_called()
+        mock_close.assert_not_called()
+        old_node.refresh_from_db()
+        self.assertEqual(old_node.status, TicketNodeStatus.RUNNING)
+
+    def test_task_not_found_does_not_expire_other_running_task(self):
+        risk = self._create_risk(RiskStatus.AUTO_PROCESS, "task-not-found-multi")
+        old_dt = timezone.now() - datetime.timedelta(days=400)
+        Risk.objects.filter(pk=risk.pk).update(created_at=old_dt)
+        missing_node = self._create_node(
+            risk,
+            "AutoProcess",
+            callback_token="",
+            timestamp=old_dt.timestamp(),
+        )
+        missing_node.process_result = {"task": {"task_id": "missing-task"}, "status": {"state": "RUNNING"}}
+        missing_node.save(update_fields=["process_result"])
+        running_node = self._create_node(
+            risk,
+            "AutoProcess",
+            callback_token="",
+            timestamp=old_dt.timestamp() - 1,
+        )
+        running_node.process_result = {"task": {"task_id": "running-task"}, "status": {"state": "RUNNING"}}
+        running_node.save(update_fields=["process_result"])
+
+        missing_error = RuntimeError(
+            "数据不存在错误: 数据不存在错误, 错误内容 TaskFlowInstance(id=1089311) does not exist. | process_exception"
+        )
+        cache = CursorCache()
+        with (
+            mock.patch("services.web.risk.tasks.cache", cache),
+            mock.patch(
+                "services.web.risk.tasks.api.bk_sops.get_task_status",
+                side_effect=[missing_error, missing_error, missing_error, {"state": "RUNNING"}],
+            ),
+            mock.patch(
+                "services.web.risk.tasks.api.bk_sops.operate_task",
+                side_effect=RuntimeError("revoke failed"),
+            ) as mock_revoke,
+            mock.patch("services.web.risk.tasks.CloseRisk") as mock_close,
+        ):
+            for _ in range(settings.PROCESS_RISK_MAX_RETRY):
+                sync_one_auto_result(str(missing_node.id))
+
+        self.assertEqual(mock_revoke.call_args.kwargs["task_id"], "running-task")
+        mock_close.assert_not_called()
+        missing_node.refresh_from_db()
+        running_node.refresh_from_db()
+        self.assertEqual(missing_node.status, TicketNodeStatus.RUNNING)
+        self.assertEqual(running_node.status, TicketNodeStatus.RUNNING)
+
+    def test_sync_terminal_conflict_keeps_confirmed_success(self):
+        risk = self._create_risk(RiskStatus.AUTO_PROCESS, "sync-terminal-conflict")
+        node = self._create_node(risk, "AutoProcess", callback_token="token")
+        node.process_result = {"task": {"task_id": "task-1"}, "status": {"state": "FINISHED"}}
+        node.status = TicketNodeStatus.FINISHED
+        node.save(update_fields=["process_result", "status"])
+
+        with (
+            mock.patch(
+                "services.web.risk.tasks.api.bk_sops.get_task_status",
+                mock.Mock(return_value={"state": "FAILED"}),
+            ),
+            mock.patch("services.web.risk.tasks.process_one_risk.delay") as mock_process,
+        ):
+            sync_one_auto_result(str(node.id))
+
+        node.refresh_from_db()
+        self.assertEqual(node.status, TicketNodeStatus.FINISHED)
+        self.assertEqual(node.process_result["status"]["state"], "FINISHED")
+        mock_process.assert_not_called()
+
+    def test_auto_process_refresh_respects_retry_grace(self):
+        risk = self._create_risk(RiskStatus.AUTO_PROCESS, "auto-process-retry-grace")
+        node = self._create_node(risk, "AutoProcess", callback_token="token")
+        node.process_result = {
+            "task": {"task_id": "task-grace"},
+            "status": {"state": "RUNNING"},
+            "execution_round": 2,
+            "last_retry_at": timezone.now().timestamp(),
+        }
+        node.save(update_fields=["process_result"])
+        handler = AutoProcess(risk.risk_id, "admin")
+        with mock.patch(
+            "services.web.risk.handlers.ticket.api.bk_sops.get_task_status",
+            mock.Mock(return_value={"state": "FAILED"}),
+        ):
+            result = handler._refresh_existing_task()
+
+        self.assertEqual(result, {"status": {"state": "RUNNING"}})
+        self.assertEqual(handler._reused_task_node.id, node.id)
+        node.refresh_from_db()
+        self.assertEqual(node.status, TicketNodeStatus.RUNNING)
+
+    def test_retry_post_query_success_triggers_flow(self):
+        risk = self._create_risk(RiskStatus.AUTO_PROCESS, "retry-post-query-finished")
+        node = self._create_node(risk, "AutoProcess", callback_token="retry-token3", last_synced_at=timezone.now())
+        failed_status = {
+            "state": SOPSTaskStatus.FAILED.value,
+            "children": {"node1": {"id": "node1", "state": SOPSTaskStatus.FAILED.value}},
+        }
+        node.process_result = {"task": {"task_id": "task-retry3"}, "status": failed_status}
+        node.save(update_fields=["process_result"])
+        with (
+            mock.patch(
+                "services.web.risk.resources.risk.api.bk_sops.get_task_status",
+                side_effect=[dict(failed_status), {"state": SOPSTaskStatus.FINISHED.value}],
+            ),
+            mock.patch(
+                "services.web.risk.resources.risk.api.bk_sops.get_node_data",
+                mock.Mock(return_value={"inputs": {}}),
+            ),
+            mock.patch("services.web.risk.resources.risk.api.bk_sops.operate_node"),
+            mock.patch("services.web.risk.resources.risk.sync_auto_result.apply_async"),
+            mock.patch(
+                "services.web.risk.resources.risk.get_request_username",
+                return_value="tester",
+            ),
+            mock.patch("services.web.risk.resources.risk.process_one_risk.delay") as mock_process,
+        ):
+            resource.risk.retry_auto_process.perform_request({"risk_id": risk.risk_id, "node_id": node.id})
+
+        node.refresh_from_db()
+        self.assertEqual(node.status, TicketNodeStatus.FINISHED)
+        self.assertEqual(node.process_result["status"]["state"], SOPSTaskStatus.FINISHED.value)
+        mock_process.assert_called_once_with(risk_id=risk.risk_id, trigger_node_id=str(node.id))
+
+    def test_retry_post_query_does_not_overwrite_callback_success(self):
+        risk = self._create_risk(RiskStatus.AUTO_PROCESS, "retry-post-query-success")
+        node = self._create_node(risk, "AutoProcess", callback_token="retry-token", last_synced_at=timezone.now())
+        failed_status = {
+            "state": SOPSTaskStatus.FAILED.value,
+            "children": {"node1": {"id": "node1", "state": SOPSTaskStatus.FAILED.value}},
+        }
+        node.process_result = {"task": {"task_id": "task-retry"}, "status": failed_status}
+        node.save(update_fields=["process_result"])
+        calls = {"count": 0}
+
+        def get_task_status(**kwargs):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                return dict(failed_status)
+            current = TicketNode.objects.get(id=node.id)
+            pr = dict(current.process_result or {})
+            pr["status"] = {"state": SOPSTaskStatus.FINISHED.value}
+            TicketNode.objects.filter(id=node.id).update(
+                status=TicketNodeStatus.FINISHED,
+                process_result=pr,
+            )
+            return dict(failed_status)
+
+        with (
+            mock.patch(
+                "services.web.risk.resources.risk.api.bk_sops.get_task_status",
+                side_effect=get_task_status,
+            ),
+            mock.patch(
+                "services.web.risk.resources.risk.api.bk_sops.get_node_data",
+                mock.Mock(return_value={"inputs": {}}),
+            ),
+            mock.patch("services.web.risk.resources.risk.api.bk_sops.operate_node"),
+            mock.patch("services.web.risk.resources.risk.sync_auto_result.apply_async"),
+            mock.patch("services.web.risk.resources.risk.get_request_username", return_value="tester"),
+        ):
+            resource.risk.retry_auto_process.perform_request({"risk_id": risk.risk_id, "node_id": node.id})
+
+        node.refresh_from_db()
+        self.assertEqual(node.status, TicketNodeStatus.FINISHED)
+        self.assertEqual(node.process_result["status"]["state"], SOPSTaskStatus.FINISHED.value)
+
+    def test_retry_post_query_old_failure_keeps_running_for_success_callback(self):
+        risk = self._create_risk(RiskStatus.AUTO_PROCESS, "retry-post-query-failed")
+        node = self._create_node(risk, "AutoProcess", callback_token="retry-token2", last_synced_at=timezone.now())
+        running_with_failed_child = {
+            "state": SOPSTaskStatus.RUNNING.value,
+            "children": {"node1": {"id": "node1", "state": SOPSTaskStatus.FAILED.value}},
+        }
+        failed_status = {
+            "state": SOPSTaskStatus.FAILED.value,
+            "children": {"node1": {"id": "node1", "state": SOPSTaskStatus.FAILED.value}},
+        }
+        node.process_result = {"task": {"task_id": "task-retry2"}, "status": running_with_failed_child}
+        node.save(update_fields=["process_result"])
+        with (
+            mock.patch(
+                "services.web.risk.resources.risk.api.bk_sops.get_task_status",
+                side_effect=[dict(running_with_failed_child), dict(failed_status)],
+            ),
+            mock.patch(
+                "services.web.risk.resources.risk.api.bk_sops.get_node_data",
+                mock.Mock(return_value={"inputs": {}}),
+            ),
+            mock.patch("services.web.risk.resources.risk.api.bk_sops.operate_node"),
+            mock.patch("services.web.risk.resources.risk.sync_auto_result.apply_async"),
+            mock.patch("services.web.risk.resources.risk.get_request_username", return_value="tester"),
+        ):
+            resource.risk.retry_auto_process.perform_request({"risk_id": risk.risk_id, "node_id": node.id})
+
+        node.refresh_from_db()
+        self.assertEqual(node.status, TicketNodeStatus.RUNNING)
+        self.assertEqual(node.process_result["status"]["state"], SOPSTaskStatus.RUNNING.value)
+        execution_round = node.process_result["execution_round"]
+        with (
+            mock.patch("services.web.risk.tasks._schedule_callback_detail_refresh"),
+            mock.patch("services.web.risk.tasks.process_one_risk.delay") as mock_process,
+        ):
+            apply_sops_task_callback(str(node.id), callback_success=True, execution_round=execution_round)
+        node.refresh_from_db()
+        self.assertEqual(node.status, TicketNodeStatus.FINISHED)
+        self.assertEqual(node.process_result["status"]["state"], SOPSTaskStatus.FINISHED.value)
+        mock_process.assert_called_once_with(risk_id=risk.risk_id, trigger_node_id=str(node.id))
+
+    def test_first_round_failed_callback_can_refine_to_revoked(self):
+        risk = self._create_risk(RiskStatus.AUTO_PROCESS, "first-round-revoked")
+        node = self._create_node(risk, "AutoProcess", callback_token="revoked-token")
+        node.process_result = {
+            "task": {"task_id": "task-revoked"},
+            "status": {"state": SOPSTaskStatus.RUNNING.value},
+            "execution_round": 1,
+        }
+        node.save(update_fields=["process_result"])
+        with (
+            mock.patch("services.web.risk.tasks._schedule_callback_detail_refresh"),
+            mock.patch("services.web.risk.tasks.process_one_risk.delay"),
+        ):
+            apply_sops_task_callback(str(node.id), callback_success=False, execution_round=1)
+        node.refresh_from_db()
+        self.assertEqual(node.process_result["status"]["state"], SOPSTaskStatus.FAILED.value)
+        with mock.patch(
+            "services.web.risk.tasks.api.bk_sops.get_task_status",
+            mock.Mock(return_value={"state": SOPSTaskStatus.REVOKED.value}),
+        ):
+            refresh_auto_process_detail(str(node.id), retry=0)
+        node.refresh_from_db()
+        self.assertEqual(node.status, TicketNodeStatus.FINISHED)
+        self.assertEqual(node.process_result["status"]["state"], SOPSTaskStatus.REVOKED.value)
 
     def test_process_one_risk_requeues_on_lock_contention(self):
         risk = self._create_risk(RiskStatus.AUTO_PROCESS, "lock-risk")
@@ -252,7 +655,7 @@ class CallbackReconcileTest(TestCase):
             mock.patch("services.web.risk.tasks.cache", cache),
             mock.patch(
                 "services.web.risk.tasks.api.bk_sops.get_task_status",
-                side_effect=RuntimeError("gateway timeout"),
+                side_effect=RuntimeError(LONG_TERM_DATA_ERROR),
             ),
             mock.patch("services.web.risk.tasks.api.bk_sops.operate_task") as mock_revoke,
             mock.patch("services.web.risk.tasks.CloseRisk") as mock_close,
@@ -269,7 +672,7 @@ class CallbackReconcileTest(TestCase):
         self.assertEqual(node.process_result["status"]["state"], "REVOKED")
         self.assertIsNotNone(node.last_synced_at)
 
-    def test_long_term_sync_failure_transfers_to_operator_when_revoke_failed(self):
+    def test_long_term_cleanup_gives_up_after_three_failures_without_transfer(self):
         risk = self._create_risk(RiskStatus.AUTO_PROCESS, "long-term-revoke-fail")
         old_dt = timezone.now() - datetime.timedelta(days=400)
         Risk.objects.filter(pk=risk.pk).update(created_at=old_dt)
@@ -287,31 +690,28 @@ class CallbackReconcileTest(TestCase):
             mock.patch("services.web.risk.tasks.cache", cache),
             mock.patch(
                 "services.web.risk.tasks.api.bk_sops.get_task_status",
-                side_effect=RuntimeError("gateway timeout"),
+                side_effect=RuntimeError(LONG_TERM_DATA_ERROR),
             ),
             mock.patch(
                 "services.web.risk.tasks.api.bk_sops.operate_task",
                 side_effect=RuntimeError("revoke failed"),
-            ),
+            ) as mock_revoke,
             mock.patch("services.web.risk.tasks.CloseRisk") as mock_close,
-            mock.patch(
-                "services.web.risk.tasks.TransOperator.load_security_person",
-                return_value=["security-person"],
-            ),
-            mock.patch("services.web.risk.handlers.ticket.RiskFlowBaseHandler.auth_current_operator"),
-            mock.patch("services.web.risk.handlers.ticket.RiskFlowBaseHandler.notice_current_operator"),
-            mock.patch("services.web.risk.handlers.ticket.RiskFlowBaseHandler.auth_notice_user"),
+            mock.patch("services.web.risk.tasks.TransOperator") as mock_transfer,
         ):
-            for _ in range(settings.PROCESS_RISK_MAX_RETRY):
+            for _ in range(settings.PROCESS_RISK_MAX_RETRY + 2):
                 sync_one_auto_result(str(node.id))
+            sync_one_auto_result(str(node.id))
 
+        mock_revoke.assert_called()
+        self.assertEqual(mock_revoke.call_count, 3)
         mock_close.assert_not_called()
+        mock_transfer.assert_not_called()
         risk.refresh_from_db()
-        self.assertEqual(risk.status, RiskStatus.AWAIT_PROCESS)
-        self.assertEqual(risk.current_operator, ["security-person"])
+        self.assertEqual(risk.status, RiskStatus.AUTO_PROCESS)
         node.refresh_from_db()
-        self.assertEqual(node.status, TicketNodeStatus.FINISHED)
-        self.assertIn("已转人工处理", node.process_result["failure_hint"])
+        self.assertEqual(node.status, TicketNodeStatus.RUNNING)
+        self.assertIn(f"risk:long_term_cleanup_giveup:{risk.risk_id}", cache.store)
 
     def test_long_term_sync_failure_closes_when_task_already_terminal_before_revoke(self):
         risk = self._create_risk(RiskStatus.AUTO_PROCESS, "long-term-terminal")
@@ -332,9 +732,9 @@ class CallbackReconcileTest(TestCase):
             mock.patch(
                 "services.web.risk.tasks.api.bk_sops.get_task_status",
                 side_effect=[
-                    RuntimeError("gateway timeout"),
-                    RuntimeError("gateway timeout"),
-                    RuntimeError("gateway timeout"),
+                    RuntimeError(LONG_TERM_DATA_ERROR),
+                    RuntimeError(LONG_TERM_DATA_ERROR),
+                    RuntimeError(LONG_TERM_DATA_ERROR),
                     {"state": "FINISHED"},
                 ],
             ),
@@ -352,50 +752,46 @@ class CallbackReconcileTest(TestCase):
         self.assertEqual(node.status, TicketNodeStatus.FINISHED)
         self.assertEqual(node.process_result["status"]["state"], "FINISHED")
 
-    def test_transfer_to_manual_rolls_back_when_finishing_nodes_failed(self):
-        risk = self._create_risk(RiskStatus.AUTO_PROCESS, "long-term-transfer-atomic")
+    def test_long_term_cleanup_skips_newer_task(self):
+        risk = self._create_risk(RiskStatus.AUTO_PROCESS, "long-term-newer-task")
         old_dt = timezone.now() - datetime.timedelta(days=400)
         Risk.objects.filter(pk=risk.pk).update(created_at=old_dt)
-        node = self._create_node(
+        old_node = self._create_node(
             risk,
             "AutoProcess",
             callback_token="",
             timestamp=old_dt.timestamp(),
         )
-        node.process_result = {"task": {"task_id": "old-task"}, "status": {"state": "RUNNING"}}
-        node.save(update_fields=["process_result"])
+        old_node.process_result = {"task": {"task_id": "old-task"}, "status": {"state": "RUNNING"}}
+        old_node.save(update_fields=["process_result"])
+        new_node = self._create_node(
+            risk,
+            "AutoProcess",
+            callback_token="new-token",
+            timestamp=timezone.now().timestamp(),
+        )
+        new_node.process_result = {"task": {"task_id": "new-task"}, "status": {"state": "RUNNING"}}
+        new_node.save(update_fields=["process_result"])
 
         cache = CursorCache()
         with (
             mock.patch("services.web.risk.tasks.cache", cache),
             mock.patch(
                 "services.web.risk.tasks.api.bk_sops.get_task_status",
-                side_effect=RuntimeError("gateway timeout"),
+                side_effect=RuntimeError(LONG_TERM_DATA_ERROR),
             ),
-            mock.patch(
-                "services.web.risk.tasks.api.bk_sops.operate_task",
-                side_effect=RuntimeError("revoke failed"),
-            ),
-            mock.patch(
-                "services.web.risk.tasks.TicketNode.objects.bulk_update",
-                side_effect=RuntimeError("bulk update failed"),
-            ),
-            mock.patch(
-                "services.web.risk.tasks.TransOperator.load_security_person",
-                return_value=["security-person"],
-            ),
-            mock.patch("services.web.risk.handlers.ticket.RiskFlowBaseHandler.auth_current_operator"),
-            mock.patch("services.web.risk.handlers.ticket.RiskFlowBaseHandler.notice_current_operator"),
-            mock.patch("services.web.risk.handlers.ticket.RiskFlowBaseHandler.auth_notice_user"),
+            mock.patch("services.web.risk.tasks.api.bk_sops.operate_task") as mock_revoke,
+            mock.patch("services.web.risk.tasks.CloseRisk") as mock_close,
         ):
             for _ in range(settings.PROCESS_RISK_MAX_RETRY):
-                sync_one_auto_result(str(node.id))
+                sync_one_auto_result(str(old_node.id))
 
-        risk.refresh_from_db()
-        node.refresh_from_db()
-        self.assertEqual(risk.status, RiskStatus.AUTO_PROCESS)
-        self.assertEqual(risk.current_operator, [])
-        self.assertEqual(node.status, TicketNodeStatus.RUNNING)
+        mock_revoke.assert_not_called()
+        mock_close.assert_not_called()
+        old_node.refresh_from_db()
+        new_node.refresh_from_db()
+        self.assertEqual(old_node.status, TicketNodeStatus.RUNNING)
+        self.assertEqual(new_node.status, TicketNodeStatus.RUNNING)
 
     def test_close_failure_rolls_back_finished_node(self):
         risk = self._create_risk(RiskStatus.AUTO_PROCESS, "long-term-close-rollback")
@@ -416,7 +812,7 @@ class CallbackReconcileTest(TestCase):
             mock.patch("services.web.risk.tasks.cache", cache),
             mock.patch(
                 "services.web.risk.tasks.api.bk_sops.get_task_status",
-                side_effect=RuntimeError("gateway timeout"),
+                side_effect=RuntimeError(LONG_TERM_DATA_ERROR),
             ),
             mock.patch("services.web.risk.tasks.api.bk_sops.operate_task") as mock_revoke,
             mock.patch(
@@ -436,8 +832,44 @@ class CallbackReconcileTest(TestCase):
         self.assertEqual(risk.status, RiskStatus.AUTO_PROCESS)
         self.assertEqual(node.status, TicketNodeStatus.RUNNING)
 
-    def test_long_term_sync_failure_skips_revoke_during_cooldown(self):
-        risk = self._create_risk(RiskStatus.AUTO_PROCESS, "long-term-revoke-cooldown")
+    def test_long_term_cleanup_skips_manually_retried_old_node(self):
+        risk = self._create_risk(RiskStatus.AUTO_PROCESS, "long-term-retried")
+        old_dt = timezone.now() - datetime.timedelta(days=400)
+        Risk.objects.filter(pk=risk.pk).update(created_at=old_dt)
+        node = self._create_node(
+            risk,
+            "AutoProcess",
+            callback_token="",
+            timestamp=old_dt.timestamp(),
+        )
+        node.process_result = {
+            "task": {"task_id": "old-task"},
+            "status": {"state": "RUNNING"},
+            "execution_round": 2,
+            "last_retry_at": timezone.now().timestamp(),
+        }
+        node.save(update_fields=["process_result"])
+
+        cache = CursorCache()
+        with (
+            mock.patch("services.web.risk.tasks.cache", cache),
+            mock.patch(
+                "services.web.risk.tasks.api.bk_sops.get_task_status",
+                side_effect=RuntimeError(LONG_TERM_DATA_ERROR),
+            ),
+            mock.patch("services.web.risk.tasks.api.bk_sops.operate_task") as mock_revoke,
+            mock.patch("services.web.risk.tasks.CloseRisk") as mock_close,
+        ):
+            for _ in range(settings.PROCESS_RISK_MAX_RETRY):
+                sync_one_auto_result(str(node.id))
+
+        mock_revoke.assert_not_called()
+        mock_close.assert_not_called()
+        node.refresh_from_db()
+        self.assertEqual(node.status, TicketNodeStatus.RUNNING)
+
+    def test_task_not_found_closes_without_revoke(self):
+        risk = self._create_risk(RiskStatus.AUTO_PROCESS, "long-term-not-found")
         old_dt = timezone.now() - datetime.timedelta(days=400)
         Risk.objects.filter(pk=risk.pk).update(created_at=old_dt)
         node = self._create_node(
@@ -450,33 +882,61 @@ class CallbackReconcileTest(TestCase):
         node.save(update_fields=["process_result"])
 
         cache = CursorCache()
-        cache.set(f"risk:sync_one_fail:{node.id}", settings.PROCESS_RISK_MAX_RETRY - 1)
-        cache.set(f"risk:long_term_revoke_cooldown:{risk.risk_id}", 1)
         with (
             mock.patch("services.web.risk.tasks.cache", cache),
             mock.patch(
                 "services.web.risk.tasks.api.bk_sops.get_task_status",
-                side_effect=RuntimeError("gateway timeout"),
+                side_effect=RuntimeError(
+                    "数据不存在错误: 数据不存在错误, 错误内容 TaskFlowInstance(id=1089311) does not exist. | process_exception"
+                ),
             ),
             mock.patch("services.web.risk.tasks.api.bk_sops.operate_task") as mock_revoke,
             mock.patch("services.web.risk.tasks.CloseRisk") as mock_close,
-            mock.patch(
-                "services.web.risk.tasks.TransOperator.load_security_person",
-                return_value=["security-person"],
-            ),
-            mock.patch("services.web.risk.handlers.ticket.RiskFlowBaseHandler.auth_current_operator"),
-            mock.patch("services.web.risk.handlers.ticket.RiskFlowBaseHandler.notice_current_operator"),
-            mock.patch("services.web.risk.handlers.ticket.RiskFlowBaseHandler.auth_notice_user"),
         ):
-            sync_one_auto_result(str(node.id))
+            for _ in range(settings.PROCESS_RISK_MAX_RETRY):
+                sync_one_auto_result(str(node.id))
+
+        mock_revoke.assert_not_called()
+        mock_close.assert_called_once()
+        node.refresh_from_db()
+        self.assertEqual(node.status, TicketNodeStatus.FINISHED)
+        self.assertEqual(node.process_result["status"]["state"], "EXPIRED")
+
+    def test_transient_and_local_errors_do_not_trigger_long_term_cleanup(self):
+        risk = self._create_risk(RiskStatus.AUTO_PROCESS, "long-term-transient")
+        old_dt = timezone.now() - datetime.timedelta(days=400)
+        Risk.objects.filter(pk=risk.pk).update(created_at=old_dt)
+        node = self._create_node(
+            risk,
+            "AutoProcess",
+            callback_token="",
+            timestamp=old_dt.timestamp(),
+        )
+        node.process_result = {"task": {"task_id": "old-task"}, "status": {"state": "RUNNING"}}
+        node.save(update_fields=["process_result"])
+
+        cache = CursorCache()
+        with (
+            mock.patch("services.web.risk.tasks.cache", cache),
+            mock.patch(
+                "services.web.risk.tasks.api.bk_sops.get_task_status",
+                side_effect=[
+                    RuntimeError("API rate limit exceeded by resource strategy"),
+                    RuntimeError("The server did not send any data in the allotted time."),
+                    RuntimeError("[1650200] Bad Gateway [upstream_error=\"cannot read header from upstream.\"]"),
+                    RuntimeError("local parse error"),
+                ],
+            ),
+            mock.patch("services.web.risk.tasks.api.bk_sops.operate_task") as mock_revoke,
+            mock.patch("services.web.risk.tasks.CloseRisk") as mock_close,
+        ):
+            for _ in range(settings.PROCESS_RISK_MAX_RETRY):
+                sync_one_auto_result(str(node.id))
 
         mock_revoke.assert_not_called()
         mock_close.assert_not_called()
-        risk.refresh_from_db()
-        self.assertEqual(risk.status, RiskStatus.AWAIT_PROCESS)
-        self.assertEqual(risk.current_operator, ["security-person"])
         node.refresh_from_db()
-        self.assertEqual(node.status, TicketNodeStatus.FINISHED)
+        self.assertEqual(node.status, TicketNodeStatus.RUNNING)
 
     def test_long_term_sync_failure_continues_revoke_when_node_missing_task_id(self):
         risk = self._create_risk(RiskStatus.AUTO_PROCESS, "long-term-missing-task")
@@ -505,7 +965,7 @@ class CallbackReconcileTest(TestCase):
             mock.patch("services.web.risk.tasks.cache", cache),
             mock.patch(
                 "services.web.risk.tasks.api.bk_sops.get_task_status",
-                side_effect=RuntimeError("gateway timeout"),
+                side_effect=RuntimeError(LONG_TERM_DATA_ERROR),
             ),
             mock.patch("services.web.risk.tasks.api.bk_sops.operate_task") as mock_revoke,
             mock.patch("services.web.risk.tasks.CloseRisk") as mock_close,
@@ -545,7 +1005,7 @@ class CallbackReconcileTest(TestCase):
             mock.patch("services.web.risk.tasks.cache", cache),
             mock.patch(
                 "services.web.risk.tasks.api.bk_sops.get_task_status",
-                side_effect=RuntimeError("gateway timeout"),
+                side_effect=RuntimeError(LONG_TERM_DATA_ERROR),
             ),
             mock.patch(
                 "services.web.risk.tasks.api.bk_sops.operate_task",
@@ -579,4 +1039,4 @@ class CallbackReconcileTest(TestCase):
         node.refresh_from_db()
         self.assertEqual(node.status, TicketNodeStatus.FINISHED)
         self.assertEqual(node.process_result["status"]["state"], "FINISHED")
-        mock_process.assert_called_once_with(risk_id=risk.risk_id)
+        mock_process.assert_called_once_with(risk_id=risk.risk_id, trigger_node_id=str(node.id))

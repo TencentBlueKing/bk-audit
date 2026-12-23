@@ -87,7 +87,14 @@ class DispatchNodeSyncTest(CallbackEntrypointTestBase):
             result = dispatch_node_sync(self._node(), source="sops", task_success=True)
 
         self.assertEqual(result, {"result": True, "handled": True})
-        self.assertEqual(mock_apply.call_args.kwargs["kwargs"], {"node_id": "node-1", "callback_success": True})
+        self.assertEqual(
+            mock_apply.call_args.kwargs["kwargs"],
+            {
+                "node_id": "node-1",
+                "callback_success": True,
+                "execution_round": 1,
+            },
+        )
 
     def test_itsm_callback_routes_to_sync_task(self):
         cache = CursorCache()
@@ -107,13 +114,28 @@ class DispatchNodeSyncTest(CallbackEntrypointTestBase):
             mock_add.assert_not_called()
 
         cache = CursorCache()
-        cache.set("risk:callback:dispatch:node-1", 1)
+        cache.set("risk:callback:dispatch:itsm:node-1:1:query", 1)
         with (
             mock.patch("services.web.risk.utils.utils.cache", cache),
             mock.patch("services.web.risk.tasks.sync_one_auto_result.apply_async") as mock_sync,
         ):
             self.assertFalse(dispatch_node_sync(self._node(), source="itsm")["handled"])
             mock_sync.assert_not_called()
+
+    def test_sops_failure_then_success_not_deduplicated_together(self):
+        cache = CursorCache()
+        node = self._node()
+        with (
+            mock.patch("services.web.risk.utils.utils.cache", cache),
+            mock.patch("services.web.risk.tasks.apply_sops_task_callback.apply_async") as mock_apply,
+        ):
+            self.assertTrue(dispatch_node_sync(node, source="sops", task_success=False)["handled"])
+            self.assertTrue(dispatch_node_sync(node, source="sops", task_success=True)["handled"])
+            self.assertFalse(dispatch_node_sync(node, source="sops", task_success=True)["handled"])
+
+        self.assertEqual(mock_apply.call_count, 2)
+        self.assertFalse(mock_apply.call_args_list[0].kwargs["kwargs"]["callback_success"])
+        self.assertTrue(mock_apply.call_args_list[1].kwargs["kwargs"]["callback_success"])
 
 
 class FlushPendingCallbackTest(CallbackEntrypointTestBase):
@@ -228,7 +250,10 @@ class SopsTaskCallbackViewTest(CallbackEntrypointTestBase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data, {"result": True, "handled": True})
-        self.assertEqual(mock_apply.call_args.kwargs["kwargs"], {"node_id": str(node.id), "callback_success": True})
+        self.assertEqual(
+            mock_apply.call_args.kwargs["kwargs"],
+            {"node_id": str(node.id), "callback_success": True, "execution_round": 1},
+        )
 
     def test_unknown_token_returns_handled_false(self):
         response = self._post("missing-token", {"task_id": 1, "task_success": True})
@@ -340,6 +365,30 @@ class RefreshAutoProcessDetailTest(CallbackEntrypointTestBase):
 
         mock_schedule.assert_called_once_with(str(node.id), 1)
 
+    def test_terminal_conflict_does_not_overwrite_confirmed_success(self):
+        risk = self._create_risk(RiskStatus.AUTO_PROCESS, "detail-conflict")
+        node = self._create_node(
+            risk,
+            "AutoProcess",
+            status=TicketNodeStatus.FINISHED,
+            callback_token="detail-conflict-token",
+            sops_task_id="task-conflict",
+        )
+        node.process_result = {"task": {"task_id": "task-conflict"}, "status": {"state": "FINISHED"}}
+        node.save(update_fields=["process_result"])
+        with (
+            mock.patch(
+                "services.web.risk.tasks.api.bk_sops.get_task_status",
+                mock.Mock(return_value={"state": "FAILED"}),
+            ),
+            mock.patch("services.web.risk.tasks._schedule_callback_detail_refresh") as mock_schedule,
+        ):
+            refresh_auto_process_detail(str(node.id), retry=0)
+
+        node.refresh_from_db()
+        self.assertEqual(node.process_result["status"]["state"], "FINISHED")
+        mock_schedule.assert_called_once_with(str(node.id), 1)
+
     def test_retry_reset_node_skips_stale_detail_refresh(self):
         risk = self._create_risk(RiskStatus.AUTO_PROCESS, "detail-retried")
         node = self._create_node(
@@ -362,7 +411,7 @@ class RefreshAutoProcessDetailTest(CallbackEntrypointTestBase):
 
 
 class RetryAutoProcessCallbackLockTest(CallbackEntrypointTestBase):
-    def test_retry_clears_callback_dispatch_lock(self):
+    def test_retry_callback_not_blocked_by_previous_round_lock(self):
         risk = self._create_risk(RiskStatus.AUTO_PROCESS, "retry-lock-risk")
         node = self._create_node(
             risk,
@@ -379,7 +428,7 @@ class RetryAutoProcessCallbackLockTest(CallbackEntrypointTestBase):
         }
         node.save(update_fields=["process_result"])
         cache = CursorCache()
-        cache.set(f"risk:callback:dispatch:{node.id}", 1)
+        cache.set(f"risk:callback:dispatch:sops:{node.id}:1:false", 1)
         status = {
             "state": "FAILED",
             "children": {"node-1": {"id": "node-1", "state": "FAILED"}},
@@ -400,4 +449,12 @@ class RetryAutoProcessCallbackLockTest(CallbackEntrypointTestBase):
         ):
             resource.risk.retry_auto_process.perform_request({"risk_id": risk.risk_id, "node_id": node.id})
 
-        self.assertNotIn(f"risk:callback:dispatch:{node.id}", cache.store)
+        node.refresh_from_db()
+        with (
+            mock.patch("services.web.risk.utils.utils.cache", cache),
+            mock.patch("services.web.risk.tasks.apply_sops_task_callback.apply_async") as mock_apply,
+        ):
+            result = dispatch_node_sync(node, source="sops", task_success=False)
+
+        self.assertTrue(result["handled"])
+        self.assertEqual(mock_apply.call_args.kwargs["kwargs"]["execution_round"], 2)
