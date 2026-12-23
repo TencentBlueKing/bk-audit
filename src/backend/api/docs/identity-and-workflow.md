@@ -102,7 +102,7 @@
 **ITSM V4** · [接口定义](../bk_itsm_v4/default.py)
 
 多租户用 `BKAPP_BK_CW_AITSM_APIGW_NAME`（默认 `cw-aitsm`）的 `prod`，出站身份切换为租户管理员；单租户用 `BKAPP_BK_ITSM_V4_APIGW_NAME`。流程列表额外按配置发送
-`SYSTEM-TOKEN`，不替代网关凭据。系统／流程创建类接口按初始化需求单独确认，不默认纳入运行态授权。
+`SYSTEM-TOKEN`，不替代网关凭据。系统／流程创建类接口按初始化需求单独确认，不默认纳入运行态授权；首装导入只用 `SystemMigrate`，见[初始化导入接口与授权](#初始化导入接口与授权)。
 
 | Resource               | 方法   | 相对路径或配置项                          | 审计侧身份                                | 已见引用                                           |
 |------------------------|--------|-------------------------------------------|-------------------------------------------|----------------------------------------------------|
@@ -112,6 +112,23 @@
 | `Workflows`            | `GET`  | `/api/v1/workflows/`                      | 多：租户管理员；单：平台                  | [代码](../../apps/itsm/resources.py)               |
 | `TicketDetail`         | `GET`  | `/api/v1/ticket/detail/`                  | 多：租户管理员；单：平台                  | [代码](../../services/web/risk/handlers/ticket.py) |
 | `TicketHandle`         | `POST` | `/api/v1/ticket/handle/`                  | 多：租户管理员；单：平台                  | [代码](../../services/web/risk/resources/risk.py)  |
+| `SystemMigrate`        | `POST` | `/api/v1/system/migrate/`（首装初始化）   | 多：租户管理员；单：平台                  | [代码](../../services/web/databus/collector/snapshot/system/base.py) |
+
+### 初始化导入接口与授权
+
+`SystemMigrate` 只在 `BKAPP_ENABLE_ITSM_V4=True` 且 `BKAPP_ENABLE_ITSM_V4_MIGRATE=True` 的首装初始化中调用（[执行时机与重试](../../docs/deploy-init.md#itsm-v4-首装迁移包导入)），运行态建单、审批和处置不调用。按 `网关 + stage + 方法 + 资源名` 单独申请，不与运行态接口合并授权：
+
+| 申请项 | 取值 |
+| --- | --- |
+| 网关 / stage | 多租户 `BKAPP_BK_CW_AITSM_APIGW_NAME`（默认 `cw-aitsm`）的 `prod`；单租户 `BKAPP_BK_ITSM_V4_APIGW_NAME`（默认 `bk-itsm4`），生产 `prod`／非生产 `stag` |
+| 资源名 / 路径 | `system_migrate` / `POST /api/v1/system/migrate/`（网关资源详情以目标环境 APIGW 为准） |
+| 认证 | 应用认证：是；校验应用权限：是（允许申请权限）；用户认证：否。`X-Bkapi-Authorization` 带 `bk_app_code`、`bk_app_secret`；多租户另带 `X-Bk-Tenant-Id`，全租户应用必须指定目标租户 |
+
+审计侧身份：该资源继承 `BKITSMV4`（`platform_authorization=True`、`use_admin_username=True`），多租户替换为租户管理员、单租户沿用 SDK 平台态，不带登录用户凭据。请求体是 `multipart/form-data` 的 `file` 字段（[迁移模板](../../support-files/migrate_files/README.md)），上传前在临时副本改写审批人；成功以 `data.message == "ok"` 为准。
+
+调用顺序按实现对齐：两个开关都启用且**命中本地完成标记** `init_itsm_v4_migrate_finished_check` 时才跳过上传；无标记时先调用 `SystemMigrate` 上传临时副本，只有该请求抛 `APIRequestError` 后，才用已列的 `SystemWorkflowList`（`GET /api/v1/system_workflow/list/`，`system_id` 取模板 `system.code`、`is_enable=True`）核对目标系统下已启用流程是否覆盖模板全部流程名，全部命中才写完成标记并放行。正常重试不会用流程列表代替上传，核对接口异常或流程不全都继续阻断本轮初始化。该接口按配置额外发送 `SYSTEM-TOKEN`（`BKAPP_BK_ITSM_V4_SYSTEM_TOKEN` 或 `SYSTEM_TOKEN`），不替代网关凭据，首装前要同时确认网关授权与 token。`SYSTEM-TOKEN` 属接入系统级凭据，审批材料不填写明文。
+
+`SystemCreate`、`SystemWorkflowCreate`、`WorkflowImport`、`WorkflowExport` 虽在[接口定义](../bk_itsm_v4/default.py)中声明，当前发布路径没有调用：模板导出由 ITSM 管理页／导出接口完成，不由审计初始化接口发起，因此不列入审计侧授权清单。
 
 ## bk_sops
 
