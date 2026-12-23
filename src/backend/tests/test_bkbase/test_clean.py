@@ -106,6 +106,48 @@ class CleanTests(SimpleTestCase):
             },
         )
 
+    def test_json_string_reads_source_path_and_assigns_standard_field(self):
+        cases = (
+            (BkBaseJsonConfig, "RawDetails", {"use_json_string": True}, None),
+            (JsonConfig, "attributes/RawDetails", {}, CustomTypeEnum.OTLP_LOG.value),
+        )
+        for handler, path, params, custom_type in cases:
+            with self.subTest(path=path):
+                producer = handler.__new__(handler)
+                producer.label_ids = set()
+                producer.etl_params = params
+                producer.join_data_rt = None
+                producer.collector = SimpleNamespace(custom_type=custom_type)
+                producer.fields = [
+                    {
+                        "field_name": "timestamp",
+                        "field_type": FIELD_TYPE_STRING,
+                        "is_time": True,
+                        "option": {"path": "ts"},
+                    },
+                    {"field_name": "extend_data", "field_type": FIELD_TYPE_OBJECT, "option": {"path": path}},
+                ]
+                with mock.patch.object(BkBaseConfig, "assign_other_fields", []), mock.patch.object(
+                    BkBaseConfig, "assign_build_in_fields", []
+                ), mock.patch.object(BkBaseConfig, "build_custom_field_config", return_value=[]), mock.patch(
+                    "services.web.databus.collector.etl.etl_config_handler.base.system_snapshot_table",
+                    return_value=None,
+                ):
+                    rules = clean.convert_rules(producer.json_config)
+                    with self.settings(BKBASE_API_VERSION="v3"):
+                        legacy_rules = clean.convert_rules(producer.json_config)
+
+                for generated in (rules, legacy_rules):
+                    by_output = {rule["output_id"]: rule for rule in generated}
+                    decoder = by_output[by_output["extend_data"]["input_id"]]
+                    self.assertEqual(decoder["operator"]["type"], "json_de")
+                    source = by_output[decoder["input_id"]]
+                    for key in reversed(path.split("/")):
+                        self.assertEqual(source["operator"]["type"], "get")
+                        self.assertEqual(source["operator"]["key_index"], [{"type": "key", "value": key}])
+                        source = by_output[source["input_id"]]
+                self.assertEqual(producer.fields[1]["option"]["path"], path)
+
     def test_normal_dataid_uses_custom_strategy_and_keeps_required_time_validation(self):
         optional_fields = ("instance_data", "instance_origin_data", "extend_data")
         producer = BkBaseJsonConfig.__new__(BkBaseJsonConfig)
