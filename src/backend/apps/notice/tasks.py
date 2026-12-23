@@ -23,7 +23,11 @@ from celery.schedules import crontab
 
 from apps.notice.handlers import NoticeHandler
 from apps.notice.models import NoticeLogV2
-from apps.notice.send_service import RetryableNoticeBatchError, process_notice_batch
+from apps.notice.send_service import (
+    RetryableNoticeBatchError,
+    process_notice_batch,
+    settle_due_convergence_buckets,
+)
 from core.lock import lock
 
 
@@ -61,7 +65,7 @@ def send_notice_from_db():
 
 
 @celery_app.task(bind=True, queue="notice", max_retries=3)
-def send_notice_batch(self, log_ids=None, context=None):
+def send_notice_batch(self, log_ids=None, context=None, bucket_id=None):
     """新链路通知批量发送：立即/重试均走模板渲染与渠道发送链路。"""
     retries = getattr(self.request, "retries", 0)
     try:
@@ -70,6 +74,14 @@ def send_notice_batch(self, log_ids=None, context=None):
             context=context,
             retry_attempt=retries,
             max_retries=self.max_retries,
+            bucket_id=bucket_id,
         )
     except RetryableNoticeBatchError as error:
         raise self.retry(exc=error, countdown=min(60, 2**retries)) from error
+
+
+@periodic_task(queue="notice", run_every=(crontab(minute="*")))
+@lock(lock_name="celery:settle_notice_convergence_buckets")
+def settle_notice_convergence_buckets():
+    """结算到期收敛窗口并恢复 sending 超时桶。"""
+    return settle_due_convergence_buckets()

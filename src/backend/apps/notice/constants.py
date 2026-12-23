@@ -168,6 +168,16 @@ class ConvergeBucketStatus(TextChoices):
     FAILED = "failed", gettext_lazy("失败")
 
 
+# 收敛窗口关联源通知行 ID 展示上限（仅截断列表，count 保留真实条数）
+NOTICE_CONVERGENCE_LOG_ID_LIMIT = 100
+# 收敛摘要 item_list 最多展示的原始通知标题条数
+NOTICE_CONVERGENCE_ITEM_LIMIT = 20
+# 收敛摘要 item_list 总长度上限
+NOTICE_CONVERGENCE_ITEM_LIST_MAX_LENGTH = 500
+# 收敛窗口 sending 状态超时时间（分钟）
+NOTICE_CONVERGENCE_SENDING_TIMEOUT_MINUTES = 5
+
+
 class DeadlineStatus(TextChoices):
     """风险时限实例状态（risk_deadline_instance.status）。"""
 

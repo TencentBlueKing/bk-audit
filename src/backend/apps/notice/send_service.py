@@ -17,14 +17,36 @@ to the current version of the project delivered to anyone in the future.
 """
 
 import json
+import re
 from dataclasses import dataclass
-from typing import Any, Optional
+from datetime import timedelta
+from typing import Any, List, Optional
 
+from blueapps.utils.logger import logger
+from django.conf import settings
+from django.db import IntegrityError, transaction
 from django.utils import timezone
+from rest_framework.exceptions import ValidationError
 
 from apps.notice.channel_senders import ChannelSendResult, send_channel_batch
-from apps.notice.constants import ConvergeStatus, EventType, TemplateType
-from apps.notice.models import NoticeLogV2
+from apps.notice.constants import (
+    NOTICE_CONVERGENCE_ITEM_LIMIT,
+    NOTICE_CONVERGENCE_ITEM_LIST_MAX_LENGTH,
+    NOTICE_CONVERGENCE_LOG_ID_LIMIT,
+    NOTICE_CONVERGENCE_SENDING_TIMEOUT_MINUTES,
+    ConvergeBucketStatus,
+    ConvergeStatus,
+    EventType,
+    NoticeChannel,
+    RelateType,
+    TemplateType,
+)
+from apps.notice.feature import is_wecom_group_enabled
+from apps.notice.models import (
+    NoticeConvergenceBucket,
+    NoticeConvergenceRule,
+    NoticeLogV2,
+)
 from apps.notice.template_engine import (
     TemplateRenderError,
     TemplateValidationError,
@@ -33,6 +55,8 @@ from apps.notice.template_engine import (
     render_template,
     resolve_template,
 )
+from apps.notice.utils import build_dedup_key
+from services.web.common.monitor import NoticeSendFailedEvent
 
 
 @dataclass
@@ -147,11 +171,63 @@ def mark_notice_retry(log: NoticeLogV2, title: str, body: str, result: ChannelSe
     log.save(update_fields=["receivers", "title", "content", "debug_info"])
 
 
+def report_notice_send_failed_event(log: NoticeLogV2, result: ChannelSendResult) -> None:
+    """新链路正式通知最终失败时上报监控事件；测试发送和旧链路不上报。"""
+    if getattr(log, "is_test", False):
+        return
+    msg_type = getattr(log, "msg_type", None) or []
+    channel = str(msg_type[0]) if isinstance(msg_type, list) and msg_type else ""
+    error_type = "unknown"
+    for item in reversed(result.debug_info or []):
+        if isinstance(item, dict) and item.get("error_type"):
+            error_type = str(item["error_type"])
+            break
+    logger.error(
+        "[NoticeSendFailed] log_id=%s event_type=%s channel=%s error_type=%s error=%s",
+        getattr(log, "id", None),
+        getattr(log, "event_type", ""),
+        channel,
+        error_type,
+        (result.error or "")[:500],
+    )
+    try:
+        NoticeSendFailedEvent(
+            target=str(getattr(log, "relate_id", "") or f"notice_log_{getattr(log, 'id', '')}"),
+            context={
+                "event_type": str(getattr(log, "event_type", "") or ""),
+                "channel": channel,
+                "error_type": error_type,
+            },
+            extra={
+                "log_id": getattr(log, "id", ""),
+                "error": (result.error or "")[:300],
+            },
+        ).async_report()
+    except Exception:  # NOCC:broad-except(上报失败不能影响发送任务结果)
+        logger.exception("[NoticeSendFailed] report monitor event failed log_id=%s", getattr(log, "id", None))
+
+
+def _delete_bucket(bucket_id: Any) -> None:
+    if bucket_id:
+        NoticeConvergenceBucket.objects.filter(id=bucket_id).delete()
+
+
+def _mark_bucket_failed(bucket_id: Any) -> None:
+    if not bucket_id:
+        return
+    NoticeConvergenceBucket.objects.filter(id=bucket_id).update(
+        status=ConvergeBucketStatus.FAILED.value,
+        active_key=None,
+        updated_at=timezone.now(),
+    )
+
+
 def process_notice_batch(
     log_ids: Any,
     context: Optional[dict] = None,
     retry_attempt: int = 0,
     max_retries: int = 3,
+    bucket_id: Any = None,
 ) -> list:
     if isinstance(log_ids, (int, str)):
         log_ids = [log_ids]
@@ -184,5 +260,575 @@ def process_notice_batch(
             mark_notice_retry(log, title, body, result)
             raise RetryableNoticeBatchError(log_id=log.id, message=result.error or "通知发送失败")
         mark_notice_failure(log, title, body, result)
+        report_notice_send_failed_event(log, result)
+        if bucket_id:
+            _mark_bucket_failed(bucket_id)
         results.append({"log_id": log.id, "success": False, "error": result.error})
+    if bucket_id and results and all(item.get("success") for item in results):
+        _delete_bucket(bucket_id)
     return results
+
+
+def _receiver_final_value(receiver: Any) -> str:
+    """提取接收对象用于收敛桶的唯一标识；企业微信群取 chat_id。"""
+    if isinstance(receiver, dict):
+        if receiver.get("chat_id") is not None:
+            return str(receiver.get("chat_id") or "").strip()
+        if receiver.get("value") is not None:
+            return str(receiver.get("value") or "").strip()
+        if receiver.get("username") is not None:
+            return str(receiver.get("username") or "").strip()
+        if receiver.get("email") is not None:
+            return str(receiver.get("email") or "").strip()
+        return ""
+    if receiver is None:
+        return ""
+    return str(receiver).strip()
+
+
+def _unique_final_recipients(receivers: List[Any]) -> List[str]:
+    result = []
+    seen = set()
+    for receiver in receivers:
+        value = _receiver_final_value(receiver)
+        if not value:
+            raise ValidationError({"receivers": "接收对象缺少有效标识"})
+        if len(value) > 128:
+            raise ValidationError({"receivers": "接收对象标识长度不能超过 128"})
+        if value in seen:
+            continue
+        seen.add(value)
+        result.append(value)
+    if not result:
+        raise ValidationError({"receivers": "receivers 不能为空"})
+    return result
+
+
+def _validate_emit_batches(batches: Any) -> List[dict]:
+    if not isinstance(batches, list) or not batches:
+        raise ValidationError({"batches": "batches 不能为空"})
+    normalized = []
+    for item in batches:
+        if not isinstance(item, dict):
+            raise ValidationError({"batches": "batches 每项必须为对象"})
+        channel = item.get("channel")
+        if channel not in NoticeChannel.values:
+            raise ValidationError({"channel": f"不支持的渠道: {channel}"})
+        if channel == NoticeChannel.WECOM_GROUP.value and not is_wecom_group_enabled():
+            raise ValidationError({"channel": "企业微信群通知未启用"})
+        batch_key = item.get("batch_key")
+        if batch_key is None or not str(batch_key).strip():
+            raise ValidationError({"batch_key": "batch_key 不能为空"})
+        receivers = item.get("receivers")
+        if not isinstance(receivers, list) or not receivers:
+            raise ValidationError({"receivers": "receivers 不能为空"})
+        recipients = _unique_final_recipients(receivers)
+        original_receivers = item.get("original_receivers")
+        if original_receivers is None:
+            original_receivers = list(receivers)
+        if not isinstance(original_receivers, list):
+            raise ValidationError({"original_receivers": "original_receivers 必须为列表"})
+        normalized.append(
+            {
+                "channel": channel,
+                "batch_key": str(batch_key).strip(),
+                "receivers": list(receivers),
+                "original_receivers": list(original_receivers),
+                "recipients": recipients,
+            }
+        )
+    return normalized
+
+
+def _find_enabled_convergence_rule(event_type: str) -> Optional[NoticeConvergenceRule]:
+    for rule in NoticeConvergenceRule.objects.filter(enabled=True).order_by("id"):
+        if event_type in (rule.event_types or []):
+            return rule
+    return None
+
+
+def _active_bucket_key(event_type: str, final_recipient: str, channel: str, scene_id: int) -> str:
+    return f"{event_type}:{final_recipient}:{channel}:{scene_id}"
+
+
+def _append_log_to_convergence_bucket(
+    *,
+    rule: NoticeConvergenceRule,
+    event_type: str,
+    final_recipient: str,
+    channel: str,
+    scene_id: int,
+    log_id: int,
+    now,
+) -> NoticeConvergenceBucket:
+    active_key = _active_bucket_key(event_type, final_recipient, channel, scene_id)
+    bucket = (
+        NoticeConvergenceBucket.objects.select_for_update()
+        .filter(active_key=active_key, status=ConvergeBucketStatus.ACTIVE.value)
+        .first()
+    )
+    if bucket is None:
+        snapshot = {
+            "rule_id": rule.id,
+            "name": rule.name,
+            "window_minutes": rule.window_minutes,
+            "snapshot_at": now.isoformat(),
+        }
+        window_minutes = int(rule.window_minutes or 0) or 5
+        try:
+            with transaction.atomic():
+                bucket = NoticeConvergenceBucket.objects.create(
+                    event_type=event_type,
+                    final_recipient=final_recipient,
+                    channel=channel,
+                    scene_id=scene_id,
+                    rule_snapshot=snapshot,
+                    notice_log_ids=[],
+                    window_start=now,
+                    window_end=now + timedelta(minutes=window_minutes),
+                    status=ConvergeBucketStatus.ACTIVE.value,
+                    active_key=active_key,
+                    count=0,
+                )
+        except IntegrityError:
+            bucket = (
+                NoticeConvergenceBucket.objects.select_for_update()
+                .filter(active_key=active_key, status=ConvergeBucketStatus.ACTIVE.value)
+                .first()
+            )
+            if bucket is None:
+                raise ValidationError({"bucket": "收敛窗口并发创建失败，请重试"})
+
+    log_ids = list(bucket.notice_log_ids or [])
+    if log_id in log_ids:
+        return bucket
+    if len(log_ids) < NOTICE_CONVERGENCE_LOG_ID_LIMIT:
+        log_ids.append(log_id)
+        bucket.notice_log_ids = log_ids
+    bucket.count = int(bucket.count or 0) + 1
+    bucket.save(update_fields=["notice_log_ids", "count", "updated_at"])
+    return bucket
+
+
+def _enqueue_notice_batch(log_ids: List[int], context: Optional[dict] = None, bucket_id: Any = None) -> None:
+    from apps.notice.tasks import send_notice_batch
+
+    if not log_ids:
+        return
+    send_notice_batch.delay(log_ids=log_ids, context=context, bucket_id=bucket_id)
+
+
+def _build_emit_dedup_key(
+    *,
+    event_type: str,
+    risk_id: Any,
+    cycle_no: int,
+    channel: str,
+    batch_key: str,
+    source_id: Any = None,
+    reminder_seq: Any = None,
+) -> str:
+    """按事件类型生成幂等键：关闭/误报不带 source_id，催单/升级按方案专用键。"""
+    if event_type == EventType.OVERDUE.value:
+        return build_dedup_key("notice_event", event_type, risk_id, cycle_no, reminder_seq, channel)
+    if event_type == EventType.ESCALATE.value:
+        return build_dedup_key("notice_event", event_type, risk_id, cycle_no, channel)
+    if event_type == EventType.CLOSE_MISREPORT.value:
+        return build_dedup_key("notice_event", event_type, risk_id, cycle_no, channel, batch_key)
+    parts = ["notice_event", event_type, risk_id, cycle_no, channel, batch_key]
+    # 可重复事件（转单风险处理、套餐执行失败）带 source_id；确认通知不带。
+    if event_type in (EventType.RISK_PROCESS.value, EventType.PACKAGE_FAILED.value):
+        parts.append(source_id or "")
+    return build_dedup_key(*parts)
+
+
+def emit_notice_event(
+    *,
+    event_type: str,
+    risk_id: str,
+    scene_id: int = 0,
+    cycle_no: int = 1,
+    batches: List[dict],
+    source_id: Any = None,
+    rule=None,
+    reminder_seq: Any = None,
+) -> dict:
+    """A 侧统一事件入队入口：校验、幂等写行、收敛入桶并投递发送任务。"""
+    if event_type not in EventType.values:
+        raise ValidationError({"event_type": f"不支持的事件类型: {event_type}"})
+    if risk_id is None or not str(risk_id).strip():
+        raise ValidationError({"risk_id": "risk_id 不能为空"})
+    try:
+        scene_id = int(scene_id or 0)
+    except (TypeError, ValueError) as error:
+        raise ValidationError({"scene_id": "scene_id 必须为整数"}) from error
+    try:
+        cycle_no = int(cycle_no if cycle_no is not None else 1)
+    except (TypeError, ValueError) as error:
+        raise ValidationError({"cycle_no": "cycle_no 必须为整数"}) from error
+    if event_type == EventType.OVERDUE.value:
+        if reminder_seq is None:
+            reminder_seq = source_id
+        if reminder_seq is None:
+            raise ValidationError({"reminder_seq": "催单事件必须提供 reminder_seq"})
+
+    normalized_batches = _validate_emit_batches(batches)
+    convergence_rule = _find_enabled_convergence_rule(event_type)
+    now = timezone.now()
+    log_ids: List[int] = []
+    new_normal_log_ids: List[int] = []
+    held_flags: List[bool] = []
+
+    with transaction.atomic():
+        for batch in normalized_batches:
+            dedup_key = _build_emit_dedup_key(
+                event_type=event_type,
+                risk_id=risk_id,
+                cycle_no=cycle_no,
+                channel=batch["channel"],
+                batch_key=batch["batch_key"],
+                source_id=source_id,
+                reminder_seq=reminder_seq,
+            )
+            existing = NoticeLogV2.objects.filter(dedup_key=dedup_key).first()
+            if existing:
+                log_ids.append(existing.id)
+                held_flags.append(existing.converge_status == ConvergeStatus.HELD.value)
+                continue
+            converge_status = ConvergeStatus.HELD.value if convergence_rule else ConvergeStatus.NORMAL.value
+            try:
+                with transaction.atomic():
+                    log = NoticeLogV2.objects.create(
+                        relate_type=RelateType.RISK.value,
+                        relate_id=str(risk_id),
+                        agg_key=None,
+                        msg_type=[batch["channel"]],
+                        receivers=batch["receivers"],
+                        original_receivers=batch["original_receivers"],
+                        event_type=event_type,
+                        converge_status=converge_status,
+                        is_test=False,
+                        dedup_key=dedup_key,
+                    )
+            except IntegrityError:
+                existing = NoticeLogV2.objects.filter(dedup_key=dedup_key).first()
+                if existing:
+                    log_ids.append(existing.id)
+                    held_flags.append(existing.converge_status == ConvergeStatus.HELD.value)
+                    continue
+                raise
+            log_ids.append(log.id)
+            held_flags.append(convergence_rule is not None)
+            if convergence_rule:
+                for final_recipient in batch["recipients"]:
+                    _append_log_to_convergence_bucket(
+                        rule=convergence_rule,
+                        event_type=event_type,
+                        final_recipient=final_recipient,
+                        channel=batch["channel"],
+                        scene_id=scene_id,
+                        log_id=log.id,
+                        now=now,
+                    )
+            else:
+                new_normal_log_ids.append(log.id)
+
+    unique_log_ids = list(dict.fromkeys(log_ids))
+    if new_normal_log_ids:
+        _enqueue_notice_batch(new_normal_log_ids)
+    return {
+        "log_ids": unique_log_ids,
+        "held": bool(held_flags) and all(held_flags),
+    }
+
+
+def _bucket_output_dedup_key(bucket: NoticeConvergenceBucket) -> str:
+    return build_dedup_key(
+        "convergence_out",
+        bucket.event_type,
+        bucket.final_recipient,
+        bucket.channel,
+        bucket.scene_id,
+        bucket.id,
+    )
+
+
+def _find_bucket_output_log(bucket: NoticeConvergenceBucket) -> Optional[NoticeLogV2]:
+    return NoticeLogV2.objects.filter(dedup_key=_bucket_output_dedup_key(bucket)).first()
+
+
+def _bucket_source_logs(bucket: NoticeConvergenceBucket) -> List[NoticeLogV2]:
+    log_ids = list(bucket.notice_log_ids or [])
+    if not log_ids:
+        return []
+    logs = {log.id: log for log in NoticeLogV2.objects.filter(id__in=log_ids)}
+    return [logs[log_id] for log_id in log_ids if log_id in logs]
+
+
+def _resolve_bucket_receiver(bucket: NoticeConvergenceBucket, source_logs: List[NoticeLogV2]) -> Any:
+    if bucket.channel != NoticeChannel.WECOM_GROUP.value:
+        return bucket.final_recipient
+    for source in source_logs:
+        for receiver in source.receivers or []:
+            if _receiver_final_value(receiver) == bucket.final_recipient:
+                return receiver
+    return bucket.final_recipient
+
+
+def _format_local_datetime(value) -> str:
+    if not value:
+        return ""
+    if timezone.is_naive(value):
+        value = timezone.make_aware(value)
+    return timezone.localtime(value).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _event_type_label(value: str) -> str:
+    try:
+        return str(EventType(value).label)
+    except Exception:
+        return str(value or "")
+
+
+def _scene_name(scene_id: int) -> str:
+    if not scene_id:
+        return ""
+    try:
+        from services.web.scene.models import Scene
+
+        return Scene.objects.filter(scene_id=scene_id).values_list("name", flat=True).first() or ""
+    except Exception:  # NOCC:broad-except(场景名称仅用于摘要展示，查询失败不阻断发送)
+        logger.warning("[NoticeConvergence] query scene name failed scene_id=%s", scene_id)
+        return ""
+
+
+def _compact_summary_line(text: Any) -> str:
+    """从正文提取首行有效摘要，去掉少量 Markdown/HTML 标记。"""
+    for raw_line in str(text or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        line = re.sub(r"<[^>]+>", "", line)
+        line = line.replace("**", "").replace("__", "")
+        line = re.sub(r"^[#>*\-\s]+", "", line).strip()
+        if line:
+            return line[:200]
+    return ""
+
+
+def _summary_source_title(log: NoticeLogV2) -> str:
+    """按最新模板渲染单条源通知标题；企业微信无标题时回退正文首行/风险标题。"""
+    try:
+        msg_type = log.msg_type or []
+        if not isinstance(msg_type, list) or len(msg_type) != 1:
+            raise ValueError("源通知渠道非法")
+        channel = msg_type[0]
+        context = build_notice_context(log)
+        strategy_rule = load_strategy_rule(log)
+        resolved = resolve_template(
+            rule=strategy_rule,
+            event_type=log.event_type,
+            channel=channel,
+            converge_status=ConvergeStatus.NORMAL.value,
+        )
+        rendered = render_template(
+            log.event_type,
+            channel,
+            resolved.get("title", ""),
+            resolved.get("body", ""),
+            context,
+        )
+        title = str(rendered.get("title") or "").strip()
+        if title:
+            return title
+        # rtx/wecom_group 内置模板 title 为空，不能丢弃条目；优先取渲染正文首行。
+        body_summary = _compact_summary_line(rendered.get("body"))
+        if body_summary:
+            return body_summary
+        risk_title = str((context.get("risk") or {}).get("title") or "").strip()
+        if risk_title:
+            return risk_title
+        return ""
+    except Exception as error:  # NOCC:broad-except(单条源通知摘要渲染失败不能阻断整个收敛摘要)
+        logger.warning(
+            "[NoticeConvergence] render source title failed log_id=%s error=%s",
+            getattr(log, "id", None),
+            error,
+        )
+        return str(getattr(log, "title", "") or getattr(log, "relate_id", "") or "").strip()
+
+
+def _build_convergence_item_list(bucket: NoticeConvergenceBucket, source_logs: List[NoticeLogV2]) -> str:
+    titles = []
+    for source in source_logs:
+        if len(titles) >= NOTICE_CONVERGENCE_ITEM_LIMIT:
+            break
+        title = _summary_source_title(source)
+        if title:
+            titles.append(title)
+    joined = "；".join(titles)
+    total = int(bucket.count or len(source_logs))
+    truncated = total > len(titles) or len(source_logs) > len(titles)
+    if not truncated and len(joined) > NOTICE_CONVERGENCE_ITEM_LIST_MAX_LENGTH:
+        truncated = True
+    suffix = f"等共{total}条" if truncated else ""
+    if suffix:
+        available = max(0, NOTICE_CONVERGENCE_ITEM_LIST_MAX_LENGTH - len(suffix) - 1)
+        if len(joined) > available:
+            joined = joined[:available]
+        return f"{joined}；{suffix}" if joined else suffix
+    return joined
+
+
+def _convergence_url() -> str:
+    try:
+        from apps.meta.utils.saas import get_saas_url
+
+        return get_saas_url(settings.APP_CODE) or ""
+    except Exception:  # NOCC:broad-except(摘要链接仅用于展示，获取失败不阻断发送)
+        logger.warning("[NoticeConvergence] build saas url failed")
+        return ""
+
+
+def build_convergence_context(
+    bucket: NoticeConvergenceBucket,
+    source_logs: List[NoticeLogV2],
+) -> dict:
+    snapshot = bucket.rule_snapshot or {}
+    window_minutes = snapshot.get("window_minutes")
+    window = f"{window_minutes}分钟" if window_minutes is not None else ""
+    return {
+        "convergence": {
+            "window": window,
+            "count": str(bucket.count if bucket.count is not None else len(source_logs)),
+            "event_type": _event_type_label(bucket.event_type),
+            "scene": _scene_name(bucket.scene_id),
+            "rule_name": str(snapshot.get("name") or ""),
+            "start_time": _format_local_datetime(bucket.window_start),
+            "end_time": _format_local_datetime(bucket.window_end),
+            "item_list": _build_convergence_item_list(bucket, source_logs),
+            "url": _convergence_url(),
+        }
+    }
+
+
+def _create_bucket_output_log(bucket: NoticeConvergenceBucket, source_logs: List[NoticeLogV2]) -> NoticeLogV2:
+    dedup_key = _bucket_output_dedup_key(bucket)
+    existing = NoticeLogV2.objects.filter(dedup_key=dedup_key).first()
+    if existing:
+        return existing
+    receiver = _resolve_bucket_receiver(bucket, source_logs)
+    source = source_logs[0]
+    is_summary = int(bucket.count or 0) >= 2
+    defaults = {
+        "relate_type": source.relate_type or RelateType.RISK.value,
+        "relate_id": source.relate_id,
+        "agg_key": None if is_summary else source.agg_key,
+        "msg_type": [bucket.channel],
+        "receivers": [receiver],
+        "original_receivers": [receiver],
+        "event_type": bucket.event_type,
+        "converge_status": ConvergeStatus.SUMMARY.value if is_summary else ConvergeStatus.NORMAL.value,
+        "is_test": False,
+        "dedup_key": dedup_key,
+    }
+    try:
+        with transaction.atomic():
+            return NoticeLogV2.objects.create(**defaults)
+    except IntegrityError:
+        existing = NoticeLogV2.objects.filter(dedup_key=dedup_key).first()
+        if existing:
+            return existing
+        raise
+
+
+def _dispatch_bucket_output(bucket: NoticeConvergenceBucket, source_logs: List[NoticeLogV2]) -> Optional[int]:
+    if not source_logs:
+        _mark_bucket_failed(bucket.id)
+        return None
+    is_summary = int(bucket.count or 0) >= 2
+    summary_context = build_convergence_context(bucket, source_logs) if is_summary else None
+    output = _find_bucket_output_log(bucket) or _create_bucket_output_log(bucket, source_logs)
+    if output.schedule_result is True:
+        _delete_bucket(bucket.id)
+        return output.id
+    if output.schedule_at is not None and output.schedule_result is False:
+        _mark_bucket_failed(bucket.id)
+        return output.id
+    NoticeConvergenceBucket.objects.filter(id=bucket.id).update(updated_at=timezone.now())
+    _enqueue_notice_batch([output.id], context=summary_context, bucket_id=bucket.id)
+    return output.id
+
+
+def settle_convergence_bucket(bucket_id: Any) -> Optional[int]:
+    """抢占并结算单个到期收敛桶。"""
+    now = timezone.now()
+    claimed = NoticeConvergenceBucket.objects.filter(id=bucket_id, status=ConvergeBucketStatus.ACTIVE.value,).update(
+        status=ConvergeBucketStatus.SENDING.value,
+        active_key=None,
+        updated_at=now,
+    )
+    if not claimed:
+        return None
+    bucket = NoticeConvergenceBucket.objects.filter(id=bucket_id).first()
+    if not bucket:
+        return None
+    try:
+        source_logs = _bucket_source_logs(bucket)
+        return _dispatch_bucket_output(bucket, source_logs)
+    except Exception:  # NOCC:broad-except(结算失败需标记桶 failed 保留补偿)
+        logger.exception("[NoticeConvergence] settle bucket failed bucket_id=%s", bucket_id)
+        _mark_bucket_failed(bucket_id)
+        return None
+
+
+def recover_convergence_bucket(bucket: NoticeConvergenceBucket) -> Optional[int]:
+    """恢复 sending 超时桶：复用已有出窗行，不重复插入。"""
+    try:
+        output = _find_bucket_output_log(bucket)
+        if output:
+            if output.schedule_result is True:
+                _delete_bucket(bucket.id)
+                return output.id
+            if output.schedule_at is not None and output.schedule_result is False:
+                _mark_bucket_failed(bucket.id)
+                return output.id
+        source_logs = _bucket_source_logs(bucket)
+        if not source_logs:
+            _mark_bucket_failed(bucket.id)
+            return None
+        return _dispatch_bucket_output(bucket, source_logs)
+    except Exception:  # NOCC:broad-except(恢复失败需标记桶 failed 保留补偿)
+        logger.exception("[NoticeConvergence] recover bucket failed bucket_id=%s", bucket.id)
+        _mark_bucket_failed(bucket.id)
+        return None
+
+
+def settle_due_convergence_buckets() -> dict:
+    """周期任务：结算到期桶，并恢复 sending 超时桶。"""
+    now = timezone.now()
+    due_ids = list(
+        NoticeConvergenceBucket.objects.filter(
+            status=ConvergeBucketStatus.ACTIVE.value,
+            window_end__lte=now,
+        )
+        .order_by("window_end", "id")
+        .values_list("id", flat=True)[:100]
+    )
+    settled = 0
+    for bucket_id in due_ids:
+        if settle_convergence_bucket(bucket_id) is not None:
+            settled += 1
+
+    timeout_at = now - timedelta(minutes=NOTICE_CONVERGENCE_SENDING_TIMEOUT_MINUTES)
+    stuck_buckets = list(
+        NoticeConvergenceBucket.objects.filter(
+            status=ConvergeBucketStatus.SENDING.value,
+            updated_at__lte=timeout_at,
+        ).order_by("updated_at", "id")[:100]
+    )
+    recovered = 0
+    for bucket in stuck_buckets:
+        if recover_convergence_bucket(bucket) is not None:
+            recovered += 1
+    return {"settled": settled, "recovered": recovered}
