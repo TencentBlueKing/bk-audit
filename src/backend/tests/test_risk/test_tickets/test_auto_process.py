@@ -715,6 +715,38 @@ class AutoProcessTest(TicketTest):
     @mock.patch(
         "services.web.risk.handlers.ticket.RiskFlowBaseHandler.notice_current_operator", mock.Mock(return_value=None)
     )
+    def test_reused_finished_node_does_not_overwrite_concurrent_detail_refresh(self):
+        """已完成节点复用本地终态时跳过重复保存，不能覆盖详情补查刚写入的 REVOKED/耗时。"""
+        with RiskContext() as risk:
+            risk.status = RiskStatus.AUTO_PROCESS
+            risk.save(update_fields=["status"])
+            node = self._create_node(
+                risk,
+                AutoProcess.__name__,
+                1,
+                {
+                    "task": {"task_id": "old-task"},
+                    "status": {"state": SOPSTaskStatus.FAILED.value},
+                },
+                status=TicketNodeStatus.FINISHED,
+            )
+            handler = AutoProcess(risk_id=risk.risk_id, operator="admin")
+
+            def refresh_detail(process_result, task_id=""):
+                current = TicketNode.objects.get(id=node.id)
+                process_result_db = dict(current.process_result or {})
+                process_result_db["status"] = {"state": SOPSTaskStatus.REVOKED.value}
+                process_result_db["duration"] = 17
+                TicketNode.objects.filter(id=node.id).update(process_result=process_result_db, duration=17)
+                return process_result
+
+            with mock.patch.object(handler, "_attach_failure_hint", side_effect=refresh_detail):
+                handler._refresh_existing_task()
+            node.refresh_from_db()
+            self.assertEqual(node.process_result["status"]["state"], SOPSTaskStatus.REVOKED.value)
+            self.assertEqual(node.process_result["duration"], 17)
+            self.assertEqual(node.duration, 17)
+
     def test_refresh_writes_terminal_state_to_owning_node(self):
         """自动轮询发现任务已结束时，终态写回持有任务的节点，不写到后来的人工节点，也不另建任务。"""
         with RuleContext(pa_info={"need_approve": False}) as (_, rule):

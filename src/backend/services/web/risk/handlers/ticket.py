@@ -1227,7 +1227,8 @@ class AutoProcess(RiskFlowBaseHandler):
         # 查询状态是幂等操作。异常统一抛出，由 process_one_risk 计数并封顶转人工，
         # 避免依赖不稳定的错误码/HTTP 状态码分类。
         existing_status = ((node.process_result or {}).get("status") or {}) if node is not None else {}
-        if existing_status.get("state") in SOPSTaskStatus.get_finished_status():
+        reused_terminal = existing_status.get("state") in SOPSTaskStatus.get_finished_status()
+        if reused_terminal:
             # 回调/同步已写入终态时直接复用，避免链式推进再次回源 SOPS。
             status = existing_status
         else:
@@ -1258,7 +1259,9 @@ class AutoProcess(RiskFlowBaseHandler):
         process_result = self._attach_failure_hint(process_result, task_id=task_id)
         # 本地 RUNNING 只是候选。真实状态已结束时立刻标完成，后续不再凭这个字段复用。
         # 本轮仍返回终态，风险状态机才能离开自动处理，而不会另建一条任务。
-        if status.get("state") in SOPSTaskStatus.get_finished_status():
+        if status.get("state") in SOPSTaskStatus.get_finished_status() and not (
+            reused_terminal and node is not None and node.status == TicketNodeStatus.FINISHED
+        ):
             self._close_finished_task_node(node, process_result)
         return process_result
 
