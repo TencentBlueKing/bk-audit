@@ -288,7 +288,8 @@
   });
   const spaceTypeId = computed(() => {
     if (localFormData.value.bk_biz_id && bizList.value.length) {
-      return bizList.value.filter(item => Number(item.id) === localFormData.value.bk_biz_id)[0].space_type_id;
+      const matched = bizList.value.find(item => Number(item.id) === Number(localFormData.value.bk_biz_id));
+      return matched?.space_type_id || '';
     }
     return '';
   });
@@ -304,6 +305,9 @@
       },
       defaultValue: new CollectorDetailModel(),
       manual: true,
+      onFinally: () => {
+        isEditDataLoading.value = false;
+      },
       onSuccess: (data) => {
         localFormData.value.collector_config_id = data.collector_config_id;
         localFormData.value.collector_config_name = data.collector_config_name;
@@ -326,7 +330,6 @@
         }
         editCollectorData = data;
         editCollectorFormDataClone = _.cloneDeep(localFormData.value);
-        isEditDataLoading.value = false;
 
         // 触发更改steps
         // emits('changeEnvironment', data.environment);
@@ -357,6 +360,12 @@
       isSpacePermissionLoading.value = false;
       return;
     }
+    // 编辑页所属空间只读，不再对全部空间并发鉴权，避免无权限进入时把页面打满
+    if (isEditMode) {
+      initBizList.value = _.cloneDeep(bizList.value);
+      isSpacePermissionLoading.value = false;
+      return;
+    }
     isSpacePermissionLoading.value = true;
 
     // 全部 check 完成前不写入单项权限，避免先显示无权再变成有权
@@ -365,6 +374,9 @@
         const data = await IamManageService.check({
           action_ids: 'create_collection_v2_bk_log',
           resources: String(item.id),
+        }, {
+          catchError: true,
+          silent: true,
         });
         return Boolean(data.create_collection_v2_bk_log);
       } catch {

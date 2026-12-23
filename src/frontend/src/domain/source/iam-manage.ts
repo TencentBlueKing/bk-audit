@@ -16,9 +16,40 @@
 */
 import type ApplyDataModel from '@model/iam/apply-data';
 
-import Request from '@utils/request';
+import Request, {
+  type IRequestPayload,
+} from '@utils/request';
 
 import ModuleBase from './module-base';
+
+const PERMISSION_CHECK_CONCURRENCY = 4;
+const permissionCheckQueue: Array<() => void> = [];
+const permissionCheckInflight = new Map<string, Promise<unknown>>();
+let permissionCheckActive = 0;
+
+const permissionCheckKey = (params: { action_ids: string, resources?: string }) => (
+  `${params.action_ids}::${params.resources ?? ''}`
+);
+
+const runPermissionCheck = <T>(task: () => Promise<T>) => new Promise<T>((resolve, reject) => {
+  const start = () => {
+    permissionCheckActive += 1;
+    task()
+      .then(resolve, reject)
+      .finally(() => {
+        permissionCheckActive -= 1;
+        const next = permissionCheckQueue.shift();
+        if (next) {
+          next();
+        }
+      });
+  };
+  if (permissionCheckActive < PERMISSION_CHECK_CONCURRENCY) {
+    start();
+    return;
+  }
+  permissionCheckQueue.push(start);
+});
 
 class Iam extends ModuleBase {
   constructor() {
@@ -27,10 +58,20 @@ class Iam extends ModuleBase {
   }
 
   // 检查当前用户对该动作是否有权限
-  check(params: { action_ids: string, resources?: string }) {
-    return Request.get<Record<string, boolean>>(`${this.path}/permission/check/`, {
+  check(params: { action_ids: string, resources?: string }, payload = {} as IRequestPayload) {
+    const key = permissionCheckKey(params);
+    const cached = permissionCheckInflight.get(key);
+    if (cached) {
+      return cached as ReturnType<typeof Request.get<Record<string, boolean>>>;
+    }
+    const request = runPermissionCheck(() => Request.get<Record<string, boolean>>(`${this.path}/permission/check/`, {
       params,
+      payload,
+    })).finally(() => {
+      permissionCheckInflight.delete(key);
     });
+    permissionCheckInflight.set(key, request);
+    return request;
   }
   // 检查当前用户是否拥有任意权限策略
   checkAny(params: { action_ids: string }) {
