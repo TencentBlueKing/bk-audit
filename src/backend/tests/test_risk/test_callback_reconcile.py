@@ -2,6 +2,7 @@
 """回调接入后的周期兜底候选与回调幂等测试。"""
 
 import datetime
+import time
 from typing import Optional
 from unittest import mock
 
@@ -10,11 +11,13 @@ from django.conf import settings
 from django.utils import timezone
 
 from apps.sops.constants import SOPSTaskStatus
+from core.exceptions import RiskStatusInvalid
 from services.web.risk.constants import RiskStatus, TicketNodeStatus
 from services.web.risk.handlers.ticket import AutoProcess
 from services.web.risk.models import Risk, TicketNode
 from services.web.risk.tasks import (
     _build_process_risk_candidates,
+    _build_process_task_kwargs,
     apply_sops_task_callback,
     process_one_risk,
     refresh_auto_process_detail,
@@ -131,8 +134,22 @@ class CallbackReconcileTest(TestCase):
             callback_token="t5",
             last_synced_at=now,
         )
+        auto_old_running_new_finished = self._create_risk(RiskStatus.AUTO_PROCESS, "auto-old-running-new-finished")
+        self._create_node(
+            auto_old_running_new_finished,
+            "AutoProcess",
+            status=TicketNodeStatus.RUNNING,
+            timestamp=1,
+        )
+        new_finished = self._create_node(
+            auto_old_running_new_finished,
+            "AutoProcess",
+            status=TicketNodeStatus.FINISHED,
+            timestamp=2,
+        )
 
-        candidate_ids = set(_build_process_risk_candidates().values_list("risk_id", flat=True))
+        candidates = _build_process_risk_candidates()
+        candidate_ids = set(candidates.values_list("risk_id", flat=True))
         self.assertEqual(
             candidate_ids,
             {
@@ -140,7 +157,14 @@ class CallbackReconcileTest(TestCase):
                 approve_finished.risk_id,
                 approve_missing.risk_id,
                 auto_finished.risk_id,
+                auto_old_running_new_finished.risk_id,
             },
+        )
+        candidate = candidates.get(risk_id=auto_old_running_new_finished.risk_id)
+        self.assertEqual(str(candidate.latest_task_id), str(new_finished.id))
+        self.assertEqual(
+            _build_process_task_kwargs(candidate)["trigger_node_id"],
+            str(new_finished.id),
         )
         self.assertNotIn(approve_fresh.risk_id, candidate_ids)
         self.assertNotIn(approve_stale.risk_id, candidate_ids)
@@ -568,6 +592,12 @@ class CallbackReconcileTest(TestCase):
         }
         node.process_result = {"task": {"task_id": "task-retry2"}, "status": running_with_failed_child}
         node.save(update_fields=["process_result"])
+        retry_finished_at = []
+
+        def operate_node(**kwargs):
+            time.sleep(0.01)
+            retry_finished_at.append(time.time())
+
         with (
             mock.patch(
                 "services.web.risk.resources.risk.api.bk_sops.get_task_status",
@@ -577,7 +607,10 @@ class CallbackReconcileTest(TestCase):
                 "services.web.risk.resources.risk.api.bk_sops.get_node_data",
                 mock.Mock(return_value={"inputs": {}}),
             ),
-            mock.patch("services.web.risk.resources.risk.api.bk_sops.operate_node"),
+            mock.patch(
+                "services.web.risk.resources.risk.api.bk_sops.operate_node",
+                side_effect=operate_node,
+            ),
             mock.patch("services.web.risk.resources.risk.sync_auto_result.apply_async"),
             mock.patch("services.web.risk.resources.risk.get_request_username", return_value="tester"),
         ):
@@ -585,6 +618,7 @@ class CallbackReconcileTest(TestCase):
 
         node.refresh_from_db()
         self.assertEqual(node.status, TicketNodeStatus.RUNNING)
+        self.assertGreaterEqual(node.process_result["last_retry_at"], retry_finished_at[-1])
         self.assertEqual(node.process_result["status"]["state"], SOPSTaskStatus.RUNNING.value)
         execution_round = node.process_result["execution_round"]
         with (
@@ -596,6 +630,35 @@ class CallbackReconcileTest(TestCase):
         self.assertEqual(node.status, TicketNodeStatus.FINISHED)
         self.assertEqual(node.process_result["status"]["state"], SOPSTaskStatus.FINISHED.value)
         mock_process.assert_called_once_with(risk_id=risk.risk_id, trigger_node_id=str(node.id))
+
+    def test_retry_rejected_does_not_overwrite_concurrent_callback_success(self):
+        risk = self._create_risk(RiskStatus.AUTO_PROCESS, "retry-reject-concurrent-success")
+        node = self._create_node(risk, "AutoProcess", callback_token="retry-reject-token")
+        node.process_result = {
+            "task": {"task_id": "task-retry-reject"},
+            "status": {"state": SOPSTaskStatus.FAILED.value},
+        }
+        node.save(update_fields=["process_result"])
+
+        def get_task_status(**kwargs):
+            current = TicketNode.objects.get(id=node.id)
+            process_result = dict(current.process_result or {})
+            process_result["status"] = {"state": SOPSTaskStatus.FINISHED.value}
+            TicketNode.objects.filter(id=node.id).update(
+                status=TicketNodeStatus.FINISHED,
+                process_result=process_result,
+            )
+            return {"state": SOPSTaskStatus.RUNNING.value, "children": {}}
+
+        with mock.patch(
+            "services.web.risk.resources.risk.api.bk_sops.get_task_status",
+            side_effect=get_task_status,
+        ):
+            with self.assertRaises(RiskStatusInvalid):
+                resource.risk.retry_auto_process.perform_request({"risk_id": risk.risk_id, "node_id": node.id})
+        node.refresh_from_db()
+        self.assertEqual(node.status, TicketNodeStatus.FINISHED)
+        self.assertEqual(node.process_result["status"]["state"], SOPSTaskStatus.FINISHED.value)
 
     def test_first_round_failed_callback_can_refine_to_revoked(self):
         risk = self._create_risk(RiskStatus.AUTO_PROCESS, "first-round-revoked")

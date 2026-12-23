@@ -34,7 +34,7 @@ from celery.schedules import crontab
 from django.conf import settings
 from django.core.cache import cache as _cache
 from django.db import transaction
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import OuterRef, Q, Subquery
 from django.utils import timezone
 from django.utils.translation import gettext
 from django_redis.client import DefaultClient
@@ -722,33 +722,47 @@ _PROCESS_LOCK_RETRY_MAX = 3
 
 
 def _build_process_risk_candidates():
-    """构造 process_risk_ticket 候选：只兜底本地状态推进异常，不轮询正常等待中的单。"""
+    """构造 process_risk_ticket 候选：按最新正式审批/套餐节点判断，旧 RUNNING 节点不挡住新节点补偿。"""
 
-    pending_approve = Exists(
-        TicketNode.objects.filter(
-            risk_id=OuterRef("risk_id"),
-            action=ForApprove.__name__,
-            status=TicketNodeStatus.RUNNING,
-            is_test=False,
-        )
-    )
-    pending_auto = Exists(
-        TicketNode.objects.filter(
-            risk_id=OuterRef("risk_id"),
-            action=AutoProcess.__name__,
-            status=TicketNodeStatus.RUNNING,
-            is_test=False,
-        )
-    )
+    latest_task_node = TicketNode.objects.filter(
+        risk_id=OuterRef("risk_id"),
+        action__in=[ForApprove.__name__, AutoProcess.__name__],
+        is_test=False,
+    ).order_by("-timestamp", "-id")
+    latest_task_status = Subquery(latest_task_node.values("status")[:1])
+    latest_task_id = Subquery(latest_task_node.values("id")[:1])
+    latest_task_action = Subquery(latest_task_node.values("action")[:1])
     return (
         Risk.objects.filter(strategy__is_formal=True)
+        .annotate(
+            latest_task_status=latest_task_status,
+            latest_task_id=latest_task_id,
+            latest_task_action=latest_task_action,
+        )
         .filter(
             Q(status=RiskStatus.NEW)
-            | (Q(status=RiskStatus.FOR_APPROVE) & ~pending_approve)
-            | (Q(status=RiskStatus.AUTO_PROCESS) & ~pending_auto)
+            | (
+                Q(status__in=[RiskStatus.FOR_APPROVE, RiskStatus.AUTO_PROCESS])
+                & (Q(latest_task_status__isnull=True) | ~Q(latest_task_status=TicketNodeStatus.RUNNING))
+            )
         )
-        .only("risk_id", "strategy")
+        .only("risk_id", "strategy", "status")
     )
+
+
+def _build_process_task_kwargs(risk) -> dict:
+    """周期补偿按当前有效节点触发，避免无 trigger 时优先选中旧 RUNNING 节点。"""
+
+    kwargs = {"risk_id": risk.risk_id}
+    expected_action = {
+        RiskStatus.FOR_APPROVE: ForApprove.__name__,
+        RiskStatus.AUTO_PROCESS: AutoProcess.__name__,
+    }.get(risk.status)
+    if expected_action and getattr(risk, "latest_task_action", None) == expected_action:
+        trigger_node_id = getattr(risk, "latest_task_id", None)
+        if trigger_node_id:
+            kwargs["trigger_node_id"] = str(trigger_node_id)
+    return kwargs
 
 
 @periodic_task(
@@ -780,7 +794,7 @@ def process_risk_ticket(*, risk_id: str = None, manual: bool = False):
         jitter = max(float(settings.SOPS_SYNC_FANOUT_JITTER or 0), 0.0)
         for index, risk in enumerate(risks.iterator()):
             process_one_risk.apply_async(
-                kwargs={"risk_id": risk.risk_id},
+                kwargs=_build_process_task_kwargs(risk),
                 countdown=index / rate + random.uniform(0, jitter),
             )
             logger_celery.info("[ProcessRiskTicket] Scheduled %s", risk.risk_id)
@@ -788,13 +802,14 @@ def process_risk_ticket(*, risk_id: str = None, manual: bool = False):
 
     # 逐个处理
     for risk in risks:
+        task_kwargs = _build_process_task_kwargs(risk)
         # manual=True 来自请求线程（手动建单），必须 delay，链式不允许跑在请求线程
         if manual or settings.ENABLE_MULTI_PROCESS_RISK:
-            process_one_risk.delay(risk_id=risk.risk_id)
+            process_one_risk.delay(**task_kwargs)
             logger_celery.info("[ProcessRiskTicket] Scheduled %s", risk.risk_id)
         else:
             logger_celery.info("[ProcessRiskTicket] Sync-Running %s", risk.risk_id)
-            process_one_risk(risk_id=risk.risk_id)
+            process_one_risk(**task_kwargs)
 
 
 # 风险仍处于自动流转的状态；只有离开这些状态才清除失败计数
