@@ -643,6 +643,7 @@ GLOBAL_CHOICES = {
         {'id': 'number_input', 'name': '数字输入框'},
         {'id': 'time_range_select', 'name': '时间范围选择器'},
         {'id': 'time_select', 'name': '时间选择器'},
+        {'id': 'single_person_select', 'name': '单选人员选择器'},
         {'id': 'person_select', 'name': '人员选择器'},
         {'id': 'multiselect', 'name': '下拉列表'},
     ],
