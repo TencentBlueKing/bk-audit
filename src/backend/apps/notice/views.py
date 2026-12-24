@@ -18,9 +18,21 @@ to the current version of the project delivered to anyone in the future.
 
 from bk_resource import resource
 from bk_resource.viewsets import ResourceRoute, ResourceViewSet
+from drf_spectacular.utils import extend_schema
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.notice.serializers import (
+    ListPlatformTemplatesRequestSerializer,
+    NotificationSettingsResponseSerializer,
+    PlatformTemplateItemSerializer,
+    PreviewPlatformTemplateBodySerializer,
+    PreviewPlatformTemplateResponseSerializer,
+    TestSendPlatformTemplateBodySerializer,
+    TestSendPlatformTemplateResponseSerializer,
+    UpdateNotificationSettingsRequestSerializer,
+    UpdatePlatformTemplateBodySerializer,
+)
 from apps.permission.handlers.actions import ActionEnum
 from apps.permission.handlers.drf import (
     IAMPermission,
@@ -154,31 +166,49 @@ class PlatformNotificationBaseView(APIView):
 
 
 class PlatformNotificationSettingsView(PlatformNotificationBaseView):
+    @extend_schema(responses=NotificationSettingsResponseSerializer)
     def get(self, request):
         return Response(resource.notice.get_notification_settings.request({}, _request=request))
 
+    @extend_schema(
+        request=UpdateNotificationSettingsRequestSerializer,
+        responses=NotificationSettingsResponseSerializer,
+    )
     def put(self, request):
         return Response(resource.notice.update_notification_settings.request(request.data, _request=request))
 
 
 class PlatformNotificationTemplatesView(PlatformNotificationBaseView):
+    @extend_schema(
+        parameters=[ListPlatformTemplatesRequestSerializer],
+        responses=PlatformTemplateItemSerializer(many=True),
+    )
     def get(self, request):
         data = request.query_params.dict()
         return Response(resource.notice.list_platform_templates.request(data, _request=request))
 
 
 class PlatformNotificationTemplateDetailView(PlatformNotificationBaseView):
+    @extend_schema(
+        request=UpdatePlatformTemplateBodySerializer,
+        responses=PlatformTemplateItemSerializer,
+    )
     def patch(self, request, template_type, channel):
         data = dict(request.data)
         data.update({"template_type": template_type, "channel": channel})
         return Response(resource.notice.update_platform_template.request(data, _request=request))
 
+    @extend_schema(responses={200: PlatformTemplateItemSerializer})
     def delete(self, request, template_type, channel):
         data = {"template_type": template_type, "channel": channel}
         return Response(resource.notice.restore_platform_template.request(data, _request=request))
 
 
 class PlatformNotificationTemplatePreviewView(PlatformNotificationBaseView):
+    @extend_schema(
+        request=PreviewPlatformTemplateBodySerializer,
+        responses=PreviewPlatformTemplateResponseSerializer,
+    )
     def post(self, request, template_type, channel):
         data = dict(request.data)
         data.update({"template_type": template_type, "channel": channel})
@@ -186,6 +216,10 @@ class PlatformNotificationTemplatePreviewView(PlatformNotificationBaseView):
 
 
 class PlatformNotificationTemplateTestSendView(PlatformNotificationBaseView):
+    @extend_schema(
+        request=TestSendPlatformTemplateBodySerializer,
+        responses=TestSendPlatformTemplateResponseSerializer,
+    )
     def post(self, request, template_type, channel):
         data = dict(request.data)
         data.update({"template_type": template_type, "channel": channel})

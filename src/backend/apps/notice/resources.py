@@ -422,12 +422,51 @@ class RestorePlatformTemplate(NoticeMeta):
             raise ValidationError(error.errors)
 
 
+def _collect_preview_extra_variables(validated_request_data: dict) -> set:
+    """收集预览/测试发送需要额外允许的事件字段（来自策略配置、风险数据或草稿表单字段）。"""
+    from apps.notice.template_engine import collect_risk_event_field_names
+    from apps.notice.template_variables import (
+        build_event_variable_token,
+        collect_strategy_event_variables,
+    )
+
+    extra_variables = set()
+    for field_name in validated_request_data.get("event_fields") or []:
+        if isinstance(field_name, str) and field_name.strip():
+            extra_variables.add(build_event_variable_token(field_name.strip()))
+
+    requested_strategy_id = validated_request_data.get("strategy_id")
+    strategy_id = requested_strategy_id
+    risk_id = validated_request_data.get("risk_id")
+    if risk_id:
+        from services.web.risk.models import Risk
+
+        risk = Risk.objects.filter(risk_id=risk_id).first()
+        if risk is not None:
+            if not strategy_id:
+                strategy_id = getattr(risk, "strategy_id", None)
+            for field_name in collect_risk_event_field_names(risk):
+                extra_variables.add(build_event_variable_token(field_name))
+
+    if strategy_id:
+        from services.web.strategy_v2.models import Strategy
+
+        strategy = Strategy.objects.filter(strategy_id=strategy_id).first()
+        if strategy is None:
+            if requested_strategy_id:
+                raise ValidationError({"strategy_id": f"策略不存在: {strategy_id}"})
+        else:
+            extra_variables.update(collect_strategy_event_variables(strategy))
+    return extra_variables
+
+
 class PreviewPlatformTemplate(NoticeMeta):
     name = gettext_lazy("预览平台通知模板")
     RequestSerializer = PreviewPlatformTemplateRequestSerializer
     ResponseSerializer = PreviewPlatformTemplateResponseSerializer
 
     def perform_request(self, validated_request_data):
+        extra_allowed_variables = _collect_preview_extra_variables(validated_request_data)
         try:
             return preview_platform_template(
                 template_type=validated_request_data["template_type"],
@@ -436,6 +475,7 @@ class PreviewPlatformTemplate(NoticeMeta):
                 body=validated_request_data.get("body"),
                 sample_type=validated_request_data.get("sample_type", "default"),
                 risk_id=validated_request_data.get("risk_id"),
+                extra_allowed_variables=extra_allowed_variables,
             )
         except TemplateValidationError as error:
             raise ValidationError(error.errors)
@@ -523,10 +563,9 @@ class SendTestPlatformTemplate(NoticeMeta):
             raise ValidationError({"receivers": "外部邮箱仅支持邮件渠道"})
         risk_id = validated_request_data.get("risk_id") or ""
         sample_type = validated_request_data.get("sample_type") or "default"
-        if risk_id and sample_type == "default":
-            sample_type = "risk"
         if sample_type == "risk" and not risk_id:
             raise ValidationError({"risk_id": "使用风险样例时必须选择风险"})
+        extra_allowed_variables = _collect_preview_extra_variables(validated_request_data)
         try:
             rendered = preview_platform_template(
                 template_type=template_type,
@@ -535,6 +574,7 @@ class SendTestPlatformTemplate(NoticeMeta):
                 body=validated_request_data.get("body"),
                 sample_type=sample_type,
                 risk_id=risk_id or None,
+                extra_allowed_variables=extra_allowed_variables,
             )
         except TemplateValidationError as error:
             raise ValidationError(error.errors)

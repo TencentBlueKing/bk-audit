@@ -405,11 +405,14 @@ class PlatformTemplateItemSerializer(serializers.Serializer):
     updated_at = serializers.DateTimeField(label=gettext_lazy("最近更新时间"), allow_null=True)
 
 
-class UpdatePlatformTemplateRequestSerializer(serializers.Serializer):
-    template_type = serializers.ChoiceField(label=gettext_lazy("模板类型"), choices=TemplateType.choices)
-    channel = serializers.ChoiceField(label=gettext_lazy("模板渠道"), choices=TemplateChannel.choices)
+class UpdatePlatformTemplateBodySerializer(serializers.Serializer):
     title = serializers.CharField(label=gettext_lazy("模板标题"), required=False, allow_blank=True, allow_null=True)
     body = serializers.CharField(label=gettext_lazy("模板正文"), required=True, allow_blank=True)
+
+
+class UpdatePlatformTemplateRequestSerializer(UpdatePlatformTemplateBodySerializer):
+    template_type = serializers.ChoiceField(label=gettext_lazy("模板类型"), choices=TemplateType.choices)
+    channel = serializers.ChoiceField(label=gettext_lazy("模板渠道"), choices=TemplateChannel.choices)
 
 
 class RestorePlatformTemplateRequestSerializer(serializers.Serializer):
@@ -417,15 +420,25 @@ class RestorePlatformTemplateRequestSerializer(serializers.Serializer):
     channel = serializers.ChoiceField(label=gettext_lazy("模板渠道"), choices=TemplateChannel.choices)
 
 
-class PreviewPlatformTemplateRequestSerializer(serializers.Serializer):
-    template_type = serializers.ChoiceField(label=gettext_lazy("模板类型"), choices=TemplateType.choices)
-    channel = serializers.ChoiceField(label=gettext_lazy("模板渠道"), choices=TemplateChannel.choices)
+class PreviewPlatformTemplateBodySerializer(serializers.Serializer):
     title = serializers.CharField(label=gettext_lazy("模板标题"), required=False, allow_blank=True, allow_null=True)
     body = serializers.CharField(label=gettext_lazy("模板正文"), required=False, allow_blank=True, allow_null=True)
     sample_type = serializers.ChoiceField(
         label=gettext_lazy("样例类型"), choices=("risk", "convergence", "default"), default="default"
     )
     risk_id = serializers.CharField(label=gettext_lazy("风险ID"), required=False, allow_blank=True, allow_null=True)
+    strategy_id = serializers.IntegerField(label=gettext_lazy("策略ID"), required=False, allow_null=True)
+    event_fields = serializers.ListField(
+        label=gettext_lazy("事件字段"),
+        child=serializers.CharField(allow_blank=False),
+        required=False,
+        allow_empty=True,
+    )
+
+
+class PreviewPlatformTemplateRequestSerializer(PreviewPlatformTemplateBodySerializer):
+    template_type = serializers.ChoiceField(label=gettext_lazy("模板类型"), choices=TemplateType.choices)
+    channel = serializers.ChoiceField(label=gettext_lazy("模板渠道"), choices=TemplateChannel.choices)
 
 
 class PreviewPlatformTemplateResponseSerializer(serializers.Serializer):
@@ -441,16 +454,13 @@ class TestSendReceiverSerializer(serializers.Serializer):
     value = serializers.CharField(label=gettext_lazy("接收人值"))
 
 
-class TestSendPlatformTemplateRequestSerializer(serializers.Serializer):
+class TestSendPlatformTemplateBodySerializer(PreviewPlatformTemplateBodySerializer):
+    receivers = TestSendReceiverSerializer(label=gettext_lazy("测试接收人"), many=True, allow_empty=False)
+
+
+class TestSendPlatformTemplateRequestSerializer(TestSendPlatformTemplateBodySerializer):
     template_type = serializers.ChoiceField(label=gettext_lazy("模板类型"), choices=TemplateType.choices)
     channel = serializers.ChoiceField(label=gettext_lazy("模板渠道"), choices=TemplateChannel.choices)
-    receivers = TestSendReceiverSerializer(label=gettext_lazy("测试接收人"), many=True, allow_empty=False)
-    title = serializers.CharField(label=gettext_lazy("模板标题"), required=False, allow_blank=True, allow_null=True)
-    body = serializers.CharField(label=gettext_lazy("模板正文"), required=False, allow_blank=True, allow_null=True)
-    sample_type = serializers.ChoiceField(
-        label=gettext_lazy("样例类型"), choices=("risk", "convergence", "default"), default="default"
-    )
-    risk_id = serializers.CharField(label=gettext_lazy("风险ID"), required=False, allow_blank=True, allow_null=True)
 
 
 class TestSendPlatformTemplateResponseSerializer(serializers.Serializer):

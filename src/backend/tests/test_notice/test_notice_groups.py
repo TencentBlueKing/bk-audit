@@ -158,6 +158,27 @@ class NoticeConfigValidatorTests(SimpleTestCase):
     def test_custom_template_accepts_valid_templates(self):
         validate_notice_template_config({"mode": "custom", "templates": self._valid_templates()})
 
+    def test_strategy_template_allows_strategy_event_fields(self):
+        from services.web.strategy_v2.notice_config_validator import (
+            validate_all_notice_configs,
+        )
+
+        templates = self._valid_templates()
+        templates["rtx"]["body"] = "{{ event_data['用户名'] }} {{ event.username }} {{ event_data['user-name'] }}"
+        config = {"mode": "custom", "templates": templates}
+        strategy_data = {
+            "event_data_field_configs": [
+                {"field_name": "用户名"},
+                {"field_name": "username"},
+                {"field_name": "user-name"},
+            ],
+            "event_evidence_field_configs": [],
+        }
+        validate_all_notice_configs([{"notice_template_config": config}], [], strategy_data=strategy_data)
+        templates["rtx"]["body"] = "{{ event_data['unknown'] }}"
+        with self.assertRaises(NoticeConfigError):
+            validate_all_notice_configs([{"notice_template_config": config}], [], strategy_data=strategy_data)
+
     @staticmethod
     def _valid_templates():
         return {

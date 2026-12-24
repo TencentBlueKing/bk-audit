@@ -17,6 +17,7 @@ to the current version of the project delivered to anyone in the future.
 """
 
 import copy
+import json
 import re
 from typing import Dict, List, Optional, Tuple
 
@@ -28,16 +29,77 @@ from jinja2 import TemplateSyntaxError
 from apps.notice.builtin_templates import BUILTIN_TEMPLATES
 from apps.notice.constants import ConvergeStatus, MsgType, TemplateChannel, TemplateType
 from apps.notice.models import NoticePlatformTemplate
-from apps.notice.template_variables import DEFAULT_SAMPLE_CONTEXT, get_allowed_variables
+from apps.notice.template_variables import (
+    DEFAULT_SAMPLE_CONTEXT,
+    EVENT_FIELD_IDENTIFIER_PATTERN,
+    EVENT_FIELD_IDENTIFIER_RE,
+    build_event_variable_token,
+    get_allowed_variables,
+)
 from core.render import Jinja2Renderer, VariableUndefined
 
 _VARIABLE_EXPR_RE = re.compile(r"\{\{\s*(.*?)\s*\}\}", re.S)
-_VARIABLE_TOKEN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$")
+_IDENTIFIER_RE = rf"(?:{EVENT_FIELD_IDENTIFIER_PATTERN})"
+_VARIABLE_TOKEN_RE = re.compile(
+    r"^(?:" + _IDENTIFIER_RE + r"(?:\." + _IDENTIFIER_RE + r")+|event_data\[\s*['\"][^'\"]+['\"]\s*\])$"
+)
+_EVENT_DATA_BRACKET_TOKEN_RE = re.compile(r"^event_data\[\s*['\"]([^'\"]+)['\"]\s*\]$")
 _PLACEHOLDER_RE = re.compile(r"__NOTICE_VAR_(\d+)__")
 
 _HTML_TAGS = {"h1", "h2", "h3", "p", "ul", "ol", "li", "a", "strong", "em", "u", "hr", "br"}
 _HTML_ATTRIBUTES = {"a": {"href", "title", "target", "rel"}}
 _HTML_OPTIONS = {"tags": _HTML_TAGS, "attributes": _HTML_ATTRIBUTES, "strip_comments": True, "link_rel": None}
+
+
+class TemplateNamespace:
+    """模板安全命名空间：属性/下标取值优先字段，避免 items/keys 等 dict 方法冲突。"""
+
+    def __init__(self, data: Optional[dict] = None):
+        object.__setattr__(self, "_data", data or {})
+
+    def __getattr__(self, name: str):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return object.__getattribute__(self, "_data").get(name, "")
+
+    def __getitem__(self, key):
+        return object.__getattribute__(self, "_data").get(key, "")
+
+    def __iter__(self):
+        return iter(object.__getattribute__(self, "_data"))
+
+    def __len__(self):
+        return len(object.__getattribute__(self, "_data"))
+
+    def __bool__(self):
+        return True
+
+    def __str__(self):
+        return json.dumps(object.__getattribute__(self, "_data"), ensure_ascii=False, default=str)
+
+
+def _wrap_template_value(value):
+    if isinstance(value, TemplateNamespace):
+        return value
+    if isinstance(value, dict):
+        return TemplateNamespace({key: _wrap_template_value(item) for key, item in value.items()})
+    if isinstance(value, list):
+        return [_wrap_template_value(item) for item in value]
+    return value
+
+
+def _normalize_variable_token(token: str) -> str:
+    """把 event_data['字段'] / event.字段 统一为事件字段标准变量写法。"""
+    match = _EVENT_DATA_BRACKET_TOKEN_RE.match(token)
+    if match:
+        return build_event_variable_token(match.group(1))
+    if token.startswith("event_data."):
+        return build_event_variable_token(token[len("event_data.") :])
+    if token.startswith("event."):
+        field_name = token[len("event.") :]
+        if EVENT_FIELD_IDENTIFIER_RE.match(field_name):
+            return token
+    return token
 
 
 class TemplateRenderError(Exception):
@@ -95,7 +157,13 @@ def sanitize_mail_body(body: str) -> str:
     return _restore_variables(cleaned, placeholders)
 
 
-def validate_template(template_type: str, channel: str, title: Optional[str], body: Optional[str]) -> dict:
+def validate_template(
+    template_type: str,
+    channel: str,
+    title: Optional[str],
+    body: Optional[str],
+    extra_allowed_variables: Optional[set] = None,
+) -> dict:
     title = title or ""
     body = body or ""
     errors: List[str] = []
@@ -106,12 +174,12 @@ def validate_template(template_type: str, channel: str, title: Optional[str], bo
     if errors:
         return {"title": title, "body": body, "missing_variables": [], "errors": errors}
 
-    allowed = get_allowed_variables(template_type)
+    allowed = get_allowed_variables(template_type, extra_variables=extra_allowed_variables)
     for field_name, value in (("title", title), ("body", body)):
         tokens, token_errors = extract_template_variables(value)
         errors.extend(token_errors)
         for token in tokens:
-            if token not in allowed:
+            if _normalize_variable_token(token) not in allowed:
                 errors.append(f"{field_name} 中的变量 {token} 不适用于 {template_type}")
 
     if channel == TemplateChannel.MAIL.value and not title.strip():
@@ -146,9 +214,13 @@ def render_template(
         undefined=VariableUndefined,
         autoescape=mapped_channel == TemplateChannel.MAIL.value,
     )
+    render_context = dict(context or {})
+    for namespace_key in ("event", "event_data"):
+        if namespace_key in render_context:
+            render_context[namespace_key] = _wrap_template_value(render_context[namespace_key])
     try:
-        rendered_title = title_renderer.env.from_string(title or "").render(context) if title else ""
-        rendered_body = body_renderer.env.from_string(body or "").render(context)
+        rendered_title = title_renderer.env.from_string(title or "").render(render_context) if title else ""
+        rendered_body = body_renderer.env.from_string(body or "").render(render_context)
     except Exception as error:  # NOCC:broad-except(模板渲染失败需统一转 TemplateRenderError)
         raise TemplateRenderError(str(error)) from error
 
@@ -355,6 +427,99 @@ def build_deadline_context(risk_id: str) -> dict:
     }
 
 
+def _normalize_event_value(value):
+    """事件字段值归一：空值为空串，列表逗号拼接，字典保留结构继续可下标访问。"""
+    if value is None:
+        return ""
+    if isinstance(value, dict):
+        return {str(key): _normalize_event_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        parts = []
+        for item in value:
+            normalized = _normalize_event_value(item)
+            if isinstance(normalized, (dict, list)):
+                parts.append(json.dumps(normalized, ensure_ascii=False, default=str))
+            elif normalized != "":
+                parts.append(str(normalized))
+        return ",".join(parts)
+    if isinstance(value, (int, float, bool)):
+        return value
+    return str(value)
+
+
+def _format_event_value(value) -> str:
+    normalized = _normalize_event_value(value)
+    if isinstance(normalized, (dict, list)):
+        return json.dumps(normalized, ensure_ascii=False, default=str)
+    return str(normalized)
+
+
+def _format_datetime(value) -> str:
+    if not value:
+        return ""
+    try:
+        return value.strftime("%Y-%m-%d %H:%M:%S")
+    except Exception:
+        return str(value)
+
+
+def _parse_event_data(value) -> dict:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            value = {}
+    return value if isinstance(value, dict) else {}
+
+
+def _parse_event_evidence(value):
+    if not value:
+        return {}
+    try:
+        evidence = json.loads(value) if isinstance(value, str) else value
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return {}
+    if isinstance(evidence, list):
+        evidence = evidence[0] if evidence else {}
+    return evidence if isinstance(evidence, dict) else {}
+
+
+def collect_risk_event_field_names(risk) -> set:
+    """收集风险事件数据/证据中的字段名，兼容 JSON 字符串和列表证据。"""
+    names = set()
+    event_data = _parse_event_data(getattr(risk, "event_data", None))
+    event_evidence = _parse_event_evidence(getattr(risk, "event_evidence", None))
+    for key in list(event_data.keys()) + list(event_evidence.keys()):
+        if key:
+            names.add(str(key))
+    return names
+
+
+def build_event_context(risk) -> dict:
+    """构建事件字段上下文：事件基础字段 + 事件扩展字段（event_data / event_evidence）。"""
+    event_data = _normalize_event_value(_parse_event_data(getattr(risk, "event_data", None)))
+    event_evidence = _normalize_event_value(_parse_event_evidence(getattr(risk, "event_evidence", None)))
+    event_context = {
+        "raw_event_id": _format_event_value(getattr(risk, "raw_event_id", "")),
+        "operator": _format_people(getattr(risk, "operator", None)),
+        "event_time": _format_datetime(getattr(risk, "event_time", None)),
+        "event_source": _format_event_value(getattr(risk, "event_source", "")),
+        "strategy_id": _format_event_value(getattr(risk, "strategy_id", "")),
+        "strategy_rule_id": _format_event_value(getattr(risk, "strategy_rule_id", "")),
+        "event_content": _format_event_value(getattr(risk, "event_content", "")),
+        "event_type": _format_event_value(getattr(risk, "event_type", None)),
+        "event_data": event_data,
+        "event_evidence": event_evidence,
+    }
+    for key, value in (event_data or {}).items():
+        if isinstance(key, str) and key and key not in event_context:
+            event_context[key] = value
+    for key, value in (event_evidence or {}).items():
+        if isinstance(key, str) and key and key not in event_context:
+            event_context[key] = value
+    return event_context
+
+
 def get_sample_context(sample_type: str = "default", risk_id: Optional[str] = None) -> dict:
     context = copy.deepcopy(DEFAULT_SAMPLE_CONTEXT)
     if sample_type != "risk" or not risk_id:
@@ -384,6 +549,14 @@ def get_sample_context(sample_type: str = "default", risk_id: Optional[str] = No
         if risk.scene_id:
             scene_name = Scene.objects.filter(scene_id=risk.scene_id).values_list("name", flat=True).first() or ""
         strategy_name = str(risk.strategy.strategy_name) if getattr(risk, "strategy", None) else ""
+        risk_tags = ""
+        if hasattr(risk, "get_tag_names"):
+            try:
+                risk_tags = _format_people(risk.get_tag_names())
+            except Exception:
+                risk_tags = ""
+        event_type = _format_event_value(getattr(risk, "event_type", None))
+        followers = _format_people(getattr(risk, "notice_users", None))
         context["risk"] = {
             **context["risk"],
             "title": risk.title or "",
@@ -394,18 +567,25 @@ def get_sample_context(sample_type: str = "default", risk_id: Optional[str] = No
             "scene": scene_name,
             "processors": _format_people(risk.current_operator),
             "responsible": _format_people(risk.operator),
-            "event_time": risk.event_time.strftime("%Y-%m-%d %H:%M:%S") if risk.event_time else "",
+            "event_time": _format_datetime(getattr(risk, "event_time", None)),
+            "event_end_time": _format_datetime(getattr(risk, "event_end_time", None)),
             "description": risk.event_content or "",
             "hazard": risk.risk_hazard or "",
             "guidance": risk.risk_guidance or "",
             "url": "{}/risk-manage/detail/{}".format(get_saas_url(settings.APP_CODE), risk.risk_id),
             "confirmers": _format_people(risk.confirmer),
             "risk_label": _choice_label(RiskLabel, risk.risk_label),
-            "last_operate_time": (
-                risk.last_operate_time.strftime("%Y-%m-%d %H:%M:%S") if risk.last_operate_time else ""
-            ),
+            "last_operate_time": _format_datetime(getattr(risk, "last_operate_time", None)),
             "rule": rule_name,
+            "tags": risk_tags,
+            "risk_type": event_type,
+            "event_type": event_type,
+            "followers": followers,
+            "notice_users": followers,
         }
+        event_context = build_event_context(risk)
+        context["event"] = event_context
+        context["event_data"] = event_context.get("event_data") or {}
         return context
     except TemplateValidationError:
         raise
@@ -421,13 +601,22 @@ def preview_platform_template(
     body: Optional[str] = None,
     sample_type: str = "default",
     risk_id: Optional[str] = None,
+    extra_allowed_variables: Optional[set] = None,
 ) -> dict:
     if template_type not in TemplateType.values or channel not in TemplateChannel.values:
         raise TemplateValidationError(["不支持的模板类型或渠道"])
+    if risk_id and (not sample_type or sample_type == "default"):
+        sample_type = "risk"
     current, _, _ = _effective_template(template_type, channel)
     effective_title = current.get("title", "") if title is None else title
     effective_body = current.get("body", "") if body is None else body
-    validated = validate_template(template_type, channel, effective_title, effective_body)
+    validated = validate_template(
+        template_type,
+        channel,
+        effective_title,
+        effective_body,
+        extra_allowed_variables=extra_allowed_variables,
+    )
     if validated["errors"]:
         raise TemplateValidationError(validated["errors"])
     context = get_sample_context(sample_type=sample_type, risk_id=risk_id)

@@ -7,7 +7,11 @@ from rest_framework.exceptions import ValidationError as DRFValidationError
 
 from apps.notice.builtin_templates import BUILTIN_TEMPLATES
 from apps.notice.constants import ConvergeStatus, TemplateChannel, TemplateType
-from apps.notice.resources import ListPlatformTemplates, UpdatePlatformTemplate
+from apps.notice.resources import (
+    ListPlatformTemplates,
+    UpdatePlatformTemplate,
+    _collect_preview_extra_variables,
+)
 from apps.notice.serializers import (
     NotificationSettingsRuleSerializer,
     UpdatePlatformTemplateRequestSerializer,
@@ -16,6 +20,7 @@ from apps.notice.template_engine import (
     TemplateRenderError,
     TemplateValidationError,
     build_deadline_context,
+    build_event_context,
     extract_template_variables,
     get_sample_context,
     list_platform_templates,
@@ -37,8 +42,8 @@ class TemplateValidationTests(SimpleTestCase):
                     self.assertEqual(result["errors"], [])
 
     def test_validation_rejects_invalid_variables_syntax_and_missing_mail_title(self):
-        result = validate_template("risk_process", "sms", "", "{{ risk.confirmers }} {{ unknown.x }}")
-        self.assertTrue(any("risk.confirmers" in item for item in result["errors"]))
+        result = validate_template("risk_process", "sms", "", "{{ deadline.limit }} {{ unknown.x }}")
+        self.assertTrue(any("deadline.limit" in item for item in result["errors"]))
         self.assertTrue(any("unknown.x" in item for item in result["errors"]))
         result = validate_template("risk_process", "rtx", "", "{{ risk.title")
         self.assertTrue(result["errors"])
@@ -48,6 +53,29 @@ class TemplateValidationTests(SimpleTestCase):
         tokens, errors = extract_template_variables("{{ risk.hazard | default('xx') }} {{deadline.limit}}")
         self.assertEqual(errors, [])
         self.assertEqual(tokens, ["risk.hazard", "deadline.limit"])
+
+    def test_event_variables_support_base_subscript_unicode_and_extra_whitelist(self):
+        base = validate_template("risk_process", "rtx", "", "{{ event.raw_event_id }} {{ event.strategy_rule_id }}")
+        self.assertEqual(base["errors"], [])
+        convergence = validate_template("convergence", "rtx", "", "{{ event.username }}")
+        self.assertTrue(convergence["errors"])
+        without_extra = validate_template("risk_process", "rtx", "", "{{ event_data['username'] }}")
+        self.assertTrue(any("event_data['username']" in item for item in without_extra["errors"]))
+        with_extra = validate_template(
+            "risk_process",
+            "rtx",
+            "",
+            "{{ event_data['username'] }} {{ event.username }} {{ event.用户名 }}",
+            {"event.username", "event.用户名"},
+        )
+        self.assertEqual(with_extra["errors"], [])
+        canonical_hyphen = 'event_data["user-name"]'
+        hyphen_dot = validate_template("risk_process", "rtx", "", "{{ event.user-name }}", {canonical_hyphen})
+        self.assertTrue(hyphen_dot["errors"])
+        hyphen_bracket = validate_template(
+            "risk_process", "rtx", "", "{{ event_data['user-name'] }}", {canonical_hyphen}
+        )
+        self.assertEqual(hyphen_bracket["errors"], [])
 
     def test_mail_sanitization_and_render_escaping(self):
         body = (
@@ -143,6 +171,24 @@ class TemplateValidationTests(SimpleTestCase):
         self.assertEqual(preview["title"], "主题 示例风险标题")
         self.assertEqual(preview["sample_source"], "system")
 
+        with mock.patch(
+            "apps.notice.template_engine._effective_template",
+            return_value=({"title": "", "body": "{{ event.username }}"}, "builtin", None),
+        ), mock.patch(
+            "apps.notice.template_engine.get_sample_context",
+            return_value={"risk": {}, "event": {"username": "alice"}, "event_data": {"username": "alice"}},
+        ) as sample_context:
+            preview = preview_platform_template(
+                "risk_process",
+                "rtx",
+                risk_id="risk-1",
+                sample_type="default",
+                extra_allowed_variables={"event.username"},
+            )
+        sample_context.assert_called_once_with(sample_type="risk", risk_id="risk-1")
+        self.assertEqual(preview["body"], "alice")
+        self.assertEqual(preview["sample_source"], "risk")
+
     def test_template_serializers_and_resources_validate_errors(self):
         serializer = UpdatePlatformTemplateRequestSerializer(
             data={"template_type": "bad", "channel": "rtx", "body": "x"}
@@ -233,6 +279,99 @@ class TemplateContextTests(SimpleTestCase):
         ), mock.patch("apps.notice.template_engine.get_sample_context", return_value=DEFAULT_SAMPLE_CONTEXT):
             preview = preview_platform_template("risk_process", "rtx", sample_type="risk", risk_id="risk-1")
         self.assertEqual(preview["sample_source"], "risk")
+
+    def test_event_context_formats_extended_fields_and_avoids_dict_attr_collision(self):
+        fake_risk = SimpleNamespace(
+            raw_event_id="raw-1",
+            operator=["alice"],
+            event_time=None,
+            event_source="api",
+            strategy_id=1,
+            strategy_rule_id=2,
+            event_content=None,
+            event_type=["login"],
+            event_data={
+                "username": "alice",
+                "用户名": "张三",
+                "items": "字段-items",
+                "tags": ["a", "b"],
+                "empty": None,
+                "user-name": "hyphen",
+            },
+            event_evidence='[{"ev": "v1", "nums": [1, 2]}]',
+        )
+        context = build_event_context(fake_risk)
+        self.assertEqual(context["strategy_rule_id"], "2")
+        self.assertEqual(context["items"], "字段-items")
+        self.assertEqual(context["ev"], "v1")
+        self.assertEqual(context["nums"], "1,2")
+        self.assertEqual(context["event_data"]["tags"], "a,b")
+        self.assertEqual(context["event_data"]["empty"], "")
+        rendered = render_template(
+            "risk_process",
+            "rtx",
+            "",
+            "{{ event.items }}|{{ event_data['items'] }}|{{ event_data['用户名'] }}"
+            "|{{ event_data['tags'] }}|{{ event_data['empty'] }}|{{ event_data['user-name'] }}",
+            {"event": context, "event_data": context["event_data"]},
+        )
+        self.assertEqual(rendered["body"], "字段-items|字段-items|张三|a,b||hyphen")
+
+    def test_preview_and_test_helpers_collect_strategy_event_whitelist(self):
+        self.assertEqual(
+            _collect_preview_extra_variables({"event_fields": ["username", "用户名", "user-name"]}),
+            {"event.username", "event.用户名", 'event_data["user-name"]'},
+        )
+        fake_risk = SimpleNamespace(
+            strategy_id=1,
+            event_data={"user-name": "alice", "用户名": "张三"},
+            event_evidence='[{"ev": "v1"}]',
+        )
+        strategy = SimpleNamespace(
+            event_data_field_configs=[{"field_name": "username"}, {"field_name": "user-name"}],
+            event_evidence_field_configs=[],
+        )
+        expected = {
+            "event.username",
+            "event.用户名",
+            "event.ev",
+            'event_data["user-name"]',
+        }
+        with mock.patch("services.web.risk.models.Risk") as risk_model, mock.patch(
+            "services.web.strategy_v2.models.Strategy"
+        ) as strategy_model:
+            risk_model.objects.filter.return_value.first.return_value = fake_risk
+            strategy_model.objects.filter.return_value.first.return_value = strategy
+            self.assertEqual(_collect_preview_extra_variables({"risk_id": "risk-1"}), expected)
+            # 风险对应策略已删除/不存在时，不能阻断预览，仍使用风险自身事件字段
+            strategy_model.objects.filter.return_value.first.return_value = None
+            self.assertEqual(
+                _collect_preview_extra_variables({"risk_id": "risk-1"}),
+                {"event.用户名", "event.ev", 'event_data["user-name"]'},
+            )
+        self.assertEqual(_collect_preview_extra_variables({}), set())
+        strategy = SimpleNamespace(
+            event_data_field_configs=[{"field_name": "username"}],
+            event_evidence_field_configs=[{"field_name": "ev"}],
+        )
+        with mock.patch("services.web.strategy_v2.models.Strategy") as strategy_model:
+            strategy_model.objects.filter.return_value.first.return_value = strategy
+            self.assertEqual(
+                _collect_preview_extra_variables({"strategy_id": 1}),
+                {"event.username", "event.ev"},
+            )
+        with mock.patch(
+            "apps.notice.template_engine._effective_template",
+            return_value=({"title": "", "body": "{{ event_data['username'] }} {{ event.username }}"}, "builtin", None),
+        ), mock.patch(
+            "apps.notice.template_engine.get_sample_context",
+            return_value={"risk": {}, "event": {"username": "张三"}, "event_data": {"username": "张三"}},
+        ):
+            # 无上下文时保持严格校验，避免预览通过但保存失败
+            with self.assertRaises(TemplateValidationError):
+                preview_platform_template("risk_process", "rtx")
+            preview = preview_platform_template("risk_process", "rtx", extra_allowed_variables={"event.username"})
+        self.assertEqual(preview["body"], "张三 张三")
 
     def test_deadline_context_failures_are_not_replaced_by_sample(self):
         with mock.patch("services.web.risk.models.RiskDeadlineInstance") as instance_model:

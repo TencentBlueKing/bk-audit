@@ -16,7 +16,18 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
+import json
+import re
+from typing import Optional
+
 from apps.notice.constants import TemplateType
+
+EVENT_FIELD_IDENTIFIER_PATTERN = r"[^\W\d]\w*"
+EVENT_FIELD_IDENTIFIER_RE = re.compile(rf"^{EVENT_FIELD_IDENTIFIER_PATTERN}$")
+STRATEGY_EVENT_FIELD_CONFIG_KEYS = (
+    "event_data_field_configs",
+    "event_evidence_field_configs",
+)
 
 RISK_BASE_VARIABLES = [
     "risk.title",
@@ -28,11 +39,34 @@ RISK_BASE_VARIABLES = [
     "risk.processors",
     "risk.responsible",
     "risk.event_time",
+    "risk.event_end_time",
     "risk.description",
     "risk.hazard",
     "risk.guidance",
     "risk.url",
+    "risk.confirmers",
+    "risk.risk_label",
+    "risk.last_operate_time",
+    "risk.rule",
+    "risk.tags",
+    "risk.risk_type",
+    "risk.event_type",
+    "risk.followers",
+    "risk.notice_users",
 ]
+EVENT_BASE_VARIABLES = [
+    "event.raw_event_id",
+    "event.operator",
+    "event.event_time",
+    "event.event_source",
+    "event.strategy_id",
+    "event.strategy_rule_id",
+    "event.event_content",
+    "event.event_type",
+    "event.event_data",
+    "event.event_evidence",
+]
+RISK_NOTICE_BASE_VARIABLES = RISK_BASE_VARIABLES + EVENT_BASE_VARIABLES
 DEADLINE_VARIABLES = [
     "deadline.limit",
     "deadline.overdue",
@@ -52,12 +86,12 @@ CONVERGENCE_VARIABLES = [
 ]
 
 TEMPLATE_TYPE_VARIABLES = {
-    TemplateType.RISK_PROCESS.value: set(RISK_BASE_VARIABLES),
-    TemplateType.CONFIRM.value: set(RISK_BASE_VARIABLES + ["risk.confirmers"]),
-    TemplateType.OVERDUE.value: set(RISK_BASE_VARIABLES + DEADLINE_VARIABLES),
-    TemplateType.ESCALATE.value: set(RISK_BASE_VARIABLES + DEADLINE_VARIABLES),
-    TemplateType.CLOSE_MISREPORT.value: set(RISK_BASE_VARIABLES + ["risk.risk_label", "risk.last_operate_time"]),
-    TemplateType.PACKAGE_FAILED.value: set(RISK_BASE_VARIABLES + ["risk.last_operate_time", "risk.rule"]),
+    TemplateType.RISK_PROCESS.value: set(RISK_NOTICE_BASE_VARIABLES),
+    TemplateType.CONFIRM.value: set(RISK_NOTICE_BASE_VARIABLES),
+    TemplateType.OVERDUE.value: set(RISK_NOTICE_BASE_VARIABLES + DEADLINE_VARIABLES),
+    TemplateType.ESCALATE.value: set(RISK_NOTICE_BASE_VARIABLES + DEADLINE_VARIABLES),
+    TemplateType.CLOSE_MISREPORT.value: set(RISK_NOTICE_BASE_VARIABLES),
+    TemplateType.PACKAGE_FAILED.value: set(RISK_NOTICE_BASE_VARIABLES),
     TemplateType.CONVERGENCE.value: set(CONVERGENCE_VARIABLES),
 }
 
@@ -75,6 +109,11 @@ VARIABLE_DEFINITIONS = {
         "description": "首次发现时间",
         "sample": "2026-12-22 10:00:00",
     },
+    "risk.event_end_time": {
+        "label": "最后发现时间",
+        "description": "最后发现时间",
+        "sample": "2026-12-22 10:05:00",
+    },
     "risk.description": {"label": "风险描述", "description": "风险事件描述", "sample": "示例风险描述"},
     "risk.hazard": {"label": "风险危害", "description": "风险危害描述", "sample": "示例风险危害"},
     "risk.guidance": {"label": "处理指引", "description": "风险处理指引", "sample": "示例处理指引"},
@@ -91,6 +130,25 @@ VARIABLE_DEFINITIONS = {
         "sample": "2026-12-22 11:00:00",
     },
     "risk.rule": {"label": "处理规则", "description": "风险处理规则名称", "sample": "示例处理规则"},
+    "risk.tags": {"label": "风险标签", "description": "风险所属策略标签", "sample": "示例标签"},
+    "risk.risk_type": {"label": "风险类型", "description": "风险类型", "sample": "示例风险类型"},
+    "risk.event_type": {"label": "风险类型", "description": "风险类型", "sample": "示例风险类型"},
+    "risk.followers": {"label": "关注人", "description": "风险关注人列表", "sample": "carol"},
+    "risk.notice_users": {"label": "关注人", "description": "风险关注人列表", "sample": "carol"},
+    "event.raw_event_id": {"label": "原始事件ID", "description": "事件原始ID", "sample": "raw-event-1"},
+    "event.operator": {"label": "事件责任人", "description": "事件责任人列表", "sample": "alice"},
+    "event.event_time": {
+        "label": "事件发生时间",
+        "description": "事件发生时间",
+        "sample": "2026-12-22 10:00:00",
+    },
+    "event.event_source": {"label": "事件来源", "description": "事件来源", "sample": "api"},
+    "event.strategy_id": {"label": "命中策略ID", "description": "事件命中策略ID", "sample": "1001"},
+    "event.strategy_rule_id": {"label": "命中规则ID", "description": "事件命中规则ID", "sample": "2001"},
+    "event.event_content": {"label": "事件描述", "description": "事件原始描述", "sample": "示例事件描述"},
+    "event.event_type": {"label": "事件类型", "description": "事件类型", "sample": "login"},
+    "event.event_data": {"label": "事件扩展数据", "description": "事件扩展字段数据", "sample": "{}"},
+    "event.event_evidence": {"label": "事件证据", "description": "事件证据数据", "sample": "{}"},
     "deadline.limit": {"label": "完成时限", "description": "完成时限", "sample": "7天"},
     "deadline.overdue": {"label": "已超时时长", "description": "已超时时长", "sample": "1天2小时"},
     "deadline.reminder_count": {"label": "催单次数", "description": "本次催单序号", "sample": "1"},
@@ -141,6 +199,7 @@ DEFAULT_SAMPLE_CONTEXT = {
         "processors": "alice,bob",
         "responsible": "alice",
         "event_time": "2026-12-22 10:00:00",
+        "event_end_time": "2026-12-22 10:05:00",
         "description": "示例风险描述",
         "hazard": "示例风险危害",
         "guidance": "示例处理指引",
@@ -149,7 +208,25 @@ DEFAULT_SAMPLE_CONTEXT = {
         "risk_label": "正常",
         "last_operate_time": "2026-12-22 11:00:00",
         "rule": "示例处理规则",
+        "tags": "示例标签",
+        "risk_type": "示例风险类型",
+        "event_type": "示例风险类型",
+        "followers": "carol",
+        "notice_users": "carol",
     },
+    "event": {
+        "raw_event_id": "raw-event-1",
+        "operator": "alice",
+        "event_time": "2026-12-22 10:00:00",
+        "event_source": "api",
+        "strategy_id": "1001",
+        "strategy_rule_id": "2001",
+        "event_content": "示例事件描述",
+        "event_type": "login",
+        "event_data": {},
+        "event_evidence": {},
+    },
+    "event_data": {},
     "deadline": {
         "limit": "7天",
         "overdue": "1天2小时",
@@ -170,12 +247,39 @@ DEFAULT_SAMPLE_CONTEXT = {
 }
 
 
-def get_allowed_variables(template_type: str) -> set:
-    return set(TEMPLATE_TYPE_VARIABLES.get(template_type, set()))
+def build_event_variable_token(field_name: str) -> str:
+    """生成事件字段模板变量：合法标识符用 event.<字段>，否则用 event_data["字段"]。"""
+    field_name = str(field_name or "").strip()
+    if EVENT_FIELD_IDENTIFIER_RE.match(field_name):
+        return f"event.{field_name}"
+    return f"event_data[{json.dumps(field_name, ensure_ascii=False)}]"
 
 
-def get_variable_definitions(template_type: str) -> list:
+def collect_strategy_event_variables(strategy) -> set:
+    """收集策略事件数据/证据字段对应的模板变量。"""
+    if not strategy:
+        return set()
+    extra_variables = set()
+    for config_key in STRATEGY_EVENT_FIELD_CONFIG_KEYS:
+        fields = strategy.get(config_key) if isinstance(strategy, dict) else getattr(strategy, config_key, None)
+        for field in fields or []:
+            if not isinstance(field, dict):
+                continue
+            field_name = field.get("field_name")
+            if isinstance(field_name, str) and field_name.strip():
+                extra_variables.add(build_event_variable_token(field_name))
+    return extra_variables
+
+
+def get_allowed_variables(template_type: str, extra_variables: Optional[set] = None) -> set:
+    allowed = set(TEMPLATE_TYPE_VARIABLES.get(template_type, set()))
+    if extra_variables:
+        allowed.update(extra_variables)
+    return allowed
+
+
+def get_variable_definitions(template_type: str, extra_variables: Optional[set] = None) -> list:
     return [
         {"token": token, **VARIABLE_DEFINITIONS.get(token, {"label": token, "description": "", "sample": ""})}
-        for token in sorted(get_allowed_variables(template_type))
+        for token in sorted(get_allowed_variables(template_type, extra_variables=extra_variables))
     ]

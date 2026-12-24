@@ -15,7 +15,7 @@ specific language governing permissions and limitations under the License.
 We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from django.utils.translation import gettext
 
@@ -125,7 +125,10 @@ def validate_deadline_config(config: Dict[str, Any]) -> None:
         _validate_escalation(config["escalation"])
 
 
-def validate_notice_template_config(config: Dict[str, Any]) -> None:
+def validate_notice_template_config(
+    config: Dict[str, Any],
+    extra_allowed_variables: Optional[set] = None,
+) -> None:
     """校验策略模板配置；mode=custom 需完整四渠道快照并复用 A 侧模板校验（变量白名单/Jinja 语法/邮件主题）。"""
     if not config:
         return
@@ -146,16 +149,32 @@ def validate_notice_template_config(config: Dict[str, Any]) -> None:
                 raise NoticeConfigError(gettext("自定义模板渠道不合法：%s") % channel)
             if not isinstance(item, dict) or not item.get("body"):
                 raise NoticeConfigError(gettext("模板渠道 %s 缺少正文") % channel)
-            validate_custom_template(channel, item.get("title", ""), item.get("body", ""))
+            validate_custom_template(
+                channel,
+                item.get("title", ""),
+                item.get("body", ""),
+                extra_allowed_variables=extra_allowed_variables,
+            )
 
 
-def validate_custom_template(channel: str, title: str, body: str) -> None:
+def validate_custom_template(
+    channel: str,
+    title: str,
+    body: str,
+    extra_allowed_variables: Optional[set] = None,
+) -> None:
     """复用 A 侧模板引擎校验自定义模板（变量白名单、Jinja 语法、邮件主题必填）。"""
     from apps.notice.constants import TemplateType
     from apps.notice.template_engine import validate_template
 
     try:
-        validated = validate_template(TemplateType.RISK_PROCESS.value, channel, title, body)
+        validated = validate_template(
+            TemplateType.RISK_PROCESS.value,
+            channel,
+            title,
+            body,
+            extra_allowed_variables=extra_allowed_variables,
+        )
     except Exception as err:  # NOCC:broad-except(模板引擎异常统一转为配置错误)
         raise NoticeConfigError(str(err))
     errors = validated.get("errors") or []
@@ -163,14 +182,27 @@ def validate_custom_template(channel: str, title: str, body: str) -> None:
         raise NoticeConfigError(gettext("模板渠道 %s 校验失败：%s") % (channel, "；".join(errors)))
 
 
-def validate_rule_notice_configs(rule_data: Dict[str, Any]) -> None:
+def validate_rule_notice_configs(
+    rule_data: Dict[str, Any],
+    extra_allowed_variables: Optional[set] = None,
+) -> None:
     """校验单条规则的两个通知配置字段。"""
     validate_deadline_config(rule_data.get("deadline_config") or {})
-    validate_notice_template_config(rule_data.get("notice_template_config") or {})
+    validate_notice_template_config(
+        rule_data.get("notice_template_config") or {},
+        extra_allowed_variables=extra_allowed_variables,
+    )
 
 
-def validate_all_notice_configs(rules: List[Dict], dispatch_rules: List[Dict]) -> None:
+def validate_all_notice_configs(
+    rules: List[Dict],
+    dispatch_rules: List[Dict],
+    strategy_data: Optional[Dict[str, Any]] = None,
+) -> None:
+    from apps.notice.template_variables import collect_strategy_event_variables
+
+    extra_allowed_variables = collect_strategy_event_variables(strategy_data)
     for rule in rules or []:
-        validate_rule_notice_configs(rule)
+        validate_rule_notice_configs(rule, extra_allowed_variables=extra_allowed_variables)
     for rule in dispatch_rules or []:
-        validate_rule_notice_configs(rule)
+        validate_rule_notice_configs(rule, extra_allowed_variables=extra_allowed_variables)
