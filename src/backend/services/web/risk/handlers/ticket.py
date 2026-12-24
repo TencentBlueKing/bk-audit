@@ -35,14 +35,13 @@ from apps.itsm.constants import TicketStatus
 from apps.itsm.utils import is_itsm_v4_enabled
 from apps.meta.models import GlobalMetaConfig
 from apps.meta.utils.saas import get_saas_url
+from apps.notice.constants import CloseReason, EventType
 from apps.notice.models import NoticeGroup
 from apps.permission.handlers.actions import ActionEnum
 from apps.sops.constants import SOPSTaskStatus
 from core.exceptions import RiskStatusInvalid
 from core.tenant import get_platform_operator
 from services.web.risk.constants import (
-    DEFAULT_RISK_OPERATE_NOTICE_CONFIG,
-    RISK_OPERATE_NOTICE_CONFIG_KEY,
     SECURITY_PERSON_KEY,
     ApproveTicketFields,
     BkSecPushStatus,
@@ -201,6 +200,10 @@ class RiskFlowBaseHandler:
         self.strategy: Strategy = Strategy.objects.filter(strategy_id=self.risk.strategy_id).first()
         # 本次流转结束后是否还需要由 dispatcher 触发下一个 handler。
         self.next_step_required = False
+        # 关单原因（CloseReason 值），仅在 CloseRisk 路径由调用方显式传入
+        self.close_reason = None
+        # update_operator 清空 current_operator 前记录的处理人，供关单/误报通知使用
+        self._notice_operators_before_clear: Optional[List[str]] = None
 
     def init_rule(self) -> None:
         if self.risk.rule_id:
@@ -333,11 +336,14 @@ class RiskFlowBaseHandler:
                 self.next_step_required = False
                 return
         self.pre_check(*args, **kwargs)
+        # 关单/误报会在 update_operator 清空 current_operator，先记录清空前的处理人供通知使用
+        self._notice_operators_before_clear = list(self.risk.current_operator or [])
         process_result = self.process(*args, **kwargs)
         self.update_operator(process_result=process_result, *args, **kwargs)
         self.update_status(process_result=process_result, *args, **kwargs)
         self.sync_display_status()
         self.record_history(process_result=process_result, *args, **kwargs)
+        self.sync_notice_lifecycle(*args, **kwargs)
         self.auth_current_operator()
         self.notice_current_operator()
         self.auth_notice_user()
@@ -361,6 +367,99 @@ class RiskFlowBaseHandler:
         if display_status and self.risk.display_status != display_status:
             self.risk.display_status = display_status
             self.risk.save(update_fields=["display_status"])
+
+    def sync_notice_lifecycle(self, *args, **kwargs) -> None:
+        """
+        新链路生命周期钩子：首次进入待处理启动计时，关单/误报停止计时，并触发事件通知。
+
+        统一走 A 的 emit_notice_event；通知异常只记录日志、不向上抛出，避免阻断风险流转事务。
+        事件接收角色：
+        - risk_process / close_misreport / package_failed：处理人 + 关注人（同渠道同人去重，处理人优先）；
+        - confirm：仅确认人；
+        - overdue / escalate：仅处理人 / 升级组。
+        """
+        from apps.notice.send_service import emit_notice_event
+        from services.web.risk.deadline import (
+            get_current_cycle_no,
+            start_deadline,
+            stop_deadline,
+        )
+        from services.web.risk.notice_target import (
+            build_notice_batches,
+            sync_processor_snapshot,
+        )
+
+        try:
+            if self.risk.status == RiskStatus.AWAIT_PROCESS:
+                # 状态 + 实例状态驱动：当前周期为 pending 且进入待处理即启动；已 active 时幂等跳过，
+                # 因此转单（TransOperator）不会重置已有计时，重开（新 cycle_no）会启动新周期。
+                start_deadline(self.risk)
+
+            # 关单/误报/白名单/自动关单：停计时（不受渠道开关影响）
+            if self.risk.status == RiskStatus.CLOSED:
+                stop_deadline(self.risk.risk_id)
+
+            # 通知的处理人上下文：仅清空 current_operator 的事件（关单/误报）使用清空前的处理人，
+            # 其余事件使用更新后的 current_operator。
+            notify_operators = self._resolve_notice_operators()
+
+            # 处理人变更后同步处理人快照（基于原始成员模板 + 最新处理人重建）
+            if sync_processor_snapshot(self.risk, operators=notify_operators):
+                self.risk.save(update_fields=["notice_target_snapshot"])
+
+            event_type = self.get_notice_event_type()
+            if not event_type:
+                return
+            roles = self.get_notice_roles(event_type)
+            batches = build_notice_batches(self.risk, roles, operators=notify_operators, scene_id=self.risk.scene_id)
+            if not batches:
+                return
+            emit_notice_event(
+                event_type=event_type,
+                risk_id=self.risk.risk_id,
+                scene_id=self.risk.scene_id or 0,
+                cycle_no=get_current_cycle_no(self.risk.risk_id),
+                batches=batches,
+                source_id=self.get_notice_source_id(),
+            )
+        except Exception as err:  # NOCC:broad-except(通知失败不阻断风险流转)
+            logger.exception("[NoticeLifecycle] risk_id=%s err=%s", self.risk.risk_id, err)
+
+    def _resolve_notice_operators(self) -> List[str]:
+        """
+        解析本次事件使用的处理人上下文。
+
+        - 清空 current_operator 的事件（CloseRisk/MisReport/ConfirmAsMisReport）使用更新前处理人；
+        - 其余事件（NewRisk/TransOperator/ReOpen/ForApprove/AutoProcess/OperateFailed）使用更新后处理人；
+        - CustomProcess 等未变更处理人的事件沿用当前 current_operator。
+        """
+        name = self.__class__.__name__
+        if name in ("CloseRisk", "MisReport", "ConfirmAsMisReport"):
+            return list(getattr(self, "_notice_operators_before_clear", None) or [])
+        return list(self.risk.current_operator or [])
+
+    def get_notice_roles(self, event_type: str) -> List[str]:
+        """按事件类型返回接收角色（有序：处理人在前，同渠道同人优先处理人）。"""
+        if event_type == EventType.CONFIRM.value:
+            return ["confirmer"]
+        if event_type in (EventType.OVERDUE.value, EventType.ESCALATE.value):
+            return ["processor"]
+        return ["processor", "follower"]
+
+    def get_notice_event_type(self) -> Optional[str]:
+        """按 handler 类别映射业务事件类型；无对应事件返回 None。"""
+        name = self.__class__.__name__
+        if name in ("NewRisk", "ReOpen", "ReOpenMisReport", "TransOperator"):
+            return EventType.RISK_PROCESS.value
+        if name in ("CloseRisk", "MisReport", "ConfirmAsMisReport"):
+            # 仅 manual_close / misreport 发通知；auto_close / whitelist_close 只停计时
+            if self.close_reason not in CloseReason.need_notice():
+                return None
+            return EventType.CLOSE_MISREPORT.value
+        return None
+
+    def get_notice_source_id(self) -> Optional[str]:
+        return None
 
     def pre_check(self, *args, **kwargs) -> None:
         """
@@ -532,20 +631,12 @@ class RiskFlowBaseHandler:
     def notice_current_operator(self) -> None:
         """
         通知当前责任人
+
+        DEPRECATED: 旧链路（Apps Notice 聚合发送）已停用。处理人通知改由新链路
+        sync_notice_lifecycle 的 emit_notice_event(risk_process) 发送；
+        保留空实现仅供旧测试/调用方兼容，不再写入旧链路日志。
         """
-
-        if not self.enable_notice or not self.risk.current_operator or not isinstance(self.risk.current_operator, list):
-            return
-
-        # 初始化虚拟通知组
-        notice_group = NoticeGroup(
-            group_member=self.risk.current_operator,
-            notice_config=GlobalMetaConfig.get(
-                RISK_OPERATE_NOTICE_CONFIG_KEY, default=DEFAULT_RISK_OPERATE_NOTICE_CONFIG
-            ),
-        )
-        # 构造通知内容
-        RiskHandler.send_notice(risk=self.risk, notice_groups=[notice_group], is_todo=True)
+        logger.debug("[NoticeCurrentOperatorSkipped] legacy notice disabled, risk_id=%s", self.risk.risk_id)
 
 
 def _skip_status_update_if_closed(risk_id: str, flow: str) -> bool:
@@ -1399,7 +1490,37 @@ class AutoProcess(RiskFlowBaseHandler):
             and self.risk.risk_label == RiskLabel.MISREPORT
         )
         if flow_success or flow_finished_and_misreport:
-            CloseRisk(risk_id=self.risk.risk_id, operator=self.operator).run(description=gettext("套餐执行成功后自动关单"))
+            close_handler = CloseRisk(risk_id=self.risk.risk_id, operator=self.operator)
+            close_handler.close_reason = (
+                CloseReason.MISREPORT.value if flow_finished_and_misreport else CloseReason.AUTO_CLOSE.value
+            )
+            close_handler.run(description=gettext("套餐执行成功后自动关单"))
+            return
+        # 套餐执行失败：状态为结束态但非成功（且非误报），发 package_failed 通知
+        if process_result["status"]["state"] in SOPSTaskStatus.get_finished_status():
+            self._emit_package_failed()
+
+    def _emit_package_failed(self) -> None:
+        """新链路：处理套餐执行失败触发 package_failed 通知。"""
+        from apps.notice.constants import EventType
+        from apps.notice.send_service import emit_notice_event
+        from services.web.risk.deadline import get_current_cycle_no
+        from services.web.risk.notice_target import build_notice_batches
+
+        try:
+            batches = build_notice_batches(self.risk, "processor", scene_id=self.risk.scene_id)
+            if not batches:
+                return
+            emit_notice_event(
+                event_type=EventType.PACKAGE_FAILED.value,
+                risk_id=self.risk.risk_id,
+                scene_id=self.risk.scene_id or 0,
+                cycle_no=get_current_cycle_no(self.risk.risk_id),
+                batches=batches,
+                source_id=self.risk.last_history.id if self.risk.last_history else None,
+            )
+        except Exception as err:  # NOCC:broad-except(通知失败不阻断主流程)
+            logger.exception("[EmitPackageFailedEventFailed] risk_id=%s, err=%s", self.risk.risk_id, err)
 
     def get_auto_close_risk(self, pa_config: dict = None) -> bool:
         # 优先使用参数
@@ -1432,6 +1553,10 @@ class ReOpen(RiskFlowBaseHandler):
         if self.risk.status == RiskStatus.CLOSED:
             self.risk.status = RiskStatus.AWAIT_PROCESS
             self.risk.save(update_fields=["status"])
+            # 新链路：重开递增 cycle_no，重置计时/催单次数/升级状态
+            from services.web.risk.deadline import get_current_cycle_no, reopen_deadline
+
+            reopen_deadline(risk=self.risk, new_cycle_no=get_current_cycle_no(self.risk.risk_id) + 1, config={})
 
     def update_operator(self, process_result: dict, *args, **kwargs) -> None:
         # 只在关单状态修改当前处理人
@@ -1483,9 +1608,9 @@ class MisReport(RiskFlowBaseHandler):
     def post_process(self, process_result: dict, *args, **kwargs) -> None:
         # 强制终止 或 上一个节点不是处理套餐
         if kwargs["revoke_process"] or not self.risk.last_history.action == AutoProcess.__name__:
-            CloseRisk(risk_id=self.risk.risk_id, operator=self.operator).run(
-                description=gettext("%s 标记误报，系统自动关单") % self.operator
-            )
+            close_handler = CloseRisk(risk_id=self.risk.risk_id, operator=self.operator)
+            close_handler.close_reason = CloseReason.MISREPORT.value
+            close_handler.run(description=gettext("%s 标记误报，系统自动关单") % self.operator)
 
 
 class ReOpenMisReport(RiskFlowBaseHandler):
@@ -1587,6 +1712,11 @@ class TransOperator(CustomProcess):
     def update_status(self, process_result: dict, **kwargs) -> None:
         self.risk.status = RiskStatus.AWAIT_PROCESS
         self.risk.save(update_fields=["status"])
+
+    def get_notice_source_id(self) -> Optional[str]:
+        """转单为可重复事件，用本次流转节点 ID 作为幂等来源。"""
+        last = self.risk.last_history
+        return str(last.id) if last else None
 
 
 class OperateFailed(RiskFlowBaseHandler):
@@ -1719,9 +1849,9 @@ class ConfirmAsMisReport(RiskFlowBaseHandler):
 
     def _post_confirm_tasks(self, description: str = "") -> None:
         """事务提交后执行：风险关闭"""
-        CloseRisk(risk_id=self.risk.risk_id, operator=self.operator).run(
-            description=gettext("%s 标记误报，系统自动关单") % self.operator
-        )
+        close_handler = CloseRisk(risk_id=self.risk.risk_id, operator=self.operator)
+        close_handler.close_reason = CloseReason.MISREPORT.value
+        close_handler.run(description=gettext("%s 标记误报，系统自动关单") % self.operator)
 
     def record_history(self, process_result: dict, *args, **kwargs) -> None:
         self.record_create_node()

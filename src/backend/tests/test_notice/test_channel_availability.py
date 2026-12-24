@@ -23,7 +23,9 @@ class ChannelAvailabilityTests(SimpleTestCase):
             for value in ["weixin", "rtx", "mail", "voice", "sms"]
         ]
         rows.append({"type": "unrelated", "label": "unrelated", "icon": "unused", "is_active": True})
-        with mock.patch("apps.notice.resources.api.bk_cmsi.get_msg_type", return_value={"data": rows}):
+        with mock.patch("apps.notice.resources.api.bk_cmsi.get_msg_type", return_value={"data": rows}), mock.patch(
+            "apps.notice.resources.is_wecom_group_enabled", return_value=False
+        ):
             return GetMsgType().request()
 
     def test_v4_options_keep_standard_channels_and_hide_weixin(self):
@@ -32,6 +34,53 @@ class ChannelAvailabilityTests(SimpleTestCase):
     @override_settings(BKBASE_API_VERSION="v3")
     def test_v3_options_keep_weixin(self):
         self.assertEqual([row["id"] for row in self.available_types()], ["weixin", "rtx", "mail", "voice", "sms"])
+
+    def test_enabled_options_append_wecom_group_and_ignore_cmsi_copy(self):
+        rows = [
+            {"type": value, "label": value, "icon": value + ".svg", "is_active": True}
+            for value in ["weixin", "rtx", "mail", "voice", "sms", "wecom_group"]
+        ]
+        with mock.patch("apps.notice.resources.api.bk_cmsi.get_msg_type", return_value={"data": rows}), mock.patch(
+            "apps.notice.resources.is_wecom_group_enabled", return_value=True
+        ):
+            result = GetMsgType().request()
+        self.assertEqual([row["id"] for row in result], ["rtx", "mail", "voice", "sms", "wecom_group"])
+        self.assertEqual([row["id"] for row in result].count("wecom_group"), 1)
+
+    def test_cmsi_wecom_group_is_filtered_when_switch_disabled(self):
+        rows = [
+            {"type": value, "label": value, "icon": value + ".svg", "is_active": True}
+            for value in ["rtx", "wecom_group"]
+        ]
+        with mock.patch("apps.notice.resources.api.bk_cmsi.get_msg_type", return_value={"data": rows}), mock.patch(
+            "apps.notice.resources.is_wecom_group_enabled", return_value=False
+        ):
+            result = GetMsgType().request()
+        self.assertEqual([row["id"] for row in result], ["rtx"])
+
+    def test_notice_config_rejects_unknown_channel(self):
+        serializer = NoticeConfigSerializer(data={"msg_type": "unknown_channel"})
+        self.assertFalse(serializer.is_valid())
+        self.assertIn("msg_type", serializer.errors)
+
+    def test_notice_config_allows_wecom_group_declaration(self):
+        serializer = NoticeConfigSerializer(data={"msg_type": "wecom_group"})
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+
+    @override_settings(BKBASE_API_VERSION="v4", LANGUAGE_CODE="zh-hans")
+    def test_create_and_update_require_wecom_groups_for_wecom_group_declaration(self):
+        for resource, identity in [(CreateNoticeGroup(), {"scene_id": 7}), (UpdateNoticeGroup(), {"group_id": 7})]:
+            with self.subTest(resource=type(resource).__name__), mock.patch.object(
+                resource, "perform_request", side_effect=AssertionError("Must reject before persistence")
+            ), mock.patch("apps.notice.serializers.is_wecom_group_enabled", return_value=True):
+                with self.assertRaises(Exception) as caught:
+                    resource.request(
+                        **identity,
+                        group_name="synthetic_notice",
+                        group_member=["synthetic_user"],
+                        notice_config=[{"msg_type": "wecom_group"}],
+                    )
+                self.assertIn("至少绑定一个企业微信群", str(caught.exception))
 
     def test_create_and_update_reject_weixin_before_persistence(self):
         for resource, identity in [(CreateNoticeGroup(), {"scene_id": 7}), (UpdateNoticeGroup(), {"group_id": 7})]:
@@ -113,3 +162,31 @@ class ChannelAvailabilityTests(SimpleTestCase):
         notice, sent = self.dispatch(["weixin"])
         self.assertEqual(sent, ["weixin"])
         self.assertTrue(notice.schedule_result)
+
+
+class ListNoticeGroupResponseTests(SimpleTestCase):
+    def test_serializer_injects_references_and_keeps_model_serialization(self):
+        from apps.notice.models import NoticeGroup
+        from apps.notice.resources import ListNoticeGroup
+        from apps.notice.serializers import ListNoticeGroupResponseSerializer
+
+        group = NoticeGroup(
+            group_id=7,
+            group_name="g",
+            group_member=[{"type": "user", "value": "alice"}],
+            notice_config=[{"msg_type": "mail"}],
+            wecom_groups=[],
+        )
+        references = [{"strategy_type": "rule", "strategy_name": "s1"}]
+        with mock.patch("apps.notice.serializers.get_group_references", return_value=references):
+            # bk_resource 对 QuerySet 走 .data 序列化分支，不能走 dict 反校验
+            from django.db.models import QuerySet
+
+            fake_qs = mock.MagicMock(spec=QuerySet)
+            fake_qs.__iter__ = lambda self: iter([group])
+            resource = ListNoticeGroup()
+            serialized = resource.validate_response_data(fake_qs)
+        self.assertEqual(len(serialized), 1)
+        self.assertEqual(serialized[0]["reference_count"], 1)
+        self.assertEqual(serialized[0]["references"], references)
+        self.assertIsNotNone(ListNoticeGroupResponseSerializer)

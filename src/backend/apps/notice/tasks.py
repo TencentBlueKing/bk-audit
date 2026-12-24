@@ -18,10 +18,16 @@ to the current version of the project delivered to anyone in the future.
 import time
 
 from blueapps.contrib.celery_tools.periodic import periodic_task
+from blueapps.core.celery import celery_app
 from celery.schedules import crontab
 
 from apps.notice.handlers import NoticeHandler
 from apps.notice.models import NoticeLogV2
+from apps.notice.send_service import (
+    RetryableNoticeBatchError,
+    process_notice_batch,
+    settle_due_convergence_buckets,
+)
 from core.lock import lock
 
 
@@ -37,7 +43,10 @@ def send_notice_from_db():
 
     # 获取聚合键
     schedule_configs = (
-        NoticeLogV2.objects.values("relate_type", "agg_key").order_by("relate_type", "agg_key").distinct()
+        NoticeLogV2.objects.filter(event_type__isnull=True)
+        .values("relate_type", "agg_key")
+        .order_by("relate_type", "agg_key")
+        .distinct()
     )
 
     # 逐个执行
@@ -49,6 +58,30 @@ def send_notice_from_db():
             notice_logs=NoticeLogV2.objects.filter(
                 relate_type=schedule_config["relate_type"],
                 agg_key=schedule_config["agg_key"],
+                event_type__isnull=True,
                 schedule_at__isnull=True,
             ).order_by("create_at"),
         ).send()
+
+
+@celery_app.task(bind=True, queue="notice", max_retries=3)
+def send_notice_batch(self, log_ids=None, context=None, bucket_id=None):
+    """新链路通知批量发送：立即/重试均走模板渲染与渠道发送链路。"""
+    retries = getattr(self.request, "retries", 0)
+    try:
+        return process_notice_batch(
+            log_ids=log_ids,
+            context=context,
+            retry_attempt=retries,
+            max_retries=self.max_retries,
+            bucket_id=bucket_id,
+        )
+    except RetryableNoticeBatchError as error:
+        raise self.retry(exc=error, countdown=min(60, 2**retries)) from error
+
+
+@periodic_task(queue="notice", run_every=(crontab(minute="*")))
+@lock(lock_name="celery:settle_notice_convergence_buckets")
+def settle_notice_convergence_buckets():
+    """结算到期收敛窗口并恢复 sending 超时桶。"""
+    return settle_due_convergence_buckets()

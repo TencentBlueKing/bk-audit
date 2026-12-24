@@ -161,3 +161,15 @@ class SendWeixin(CMSIResource):
                     data[key] = message.pop(key)
             data["message_data"] = message
         return data
+
+
+class NewWecomSender(CMSIResource):
+    name = gettext_lazy("创建企业微信群机器人发送者")
+    method = "POST"
+    action = "/new_wecom_sender/"
+
+
+class SendWecomRobot(CMSIResource):
+    name = gettext_lazy("发送企业微信群机器人消息")
+    method = "POST"
+    action = "/send_wecom_robot/"

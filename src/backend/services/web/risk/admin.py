@@ -37,6 +37,7 @@ from services.web.risk.models import (
     NL2RiskFilterLog,
     ProcessApplication,
     Risk,
+    RiskDeadlineInstance,
     RiskEventSubscription,
     RiskExperience,
     RiskReport,
@@ -99,6 +100,7 @@ class RiskAdmin(admin.ModelAdmin):
         "display_status",
         "current_operator_short",
         "notice_users_short",
+        "notice_target_snapshot_short",
         "risk_label",
         "manual_synced",
         "auto_generate_report",
@@ -116,6 +118,7 @@ class RiskAdmin(admin.ModelAdmin):
         StrategyFilter,
     ]
     list_per_page = 50  # 减少每页数量以提升性能
+    readonly_fields = ["notice_target_snapshot"]
 
     def get_queryset(self, request):
         """
@@ -172,6 +175,11 @@ class RiskAdmin(admin.ModelAdmin):
         return self._truncate_json_field(obj.confirmer)
 
     confirmer_short.short_description = _("确认人")
+
+    def notice_target_snapshot_short(self, obj: Risk) -> str:
+        return self._truncate_json_field(obj.notice_target_snapshot)
+
+    notice_target_snapshot_short.short_description = _("通知目标快照")
 
 
 @admin.register(ProcessApplication)
@@ -473,3 +481,24 @@ class RiskWhitelistHitAdmin(admin.ModelAdmin):
         "updated_by",
         "updated_at",
     ]
+
+
+@admin.register(RiskDeadlineInstance)
+class RiskDeadlineInstanceAdmin(admin.ModelAdmin):
+    list_display = [
+        "id",
+        "risk_id",
+        "strategy_id",
+        "cycle_no",
+        "status",
+        "due_at",
+        "next_reminder_at",
+        "escalation_at",
+        "escalation_sent_at",
+        "reminder_sent_count",
+        "created_at",
+    ]
+    list_filter = ["status", "cycle_no"]
+    search_fields = ["risk_id", "strategy_id"]
+    readonly_fields = ["created_at", "created_by", "updated_at", "updated_by"]
+    ordering = ["-id"]

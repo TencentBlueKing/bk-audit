@@ -38,6 +38,7 @@ from pydantic import Field as PydanticField
 from pydantic import ValidationError as PydanticValidationError
 
 from apps.meta.models import Tag
+from apps.notice.constants import DeadlineStatus
 from apps.permission.handlers.actions import ActionEnum, ActionMeta
 from apps.permission.handlers.service import PermissionService
 from core.models import OperateRecordModel, SoftDeleteModel, UUIDField
@@ -267,6 +268,12 @@ class Risk(StrategyTagMixin, SoftDeleteModel):
         null=True,
         blank=True,
         help_text=gettext_lazy("关注人通知组完整信息快照，包含组ID、名称、成员、通知方式、描述"),
+    )
+    notice_target_snapshot = models.JSONField(
+        gettext_lazy("通知目标快照"),
+        default=dict,
+        blank=True,
+        help_text=gettext_lazy("按角色固化用户组引用快照"),
     )
     bksec_push_status = models.CharField(
         gettext_lazy("BKSEC Push Status"),
@@ -835,6 +842,48 @@ class TicketPermission(models.Model):
                 name="risk_tp_user_act_auth_rid_idx",
             ),
         ]
+
+
+class RiskDeadlineInstance(OperateRecordModel):
+    """
+    风险时限实例
+
+    保存风险创建时固化的时限快照与实际计时/催单/升级调度状态。
+    - 新风险始终创建（时限未启用也写 cycle_no=1 占位，不产生催单/升级）；
+    - 待确认不计时，首次进入待处理开始计时（deadline_started_at / due_at）；
+    - 转单不重置；重开递增 cycle_no 并重置计时/催单次数/升级状态。
+    """
+
+    id = models.BigAutoField(gettext_lazy("ID"), primary_key=True)
+    risk_id = models.CharField(gettext_lazy("风险ID"), max_length=255, db_index=True)
+    strategy_id = models.BigIntegerField(gettext_lazy("策略ID"))
+    # 命中的发现规则/分派规则 ID（规则无版本列，不记录版本）
+    matched_rule_id = models.BigIntegerField(gettext_lazy("命中规则ID"), null=True, blank=True)
+    # 原始时限配置快照（创建时固化，保留变量/token；解析后有效值见 resolved_duration 等）
+    config_snapshot = models.JSONField(gettext_lazy("原始时限配置快照"), default=dict)
+    resolved_duration = models.JSONField(gettext_lazy("解析后的有效时限"), default=dict)
+    deadline_started_at = models.DateTimeField(gettext_lazy("计时开始时间"), null=True, blank=True)
+    due_at = models.DateTimeField(gettext_lazy("到期时间"), null=True, blank=True, db_index=True)
+    reminder_interval = models.JSONField(gettext_lazy("解析后的催单间隔"), default=dict)
+    # null 表示催单次数不限
+    reminder_max_count = models.IntegerField(gettext_lazy("催单次数上限"), null=True, blank=True)
+    reminder_sent_count = models.IntegerField(gettext_lazy("已催单次数"), default=0)
+    next_reminder_at = models.DateTimeField(gettext_lazy("下次催单时间"), null=True, blank=True, db_index=True)
+    # 升级用户组 ID（调度/展示用；完整组配置快照在 Risk.notice_target_snapshot.escalation）
+    escalation_user_group_id = models.BigIntegerField(gettext_lazy("升级用户组ID"), null=True, blank=True)
+    escalation_at = models.DateTimeField(gettext_lazy("升级触发时间"), null=True, blank=True, db_index=True)
+    escalation_sent_at = models.DateTimeField(gettext_lazy("升级通知发送时间"), null=True, blank=True)
+    cycle_no = models.IntegerField(gettext_lazy("计时周期号"), default=1)
+    status = models.CharField(
+        gettext_lazy("状态"), choices=DeadlineStatus.choices, max_length=16, default=DeadlineStatus.PENDING.value
+    )
+
+    class Meta:
+        db_table = "risk_deadline_instance"
+        verbose_name = gettext_lazy("风险时限实例")
+        verbose_name_plural = verbose_name
+        ordering = ["-id"]
+        unique_together = [["risk_id", "cycle_no"]]
 
 
 class RiskEventSubscription(SoftDeleteModel):
