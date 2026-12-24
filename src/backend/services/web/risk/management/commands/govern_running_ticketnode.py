@@ -142,14 +142,18 @@ class Command(BaseCommand):
             self.stdout.write("    ... 共 {} 行，仅展示前 {} 行".format(len(rows), CROSS_TABLE_LIMIT))
         self.stdout.write("    (耗时 %.1fs)" % (time.time() - started))
 
-        # [D] 候选集（收窄后 sync 会扫的）
-        candidate = running.filter(action__in=actions)
+        # [D] 候选集（收窄后 sync 会扫的）：沿用 running + 审批/套餐动作，再过滤风险单状态
+        candidate = running.filter(action__in=actions).filter(
+            risk_id__in=Risk.objects.filter(status__in=[RiskStatus.FOR_APPROVE, RiskStatus.AUTO_PROCESS]).values(
+                "risk_id"
+            )
+        )
         candidate_count = candidate.count()
         sync_rows = list(candidate.values("action").annotate(c=Count("id")).order_by("-c"))
         sync_by_action = {row["action"]: row["c"] for row in sync_rows}
         self.stdout.write("")
         self.stdout.write(
-            "[D] sync_auto_result 候选：TicketNode(status=running, action in {}) 记录数: {}".format(actions, candidate_count)
+            "[D] sync_auto_result 候选：running 审批/套餐节点且风险单为 for_approve/auto_process，记录数: {}".format(candidate_count)
         )
         for row in sync_rows:
             self.stdout.write("    {:<24} {}".format(row["action"], row["c"]))
@@ -157,7 +161,8 @@ class Command(BaseCommand):
         # [E] 单独给出：候选集 且 风险已 CLOSED —— 本次治理目标
         self.stdout.write("")
         self.stdout.write(
-            "[E] govern_running_ticketnode 治理目标：上述 sync 候选中，" "对应 Risk.status=%s 的 TicketNode 记录" % RiskStatus.CLOSED
+            "[E] govern_running_ticketnode 治理目标：ForApprove/AutoProcess 仍 running，且对应 Risk.status=%s 的 TicketNode 记录"
+            % RiskStatus.CLOSED
         )
         with connection.cursor() as cursor:
             cursor.execute(
@@ -181,7 +186,9 @@ class Command(BaseCommand):
         self.stdout.write("")
         self.stdout.write("[F] sync_auto_result 单次候选行数对比:")
         self.stdout.write("    优化前：TicketNode(status=running) 全量（历史慢查询口径）: %s" % total)
-        self.stdout.write("    优化后：TicketNode(status=running, action in ...) 收窄: %s" % candidate_count)
+        self.stdout.write(
+            "    优化后：TicketNode(status=running, action in ...) 且风险单为 for_approve/auto_process 收窄: %s" % candidate_count
+        )
         self.stdout.write("")
         return {
             "running_total": total,

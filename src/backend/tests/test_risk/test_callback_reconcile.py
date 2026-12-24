@@ -219,6 +219,21 @@ class CallbackReconcileTest(TestCase):
         self.assertNotIn(null_fresh.id, dispatched_ids)
         self.assertNotIn(finished_stale.id, dispatched_ids)
 
+    def test_sync_candidates_skip_await_process_leftover_nodes(self):
+        """风险单已转人工后，遗留 running 套餐节点不再进入周期对账。"""
+
+        auto_risk = self._create_risk(RiskStatus.AUTO_PROCESS, "sync-auto-active")
+        active = self._create_node(auto_risk, "AutoProcess", callback_token="")
+        await_risk = self._create_risk(RiskStatus.AWAIT_PROCESS, "sync-await-leftover")
+        leftover = self._create_node(await_risk, "AutoProcess", callback_token="")
+
+        with mock.patch("services.web.risk.tasks.sync_one_auto_result.apply_async") as mock_dispatch:
+            sync_auto_result()
+
+        dispatched_ids = {call.kwargs["kwargs"]["node_id"] for call in mock_dispatch.call_args_list}
+        self.assertEqual(dispatched_ids, {active.id})
+        self.assertNotIn(leftover.id, dispatched_ids)
+
     def test_apply_sops_callback_idempotent_and_records_sync_time(self):
         risk = self._create_risk(RiskStatus.AUTO_PROCESS, "callback-risk")
         node = self._create_node(

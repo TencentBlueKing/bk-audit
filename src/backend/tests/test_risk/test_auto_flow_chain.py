@@ -20,13 +20,14 @@ from apps.itsm.constants import TicketStatus
 from apps.sops.constants import SOPSTaskStatus
 from services.web.risk.constants import RiskStatus, TicketNodeStatus
 from services.web.risk.handlers.ticket import RiskExperienceRecord
-from services.web.risk.models import TicketNode
+from services.web.risk.models import Risk, TicketNode
 from services.web.risk.tasks import process_one_risk, sync_auto_result
 from tests.test_risk.test_tickets.base import RiskContext, RuleContext, TicketTest
 from tests.test_risk.test_tickets.constants import (
     APPROVE_SERVICE_INFO,
     APPROVE_TICKET_DETAIL,
     APPROVE_TICKET_STATUS,
+    RISK_INFO,
     SOPS_FLOW_INFO,
     SOPS_FLOW_STATUS,
     SOPS_TEMPLATE_INFO,
@@ -282,13 +283,17 @@ class SyncAutoResultFanoutTest(TicketTest):
             is_test=is_test,
         )
 
+    def _make_risk(self, status: str) -> Risk:
+        return Risk.objects.create(**{**RISK_INFO, "raw_event_id": uuid.uuid1().hex, "status": status})
+
     def test_parent_only_dispatches_without_http(self):
         """无 node_id：父任务只派发，不串行调外部 HTTP"""
 
-        with RiskContext() as risk:
-            self._make_node(risk.risk_id, "ForApprove", {"ticket": {"id": "t1", "sn": "s1"}})
-            self._make_node(risk.risk_id, "AutoProcess", {"task": {"task_id": 1}})
-            self._make_node(risk.risk_id, "NewRisk", {})
+        with RiskContext({"status": RiskStatus.FOR_APPROVE}) as approve_risk:
+            self._make_node(approve_risk.risk_id, "ForApprove", {"ticket": {"id": "t1", "sn": "s1"}})
+            self._make_node(approve_risk.risk_id, "NewRisk", {})
+            auto_risk = self._make_risk(RiskStatus.AUTO_PROCESS)
+            self._make_node(auto_risk.risk_id, "AutoProcess", {"task": {"task_id": 1}})
 
             with (
                 mock.patch("services.web.risk.tasks.sync_one_auto_result.apply_async") as mock_dispatch,
@@ -305,7 +310,7 @@ class SyncAutoResultFanoutTest(TicketTest):
     def test_parent_dispatches_all_candidates(self):
         """无 node_id：派发全部审批/套餐候选，不设每轮上限"""
 
-        with RiskContext() as risk:
+        with RiskContext({"status": RiskStatus.AUTO_PROCESS}) as risk:
             for _ in range(3):
                 self._make_node(risk.risk_id, "AutoProcess", {"task": {"task_id": 1}})
 
@@ -313,6 +318,39 @@ class SyncAutoResultFanoutTest(TicketTest):
                 sync_auto_result()
 
             self.assertEqual(mock_dispatch.call_count, 3)
+
+    def test_parent_skips_nodes_after_risk_left_auto_flow(self):
+        """转人工或关单后，遗留 running 套餐/审批节点不再进入周期对账"""
+
+        with RiskContext({"status": RiskStatus.AWAIT_PROCESS}) as await_risk:
+            leftover_auto = self._make_node(await_risk.risk_id, "AutoProcess", {"task": {"task_id": 1}})
+            leftover_approve = self._make_node(await_risk.risk_id, "ForApprove", {"ticket": {"id": "t1", "sn": "s1"}})
+            auto_risk = self._make_risk(RiskStatus.AUTO_PROCESS)
+            active_auto = self._make_node(auto_risk.risk_id, "AutoProcess", {"task": {"task_id": 2}})
+
+            with mock.patch("services.web.risk.tasks.sync_one_auto_result.apply_async") as mock_dispatch:
+                sync_auto_result()
+
+            dispatched_ids = {call.kwargs["kwargs"]["node_id"] for call in mock_dispatch.call_args_list}
+            self.assertEqual(dispatched_ids, {active_auto.id})
+            self.assertNotIn(leftover_auto.id, dispatched_ids)
+            self.assertNotIn(leftover_approve.id, dispatched_ids)
+
+    def test_node_id_path_still_syncs_await_process_leftover(self):
+        """带 node_id 的直调仍同步已转人工单据上的遗留套餐节点"""
+
+        with RiskContext({"status": RiskStatus.AWAIT_PROCESS}) as risk:
+            node = self._make_node(risk.risk_id, "AutoProcess", {"task": {"task_id": 1}})
+
+            with mock.patch(
+                "services.web.risk.tasks.api.bk_sops.get_task_status",
+                mock.Mock(return_value=SOPS_FLOW_STATUS),
+            ) as mock_sops:
+                sync_auto_result(node_id=node.id)
+
+            mock_sops.assert_called_once()
+            node.refresh_from_db()
+            self.assertEqual(node.status, TicketNodeStatus.RUNNING)
 
     def test_node_id_path_syncs_and_advances_flow(self):
         """带 node_id 直调：返回时节点已回写（强制撤销路径），结束后推进流转"""

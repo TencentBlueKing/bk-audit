@@ -1749,6 +1749,8 @@ def sync_auto_result(node_id: str = None):
 
     # 无 node_id 时收窄候选集：只有审批/套餐节点需要跟外部系统（ITSM/SOPS）同步状态，
     # 其余节点（NewRisk/转单/记经验等）按设计长期保持 running，进补偿只会拖垮本任务。
+    # 再按风险单状态过滤一层：已离开 for_approve/auto_process 的遗留 running 节点不再进入周期对账；
+    # 强制撤销、重试回写等带 node_id 的直调仍走 sync_one_auto_result。
     # 回调已成为正常路径：无回调 token 的存量/V3 节点继续轮询；有回调 token 的节点只在超过宽限期未同步时对账。
     # 不设每轮派发上限，避免长期 running 节点重复占名额导致其他候选漏轮；
     # 清掉默认排序并按 id 流式读取，避免全量排序和一次性加载。
@@ -1759,6 +1761,11 @@ def sync_auto_result(node_id: str = None):
         TicketNode.objects.filter(
             status=TicketNodeStatus.RUNNING,
             action__in=[ForApprove.__name__, AutoProcess.__name__],
+        )
+        .filter(
+            risk_id__in=Risk.objects.filter(status__in=[RiskStatus.FOR_APPROVE, RiskStatus.AUTO_PROCESS]).values(
+                "risk_id"
+            )
         )
         .filter(
             Q(callback_token="")
