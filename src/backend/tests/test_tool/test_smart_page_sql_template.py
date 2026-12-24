@@ -530,7 +530,7 @@ class GetToolInputVariableCandidatesTest(TestCase):
             result=SmartPageSqlTemplateExecuteResult(results=rows, rendered_sql="SELECT ... SECRET SQL ..."),
         )
 
-    @patch("services.web.tool.resources.SmartPageSqlTemplateExecutor.execute")
+    @patch("services.web.tool.executor.tool.SmartPageSqlTemplateExecutor.execute")
     def test_candidate_query_passes_empty_params(self, mock_execute):
         """候选项查询不带业务参数：execute 入参 params 为空 dict，且定位到正确 data_source"""
         mock_execute.return_value = self._build_mock_result([])
@@ -608,7 +608,7 @@ class GetToolInputVariableCandidatesTest(TestCase):
         with self.assertRaises(InputVariableNotFoundError):
             GetToolInputVariableCandidates().perform_request({"uid": self.tool.uid, "raw_name": "not_exist"})
 
-    @patch("services.web.tool.resources.SmartPageSqlTemplateExecutor.execute")
+    @patch("services.web.tool.executor.tool.SmartPageSqlTemplateExecutor.execute")
     def test_candidate_request_level_full_pipeline(self, mock_execute):
         """request() 级测试：覆盖请求序列化 → perform_request → 响应序列化全链路"""
         mock_execute.return_value = self._build_mock_result(
