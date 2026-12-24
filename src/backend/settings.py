@@ -84,11 +84,6 @@ def load_settings(module_path: str, raise_exception: bool = True):
 load_settings(module_path=DJANGO_CONF_MODULE)
 load_settings(module_path=f"services.{DEPLOY_SERVICE}.settings", raise_exception=False)
 
-# blueapps.patch.settings_open_saas 会用 BK_COMPONENT_API_URL 覆盖 config.default 的值，
-# 这里在加载完成后恢复应用级覆盖优先级。
-BK_COMPONENT_API_URL = os.getenv(
-    "BKAPP_BK_COMPONENT_API_URL", os.getenv("BK_COMPONENT_API_URL", "https://bkapi.bkop.woa.com")
-)
 
 # 历史 IAM 模型迁移只读取环境变量。V4 由独立命令发布模型，避免新装时连接 V3。
 if globals().get("IAM_PERMISSION_BACKEND") == "v4":
