@@ -26,8 +26,8 @@ export default {
   /**
    * @desc 业务列表
    */
-  fetchList() {
-    return BizSource.getAll()
+  fetchList(params: { has_permission?: boolean } = {}) {
+    return BizSource.getAll(params)
       .then(({ data }) => data.map(item => new BizModel(item)));
   },
   /**
