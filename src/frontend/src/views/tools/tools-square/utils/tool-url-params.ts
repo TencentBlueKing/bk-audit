@@ -263,10 +263,16 @@ export const mergeToolRouteQuery = (
     accountId?: string;
     gameId?: string;
   } = {},
-): Record<string, string> => ({
-  ...getRouteScopeQuery(routeQuery),
-  ...buildToolExecutionRouteQuery(toolType, options),
-});
+): Record<string, string> => {
+  const query: Record<string, string> = {
+    ...getRouteScopeQuery(routeQuery),
+    ...buildToolExecutionRouteQuery(toolType, options),
+  };
+  if (getRouteQueryValue(routeQuery.profile_preview) === '1') {
+    query.profile_preview = '1';
+  }
+  return query;
+};
 
 type SearchListField = {
   value: unknown;
