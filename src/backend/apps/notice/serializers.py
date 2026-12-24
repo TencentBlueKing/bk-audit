@@ -47,6 +47,7 @@ from apps.notice.utils import (
     MASK_VALUE,
     decrypt_bot_key,
     encrypt_bot_key,
+    get_group_references,
     normalize_group_member,
 )
 from apps.permission.handlers.actions import ActionEnum
@@ -165,10 +166,14 @@ class ListNoticeGroupResponseSerializer(NoticeGroupInfoSerializer):
     通知组列表
     """
 
-    reference_count = serializers.IntegerField(label=gettext_lazy("引用数"), required=False, default=0)
-    references = serializers.ListField(
-        label=gettext_lazy("引用策略"), child=serializers.DictField(), required=False, default=list
-    )
+    reference_count = serializers.SerializerMethodField(label=gettext_lazy("引用数"))
+    references = serializers.SerializerMethodField(label=gettext_lazy("引用策略"))
+
+    def get_references(self, instance) -> list:
+        return get_group_references(instance.group_id)
+
+    def get_reference_count(self, instance) -> int:
+        return len(self.get_references(instance))
 
 
 class ListAllNoticeGroupResponseSerializer(serializers.Serializer):

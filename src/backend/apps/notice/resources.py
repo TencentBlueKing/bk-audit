@@ -176,13 +176,9 @@ class ListNoticeGroup(NoticeMeta):
         order_field = validated_request_data.get("order_field")
         if order_field:
             notice_groups = notice_groups.order_by(order_field)
-        # 引用信息（列表返回引用策略类型+名称，引用数为去重后的策略条数）
-        groups = list(notice_groups)
-        for group in groups:
-            references = get_group_references(group.group_id)
-            setattr(group, "reference_count", len(references))
-            setattr(group, "references", references)
-        return groups
+        # 引用信息由 ListNoticeGroupResponseSerializer 注入；保持返回 QuerySet，
+        # 以便 bk_resource 走模型序列化分支（返回 list 会触发 dict 反校验而报错）
+        return notice_groups
 
     @staticmethod
     def _group_ids_referenced_by_strategy(strategy_id: int) -> set:

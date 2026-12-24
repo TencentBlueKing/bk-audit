@@ -162,3 +162,31 @@ class ChannelAvailabilityTests(SimpleTestCase):
         notice, sent = self.dispatch(["weixin"])
         self.assertEqual(sent, ["weixin"])
         self.assertTrue(notice.schedule_result)
+
+
+class ListNoticeGroupResponseTests(SimpleTestCase):
+    def test_serializer_injects_references_and_keeps_model_serialization(self):
+        from apps.notice.models import NoticeGroup
+        from apps.notice.resources import ListNoticeGroup
+        from apps.notice.serializers import ListNoticeGroupResponseSerializer
+
+        group = NoticeGroup(
+            group_id=7,
+            group_name="g",
+            group_member=[{"type": "user", "value": "alice"}],
+            notice_config=[{"msg_type": "mail"}],
+            wecom_groups=[],
+        )
+        references = [{"strategy_type": "rule", "strategy_name": "s1"}]
+        with mock.patch("apps.notice.serializers.get_group_references", return_value=references):
+            # bk_resource 对 QuerySet 走 .data 序列化分支，不能走 dict 反校验
+            from django.db.models import QuerySet
+
+            fake_qs = mock.MagicMock(spec=QuerySet)
+            fake_qs.__iter__ = lambda self: iter([group])
+            resource = ListNoticeGroup()
+            serialized = resource.validate_response_data(fake_qs)
+        self.assertEqual(len(serialized), 1)
+        self.assertEqual(serialized[0]["reference_count"], 1)
+        self.assertEqual(serialized[0]["references"], references)
+        self.assertIsNotNone(ListNoticeGroupResponseSerializer)
