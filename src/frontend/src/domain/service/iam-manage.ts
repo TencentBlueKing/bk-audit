@@ -25,7 +25,7 @@ export default {
    * @desc 检查当前用户对该动作是否有权限
    * @param { Object } params
    */
-  check(params: { action_ids: string, resources?: string }, payload = {} as IRequestPayload) {
+  check(params: { action_ids: string, resources?: string }, payload?: IRequestPayload) {
     return IamManageSource.check(params, payload)
       .then(({ data }) => data);
   },
@@ -41,8 +41,8 @@ export default {
    * @desc 获取权限申请数据
    * @param { Object } params
    */
-  getApplyData(params: { action_ids: string, resources?: string }) {
-    return IamManageSource.getApplyData(params)
+  getApplyData(params: { action_ids: string, resources?: string }, payload?: IRequestPayload) {
+    return IamManageSource.getApplyData(params, payload)
       .then(({ data }) => new ApplyDataModel(data));
   },
 };

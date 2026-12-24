@@ -33,6 +33,7 @@
       <IpSelector v-else /> -->
       <ip-selector
         :biz-id="data.bk_biz_id"
+        :has-create-permission="authorizedSpaceId !== undefined && authorizedSpaceId === data.bk_biz_id"
         :model-value="data.target_nodes"
         :space-type-id="spaceTypeId"
         :type="formData.target_node_type"
@@ -89,6 +90,7 @@
 
   interface Props {
     data: TFormData,
+    authorizedSpaceId?: number,
     spaceTypeId: string
   }
   interface Emits{

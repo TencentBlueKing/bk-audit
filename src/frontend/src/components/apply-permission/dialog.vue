@@ -76,7 +76,8 @@
 
   interface Props {
     applyData?: ApplyDataModel,
-    checkParams?: CheckParams
+    checkParams?: CheckParams,
+    closeOnApplied?: boolean
   }
   interface Emits {
     (e: 'cancel'): void
@@ -108,13 +109,17 @@
     window.open(renderPermissionResult.value.apply_url, '_blank');
   };
 
-  const handleApplyed = () => {
-    window.location.reload();
-  };
-
   const handleCancel = () => {
     isShow.value = false;
     emit('cancel');
+  };
+
+  const handleApplyed = () => {
+    if (props.closeOnApplied) {
+      handleCancel();
+      return;
+    }
+    window.location.reload();
   };
 
   onMounted(() => {
