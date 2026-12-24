@@ -17,6 +17,7 @@ to the current version of the project delivered to anyone in the future.
 """
 
 import abc
+import os
 
 import requests
 from bk_resource.exceptions import APIRequestError
@@ -34,6 +35,16 @@ class CMSIResource(AuditBkApiResource, abc.ABC):
     module_name = "bk_cmsi"
     application_only = True
     IS_STANDARD_FORMAT = False
+
+    def add_esb_info_before_request(self, params: dict) -> dict:
+        """配置外部环境应用凭证时复用该身份访问 CMSI，否则沿用平台身份。"""
+        app_code = os.getenv("BKAPP_BKSEC_PLUGIN_APP_CODE")
+        app_secret = os.getenv("BKAPP_BKSEC_PLUGIN_APP_SECRET")
+        if app_code and app_secret:
+            params["bk_app_code"] = app_code
+            params["bk_app_secret"] = app_secret
+            return params
+        return super().add_esb_info_before_request(params)
 
     @property
     def base_url(self):

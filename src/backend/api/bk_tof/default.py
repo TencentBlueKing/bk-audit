@@ -17,6 +17,7 @@ to the current version of the project delivered to anyone in the future.
 """
 
 import abc
+import os
 
 import requests
 from bk_resource import BkApiResource
@@ -31,6 +32,16 @@ class TOFResource(BkApiResource, abc.ABC):
     base_url = BK_TOF_API_URL
     module_name = "bk_tof"
     IS_STANDARD_FORMAT = False
+
+    def add_esb_info_before_request(self, params: dict) -> dict:
+        """配置 BKSEC 插件应用凭证时复用该身份访问外部环境，否则沿用平台身份。"""
+        app_code = os.getenv("BKAPP_BKSEC_PLUGIN_APP_CODE")
+        app_secret = os.getenv("BKAPP_BKSEC_PLUGIN_APP_SECRET")
+        if app_code and app_secret:
+            params["bk_app_code"] = app_code
+            params["bk_app_secret"] = app_secret
+            return params
+        return super().add_esb_info_before_request(params)
 
     def parse_response(self, response: requests.Response) -> any:
         data = super().parse_response(response)
