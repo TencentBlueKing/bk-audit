@@ -76,6 +76,7 @@ class ToolExecutionAutoSchema(BKResourceAutoSchema):
             "调试 API 工具",
             "管理页显式传 params.debug_stage，编辑时传 uid。场景管理传顶层 scene_id，平台管理省略，不使用浏览范围。"
             "提交试调、轮询试调各发一次请求且不记历史。轮询试调用 poll_params 数组按 position 和 name 各填写一次。"
+            "IEOP 认证的 GET 提交和轮询地址不能自带 app_code、app_secret 或 operator 查询参数。"
             "完整调试复用执行协议并记录结果。同步完整调试返回 execution_id 时，通过执行详情的 status 和 message 判断最终结果。"
             f"{_FORM_INPUT_GUIDE}{_SINGLE_PERSON_GUIDE}",
         ),
@@ -97,6 +98,7 @@ class ToolExecutionAutoSchema(BKResourceAutoSchema):
         "QueryToolDataSource": (
             "按表单依赖查询候选",
             "params 仅传 parameter_schema 声明的参数名，无依赖传空对象。依赖类型由 source 声明，value_type 仅作兼容。按依赖的 required 校验，选填空值不绑定 SQL。"
+            "已保存工具只接受绑定的依赖，隐藏依赖遵循正式执行的默认值权限。"
             "传当前表单的依赖值，返回 items 候选列表。后续查询依赖与执行均回传 value 的原始 JSON 标量。"
             "新建和编辑使用 data_source_uid，场景管理另传 scene_id。正式使用已保存工具时传 uid、raw_name 和当前 scope_type，具体范围还需 scope_id。"
             f"{_SINGLE_PERSON_GUIDE}",

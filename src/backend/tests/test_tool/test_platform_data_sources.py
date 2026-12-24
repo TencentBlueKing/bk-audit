@@ -1120,6 +1120,48 @@ def test_saved_dynamic_tool_rejects_invalid_inputs_and_conflicting_mappings_befo
 
 
 @pytest.mark.django_db
+def test_saved_candidates_check_hidden_dependencies_before_query(candidate_permissions):
+    scene = Scene.objects.create(name="Restricted accounts")
+    candidate_permissions.get_authorized_resource_ids.return_value = [str(scene.scene_id)]
+    source, _ = _source(
+        "Accounts by owner",
+        scene,
+        schema=[
+            {"name": name, "required": False, "source": {"kind": "builtin", "field_category": "single_person_select"}}
+            for name in ("rtx", "unbound")
+        ],
+    )
+    owner = _field("employee", "single_person_select", is_show=False, required=False, default_value="original")
+    tool = _tool("Restricted", scene, fields=[owner, _dynamic_field("account", source, {"rtx": "employee"})])
+    tool.config["default_value_overrides"] = {"scenes": {str(scene.scene_id): {"employee": "alice"}}}
+    tool.save()
+    with patch("services.web.bkbase.query.query_sync", return_value={"list": []}) as query:
+        for params in ({"rtx": "bob"}, {"rtx": "original"}, {}, {"rtx": None}, {"rtx": ""}):
+            with pytest.raises(ValidationError, match="employee"):
+                _query(tool, "account", scope_id=scene.scene_id, params=params)
+        with pytest.raises(ValidationError, match="未绑定"):
+            _query(tool, "account", scope_id=scene.scene_id, params={"rtx": "alice", "unbound": "bob"})
+        with pytest.raises(ValidationError, match="employee"):
+            resources.WebExecuteTool().request(
+                {
+                    "namespace": NAMESPACE,
+                    "uid": tool.uid,
+                    "scope_type": "scene",
+                    "scope_id": str(scene.scene_id),
+                    "params": {"tool_variables": [{"raw_name": "account", "value": "590"}]},
+                }
+            )
+        query.assert_not_called()
+        _query(tool, "account", scope_id=scene.scene_id, params={"rtx": "alice"})
+        query.assert_called_once()
+
+        owner["is_show"] = True
+        tool.save()
+        _query(tool, "account", scope_id=scene.scene_id, params={"rtx": "bob"})
+        assert query.call_count == 2
+
+
+@pytest.mark.django_db
 def test_single_person_dependency_uses_one_rtx_for_candidates_and_execution(candidate_permissions):
     scene = Scene.objects.create(name="single person scope")
     source, _ = _source(
