@@ -67,7 +67,7 @@
                   <img
                     alt=""
                     height="16"
-                    :src="getAssetsFile(`${item.id}.svg`)"
+                    :src="channelIcon(item.id)"
                     width="16">
                   <span>{{ channelTitle(item) }}</span>
                 </div>
@@ -80,7 +80,7 @@
                   <img
                     alt=""
                     height="16"
-                    :src="getAssetsFile('wecom_robot.svg')"
+                    :src="getAssetsFile('weixinqun.svg')"
                     width="16">
                   <span>{{ t('企微群') }}</span>
                 </div>
@@ -427,6 +427,9 @@
     }
     return t(item.name);
   };
+  const channelIcon = (id: string) => getAssetsFile(
+    ['weixin', 'wechat', 'rtx', 'wecom'].includes(id) ? 'weixin.svg' : `${id}.svg`,
+  );
   const isEmailMember = (value: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
   const memberHasChannel = (member: string) => {
     const enabled = Object.keys(formData.value.notice_config).filter(id => formData.value.notice_config[id]);

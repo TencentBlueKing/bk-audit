@@ -123,21 +123,161 @@ export const noticeTypes: NoticeTypeMeta[] = [
   },
 ];
 
-export const sampleValues: Record<string, string> = {
+export interface PreviewRiskSample {
+  id: string;
+  title: string;
+  level: string;
+  status: string;
+  strategyName: string;
+  scenario: string;
+  currentOperator: string;
+  owner: string;
+  firstDiscoverTime: string;
+  hazard: string;
+  guidance: string;
+}
+
+/** 联调前详情跳转占位，打开本地一条已有风险。 */
+export const previewJumpRiskId = '20261223161633819654';
+
+export const previewRiskPageSize = 8;
+
+export const previewRiskSamples: PreviewRiskSample[] = [
+  {
+    id: 'BKSEC-DEMO-10',
+    title: '监控查询账号新开通控制台登录',
+    level: '中',
+    status: '待处理',
+    strategyName: 'BKSEC验收｜控制台登录对照组(406)',
+    scenario: '账号安全审计(100001)',
+    currentOperator: 'bksec_demo_operator',
+    owner: 'bksec_demo_operator',
+    firstDiscoverTime: '2026-11-30 10:14:16',
+    hazard: '控制台访问权限可能超出账号用途，需要核对授权和身份验证设置。',
+    guidance: '核对账号用途和授权记录，启用 MFA。若不需要交互式访问，关闭控制台登录。',
+  },
+  {
+    id: 'BKSEC-DEMO-09',
+    title: '审阅账号未启用 MFA',
+    level: '中',
+    status: '处理中',
+    strategyName: 'BKSEC验收｜云账号未启用 MFA(405)',
+    scenario: '账号安全审计(100001)',
+    currentOperator: 'bksec_demo_reviewer',
+    owner: 'bksec_demo_reviewer',
+    firstDiscoverTime: '2026-11-30 10:15:16',
+    hazard: '控制台访问权限可能超出账号用途，需要核对授权和身份验证设置。',
+    guidance: '核对账号用途和授权记录，启用 MFA。若不需要交互式访问，关闭控制台登录。',
+  },
+  {
+    id: 'BKSEC-DEMO-08',
+    title: '运营报表账号未启用 MFA',
+    level: '高',
+    status: '待处理',
+    strategyName: 'BKSEC验收｜云账号未启用 MFA(405)',
+    scenario: '账号安全审计(100001)',
+    currentOperator: 'bksec_demo_report',
+    owner: 'bksec_demo_report',
+    firstDiscoverTime: '2026-11-30 10:16:16',
+    hazard: '报表账号缺少多因素认证，可能导致越权访问。',
+    guidance: '核对该账号用途，启用 MFA。',
+  },
+  {
+    id: 'BKSEC-DEMO-07',
+    title: '巡检账号新开通控制台登录',
+    level: '中',
+    status: '套餐处理中',
+    strategyName: 'BKSEC验收｜控制台登录对照组(406)',
+    scenario: '账号安全审计(100001)',
+    currentOperator: 'bksec_demo_inspect',
+    owner: 'bksec_demo_inspect',
+    firstDiscoverTime: '2026-11-30 10:17:16',
+    hazard: '控制台访问权限可能超出账号用途，需要核对授权和身份验证设置。',
+    guidance: '核对账号用途和授权记录，启用 MFA。若不需要交互式访问，关闭控制台登录。',
+  },
+  {
+    id: 'BKSEC-DEMO-06',
+    title: '归档账号新开通控制台登录',
+    level: '中',
+    status: '已关闭',
+    strategyName: 'BKSEC验收｜控制台登录对照组(406)',
+    scenario: '账号安全审计(100001)',
+    currentOperator: 'bksec_demo_archive',
+    owner: 'bksec_demo_archive',
+    firstDiscoverTime: '2026-11-30 10:18:16',
+    hazard: '控制台访问权限可能超出账号用途，需要核对授权和身份验证设置。',
+    guidance: '核对账号用途和授权记录，启用 MFA。若不需要交互式访问，关闭控制台登录。',
+  },
+  {
+    id: 'BKSEC-DEMO-05',
+    title: '发布观测账号新开通控制台登录',
+    level: '中',
+    status: '处理中',
+    strategyName: 'BKSEC验收｜控制台登录对照组(406)',
+    scenario: '账号安全审计(100001)',
+    currentOperator: 'bksec_demo_observe',
+    owner: 'bksec_demo_observe',
+    firstDiscoverTime: '2026-11-30 10:19:16',
+    hazard: '控制台访问权限可能超出账号用途，需要核对授权和身份验证设置。',
+    guidance: '核对账号用途和授权记录，启用 MFA。若不需要交互式访问，关闭控制台登录。',
+  },
+  {
+    id: 'BKSEC-DEMO-04',
+    title: '费用查询账号新开通控制台登录',
+    level: '低',
+    status: '待处理',
+    strategyName: 'BKSEC验收｜控制台登录对照组(406)',
+    scenario: '账号安全审计(100001)',
+    currentOperator: 'bksec_demo_billing',
+    owner: 'bksec_demo_billing',
+    firstDiscoverTime: '2026-11-30 10:20:16',
+    hazard: '控制台访问权限可能超出账号用途，需要核对授权和身份验证设置。',
+    guidance: '核对账号用途和授权记录，启用 MFA。若不需要交互式访问，关闭控制台登录。',
+  },
+  {
+    id: 'BKSEC-DEMO-03',
+    title: '日志检索账号新开通控制台登录',
+    level: '中',
+    status: '待处理',
+    strategyName: 'BKSEC验收｜控制台登录对照组(406)',
+    scenario: '账号安全审计(100001)',
+    currentOperator: 'bksec_demo_log',
+    owner: 'bksec_demo_log',
+    firstDiscoverTime: '2026-11-30 10:21:16',
+    hazard: '控制台访问权限可能超出账号用途，需要核对授权和身份验证设置。',
+    guidance: '核对账号用途和授权记录，启用 MFA。若不需要交互式访问，关闭控制台登录。',
+  },
+  {
+    id: 'BKSEC-DEMO-02',
+    title: '备份账号新开通控制台登录',
+    level: '低',
+    status: '待处理',
+    strategyName: 'BKSEC验收｜控制台登录对照组(406)',
+    scenario: '账号安全审计(100001)',
+    currentOperator: 'bksec_demo_backup',
+    owner: 'bksec_demo_backup',
+    firstDiscoverTime: '2026-11-30 10:22:16',
+    hazard: '控制台访问权限可能超出账号用途，需要核对授权和身份验证设置。',
+    guidance: '核对账号用途和授权记录，启用 MFA。若不需要交互式访问，关闭控制台登录。',
+  },
+  {
+    id: 'BKSEC-DEMO-01',
+    title: '只读查询账号新开通控制台登录',
+    level: '低',
+    status: '已关闭',
+    strategyName: 'BKSEC验收｜控制台登录对照组(406)',
+    scenario: '账号安全审计(100001)',
+    currentOperator: 'bksec_demo_readonly',
+    owner: 'bksec_demo_readonly',
+    firstDiscoverTime: '2026-11-30 10:23:16',
+    hazard: '控制台访问权限可能超出账号用途，需要核对授权和身份验证设置。',
+    guidance: '核对账号用途和授权记录，启用 MFA。若不需要交互式访问，关闭控制台登录。',
+  },
+];
+
+const sharedSampleValues: Record<string, string> = {
   'notice.receiver': '张三',
   'notice.time': '2026-01-22 11:51:00',
-  'risk.id': 'R2026012228771',
-  'risk.title': '王五 批量授权异常',
-  'risk.level': '中',
-  'risk.status': '待处理',
-  'risk.strategy_name': '高危行为命中规则',
-  'risk.scenario': '账号安全审计',
-  'risk.current_operator': '张三',
-  'risk.owner': '王五',
-  'risk.url': 'https://audit.example/risk/R2026012228771',
-  'risk.first_discover_time': '2026-01-22 11:51:00',
-  'risk.hazard': '可能导致越权访问',
-  'risk.guidance': '核对授权范围并回收多余权限',
   'deadline.limit': '7 天',
   'deadline.overdue': '1 天',
   'deadline.remind_count': '1',
@@ -152,6 +292,26 @@ export const sampleValues: Record<string, string> = {
   'converge.summary': '1. 批量授权异常；2. 异地登录',
   'converge.all_url': 'https://audit.example/notice/converge',
 };
+
+export function buildPreviewSampleValues(sample: PreviewRiskSample): Record<string, string> {
+  return {
+    ...sharedSampleValues,
+    'risk.id': sample.id,
+    'risk.title': sample.title,
+    'risk.level': sample.level,
+    'risk.status': sample.status,
+    'risk.strategy_name': sample.strategyName,
+    'risk.scenario': sample.scenario,
+    'risk.current_operator': sample.currentOperator,
+    'risk.owner': sample.owner,
+    'risk.url': `/risk-manage/detail/${previewJumpRiskId}`,
+    'risk.first_discover_time': sample.firstDiscoverTime,
+    'risk.hazard': sample.hazard,
+    'risk.guidance': sample.guidance,
+  };
+}
+
+export const sampleValues: Record<string, string> = buildPreviewSampleValues(previewRiskSamples[0] as PreviewRiskSample);
 
 const wecomRiskBody = [
   '**[{{risk.status}}] {{risk.title}}**',

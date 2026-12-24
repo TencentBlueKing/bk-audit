@@ -167,8 +167,8 @@
                       :aggregation-preset="citeAggregationPreset"
                       :groups="variableGroups"
                       :search-placeholder="strategyCite ? t('搜索字段名或字段中文名') : undefined"
-                      :single-line="strategyCite"
-                      :width="strategyCite ? citePopoverWidth : undefined"
+                      single-line
+                      :width="citePopoverWidth"
                       @insert="insertFromPopover" />
                   </template>
                 </bk-popover>
@@ -208,8 +208,8 @@
                     :aggregation-preset="citeAggregationPreset"
                     :groups="variableGroups"
                     :search-placeholder="strategyCite ? t('搜索字段名或字段中文名') : undefined"
-                    :single-line="strategyCite"
-                    :width="strategyCite ? citePopoverWidth : undefined"
+                    single-line
+                    :width="citePopoverWidth"
                     @insert="insertFromPopover" />
                 </template>
               </bk-popover>
@@ -262,12 +262,62 @@
             <div
               v-if="!previewEmpty"
               class="preview-toolbar">
-              <div class="sample-select">
-                <span
-                  class="sample-level"
-                  :class="levelClass(sampleValues['risk.level'])">{{ sampleValues['risk.level'] }}</span>
-                <span class="sample-text">{{ sampleValues['risk.title'] }} {{ sampleValues['risk.id'] }}</span>
-              </div>
+              <bk-popover
+                ref="samplePickerRef"
+                :arrow="false"
+                :click-content-auto-hide="false"
+                ext-cls="notice-sample-picker"
+                placement="bottom-start"
+                theme="light"
+                trigger="click"
+                :width="360"
+                @after-hidden="sampleKeyword = ''">
+                <button
+                  class="sample-select"
+                  type="button">
+                  <span
+                    class="sample-level"
+                    :class="levelClass(selectedSampleValues['risk.level'])">{{ selectedSampleValues['risk.level'] }}</span>
+                  <span class="sample-text">{{ selectedSampleValues['risk.title'] }} {{ selectedSampleValues['risk.id'] }}</span>
+                </button>
+                <template #content>
+                  <div class="sample-picker">
+                    <bk-input
+                      v-model="sampleKeyword"
+                      clearable
+                      :placeholder="t('搜索风险ID或标题')" />
+                    <div
+                      v-if="visiblePreviewSamples.length"
+                      class="sample-picker-list">
+                      <button
+                        v-for="item in visiblePreviewSamples"
+                        :key="item.id"
+                        class="sample-picker-item"
+                        :class="{ active: item.id === selectedSampleId }"
+                        type="button"
+                        @click="selectPreviewSample(item.id)">
+                        <span
+                          class="sample-level"
+                          :class="levelClass(item.level)">{{ item.level }}</span>
+                        <span class="sample-picker-main">
+                          <span class="sample-picker-title">{{ item.title }}</span>
+                          <span class="sample-picker-meta">{{ item.id }} · {{ item.status }}</span>
+                        </span>
+                      </button>
+                    </div>
+                    <p
+                      v-else
+                      class="sample-picker-empty">
+                      {{ t('没有匹配的风险单') }}
+                    </p>
+                    <p
+                      v-if="previewSampleHasMore"
+                      class="sample-picker-more">
+                      {{ t('还有更多结果，请继续输入关键词') }}
+                    </p>
+                  </div>
+                </template>
+              </bk-popover>
               <bk-button
                 class="test-send"
                 @click="handleTestSend">
@@ -318,7 +368,13 @@
               <div
                 v-if="previewPieces.some(item => item.type === 'action')"
                 class="message-action">
-                <span class="detail-button">{{ previewPieces.find(item => item.type === 'action')?.label }}</span>
+                <a
+                  class="detail-button"
+                  :href="previewRiskDetailHref"
+                  rel="noopener noreferrer"
+                  target="_blank">
+                  {{ previewPieces.find(item => item.type === 'action')?.label }}
+                </a>
               </div>
             </div>
           </div>
@@ -346,11 +402,14 @@
                 <span>{{ line.label }}：</span>
                 <span :class="line.label === '风险等级' ? levelClass(line.value) : ''">{{ line.value }}</span>
               </p>
-              <p
+              <a
                 v-else-if="line.kind === 'link'"
-                class="mail-link">
+                class="mail-link"
+                :href="previewRiskDetailHref"
+                rel="noopener noreferrer"
+                target="_blank">
                 {{ line.text }}
-              </p>
+              </a>
               <p
                 v-else-if="line.kind === 'footer'"
                 class="mail-footer">
@@ -407,11 +466,11 @@
             class="preview-restore"
             text
             theme="primary"
-            @click="emit('restore-default')">
+            @click="handleRestoreClick">
             <audit-icon
               class="preview-restore-icon"
               type="redo" />
-            {{ t('恢复平台默认') }}
+            {{ restoreLabel }}
           </bk-button>
         </div>
       </div>
@@ -535,10 +594,12 @@
     watch,
   } from 'vue';
   import { useI18n } from 'vue-i18n';
+  import { useRouter } from 'vue-router';
   import AngleDown from 'bkui-vue/lib/icon/angle-down';
 
   import useMessage from '@hooks/use-message';
 
+  import { openAuditConfirm } from '@utils/assist/audit-confirm';
   import getAssetsFile from '@utils/getAssetsFile';
 
   import VariablePopover from '@views/strategy-manage/strategy-create/components/step-bksec/variable-popover.vue';
@@ -548,11 +609,16 @@
     type ChannelContent,
     type NoticeChannel,
     type NoticeTemplateMap,
+    type PreviewRiskSample,
     cloneTemplates,
+    createBuiltinTemplates,
     findNoticeType,
     noticeChannels,
     noticeTypes,
-    sampleValues,
+    previewJumpRiskId,
+    previewRiskPageSize,
+    previewRiskSamples,
+    buildPreviewSampleValues,
   } from './catalog';
   import {
     noticeEventInsertText,
@@ -590,6 +656,7 @@
     (event: 'restore-default'): void;
   }
 
+  const router = useRouter();
   const props = withDefaults(defineProps<Props>(), {
     allowTypeSwitch: true,
     channelTabs: false,
@@ -600,8 +667,8 @@
   const emit = defineEmits<Emits>();
   const { t } = useI18n();
   const { messageSuccess, messageError, messageWarn } = useMessage();
-  const showRestoreAction = computed(() => (
-    props.channelTabs && props.showRestoreDefault && props.mode === 'edit'
+  const restoreLabel = computed(() => (
+    props.channelTabs ? t('恢复平台默认') : t('恢复内置文案')
   ));
   const channel = ref<NoticeChannel>('wecom');
   const testVisible = ref(false);
@@ -674,6 +741,14 @@
   const allowed = computed(() => new Set(currentType.value.variables.map(item => item.key)));
   const committed = computed(() => props.modelValue[props.noticeType][channel.value]);
   const sourceContent = computed(() => (props.mode === 'edit' ? buffer : committed.value));
+  const builtinContent = computed(() => createBuiltinTemplates()[props.noticeType][channel.value]);
+  const differsFromBuiltin = computed(() => (
+    buffer.subject !== builtinContent.value.subject
+    || buffer.body !== builtinContent.value.body
+  ));
+  const showRestoreAction = computed(() => (
+    props.mode === 'edit' && (props.channelTabs ? props.showRestoreDefault : differsFromBuiltin.value)
+  ));
   const highlightParts = (text: string) => {
     const parts: Array<{ text: string; variable: boolean }> = [];
     const pattern = /\{\{[^}]+\}\}/g;
@@ -709,7 +784,7 @@
       return { kind, parts: highlightParts(line) };
     }));
   const strategyCite = computed(() => props.citeEventFields !== undefined);
-  const citePopoverWidth = computed(() => (strategyCite.value ? 600 : 350));
+  const citePopoverWidth = computed(() => 600);
   const citePopoverOpen = ref(false);
   let citePopoverObserver: MutationObserver | null = null;
   const stopCitePopoverWatch = () => {
@@ -770,11 +845,13 @@
       return [{
         key: 'risk',
         label: '可用变量',
+        showSample: true,
         items: currentType.value.variables.map(item => ({
           token: item.key,
           label: t(item.label),
-          sample: sampleValues[item.key] || '',
+          sample: selectedSampleValues.value[item.key] || '',
           insertText: `{{${item.key}}}`,
+          showSample: true,
         })),
       }];
     }
@@ -808,15 +885,49 @@
       },
     ];
   });
+  const samplePickerRef = ref<{ hide?: () => void }>();
+  const sampleKeyword = ref('');
+  const selectedSampleId = ref(previewRiskSamples[0]?.id || '');
+  const selectedSample = computed(() => (
+    previewRiskSamples.find(item => item.id === selectedSampleId.value)
+    || previewRiskSamples[0] as PreviewRiskSample
+  ));
+  const selectedSampleValues = computed(() => buildPreviewSampleValues(selectedSample.value));
+  const matchedPreviewSamples = computed(() => {
+    const keyword = sampleKeyword.value.trim().toLowerCase();
+    if (!keyword) {
+      return previewRiskSamples;
+    }
+    return previewRiskSamples.filter(item => (
+      item.id.toLowerCase().includes(keyword) || item.title.toLowerCase().includes(keyword)
+    ));
+  });
+  const visiblePreviewSamples = computed(() => {
+    if (sampleKeyword.value.trim()) {
+      return matchedPreviewSamples.value;
+    }
+    return matchedPreviewSamples.value.slice(0, previewRiskPageSize);
+  });
+  const previewSampleHasMore = computed(() => (
+    !sampleKeyword.value.trim() && matchedPreviewSamples.value.length > previewRiskPageSize
+  ));
+  const selectPreviewSample = (id: string) => {
+    selectedSampleId.value = id;
+    samplePickerRef.value?.hide?.();
+  };
+  const previewRiskDetailHref = computed(() => router.resolve({
+    name: 'riskManageDetail',
+    params: { riskId: previewJumpRiskId },
+  }).href);
   const subjectParts = computed(() => highlightParts(sourceContent.value.subject));
   const renderedBody = computed(() => renderTemplate(
     sourceContent.value.body,
-    sampleValues,
+    selectedSampleValues.value,
     allowed.value,
   ));
   const renderedSubject = computed(() => renderTemplate(
     sourceContent.value.subject,
-    sampleValues,
+    selectedSampleValues.value,
     allowed.value,
   ));
   const previewPieces = computed(() => parsePreview(renderedBody.value));
@@ -1108,7 +1219,7 @@
       return false;
     }
     if (channel.value === 'wecom') {
-      const length = textLength(renderTemplate(buffer.body, sampleValues, allowed.value));
+      const length = textLength(renderTemplate(buffer.body, selectedSampleValues.value, allowed.value));
       if (length > 2048) {
         errorText.value = t('企业微信正文超过 2048 字符');
         return false;
@@ -1140,6 +1251,34 @@
     }
     copyCommitted();
     emit('request-preview');
+  };
+
+  const restoreBuiltinCopy = () => {
+    const builtin = createBuiltinTemplates()[props.noticeType][channel.value];
+    buffer.subject = builtin.subject;
+    buffer.body = builtin.body;
+    const unchanged = buffer.subject === committed.value.subject && buffer.body === committed.value.body;
+    dirty.value = !unchanged;
+    errorText.value = '';
+    emit('update:dirty', !unchanged);
+    nextTick(resizeBodyInput);
+  };
+
+  const handleRestoreClick = () => {
+    if (props.channelTabs) {
+      emit('restore-default');
+      return;
+    }
+    openAuditConfirm({
+      kind: 'danger',
+      title: t('确认恢复内置文案？'),
+      description: t('恢复后，当前通知类型和渠道的编辑内容将替换为内置文案。'),
+      confirmText: t('恢复内置文案'),
+      cancelText: t('继续编辑'),
+      onConfirm() {
+        restoreBuiltinCopy();
+      },
+    });
   };
 
   const handleTestSend = () => {
@@ -1832,18 +1971,25 @@
     color: var(--bk-theme-text-strong);
   }
 
+  .preview-toolbar :deep(.bk-popover) {
+    flex: 1;
+    min-width: 0;
+  }
+
   .sample-select {
     position: relative;
     display: flex;
-    flex: 1;
     align-items: center;
+    width: 100%;
     min-width: 0;
     height: 32px;
-    font-size: var(--bk-theme-font-size-sm);
-    line-height: var(--bk-theme-line-height-sm);
     padding: 0 28px 0 8px;
     overflow: hidden;
+    font-size: var(--bk-theme-font-size-sm);
+    line-height: var(--bk-theme-line-height-sm);
     color: var(--bk-theme-text-default);
+    text-align: left;
+    cursor: pointer;
     background: var(--bk-theme-surface-default);
     border: 1px solid var(--bk-theme-border-strong);
     border-radius: var(--bk-theme-radius-6);
@@ -1861,13 +2007,116 @@
     transform: rotate(45deg);
   }
 
+  .sample-picker {
+    display: flex;
+    flex-direction: column;
+    gap: var(--bk-theme-space-8);
+  }
+
+  .sample-picker-list {
+    display: flex;
+    flex-direction: column;
+    max-height: 320px;
+    overflow: auto;
+  }
+
+  @supports not selector(::-webkit-scrollbar) {
+    .sample-picker-list {
+      scrollbar-width: thin;
+      scrollbar-color: var(--bk-theme-border-weak) transparent;
+    }
+  }
+
+  .sample-picker-list::-webkit-scrollbar {
+    width: 4px;
+    height: 4px;
+    appearance: none;
+  }
+
+  .sample-picker-list::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .sample-picker-list::-webkit-scrollbar-thumb {
+    background-color: var(--bk-theme-border-weak);
+    border-radius: var(--bk-theme-radius-full);
+  }
+
+  .sample-picker-list::-webkit-scrollbar-thumb:hover {
+    background-color: var(--bk-theme-border-default);
+  }
+
+  .sample-picker-list::-webkit-scrollbar-button,
+  .sample-picker-list::-webkit-scrollbar-corner {
+    display: none;
+    width: 0;
+    height: 0;
+    background: transparent;
+    appearance: none;
+  }
+
+  .sample-picker-item {
+    display: flex;
+    gap: var(--bk-theme-space-8);
+    align-items: center;
+    width: 100%;
+    padding: var(--bk-theme-space-8);
+    text-align: left;
+    cursor: pointer;
+    background: transparent;
+    border: 0;
+    border-radius: var(--bk-theme-radius-6);
+  }
+
+  .sample-picker-item:hover,
+  .sample-picker-item.active {
+    background: var(--bk-theme-fill-hover);
+  }
+
+  .sample-picker-main {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .sample-picker-title,
+  .sample-picker-meta,
+  .sample-picker-empty,
+  .sample-picker-more {
+    margin: 0;
+    font-size: var(--bk-theme-font-size-sm);
+    line-height: var(--bk-theme-line-height-sm);
+  }
+
+  .sample-picker-title {
+    overflow: hidden;
+    color: var(--bk-theme-text-strong);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .sample-picker-meta,
+  .sample-picker-empty,
+  .sample-picker-more {
+    color: var(--bk-theme-text-weak);
+  }
+
+  .sample-picker-empty,
+  .sample-picker-more {
+    padding: var(--bk-theme-space-8) 0 0;
+  }
+
   .sample-level {
     display: inline-flex;
     flex-shrink: 0;
     align-items: center;
+    justify-content: center;
     height: 18px;
     padding: 0 6px;
     margin-right: 8px;
+    font-size: var(--bk-theme-font-size-sm);
+    line-height: 18px;
     color: var(--bk-theme-surface-default);
     background: var(--bk-theme-color-warn-2);
     border-radius: var(--bk-theme-radius-4);
@@ -2003,6 +2252,8 @@
     padding: 8px var(--bk-theme-space-12);
     font-size: var(--bk-theme-font-size-sm);
     color: var(--bk-theme-color-brand-2);
+    text-decoration: none;
+    cursor: pointer;
     background: var(--bk-theme-color-brand-7);
     border: 1px solid var(--bk-theme-color-brand-4);
     border-radius: var(--bk-theme-radius-4);
@@ -2070,6 +2321,8 @@
 
   .mail-link {
     color: var(--bk-theme-color-brand-2);
+    text-decoration: none;
+    cursor: pointer;
   }
 
   .mail-footer,
@@ -2406,5 +2659,47 @@
 .notice-var-popover.bk-pop2-content,
 .notice-var-popover .bk-pop2-content {
   padding: var(--bk-theme-space-4) 0;
+}
+
+.notice-sample-picker.bk-pop2-content,
+.notice-sample-picker .bk-pop2-content {
+  padding: var(--bk-theme-space-12);
+  border-radius: var(--bk-theme-overlay-radius);
+  box-shadow: var(--bk-theme-overlay-shadow);
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .notice-sample-picker .sample-picker-list {
+    scrollbar-width: thin;
+    scrollbar-color: var(--bk-theme-border-weak) transparent;
+  }
+}
+
+.notice-sample-picker .sample-picker-list::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+  appearance: none;
+}
+
+.notice-sample-picker .sample-picker-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.notice-sample-picker .sample-picker-list::-webkit-scrollbar-thumb {
+  background-color: var(--bk-theme-border-weak);
+  border-radius: var(--bk-theme-radius-full);
+}
+
+.notice-sample-picker .sample-picker-list::-webkit-scrollbar-thumb:hover {
+  background-color: var(--bk-theme-border-default);
+}
+
+.notice-sample-picker .sample-picker-list::-webkit-scrollbar-button,
+.notice-sample-picker .sample-picker-list::-webkit-scrollbar-corner {
+  display: none;
+  width: 0;
+  height: 0;
+  background: transparent;
+  appearance: none;
 }
 </style>

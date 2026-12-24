@@ -80,23 +80,11 @@
     middle: { mode: 'designated', targets: [{ kind: 'system_admin', id: 'system_admin' }] },
     high: { mode: 'designated', targets: [{ kind: 'system_admin', id: 'system_admin' }] },
   });
-  const initialSnapshot = JSON.stringify({
-    rules: rules.value,
-    templates: templates.value,
-    proxy: proxy.value,
-  });
-
-  const sessionDirty = () => JSON.stringify({
-    rules: rules.value,
-    templates: templates.value,
-    proxy: proxy.value,
-  }) !== initialSnapshot;
-
   const syncLeaveFlag = () => {
-    window.changeConfirm = sessionDirty() || templateDirty.value;
+    window.changeConfirm = templateDirty.value;
   };
 
-  watch([rules, templates, proxy, templateDirty], syncLeaveFlag, { deep: true });
+  watch(templateDirty, syncLeaveFlag);
 
   watch(activeTab, (tab) => {
     const query = { ...route.query };

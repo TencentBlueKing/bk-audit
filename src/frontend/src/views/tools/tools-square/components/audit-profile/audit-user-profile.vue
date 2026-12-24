@@ -41,11 +41,17 @@
         <div
           v-if="isQuerying || userInfoLoading || gameListLoading"
           class="user-info-loading-placeholder" />
-        <profile-user-info
-          v-else
-          :history-accounts="historyAccounts"
-          :user-info="userInfo"
-          @view-detail="handleViewDetail" />
+        <template v-else>
+          <div
+            v-if="isLocalAccountMock"
+            class="local-account-mock-tip">
+            本地 Mock：微信/QQ 当前与历史均为多账号，仅用于查看展示逻辑
+          </div>
+          <profile-user-info
+            :history-accounts="historyAccounts"
+            :user-info="userInfo"
+            @view-detail="handleViewDetail" />
+        </template>
       </bk-loading>
 
       <div class="section-divider" />
@@ -404,6 +410,45 @@
   // 历史账号列表
   const historyAccounts = ref<Array<{ type: string; account: string }>>([]);
 
+  // 本地临时 Mock：查看微信/QQ 多账号展示，确认后删除
+  const isLocalAccountMock = import.meta.env.DEV;
+  const MOCK_WECHAT_CURRENT = [
+    'wxid_cur_alpha_001',
+    'wxid_cur_bravo_002',
+    'wxid_cur_charlie_003',
+    'wxid_cur_delta_004',
+    'wxid_cur_echo_005',
+  ];
+  const MOCK_WECHAT_HISTORY = [
+    'wxid_his_alpha_001',
+    'wxid_his_bravo_002',
+    'wxid_his_charlie_003',
+    'wxid_his_delta_004',
+    'wxid_his_echo_005',
+  ];
+  const MOCK_QQ_CURRENT = ['3100000001', '3100000002', '3100000003', '3100000004'];
+  const MOCK_QQ_HISTORY = ['3200000001', '3200000002', '3200000003', '3200000004'];
+
+  const applyLocalAccountMock = () => {
+    if (!isLocalAccountMock) return;
+    userInfo.value = {
+      ...userInfo.value,
+      wecom: userInfo.value.wecom || 'mock_profile_user',
+      username: userInfo.value.username || '本地Mock',
+      wechat: MOCK_WECHAT_CURRENT.join(';'),
+      qq: MOCK_QQ_CURRENT.join(';'),
+      status: userInfo.value.status || '在职',
+      department: userInfo.value.department || '本地Mock部门',
+      responsibilityCount: userInfo.value.responsibilityCount || 2,
+      riskLevel: userInfo.value.riskLevel || '低',
+    };
+    historyAccounts.value = [
+      ...MOCK_WECHAT_HISTORY.map(account => ({ type: '微信', account })),
+      ...MOCK_QQ_HISTORY.map(account => ({ type: 'QQ', account })),
+    ];
+    hasQueried.value = true;
+  };
+
   // 关联游戏列表（接口返回后填充）
   const gameList = ref<Array<Record<string, any>>>([]);
 
@@ -601,6 +646,7 @@
           fetchQQWechatList(ctx);
         }
       }
+      applyLocalAccountMock();
     },
   });
 
@@ -733,6 +779,7 @@
         }
         historyAccounts.value = historyList;
       }
+      applyLocalAccountMock();
     },
   });
 
@@ -1263,6 +1310,7 @@
     sortState.value = { column: PROFILE_FIELDS.COIN_BALANCE_UNIT, type: 'desc' };
     pagination.value.count = 0;
     pagination.value.current = 1;
+    applyLocalAccountMock();
   };
 
   // 查看详情 - 新开标签页跳转至场景风险，带入企微名称作为责任人(operator)筛选
@@ -1441,6 +1489,7 @@
   };
 
   onMounted(() => {
+    applyLocalAccountMock();
     if (applyUrlQueryIfPresent()) {
       return;
     }
@@ -1470,6 +1519,13 @@
 
 <style scoped lang="postcss">
 .audit-user-profile {
+  .local-account-mock-tip {
+    padding: 8px 24px 0;
+    font-size: 12px;
+    line-height: 20px;
+    color: #e38b02;
+  }
+
   /* 分割线 */
   .section-divider {
     height: 1px;

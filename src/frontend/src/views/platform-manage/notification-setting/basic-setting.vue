@@ -181,7 +181,19 @@
               :id="item.id"
               :key="item.id"
               :disabled="occupiedName(item.id) !== ''"
-              :name="typeOptionName(item)" />
+              :name="t(item.label)">
+              <span
+                v-bk-tooltips="{
+                  content: occupiedTip(item.id),
+                  disabled: occupiedName(item.id) === '',
+                  boundary: 'body',
+                  extCls: 'occupy-type-tips',
+                  onShow: raiseOccupyTip,
+                }"
+                class="type-option">
+                {{ t(item.label) }}
+              </span>
+            </bk-option>
           </bk-select>
         </bk-form-item>
         <div class="rule-inline">
@@ -313,12 +325,19 @@
       && rule.types.includes(typeId));
     return hit?.name || '';
   };
-  const typeOptionName = (item: { id: string; label: string }) => {
-    const occupied = occupiedName(item.id);
-    if (!occupied) {
-      return t(item.label);
-    }
-    return `${t(item.label)}（${t('已被「{name}」占用', { name: occupied })}）`;
+  const occupiedTip = (typeId: string) => t('该通知类型已在收敛规则 {name}中存在，不可重复添加。', {
+    name: occupiedName(typeId),
+  });
+  const raiseOccupyTip = () => {
+    nextTick(() => {
+      const tip = document.querySelector('.occupy-type-tips[data-show]') as HTMLElement | null;
+      const dropdown = document.querySelector('.bk-select-popover.visible') as HTMLElement | null;
+      if (!tip) {
+        return;
+      }
+      const dropdownZ = dropdown ? Number.parseInt(getComputedStyle(dropdown).zIndex, 10) : 0;
+      tip.style.zIndex = String((Number.isNaN(dropdownZ) ? 0 : dropdownZ) + 1);
+    });
   };
 
   const restoreLeaveFlag = () => {
@@ -570,6 +589,11 @@
   .user-select {
     flex: 1;
     min-width: 240px;
+  }
+
+  .type-option {
+    display: block;
+    width: 100%;
   }
 
   .rule-inline {

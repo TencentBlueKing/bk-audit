@@ -102,7 +102,7 @@
       </div>
       <div class="view-row">
         <span class="view-label">{{ t('说明') }}：</span>
-        <span class="view-value">{{ groupItem.description || '--' }}</span>
+        <span class="view-value view-description">{{ groupItem.description || '--' }}</span>
       </div>
     </div>
     <template #footer>
@@ -145,7 +145,6 @@
 
   import { getSceneSystemParams } from '@/utils/assist/scene-system-params';
   import getAssetsFile from '@/utils/getAssetsFile';
-
   interface Groups {
     page: number;
     num_pages: number;
@@ -249,12 +248,9 @@
     {
       label: () => t('说明'),
       minWidth: 160,
-      showOverflowTooltip: true,
-      // width: 300,
-      // render: ({ data }:{data: NoticeGroupsModel}) => <Tooltips data = {data.description} />,
       render: ({ data }:{data: NoticeGroupsModel}) => (
         data.description
-          ? data.description
+          ? <Tooltips data={data.description} />
           : <span class="cell-empty">--</span>
       ),
     },
@@ -528,7 +524,9 @@
     };
     return t(names[id] || id);
   };
-  const channelIcon = (id: string) => getAssetsFile(`${id}.svg`);
+  const channelIcon = (id: string) => getAssetsFile(
+    ['weixin', 'wechat', 'rtx', 'wecom'].includes(id) ? 'weixin.svg' : `${id}.svg`,
+  );
   const handleRequestSuccess = (data: Groups) => {
     const { keyword } = getSearchParams();
     if (keyword && isNeedShowDetail.value) {
@@ -590,6 +588,8 @@
   .notice-group-view {
     display: flex;
     flex-direction: column;
+    max-height: 60vh;
+    overflow: auto;
   }
 
   .view-row {
@@ -609,7 +609,13 @@
 
   .view-value {
     flex: 1;
+    min-width: 0;
     color: var(--bk-theme-text-strong);
+  }
+
+  .view-description {
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
   }
 
   .member-tags {
