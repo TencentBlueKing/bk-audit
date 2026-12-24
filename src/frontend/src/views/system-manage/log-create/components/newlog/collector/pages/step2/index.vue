@@ -351,7 +351,7 @@
     loading: isBizListLoading,
     data: bizList,
   } = useRequest(async () => {
-    const spaces = await BizService.fetchList();
+    const spaces = await BizService.fetchList(isEditMode ? {} : { has_permission: true });
     for (const space of spaces) {
       space.id = Number(space.id);
     }
