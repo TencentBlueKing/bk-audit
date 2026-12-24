@@ -23,6 +23,7 @@ import pytest
 from bk_resource import resource
 from django.conf import settings
 from django.http import Http404
+from django.utils import timezone
 from rest_framework import serializers
 
 from apps.permission.handlers.actions import ActionEnum
@@ -1682,6 +1683,39 @@ class TestBkSecResources:
             ):
                 result = resource.risk.get_task_status.perform_request({"task_id": "3"})
             assert "failure_hint" not in result
+
+    def test_task_status_poll_respects_retry_round_and_grace(self):
+        from services.web.risk.tasks import apply_sops_task_callback
+
+        with RiskContext() as risk:
+            node = _create_test_node(risk, task_id="retry-task")
+            node.callback_token = "retry-token"
+            node.process_result = {
+                "task": {"task_id": "retry-task"},
+                "status": {"state": "RUNNING"},
+                "execution_round": 2,
+                "last_retry_at": timezone.now().timestamp(),
+            }
+            node.save(update_fields=["process_result", "callback_token"])
+            with mock.patch("services.web.risk.resources.bksec.ensure_strategy_edit_permission"), mock.patch(
+                "services.web.risk.resources.bksec.ensure_risk_view_permission"
+            ), mock.patch(
+                "services.web.risk.resources.bksec.api.bk_sops.get_task_status",
+                mock.Mock(return_value={"state": "FAILED"}),
+            ):
+                result = resource.risk.get_task_status.perform_request({"task_id": "retry-task"})
+            assert result["state"] == "RUNNING"
+            assert result["task_id"] == "retry-task"
+            assert "failure_hint" not in result
+            node.refresh_from_db()
+            assert node.status == TicketNodeStatus.RUNNING
+            assert node.process_result["status"]["state"] == "RUNNING"
+
+            with mock.patch("services.web.risk.tasks._schedule_callback_detail_refresh"):
+                apply_sops_task_callback(str(node.id), callback_success=True, execution_round=2)
+            node.refresh_from_db()
+            assert node.status == TicketNodeStatus.FINISHED
+            assert node.process_result["status"]["state"] == "FINISHED"
 
     def test_task_status_unknown_task_does_not_query_sops(self):
         """task_id 对不上测试节点时 404，不回源 SOPS"""

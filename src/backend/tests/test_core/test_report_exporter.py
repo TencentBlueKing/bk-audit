@@ -1,6 +1,7 @@
 """实际报告格式、安全清洗与 PDF 内容回归，不依赖业务私有模板。"""
 
 import io
+import os
 import socket
 from pathlib import Path
 from unittest import mock
@@ -226,11 +227,18 @@ class ReportExporterTest(SimpleTestCase):
         self.assertNotEqual(risk._resolve_pdf_resource('/etc/passwd', None), '/etc/passwd')
 
     def test_resource_policy_builds_from_settings(self):
-        policy = build_report_resource_policy(allow_remote_images=True)
+        with override_settings(
+            BKREPO_ENDPOINT_URL='',
+            REPORT_EXPORT_REMOTE_IMAGE_ALLOWED_HOSTS=frozenset(),
+            REPORT_EXPORT_REMOTE_IMAGE_INTERNAL_ALLOWED_CIDRS=(),
+        ):
+            policy = build_report_resource_policy(allow_remote_images=True)
         self.assertIsNone(policy.base_dir)
         self.assertFalse(policy.allow_private_networks)
         self.assertTrue(policy.allow_remote)
-        self.assertEqual(policy.allowed_hosts, frozenset())
+        self.assertIsNone(policy.allowed_hosts)
+        self.assertEqual(policy.internal_allowed_hosts, frozenset())
+        self.assertEqual(policy.internal_allowed_networks, ())
         self.assertFalse(policy.allow_remote_pdf_backgrounds)
         self.assertEqual(policy.max_resource_bytes, settings.REPORT_EXPORT_REMOTE_IMAGE_MAX_BYTES)
         self.assertEqual(policy.max_fetch_seconds, settings.REPORT_EXPORT_REMOTE_IMAGE_MAX_FETCH_SECONDS)
@@ -239,76 +247,161 @@ class ReportExporterTest(SimpleTestCase):
         self.assertEqual(policy.max_image_pixels, settings.REPORT_EXPORT_REMOTE_IMAGE_MAX_IMAGE_PIXELS)
         self.assertIn(Path(settings.PDF_CJK_FONT_PATH).resolve().parent, policy.extra_roots)
 
+        with override_settings(
+            BKREPO_ENDPOINT_URL='https://upload.example.net/storage/path?x=1',
+            REPORT_EXPORT_REMOTE_IMAGE_ALLOWED_HOSTS={'Extra.Example.COM.'},
+            REPORT_EXPORT_REMOTE_IMAGE_INTERNAL_ALLOWED_CIDRS=('192.0.2.0/24', '2001:db8::/32'),
+        ):
+            configured_policy = build_report_resource_policy(allow_remote_images=True)
+        self.assertEqual(
+            configured_policy.internal_allowed_hosts, frozenset({'upload.example.net', 'extra.example.com'})
+        )
+        self.assertEqual(len(configured_policy.internal_allowed_networks), 2)
+
+        with override_settings(BKREPO_ENDPOINT_URL=None), mock.patch.dict(
+            os.environ, {'BKREPO_ENDPOINT_URL': 'upload.example.org/root'}
+        ):
+            env_policy = build_report_resource_policy(allow_remote_images=True)
+        self.assertIn('upload.example.org', env_policy.internal_allowed_hosts)
+        with override_settings(BKREPO_ENDPOINT_URL=None), mock.patch.dict(
+            os.environ, {'BKREPO_ENDPOINT_URL': 'https://upload.example.org/root'}
+        ):
+            env_policy = build_report_resource_policy(allow_remote_images=True)
+        self.assertIn('upload.example.org', env_policy.internal_allowed_hosts)
+
         ai_policy = build_report_resource_policy(allow_remote_images=False)
         self.assertFalse(ai_policy.allow_remote)
-        self.assertEqual(ai_policy.allowed_hosts, frozenset())
+        self.assertEqual(ai_policy.internal_allowed_hosts, frozenset())
 
-        with override_settings(REPORT_EXPORT_REMOTE_IMAGE_ALLOWED_HOSTS={'CDN.Example.COM.'}):
-            allowed_policy = build_report_resource_policy(allow_remote_images=True)
-            self.assertEqual(allowed_policy.allowed_hosts, frozenset({'cdn.example.com'}))
         with override_settings(REPORT_EXPORT_REMOTE_IMAGE_ALLOW_REMOTE=False):
             disabled_policy = build_report_resource_policy(allow_remote_images=True)
             self.assertFalse(disabled_policy.allow_remote)
+        with override_settings(REPORT_EXPORT_REMOTE_IMAGE_INTERNAL_ALLOWED_CIDRS=('not-a-cidr',)):
+            with self.assertRaises(ValueError):
+                build_report_resource_policy(allow_remote_images=True)
 
-    def test_resource_policy_applies_protocol_host_address_and_size_constraints(self):
-        with override_settings(REPORT_EXPORT_REMOTE_IMAGE_ALLOWED_HOSTS={'cdn.example.com'}):
+    def test_resource_policy_allows_public_addresses_without_whitelist(self):
+        with override_settings(
+            BKREPO_ENDPOINT_URL='',
+            REPORT_EXPORT_REMOTE_IMAGE_ALLOWED_HOSTS=frozenset(),
+            REPORT_EXPORT_REMOTE_IMAGE_INTERNAL_ALLOWED_CIDRS=(),
+        ):
             policy = build_report_resource_policy(allow_remote_images=True)
-
-        with mock.patch('xhtml2pdf.config.resources.socket.getaddrinfo', side_effect=AssertionError('dns')) as dns:
-            with self.assertRaisesRegex(ResourceAccessError, 'http scheme'):
-                policy.check_url('http://cdn.example.com/image.png')
-            dns.assert_not_called()
-
-        with mock.patch('xhtml2pdf.config.resources.socket.getaddrinfo', side_effect=AssertionError('dns')) as dns:
-            with self.assertRaisesRegex(ResourceAccessError, 'allowed hosts'):
-                policy.check_url('https://other.example.com/image.png')
-            dns.assert_not_called()
-
-        non_public_answers = [
-            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('192.0.2.1', 443)),
+        public_answers = [
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('93.184.216.34', 443)),
         ]
-        with mock.patch('xhtml2pdf.config.resources.socket.getaddrinfo', return_value=non_public_answers):
-            with self.assertRaisesRegex(ResourceAccessError, 'internal address'):
-                policy.check_url('https://cdn.example.com/image.png')
+        with mock.patch('xhtml2pdf.config.resources.socket.getaddrinfo', return_value=public_answers) as dns:
+            policy.check_url('https://public.example.org/image.png')
+        dns.assert_called_once()
+
+        mixed_answers = [
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('93.184.216.34', 443)),
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('192.0.2.10', 443)),
+        ]
+        with mock.patch('xhtml2pdf.config.resources.socket.getaddrinfo', return_value=mixed_answers):
+            with self.assertRaisesRegex(ResourceAccessError, 'allowed hosts'):
+                policy.check_url('https://mixed.example.org/image.png')
+
+        cgnat_answers = [
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('100.64.0.1', 443)),
+        ]
+        with mock.patch('xhtml2pdf.config.resources.socket.getaddrinfo', return_value=cgnat_answers):
+            with self.assertRaisesRegex(ResourceAccessError, 'allowed hosts'):
+                policy.check_url('https://cgnat.example.org/image.png')
 
         mapped_answers = [
-            (socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('::ffff:192.0.2.1', 443, 0, 0)),
+            (socket.AF_INET6, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('::ffff:192.0.2.10', 443, 0, 0)),
         ]
         with mock.patch('xhtml2pdf.config.resources.socket.getaddrinfo', return_value=mapped_answers):
-            with self.assertRaisesRegex(ResourceAccessError, 'internal address'):
-                policy.check_url('https://cdn.example.com/image.png')
+            with self.assertRaisesRegex(ResourceAccessError, 'allowed hosts'):
+                policy.check_url('https://mapped.example.org/image.png')
 
+    def test_resource_policy_allows_internal_whitelist_and_enforces_cidr(self):
+        private_answers = [
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('192.0.2.10', 443)),
+        ]
+        outside_answers = [
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('198.51.100.10', 443)),
+        ]
+        with override_settings(
+            BKREPO_ENDPOINT_URL='https://upload.example.net/storage',
+            REPORT_EXPORT_REMOTE_IMAGE_ALLOWED_HOSTS=frozenset({'internal-extra.example.net'}),
+            REPORT_EXPORT_REMOTE_IMAGE_INTERNAL_ALLOWED_CIDRS=('192.0.2.0/24',),
+        ):
+            policy = build_report_resource_policy(allow_remote_images=True)
+        with mock.patch('xhtml2pdf.config.resources.socket.getaddrinfo', return_value=private_answers):
+            policy.check_url('https://upload.example.net/image.png')
+            policy.check_url('https://internal-extra.example.net/image.png')
+            with self.assertRaisesRegex(ResourceAccessError, 'allowed hosts'):
+                policy.check_url('https://other-internal.example.net/image.png')
+        with mock.patch('xhtml2pdf.config.resources.socket.getaddrinfo', return_value=outside_answers):
+            with self.assertRaisesRegex(ResourceAccessError, 'outside allowed networks'):
+                policy.check_url('https://upload.example.net/image.png')
+
+        with override_settings(
+            BKREPO_ENDPOINT_URL='https://upload.example.net/storage',
+            REPORT_EXPORT_REMOTE_IMAGE_INTERNAL_ALLOWED_CIDRS=(),
+        ):
+            unrestricted_policy = build_report_resource_policy(allow_remote_images=True)
+        with mock.patch('xhtml2pdf.config.resources.socket.getaddrinfo', return_value=outside_answers):
+            unrestricted_policy.check_url('https://upload.example.net/image.png')
+
+    def test_resource_policy_rejects_http_and_bad_resolution(self):
+        with override_settings(
+            BKREPO_ENDPOINT_URL='',
+            REPORT_EXPORT_REMOTE_IMAGE_ALLOWED_HOSTS=frozenset(),
+            REPORT_EXPORT_REMOTE_IMAGE_INTERNAL_ALLOWED_CIDRS=(),
+        ):
+            policy = build_report_resource_policy(allow_remote_images=True)
+        with mock.patch('xhtml2pdf.config.resources.socket.getaddrinfo', side_effect=AssertionError('dns')) as dns:
+            with self.assertRaisesRegex(ResourceAccessError, 'http scheme'):
+                policy.check_url('http://public.example.org/image.png')
+            dns.assert_not_called()
+        with mock.patch('xhtml2pdf.config.resources.socket.getaddrinfo', side_effect=OSError('dns failed')):
+            with self.assertRaisesRegex(ResourceAccessError, 'cannot resolve host'):
+                policy.check_url('https://public.example.org/image.png')
         with self.assertRaises(ResourceAccessError):
-            policy.check_size(settings.REPORT_EXPORT_REMOTE_IMAGE_MAX_BYTES + 1, 'https://cdn.example.com/image.png')
+            policy.check_size(settings.REPORT_EXPORT_REMOTE_IMAGE_MAX_BYTES + 1, 'https://public.example.org/image.png')
 
-    def test_pdf_export_skips_unlisted_remote_images_without_network(self):
-        exporter = ReportDocumentExporter(
-            title='报告',
-            content=(
-                '<p>正文<img src="http://blocked.example.com/image.png">'
-                '<img src="https://not-allowed.example.com/image.png"></p>'
-            ),
-            content_format=ReportContentFormat.HTML,
-            allow_remote_images=True,
-        )
-        with mock.patch(
-            'xhtml2pdf.files.NetworkFileUri._request', side_effect=AssertionError('unexpected fetch')
-        ) as request_mock, mock.patch(
-            'xhtml2pdf.config.resources.socket.getaddrinfo', side_effect=AssertionError('unexpected dns')
-        ) as dns_mock:
-            result = exporter.export('PDF')
+    def test_pdf_export_skips_http_and_unlisted_internal_images_without_network(self):
+        private_answers = [
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('192.0.2.10', 443)),
+        ]
+        with override_settings(
+            BKREPO_ENDPOINT_URL='',
+            REPORT_EXPORT_REMOTE_IMAGE_ALLOWED_HOSTS=frozenset(),
+            REPORT_EXPORT_REMOTE_IMAGE_INTERNAL_ALLOWED_CIDRS=(),
+        ):
+            exporter = ReportDocumentExporter(
+                title='报告',
+                content=(
+                    '<p>正文<img src="http://blocked.example.com/image.png">'
+                    '<img src="https://not-allowed.example.com/image.png"></p>'
+                ),
+                content_format=ReportContentFormat.HTML,
+                allow_remote_images=True,
+            )
+            with mock.patch(
+                'xhtml2pdf.files.NetworkFileUri._request', side_effect=AssertionError('unexpected fetch')
+            ) as request_mock, mock.patch(
+                'xhtml2pdf.config.resources.socket.getaddrinfo', return_value=private_answers
+            ) as dns_mock:
+                result = exporter.export('PDF')
         self.assertTrue(result.content.startswith(b'%PDF-'))
         request_mock.assert_not_called()
-        dns_mock.assert_not_called()
+        dns_mock.assert_called_once()
 
-    def test_pdf_export_allows_whitelisted_https_image_under_policy(self):
+    def test_pdf_export_allows_public_https_image_without_whitelist(self):
         image_buffer = io.BytesIO()
         Image.new('RGB', (1, 1), (255, 0, 0)).save(image_buffer, format='PNG')
         png_bytes = image_buffer.getvalue()
         public_answers = [
             (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('93.184.216.34', 443)),
         ]
-        with override_settings(REPORT_EXPORT_REMOTE_IMAGE_ALLOWED_HOSTS={'cdn.example.com'}):
+        with override_settings(
+            BKREPO_ENDPOINT_URL='',
+            REPORT_EXPORT_REMOTE_IMAGE_ALLOWED_HOSTS=frozenset(),
+        ):
             exporter = ReportDocumentExporter(
                 title='报告',
                 content='<p>正文<img src="https://cdn.example.com/image.png"></p>',
@@ -322,6 +415,32 @@ class ReportExporterTest(SimpleTestCase):
         self.assertTrue(result.content.startswith(b'%PDF-'))
         request_mock.assert_called_once()
         self.assertEqual(request_mock.call_args.args[0], 'https://cdn.example.com/image.png')
+
+    def test_pdf_export_allows_whitelisted_internal_upload_image(self):
+        image_buffer = io.BytesIO()
+        Image.new('RGB', (1, 1), (255, 0, 0)).save(image_buffer, format='PNG')
+        png_bytes = image_buffer.getvalue()
+        private_answers = [
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('192.0.2.10', 443)),
+        ]
+        with override_settings(
+            BKREPO_ENDPOINT_URL='https://upload.example.net/storage',
+            REPORT_EXPORT_REMOTE_IMAGE_ALLOWED_HOSTS=frozenset(),
+            REPORT_EXPORT_REMOTE_IMAGE_INTERNAL_ALLOWED_CIDRS=('192.0.2.0/24',),
+        ):
+            exporter = ReportDocumentExporter(
+                title='报告',
+                content='<p>正文<img src="https://upload.example.net/image.png"></p>',
+                content_format=ReportContentFormat.HTML,
+                allow_remote_images=True,
+            )
+            with mock.patch('xhtml2pdf.config.resources.socket.getaddrinfo', return_value=private_answers), mock.patch(
+                'xhtml2pdf.files.NetworkFileUri._request', return_value=(png_bytes, False, None)
+            ) as request_mock:
+                result = exporter.export('PDF')
+        self.assertTrue(result.content.startswith(b'%PDF-'))
+        request_mock.assert_called_once()
+        self.assertEqual(request_mock.call_args.args[0], 'https://upload.example.net/image.png')
 
     def test_render_report_pdf_keeps_resource_policy_during_build(self):
         policy = build_report_resource_policy(allow_remote_images=True)
@@ -341,11 +460,22 @@ class ReportExporterTest(SimpleTestCase):
         public_answers = [
             (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('93.184.216.34', 443)),
         ]
-        with override_settings(REPORT_EXPORT_REMOTE_IMAGE_ALLOWED_HOSTS={'cdn.example.com'}):
+        private_answers = [
+            (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, '', ('192.0.2.10', 443)),
+        ]
+
+        def fake_getaddrinfo(host, *args, **kwargs):
+            return private_answers if host == 'blocked.example.com' else public_answers
+
+        with override_settings(
+            BKREPO_ENDPOINT_URL='',
+            REPORT_EXPORT_REMOTE_IMAGE_ALLOWED_HOSTS=frozenset(),
+            REPORT_EXPORT_REMOTE_IMAGE_INTERNAL_ALLOWED_CIDRS=(),
+        ):
             policy = build_report_resource_policy(allow_remote_images=True)
         resource = NetworkFileUri('https://cdn.example.com/start', None, policy=policy)
         with mock.patch(
-            'xhtml2pdf.config.resources.socket.getaddrinfo', return_value=public_answers
+            'xhtml2pdf.config.resources.socket.getaddrinfo', side_effect=fake_getaddrinfo
         ), mock.patch.object(
             NetworkFileUri, '_request', return_value=(None, False, 'https://blocked.example.com/next')
         ) as request_mock:

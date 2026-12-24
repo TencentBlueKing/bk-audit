@@ -17,6 +17,7 @@ limitations under the License.
 import abc
 from concurrent.futures import ThreadPoolExecutor
 
+from blueapps.utils.logger import logger
 from django.db.models import Count, Q
 from django.utils import timezone
 from django.utils.translation import gettext, gettext_lazy
@@ -24,6 +25,7 @@ from django.utils.translation import gettext, gettext_lazy
 from apps.audit.resources import AuditMixinResource
 from core.exceptions import ValidationError
 from core.models import get_request_username
+from services.web.common.itsm_callback import ItsmCallbackError, verify_itsm_callback
 from services.web.risk.models import Risk
 from services.web.risk.permissions import (
     ensure_user_may_apply_whitelist,
@@ -508,7 +510,7 @@ class FetchWhitelistHitEvent(RiskWhitelistMeta):
 
 
 class RiskWhitelistCallback(RiskWhitelistMeta):
-    """ITSM 审批完成后回调。工单详情在请求体 ticket 里"""
+    """ITSM 审批完成后回调。请求体仅用于定位工单，审批结论以服务端回查为准。"""
 
     name = gettext_lazy("风险白名单 ITSM 回调")
     RequestSerializer = RiskWhitelistCallbackReqSerializer
@@ -521,19 +523,37 @@ class RiskWhitelistCallback(RiskWhitelistMeta):
             return {"result": False, "message": "missing ticket id"}
         rule = RiskWhitelist.objects.filter(itsm_ticket_id=ticket_id).first()
         if rule is None and callback_token:
-            # 回调可能在单据号落库前到达，这时用工单创建时带的 token 找到同一条白名单。
-            rule = RiskWhitelist.objects.filter(callback_token=callback_token).first()
-        if rule is None or not callback_token or rule.callback_token != callback_token:
+            # 回调可能在单据号落库前到达：只允许匹配尚未绑定工单号的规则
+            rule = RiskWhitelist.objects.filter(callback_token=callback_token, itsm_ticket_id="").first()
+        if rule is None:
             return {"result": False, "message": "invalid callback"}
+
+        # 统一验证：来源应用、常量时间令牌、服务端回查工单真实状态与审批人
+        try:
+            verified_ticket = verify_itsm_callback(
+                ticket_id=ticket_id,
+                callback_token=callback_token,
+                stored_token=rule.callback_token,
+            )
+        except ItsmCallbackError as err:
+            logger.warning("[RiskWhitelistCallback] 回调验证失败, ticket_id=%s, reason=%s", ticket_id, err)
+            return {"result": False, "message": "invalid callback"}
+
         if not rule.itsm_ticket_id:
-            _bind_ticket(rule, ticket)
+            _bind_ticket(rule, verified_ticket)
             # 回调无登录用户，且不改变加白流程的责任人：更新人保持原值
             _save_rule(rule, ["itsm_ticket_id", "itsm_sn", "itsm_ticket_url"], updated_by=rule.updated_by)
-        ticket = prepare_callback_ticket(ticket)
+        ticket = prepare_callback_ticket(verified_ticket)
         if rule.status == WhitelistStatus.PENDING:
             rule = apply_whitelist_result(rule, ticket)
+            if rule.status in {WhitelistStatus.ACTIVE, WhitelistStatus.REJECTED} and rule.callback_token:
+                rule.callback_token = ""
+                _save_rule(rule, ["callback_token"], updated_by="")
         elif rule.status in {WhitelistStatus.ACTIVE, WhitelistStatus.REJECTED}:
             refresh_whitelist_nodes(rule, ticket)
+            if rule.callback_token:
+                rule.callback_token = ""
+                _save_rule(rule, ["callback_token"], updated_by="")
         return {"result": True, "message": "success", "status": rule.status}
 
 

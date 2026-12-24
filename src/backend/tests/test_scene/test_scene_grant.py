@@ -513,6 +513,68 @@ class TestApprovedGrantWithoutWebRequest(TestCase):
         self.assertNotIn("access_token", auth)
         self.assertEqual(sent["json"][0]["subject"], {"type": "user", "id": "applicant_user"})
 
+    @override_settings(**MULTI_TENANT_SETTINGS)
+    def test_callback_with_nonempty_request_username_grants_as_tenant_admin(self):
+        """回调请求携带非空用户名时，授权操作人仍按应用身份解析为租户管理员。"""
+        scene = Scene.objects.create(name="回调身份测试场景", description="合成数据")
+        application = ScenePermissionApplication._objects.create(
+            scene=scene,
+            applicant="applicant_user",
+            role=SceneRole.USER,
+            status=ApplicationStatus.PENDING,
+            itsm_sn="SN-IDENTITY",
+            itsm_ticket_id="ticket-identity-1",
+            callback_token="identity-token",
+        )
+        ticket_detail = {
+            "id": application.itsm_ticket_id,
+            "sn": "SN-IDENTITY",
+            "status": ITSMV4TicketStatus.FINISHED,
+            "approve_result": True,
+            "current_processors": [],
+            "current_steps": [],
+        }
+        ticket_logs = {
+            "items": [
+                {"action": "approve", "activity_type": "APPROVE_TASK", "operator": "delegate_b"},
+                {"action": "end"},
+            ]
+        }
+
+        with ExitStack() as stack:
+            self._enter_app_identity(stack)
+            stack.enter_context(
+                mock.patch("services.web.scene.resources.get_request_username", return_value="callback_user")
+            )
+            stack.enter_context(
+                mock.patch("services.web.common.itsm_callback.api.bk_itsm_v4.ticket_detail", return_value=ticket_detail)
+            )
+            stack.enter_context(
+                mock.patch("services.web.common.itsm_callback.api.bk_itsm_v4.ticket_logs", return_value=ticket_logs)
+            )
+            stack.enter_context(
+                mock.patch("services.web.scene.permission.IAMGroupManager.is_v4_backend", return_value=True)
+            )
+            stack.enter_context(
+                mock.patch("services.web.scene.permission.IAMGroupManager.get_scene_role_members", return_value=[])
+            )
+            stack.enter_context(mock.patch("services.web.scene.permission.IAMGroupManager.refresh_scene_members"))
+            stack.enter_context(mock.patch("apps.permission.handlers.service.is_iam_v4_backend", return_value=True))
+            transport = stack.enter_context(
+                mock.patch("requests.sessions.Session.request", return_value=_iam_v4_response(None))
+            )
+            result = ScenePermissionApplicationCallback().perform_request(
+                {"callback_token": "identity-token", "ticket": {"id": application.itsm_ticket_id}}
+            )
+
+        self.assertTrue(result["result"], result)
+        application.refresh_from_db()
+        self.assertEqual(application.status, ApplicationStatus.APPROVED)
+        self.assertGreater(len(transport.call_args_list), 0)
+        for headers in (call.kwargs["headers"] for call in transport.call_args_list):
+            self.assertEqual(headers["X-Bkiam-Operator"], self.MOCK_ADMIN)
+            self.assertNotEqual(headers["X-Bkiam-Operator"], "callback_user")
+
 
 class TestDeferredOperatorResolution(TestCase):
     """管理员查询失败不应阻断回调落库，也不应让后台任务在读单据前退出。"""
@@ -545,14 +607,26 @@ class TestDeferredOperatorResolution(TestCase):
     def test_callback_saves_approval_result_when_operator_lookup_keeps_failing(self):
         """回调不预解析 operator，查询异常进入 do_grant 记授权失败，审批结果仍保存。"""
         application = self._create_application(status=ApplicationStatus.PENDING)
-        payload = {
+        approver = "delegate_b"
+        ticket_detail = {
             "id": application.itsm_ticket_id,
+            "sn": "deferred-sn",
             "status": ITSMV4TicketStatus.FINISHED,
             "approve_result": True,
+            "current_processors": [],
+            "current_steps": [],
         }
+        ticket_logs = {
+            "items": [
+                {"action": "approve", "activity_type": "APPROVE_TASK", "operator": approver},
+                {"action": "end"},
+            ]
+        }
+        payload = {"id": application.itsm_ticket_id}
 
         with (
-            mock.patch("services.web.scene.resources.get_platform_operator", side_effect=self.error, create=True),
+            mock.patch("services.web.common.itsm_callback.api.bk_itsm_v4.ticket_detail", return_value=ticket_detail),
+            mock.patch("services.web.common.itsm_callback.api.bk_itsm_v4.ticket_logs", return_value=ticket_logs),
             mock.patch("services.web.scene.permission.get_platform_operator", side_effect=self.error) as mocked_lookup,
         ):
             instance = ScenePermissionApplicationCallback()
@@ -564,6 +638,8 @@ class TestDeferredOperatorResolution(TestCase):
         self.assertEqual(application.grant_status, GrantStatus.FAILED)
         self.assertEqual(application.grant_error, str(self.error))
         self.assertEqual(application.retry_count, 1)
+        self.assertEqual(application.callback_token, "")
+        self.assertEqual(application.updated_by, approver)
         mocked_lookup.assert_called_once_with()
 
     def test_sync_task_does_not_lookup_operator_before_reading_applications(self):
