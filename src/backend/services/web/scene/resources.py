@@ -33,7 +33,6 @@ from apps.meta.models import System
 from apps.permission.handlers.actions import ActionEnum
 from apps.permission.handlers.service import PermissionService
 from core.models import get_request_username
-from core.tenant import get_platform_operator
 from services.web.common.constants import ScopeType
 from services.web.common.itsm_callback import ItsmCallbackError, verify_itsm_callback
 from services.web.common.scope_permission import ScopeContext, ScopePermission
@@ -964,8 +963,7 @@ class ScenePermissionApplicationCallback(SceneResource):
                         application.save(update_record=False, update_fields=["callback_token", "updated_at"])
                     return {"result": True, "message": "already processed"}
 
-                operator = get_platform_operator
-                apply_ticket_result(application, parsed, operator=operator, reject_reason=reject_reason)
+                apply_ticket_result(application, parsed, reject_reason=reject_reason)
                 if application.is_terminal:
                     application.callback_token = ""
                     if approver:
