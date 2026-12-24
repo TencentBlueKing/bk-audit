@@ -483,6 +483,75 @@ class CleanTests(SimpleTestCase):
             self.assertEqual(original["spec"]["config_revision"], 10)
             self.assertIsNone(result["task_state"])
 
+    def test_republish_stopped_clean_clears_stale_flag_until_ready(self):
+        data_ref = {**self.ref, "kind": "DataId", "name": "input_a"}
+        rt_ref = {**self.ref, "kind": "ResultTable", "name": "output_a"}
+        rules = clean.build_clean_spec(
+            {"json_config": self.normal_dataid_config(), "raw_data_id": 11},
+            data_ref=data_ref,
+            logical_id="1_output",
+            rt_owner=False,
+        )
+        stopped_spec = deepcopy(rules)
+        stopped_spec.update(config_revision=10, deploy_revision=10, desired_status="Stopped", current_status="Stopped")
+        stopped = {
+            "kind": "Clean",
+            "metadata": {key: self.ref[key] for key in ("tenant", "namespace", "name")},
+            "spec": stopped_spec,
+            "status": {"phase": "Ok"},
+        }
+        owner = SimpleNamespace(
+            bkbase_v4_resources={
+                "clean": self.ref,
+                "clean_role": "existing",
+                "result_table_id": "1_output",
+                "result_table": rt_ref,
+                "clean_ready": False,
+                "clean_stopped": True,
+                "blocked": False,
+            }
+        )
+
+        def save_binding(instance, patch, *, remove=()):
+            instance.bkbase_v4_resources.update(deepcopy(patch))
+            for key in remove:
+                instance.bkbase_v4_resources.pop(key, None)
+
+        published = {}
+
+        def update_clean(**payload):
+            published.update(payload)
+            return {
+                "metadata": payload["metadata"],
+                "spec": payload["spec"],
+                "status": {"phase": "Pending"},
+            }
+
+        ready = {
+            **deepcopy(stopped),
+            "spec": {**deepcopy(stopped_spec), "desired_status": "Running", "current_status": "Running"},
+        }
+        with mock.patch.object(clean, "resource_lock"), mock.patch.object(
+            clean, "update_owner_binding", side_effect=save_binding
+        ), mock.patch.object(clean, "get_resource_or_none", side_effect=[stopped, ready]), mock.patch.object(
+            clean.api.bk_base_v4, "clean_update", side_effect=update_clean
+        ) as update:
+            result = clean.ensure_clean(self.context, owner, rules=deepcopy(rules), rt_ref=rt_ref)
+            self.assertIsNone(result["task_state"])
+            self.assertEqual(update.call_count, 1)
+            self.assertNotIn("clean_stopped", owner.bkbase_v4_resources)
+            self.assertFalse(owner.bkbase_v4_resources["clean_ready"])
+            self.assertEqual(
+                clean.clean_state(owner),
+                (clean.CLEAN_STATUS_CONFIGURING, ""),
+            )
+
+            result = clean.ensure_clean(self.context, owner, rules=deepcopy(rules), rt_ref=rt_ref)
+            self.assertEqual(result["task_state"], TaskState.RUNNING)
+            self.assertTrue(owner.bkbase_v4_resources["clean_ready"])
+            self.assertEqual(clean.clean_state(owner), (clean.CLEAN_STATUS_READY, ""))
+            self.assertEqual(update.call_count, 1)
+
     def test_branch_fanout_and_json_assignment(self):
         config = {
             "extract": {

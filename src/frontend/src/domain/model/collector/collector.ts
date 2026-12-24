@@ -18,6 +18,8 @@ export default class Collector {
   bk_biz_id: number;
   bk_data_id: number;
   bkbase_table_id: string;
+  clean_status?: string;
+  clean_status_msg?: string;
   collector_config_id: number;
   collector_config_name: string;
   collector_config_name_en: string;
@@ -39,6 +41,8 @@ export default class Collector {
     this.source_platform = payload.source_platform;
     this.bk_data_id = payload.bk_data_id;
     this.bkbase_table_id = payload.bkbase_table_id;
+    this.clean_status = payload.clean_status;
+    this.clean_status_msg = payload.clean_status_msg;
     this.collector_plugin_id = payload.collector_plugin_id;
     this.collector_config_id = payload.collector_config_id;
     this.collector_config_name = payload.collector_config_name;
