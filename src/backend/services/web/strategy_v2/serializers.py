@@ -958,6 +958,18 @@ class StrategyRuleSerializer(serializers.Serializer):
         default=list,
         help_text=gettext_lazy("关注人通知组 ID 列表（场景策略使用）"),
     )
+    deadline_config = serializers.DictField(
+        label=gettext_lazy("Deadline Config"),
+        required=False,
+        default=dict,
+        help_text=gettext_lazy("时限配置（enabled/duration/reminder/escalation），空 = 时限不启用"),
+    )
+    notice_template_config = serializers.DictField(
+        label=gettext_lazy("Notice Template Config"),
+        required=False,
+        default=dict,
+        help_text=gettext_lazy("策略自定义模板（mode: default|custom + 四渠道快照）"),
+    )
 
 
 class DispatchRuleSerializer(serializers.Serializer):
@@ -1001,6 +1013,18 @@ class DispatchRuleSerializer(serializers.Serializer):
     )
     is_default = serializers.BooleanField(
         label=gettext_lazy("Is Default"), required=False, default=False, help_text=gettext_lazy("是否为默认分派规则")
+    )
+    deadline_config = serializers.DictField(
+        label=gettext_lazy("Deadline Config"),
+        required=False,
+        default=dict,
+        help_text=gettext_lazy("时限配置（enabled/duration/reminder/escalation），空 = 时限不启用"),
+    )
+    notice_template_config = serializers.DictField(
+        label=gettext_lazy("Notice Template Config"),
+        required=False,
+        default=dict,
+        help_text=gettext_lazy("策略自定义模板（mode: default|custom + 四渠道快照）"),
     )
 
 
@@ -1401,6 +1425,16 @@ class CreateStrategyRequestSerializer(StrategySerializer, MultiRuleValidateMixin
         # 多规则校验（发现规则 / 分派规则）
         self._check_rules(data)
         self._check_dispatch_rules(data)
+        # 通知配置（时限 / 模板）结构校验
+        from services.web.strategy_v2.notice_config_validator import (
+            NoticeConfigError,
+            validate_all_notice_configs,
+        )
+
+        try:
+            validate_all_notice_configs(data.get("rules"), data.get("dispatch_rules"))
+        except NoticeConfigError as error:
+            raise serializers.ValidationError(str(error)) from error
         return data
 
 
@@ -1577,6 +1611,16 @@ class UpdateStrategyRequestSerializer(StrategySerializer, MultiRuleValidateMixin
         # 多规则校验（发现规则 / 分派规则）
         self._check_rules(data)
         self._check_dispatch_rules(data)
+        # 通知配置（时限 / 模板）结构校验
+        from services.web.strategy_v2.notice_config_validator import (
+            NoticeConfigError,
+            validate_all_notice_configs,
+        )
+
+        try:
+            validate_all_notice_configs(data.get("rules"), data.get("dispatch_rules"))
+        except NoticeConfigError as error:
+            raise serializers.ValidationError(str(error)) from error
         return data
 
 
@@ -1863,6 +1907,8 @@ class StrategyRuleInfoSerializer(serializers.ModelSerializer):
             "risk_guidance",
             "processor",
             "follower",
+            "deadline_config",
+            "notice_template_config",
         ]
 
 
@@ -1883,6 +1929,8 @@ class DispatchRuleInfoSerializer(serializers.ModelSerializer):
             "confirmer",
             "dispatch_mode",
             "is_default",
+            "deadline_config",
+            "notice_template_config",
         ]
 
 

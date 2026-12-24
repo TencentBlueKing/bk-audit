@@ -23,7 +23,9 @@ class ChannelAvailabilityTests(SimpleTestCase):
             for value in ["weixin", "rtx", "mail", "voice", "sms"]
         ]
         rows.append({"type": "unrelated", "label": "unrelated", "icon": "unused", "is_active": True})
-        with mock.patch("apps.notice.resources.api.bk_cmsi.get_msg_type", return_value={"data": rows}):
+        with mock.patch("apps.notice.resources.api.bk_cmsi.get_msg_type", return_value={"data": rows}), mock.patch(
+            "apps.notice.resources.is_wecom_group_enabled", return_value=False
+        ):
             return GetMsgType().request()
 
     def test_v4_options_keep_standard_channels_and_hide_weixin(self):
@@ -32,6 +34,50 @@ class ChannelAvailabilityTests(SimpleTestCase):
     @override_settings(BKBASE_API_VERSION="v3")
     def test_v3_options_keep_weixin(self):
         self.assertEqual([row["id"] for row in self.available_types()], ["weixin", "rtx", "mail", "voice", "sms"])
+
+    def test_enabled_options_append_wecom_group_and_ignore_cmsi_copy(self):
+        rows = [
+            {"type": value, "label": value, "icon": value + ".svg", "is_active": True}
+            for value in ["weixin", "rtx", "mail", "voice", "sms", "wecom_group"]
+        ]
+        with mock.patch("apps.notice.resources.api.bk_cmsi.get_msg_type", return_value={"data": rows}), mock.patch(
+            "apps.notice.resources.is_wecom_group_enabled", return_value=True
+        ):
+            result = GetMsgType().request()
+        self.assertEqual([row["id"] for row in result], ["rtx", "mail", "voice", "sms", "wecom_group"])
+        self.assertEqual([row["id"] for row in result].count("wecom_group"), 1)
+
+    def test_cmsi_wecom_group_is_filtered_when_switch_disabled(self):
+        rows = [
+            {"type": value, "label": value, "icon": value + ".svg", "is_active": True}
+            for value in ["rtx", "wecom_group"]
+        ]
+        with mock.patch("apps.notice.resources.api.bk_cmsi.get_msg_type", return_value={"data": rows}), mock.patch(
+            "apps.notice.resources.is_wecom_group_enabled", return_value=False
+        ):
+            result = GetMsgType().request()
+        self.assertEqual([row["id"] for row in result], ["rtx"])
+
+    def test_notice_config_rejects_wecom_group_and_unknown_channel(self):
+        for channel in ["wecom_group", "unknown_channel"]:
+            with self.subTest(channel=channel):
+                serializer = NoticeConfigSerializer(data={"msg_type": channel})
+                self.assertFalse(serializer.is_valid())
+                self.assertIn("msg_type", serializer.errors)
+
+    def test_create_and_update_reject_wecom_group_before_persistence(self):
+        for resource, identity in [(CreateNoticeGroup(), {"scene_id": 7}), (UpdateNoticeGroup(), {"group_id": 7})]:
+            with self.subTest(resource=type(resource).__name__), mock.patch.object(
+                resource, "perform_request", side_effect=AssertionError("Must reject before persistence")
+            ):
+                with self.assertRaises(Exception) as caught:
+                    resource.request(
+                        **identity,
+                        group_name="synthetic_notice",
+                        group_member=["synthetic_user"],
+                        notice_config=[{"msg_type": "wecom_group"}],
+                    )
+                self.assertIn("群聊绑定", str(caught.exception))
 
     def test_create_and_update_reject_weixin_before_persistence(self):
         for resource, identity in [(CreateNoticeGroup(), {"scene_id": 7}), (UpdateNoticeGroup(), {"group_id": 7})]:

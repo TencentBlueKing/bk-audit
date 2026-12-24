@@ -18,6 +18,8 @@ to the current version of the project delivered to anyone in the future.
 
 from bk_resource import resource
 from bk_resource.viewsets import ResourceRoute, ResourceViewSet
+from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from apps.permission.handlers.actions import ActionEnum
 from apps.permission.handlers.drf import (
@@ -141,3 +143,50 @@ class NoticeGroupsViewSet(ResourceViewSet):
         ResourceRoute("PUT", resource.notice.update_notice_group, pk_field="group_id"),
         ResourceRoute("DELETE", resource.notice.delete_notice_group, pk_field="group_id"),
     ]
+
+
+# ==================== 平台通知设置与模板 ====================
+
+
+class PlatformNotificationBaseView(APIView):
+    def get_permissions(self):
+        return [IAMPermission(actions=[ActionEnum.MANAGE_PLATFORM])]
+
+
+class PlatformNotificationSettingsView(PlatformNotificationBaseView):
+    def get(self, request):
+        return Response(resource.notice.get_notification_settings.request({}, _request=request))
+
+    def put(self, request):
+        return Response(resource.notice.update_notification_settings.request(request.data, _request=request))
+
+
+class PlatformNotificationTemplatesView(PlatformNotificationBaseView):
+    def get(self, request):
+        data = request.query_params.dict()
+        return Response(resource.notice.list_platform_templates.request(data, _request=request))
+
+
+class PlatformNotificationTemplateDetailView(PlatformNotificationBaseView):
+    def patch(self, request, template_type, channel):
+        data = dict(request.data)
+        data.update({"template_type": template_type, "channel": channel})
+        return Response(resource.notice.update_platform_template.request(data, _request=request))
+
+    def delete(self, request, template_type, channel):
+        data = {"template_type": template_type, "channel": channel}
+        return Response(resource.notice.restore_platform_template.request(data, _request=request))
+
+
+class PlatformNotificationTemplatePreviewView(PlatformNotificationBaseView):
+    def post(self, request, template_type, channel):
+        data = dict(request.data)
+        data.update({"template_type": template_type, "channel": channel})
+        return Response(resource.notice.preview_platform_template.request(data, _request=request))
+
+
+class PlatformNotificationTemplateTestSendView(PlatformNotificationBaseView):
+    def post(self, request, template_type, channel):
+        data = dict(request.data)
+        data.update({"template_type": template_type, "channel": channel})
+        return Response(resource.notice.send_test_platform_template.request(data, _request=request))

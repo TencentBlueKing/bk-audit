@@ -29,6 +29,7 @@ __all__ = [
     "AssetSyncCheckAnomalyEvent",
     "ScenePermissionGrantFailedEvent",
     "BkSecConfigSyncFailedEvent",
+    "NoticeSendFailedEvent",
 ]
 
 
@@ -133,6 +134,22 @@ class ScenePermissionGrantFailedEvent(Event):
     name = "scene_permission_grant_failed"
     documentation = "场景权限申请审批通过但授权失败（重试已达上限）"
     labelnames = ["application_id", "applicant", "scene_id", "role", "grant_error"]
+
+
+class NoticeSendFailedEvent(Event):
+    """通知发送重试耗尽失败事件
+
+    新链路通知在 3 次重试后仍失败，或遇到不可重试错误时上报，
+    供监控平台配置告警策略。测试发送不上报。
+    维度字段:
+    - event_type: 通知事件类型（6 类业务事件之一）
+    - channel: 通知渠道（rtx/mail/sms/voice/wecom_group）
+    - error_type: 失败错误类型
+    """
+
+    name = "notice_send_failed"
+    documentation = "通知发送重试耗尽或遇到不可重试错误"
+    labelnames = ["event_type", "channel", "error_type"]
 
 
 class BkSecConfigSyncFailedEvent(Event):

@@ -17,10 +17,38 @@ to the current version of the project delivered to anyone in the future.
 """
 
 from bk_resource.routers import ResourceRouter
+from django.urls import path
 
 from apps.notice import views
 
 router = ResourceRouter()
 router.register_module(views)
 
-urlpatterns = router.urls
+urlpatterns = [
+    path(
+        "platform/notification-settings/",
+        views.PlatformNotificationSettingsView.as_view(),
+        name="platform-notification-settings",
+    ),
+    path(
+        "platform/notification-templates/",
+        views.PlatformNotificationTemplatesView.as_view(),
+        name="platform-notification-templates",
+    ),
+    path(
+        "platform/notification-templates/<str:template_type>/<str:channel>/preview/",
+        views.PlatformNotificationTemplatePreviewView.as_view(),
+        name="platform-notification-template-preview",
+    ),
+    path(
+        "platform/notification-templates/<str:template_type>/<str:channel>/test-send/",
+        views.PlatformNotificationTemplateTestSendView.as_view(),
+        name="platform-notification-template-test-send",
+    ),
+    path(
+        "platform/notification-templates/<str:template_type>/<str:channel>/",
+        views.PlatformNotificationTemplateDetailView.as_view(),
+        name="platform-notification-template-detail",
+    ),
+    *router.urls,
+]
