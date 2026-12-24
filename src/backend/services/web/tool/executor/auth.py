@@ -20,7 +20,8 @@ import base64
 import hashlib
 import hmac
 import json
-from datetime import datetime
+from datetime import datetime, timezone
+from email.utils import format_datetime
 from typing import Dict, Union
 from urllib.parse import urlparse
 
@@ -140,7 +141,7 @@ class IEOPAuthHandler(BaseAuthHandler):
         path = self.path
 
         # Date 头需使用 UTC 时间并标注 GMT
-        date = datetime.now().strftime('%a, %d %b %Y %H:%M:%S GMT')
+        date = format_datetime(datetime.now(timezone.utc), usegmt=True)
 
         # 生成签名
         signature = self._generate_signature(method, path, date)

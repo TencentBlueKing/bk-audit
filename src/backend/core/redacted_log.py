@@ -93,7 +93,7 @@ class BkResourceLogRedactionFilter(logging.Filter):
     锁定依赖 bk-resource==0.4.11 在异常到达应用层 mixin 前打印上游错误原文
     （contrib/api.py L150/L188/L194/L218-224），不受 support_data_collect 控制、
     资源层无法拦截。本过滤器对 bk_resource logger 的消息文本与异常 traceback
-    做疑似凭据打码，日志上下文（错误消息/URL/traceback）完整保留；SDK 修复后可移除。
+    做疑似凭据打码，保留上游错误的排障上下文。
     """
 
     def filter(self, record):
