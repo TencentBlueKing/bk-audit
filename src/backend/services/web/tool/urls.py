@@ -14,6 +14,9 @@ router.register("tool_apigw", views.ToolAPIGWViewSet)
 router.register("mcp_user/tool", views.MCPUserToolViewSet)
 router.register("tool/platform", views.PlatformSceneToolViewSet)
 router.register("tool/scene", views.SceneScopeToolViewSet)
+router.register("tool/executions", views.ToolExecutionViewSet)
+router.register("tool/execution_attachments", views.ToolExecutionAttachmentViewSet)
+router.register("tool/data_sources", views.ToolDataSourceViewSet)
 router.register("tool", views.ToolViewSet)
 
 urlpatterns = [
