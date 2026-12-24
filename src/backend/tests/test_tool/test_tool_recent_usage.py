@@ -75,14 +75,16 @@ class TestExecuteToolUsageSource(TestCase):
         mock_executor = mock.Mock()
         mock_executor.execute.return_value = mock.Mock(model_dump=mock.Mock(return_value={"panel_id": "p1"}))
         with (
-            mock.patch("services.web.tool.resources.get_request_username", return_value="alice"),
+            mock.patch("services.web.tool.resource_execution.get_request_username", return_value="alice"),
             mock.patch(
-                "services.web.tool.resources.get_local_request",
+                "services.web.tool.resource_execution.get_local_request",
                 return_value=mock.Mock(user=mock.Mock(is_authenticated=True, username="alice")),
             ),
-            mock.patch("services.web.tool.resources.assert_caller_context_permission"),
-            mock.patch("services.web.tool.resources.ToolExecutorFactory.create_from_tool", return_value=mock_executor),
-            mock.patch("services.web.tool.resources.recent_tool_usage_manager.record_usage") as m_record,
+            mock.patch("services.web.tool.resource_execution.assert_caller_context_permission"),
+            mock.patch(
+                "services.web.tool.resource_execution.ToolExecutorFactory.create_from_tool", return_value=mock_executor
+            ),
+            mock.patch("services.web.tool.resource_execution.recent_tool_usage_manager.record_usage") as m_record,
         ):
             payload = {"uid": self.tool.uid, "params": {}}
             payload.update(extra or {})
