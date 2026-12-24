@@ -5,6 +5,7 @@ from unittest import mock
 
 import requests
 from bk_resource.exceptions import APIRequestError
+from django.conf import settings
 from django.test import SimpleTestCase, override_settings
 
 from api.bk_base import default as sdk
@@ -28,6 +29,8 @@ class UnifiedQueryRoutingTests(SimpleTestCase):
     def setUp(self):
         self.sent = []
         self.failed = False
+        # 只记录 Query 请求，租户虚拟管理员由用户管理服务单独解析。
+        self.enterContext(mock.patch("core.bk_api_base.get_admin_username", return_value="tenant_admin"))
         self.enterContext(mock.patch("requests.sessions.Session.request", side_effect=self.transport))
         self.enterContext(mock.patch.object(sdk.BkBaseResource, "base_url", "https://normal.test/"))
         self.enterContext(mock.patch.object(sdk.DebugBkBaseResource, "base_url", "https://debug.test/"))
@@ -55,8 +58,13 @@ class UnifiedQueryRoutingTests(SimpleTestCase):
         self.assertEqual(kwargs["json"]["bkdata_authentication_method"], "user")
         self.assertEqual(kwargs["timeout"], 300)
         auth = json.loads(kwargs["headers"]["x-bkapi-authorization"])
-        self.assertEqual(auth["bk_username"], "synthetic_admin")
-        self.assertEqual(auth["access_token"], "synthetic_token")
+        if settings.BKPAAS_MULTI_TENANT_MODE:
+            self.assertEqual(kwargs["headers"]["X-Bk-Tenant-Id"], settings.BK_TENANT_ID)
+            self.assertEqual(auth["bk_username"], "tenant_admin")
+            self.assertNotIn("access_token", auth)
+        else:
+            self.assertEqual(auth["bk_username"], "synthetic_admin")
+            self.assertEqual(auth["access_token"], "synthetic_token")
 
     def assert_bulk_contract(self, debug, safe, action):
         self.sent.clear()
