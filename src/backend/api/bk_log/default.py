@@ -19,7 +19,6 @@ to the current version of the project delivered to anyone in the future.
 import abc
 from binascii import Error
 
-from bk_resource import BkApiResource
 from bk_resource.exceptions import APIRequestError
 from bk_resource.utils.cache import CacheTypeItem
 from bk_resource.utils.common_utils import ignored
@@ -68,14 +67,27 @@ from api.bk_log.serializers import (
     ValidateContainerConfigYamlRequestSerializer,
     ValidateContainerConfigYamlResponseSerializer,
 )
+from api.constants import APIProvider
 from api.domains import BK_LOG_API_URL
+from api.utils import get_endpoint
 from apps.bk_crypto.crypto import asymmetric_cipher
+from core.bk_api_base import AuditBkApiResource
+from core.redacted_log import RedactedRequestLogMixin
 from core.utils.data import distinct
 
 
-class BKLogBaseResource(BkApiResource, abc.ABC):
-    base_url = BK_LOG_API_URL
+class BKLogBaseResource(AuditBkApiResource, abc.ABC):
     module_name = "bk-log"
+
+    @property
+    def base_url(self):
+        if self.use_multi_tenant_mode():
+            return get_endpoint(settings.LOG_APIGW_NAME, APIProvider.APIGW, stage="prod")
+        return BK_LOG_API_URL
+
+    @property
+    def use_admin_username(self):
+        return self.platform_authorization
 
 
 class GetOperators(BKLogBaseResource):
@@ -193,6 +205,7 @@ class BizsList(BizBaseResource):
     name = gettext_lazy("业务列表")
     action = "/meta/projects/mine/"
     method = "GET"
+    use_admin_username = False
 
 
 class BizTopos(BizBaseResource):
@@ -284,8 +297,13 @@ class CreateCollector(CollectorsBaseResource):
 
 class UpdateCollector(CollectorsBaseResource):
     name = gettext_lazy("更新采集")
-    action = "/databus_collector_plugins/update_instance/"
     method = "PUT"
+
+    @property
+    def action(self):
+        if self.use_multi_tenant_mode():
+            return "/databus/collector_plugins/update_instance/"
+        return "/databus_collector_plugins/update_instance/"
 
 
 class ListBcsClusters(BizBaseResource):
@@ -491,6 +509,7 @@ class CheckAllowed(BKLogBaseResource):
     tags = ["IAM"]
     action = "/iam/meta/check_allowed/"
     method = "POST"
+    use_admin_username = False
 
     def perform_request(self, validated_request_data):
         resources = super(CheckAllowed, self).perform_request(validated_request_data)
@@ -506,6 +525,7 @@ class GetApplyData(BKLogBaseResource):
     tags = ["IAM"]
     action = "/iam/meta/get_apply_data/"
     method = "POST"
+    use_admin_username = False
 
     ResponseSerializer = GetApplyDataResponseSerializer
 
@@ -514,7 +534,13 @@ class GetSpacesMine(BKLogBaseResource):
     name = gettext_lazy("获取空间列表")
     method = "GET"
     action = "/meta/spaces/mine/"
-    cache_type = CacheTypeItem(key="GetSpacesMine", timeout=60 * 10, user_related=True)
+    use_admin_username = False
+
+    @property
+    def cache_type(self):
+        # 多租户改造后不复用旧身份查询得到的空间列表；单租户保持原缓存。
+        key = "GetSpacesMinePersonal" if self.use_multi_tenant_mode() else "GetSpacesMine"
+        return CacheTypeItem(key=key, timeout=60 * 10, user_related=True)
 
 
 class CreateCustomCollector(CollectorsBaseResource):
@@ -533,12 +559,14 @@ class GetApiPushTailLog(GetCollectorTailLog):
     platform_authorization = True
 
 
-class GetReportToken(CollectorsBaseResource):
+class GetReportToken(RedactedRequestLogMixin, CollectorsBaseResource):
     name = gettext_lazy("获取上报Token")
     action = "/databus_collectors/{collector_config_id}/report_token/"
     url_keys = ["collector_config_id"]
     method = "GET"
+    # 用户权限由 APIPush 入口校验；BKLog 只使用审计的服务端身份。
     platform_authorization = True
+    use_admin_username = True
 
 
 class GetReportHost(CollectorsBaseResource):
@@ -546,3 +574,4 @@ class GetReportHost(CollectorsBaseResource):
     action = "/databus_collectors/report_host/"
     method = "GET"
     platform_authorization = True
+    use_admin_username = True

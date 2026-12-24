@@ -4,7 +4,6 @@ import uuid
 from collections.abc import Collection
 
 from bk_resource import api, resource
-from bk_resource.settings import bk_resource_settings
 from blueapps.utils.logger import logger
 from django.conf import settings
 from django.db import transaction
@@ -40,13 +39,13 @@ from services.web.common.scope_permission import ScopeContext, ScopePermission
 from services.web.risk.models import Risk
 from services.web.scene.binding_validation import assert_binding_relation_integrity
 from services.web.scene.constants import (
-    SCENE_PERMISSION_CALLBACK_URL,
     SCENE_PERMISSION_WORKFLOW_KEY,
     ApplicationStatus,
     ResourceVisibilityType,
     ScenePermissionFormFields,
     SceneRole,
     SceneStatus,
+    get_scene_permission_callback_url,
 )
 from services.web.scene.exceptions import (
     AlreadyHasPermission,
@@ -756,9 +755,10 @@ class ApplyScenePermission(SceneResource):
         # 6. 生成回调 Token
         callback_token = str(uuid.uuid4())
 
-        # 7. 校验回调地址已配置
-        if not SCENE_PERMISSION_CALLBACK_URL:
-            logger.error("[ApplyScenePermission] BKAPP_BKAUDIT_CALLBACK_URL_PREFIX 未配置，无法创建 ITSM 工单")
+        # 7. 校验回调地址已配置且为合法绝对 http(s) 地址
+        callback_url = get_scene_permission_callback_url()
+        if not callback_url:
+            logger.error("[ApplyScenePermission] BKAPP_BKAUDIT_CALLBACK_URL_PREFIX 未配置或非合法绝对 URL，无法创建 ITSM 工单")
             raise ApproveServiceNotConfigured()
 
         # 8. 建 ITSM V4 单（operator=申请人）
@@ -769,6 +769,7 @@ class ApplyScenePermission(SceneResource):
             reason=reason,
             approvers=approvers,
             callback_token=callback_token,
+            callback_url=callback_url,
         )
 
         # 9. 落库
@@ -806,7 +807,7 @@ class ApplyScenePermission(SceneResource):
             raise
 
     @staticmethod
-    def _create_itsm_ticket(applicant, scene, role, reason, approvers, callback_token) -> dict:
+    def _create_itsm_ticket(applicant, scene, role, reason, approvers, callback_token, callback_url) -> dict:
         """建 ITSM V4 审批单。字段标识见 ScenePermissionFormFields。"""
         role_label = str(dict(SceneRole.choices).get(role, role))
 
@@ -829,8 +830,6 @@ class ApplyScenePermission(SceneResource):
             ScenePermissionFormFields.APPROVER: approvers,
             ScenePermissionFormFields.REASON: reason,
         }
-        # 获取回调 URL
-        callback_url = SCENE_PERMISSION_CALLBACK_URL
         logger.info(
             "[_create_itsm_ticket] workflow_key=%s, operator=%s, callback_url=%s, form_data=%s",
             SCENE_PERMISSION_WORKFLOW_KEY,
@@ -964,8 +963,7 @@ class ScenePermissionApplicationCallback(SceneResource):
                         application.save(update_record=False, update_fields=["callback_token", "updated_at"])
                     return {"result": True, "message": "already processed"}
 
-                operator = bk_resource_settings.PLATFORM_AUTH_ACCESS_USERNAME
-                apply_ticket_result(application, parsed, operator=operator, reject_reason=reject_reason)
+                apply_ticket_result(application, parsed, reject_reason=reject_reason)
                 if application.is_terminal:
                     application.callback_token = ""
                     if approver:

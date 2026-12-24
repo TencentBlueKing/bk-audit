@@ -7,6 +7,7 @@ from django.test import SimpleTestCase
 from services.web.entry.handler.entry import EntryHandler
 
 
+@mock.patch("services.web.entry.handler.entry.get_entry_feature_toggle", new=dict)
 class TestAgentAuthEntryConfig(SimpleTestCase):
     @staticmethod
     def _request():

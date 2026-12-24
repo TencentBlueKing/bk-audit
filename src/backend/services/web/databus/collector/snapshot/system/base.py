@@ -15,9 +15,13 @@ specific language governing permissions and limitations under the License.
 We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
+import json
+import tempfile
+from pathlib import Path
+from typing import Callable, Dict, List, Union
 
-from typing import Dict, List, Union
-
+from bk_resource import api
+from bk_resource.exceptions import APIRequestError
 from django.conf import settings
 
 from apps.itsm.constants import ITSM_V4_MIGRATION_MAP_KEY
@@ -35,7 +39,7 @@ from services.web.databus.collector.snapshot.system.v4 import (
     SYSTEM_SNAPSHOT_KEYS,
     save_v3_config,
 )
-from services.web.risk.models import ProcessApplication
+from services.web.entry.constants import INIT_ITSM_V4_MIGRATE_FINISHED_KEY
 
 
 def _save_itsm_v4_migration_map(config_key: str, config_value: Union[Dict[str, str], List]) -> None:
@@ -63,39 +67,129 @@ def _load_itsm_v4_migration_map() -> Dict[str, str]:
     return migration_map if isinstance(migration_map, dict) else {}
 
 
-def init_itsm_v4() -> bool:
-    """
-    从 GlobalMetaConfig 获取 service_id 与 workflow_key 的映射 migration_map
-    再替换 ProcessApplication.approve_service_id
-    migration_map 由人工在 itsm_4 上线前手动创建并保存到 GlobalMetaConfig，以确保万无一失
-    """
-    save_error = {}
-    migration_map = _load_itsm_v4_migration_map()
-    # migration_map 为空，表示是新环境或没有要迁移的内容，没有要创建的系统流程，返回True，使初始化成功
-    if not migration_map:
-        return True
+def get_processors(approver: Union[str, list]) -> Union[str, list]:
+    """审批人兼容列表和字符串"""
+    if isinstance(approver, str):
+        return approver.split(",")
+    else:
+        return approver
 
-    objs = ProcessApplication.objects.all()
-    for obj in objs:
-        try:
-            workflow_key = migration_map.get(obj.approve_service_id, None)
-            if workflow_key and workflow_key != obj.approve_service_id:
-                obj.approve_service_id = workflow_key
-                obj.save()
-        except Exception as e:
-            save_error[str(obj.approve_service_id)] = migration_map.get(obj.approve_service_id, None)
-            print(str(e))
-            continue
-    if save_error:
+
+def _form_approver(workflow: dict) -> dict | None:
+    """带 approver 表单字段的流程，审批人取自单据。"""
+    props = workflow.get("version", {}).get("form_canvas_data", {}).get("jsonschema", {}).get("properties", {})
+    approver = props.get("approver", {})
+    if approver.get("type") != "array":
+        return None
+    titles = approver.get("translations", {})
+    return {
+        "id": "DATA_TABLE[approver]",
+        "key": "DATA_TABLE",
+        "feel": "",
+        "name": "审批人",
+        "path": "approver",
+        "type": "List[User]",
+        "default": None,
+        "variables": None,
+        "jsonschema": None,
+        "translations": {
+            "title": titles.get("title", "审批人"),
+            "title_en": titles.get("title_en", "审批人"),
+            "title_zh_hans": titles.get("title_zh_hans", "审批人"),
+        },
+    }
+
+
+def patch_migrate_data(file_path: Path, dest_path: Path) -> dict:
+    """改写迁移 JSON，不改原文件。"""
+    data = json.loads(file_path.read_text(encoding="utf-8"))
+    processors_list = get_processors(settings.ITSM_V4_APPROVER)
+
+    # 场景审批人引用单据表单 approver，其余节点用环境变量
+    for workflow in data.get("workflows", []):
+        field_approver = _form_approver(workflow)
+        for activity in workflow.get("version", {}).get("activities", {}).values():
+            meta = activity.get("meta", {})
+            if "processors" in meta:
+                meta["processors"] = [field_approver] if field_approver else processors_list
+
+    dest_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    return data
+
+
+def get_file_path(base_dir: str, base_path: str) -> Path:
+    """获取迁移包路径：可指定JSON 文件绝对路径，或仅含一份 JSON 的绝对目录，或 BASE_DIR 下仅含一份 JSON 的子目录"""
+    configured = Path(base_path)
+    # 绝对路径（含挂载目录）用配置原值，其余统一按 BASE_DIR 内的相对路径解析
+    search_path = configured if configured.is_absolute() else Path(base_dir) / base_path.lstrip("/\\")
+    if search_path.is_file():
+        return search_path
+    json_names = sorted(p.name for p in search_path.glob("*.json"))
+    if len(json_names) != 1:
+        raise ValueError(f"迁移目录下 JSON 文件数量不为 1: {search_path} => {json_names}")
+    return search_path / json_names[0]
+
+
+def migration_already_applied(data: dict) -> bool:
+    """导入异常时核对目标系统下已启用的流程。"""
+    expected = {item.get("workflow", {}).get("name") for item in data.get("workflows", [])} - {None, ""}
+    system_id = data.get("system", {}).get("code")
+    if not expected or not system_id:
         return False
-    return True
+    try:
+        result = api.bk_itsm_v4.system_workflow_list(system_id=system_id, page=1, page_size=200, is_enable=True)
+    except APIRequestError as err:
+        print(f"核对流程失败: {err}")
+        return False
+    # 只认目标系统下已启用的流程
+    remote = {
+        item.get("name")
+        for item in result.get("results", [])
+        if item.get("is_enable") is True and item.get("system_id") in (None, system_id)
+    }
+    return expected <= remote
 
 
-def create_iam_data_link(resource_type, migration_binding=None):
+def init_itsm_v4() -> bool:
+    """导入 itsm_v4 的迁移文件"""
+    try:
+        file_path = get_file_path(settings.BASE_DIR, settings.ITSM_V4_MIGRATE_FILE_PATH)
+    except ValueError as err:
+        print(f"找不到唯一的导入文件: {err}")
+        return False
+    if not file_path.is_file():
+        print(f"找不到导入文件: {file_path}")
+        return False
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        patched_path = Path(tmp_dir) / file_path.name
+        data = patch_migrate_data(file_path, patched_path)
+        with patched_path.open("rb") as file_obj:
+            try:
+                result = api.bk_itsm_v4.system_migrate(file=file_obj)
+                # 成功时 message 为 ok
+                if isinstance(result, dict) and result.get("message") == "ok":
+                    return True
+                else:
+                    return False
+            except APIRequestError as err:
+                print(f"导入失败: {err}")
+                print(getattr(err, "data", None))
+                if migration_already_applied(data):
+                    GlobalMetaConfig.set(INIT_ITSM_V4_MIGRATE_FINISHED_KEY, True)
+                    print("[InitItsmV4] 远端流程已存在，复用并写完成标记")
+                    return True
+                return False
+
+
+def create_iam_data_link(
+    resource_type, migration_binding=None, *, init_redis_fallback: Callable[[dict], dict] | None = None
+):
     """Initialize the legacy chain or verify the explicitly mapped V4 chain."""
     if resource_type not in SYSTEM_SNAPSHOT_KEYS:
         raise Exception(f"ResourceType Does Not Support => {resource_type}")
     if get_bkbase_version() == BKBaseVersion.V4:
+        if init_redis_fallback is not None:
+            return ensure_system_snapshot(resource_type, migration_binding, init_redis_fallback=init_redis_fallback)
         return ensure_system_snapshot(resource_type, migration_binding)
     config_key, rt_key = SYSTEM_SNAPSHOT_KEYS[resource_type]
     print(f"[CreateIAMDataLink] ConfigKey => {config_key}; RTKey => {rt_key}")

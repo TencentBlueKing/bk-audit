@@ -19,9 +19,7 @@ import abc
 import json
 import math
 
-from bk_resource import BkApiResource
 from bk_resource.exceptions import APIRequestError
-from bk_resource.settings import bk_resource_settings
 from blueapps.utils.logger import logger
 from django.conf import settings
 from django.utils.translation import gettext_lazy
@@ -42,11 +40,14 @@ from api.bk_iam_v4.serializers import (
     RevokeAuthorizationRequestSerializer,
 )
 from api.domains import BK_IAM_V4_API_URL
-from core.tenant import TENANT_ID_HEADER, use_multi_tenant_mode
+from core.bk_api_base import AuditBkApiResource
+from core.tenant import TENANT_ID_HEADER, get_platform_operator
 
 
-class IAMV4BaseResource(BkApiResource, abc.ABC):
+class IAMV4BaseResource(AuditBkApiResource, abc.ABC):
     module_name = "bk_iam_v4"
+    # 多租户只向网关发送应用凭据，鉴权主体和业务操作人由 subject、X-Bkiam-Operator 指定。
+    application_only = True
 
     @property
     def base_url(self):
@@ -90,13 +91,18 @@ class IAMV4BaseResource(BkApiResource, abc.ABC):
 
 
 class IAMV4OperatorResource(IAMV4BaseResource, abc.ABC):
+    """带 X-Bkiam-Operator 的角色管理接口（授权/撤销/成员查询）。
+
+    审批回调、Celery 轮询与成员同步等后台链路调用这些接口时没有 Web request，
+    业务操作人优先使用显式 operator，
+    未传时多租户使用租户管理员，单租户使用原平台账号。
+    """
+
     operator_field = "operator"
 
     def build_header(self, validated_request_data: dict) -> dict:
         headers = super().build_header(validated_request_data)
-        headers["X-Bkiam-Operator"] = (
-            validated_request_data.get(self.operator_field) or bk_resource_settings.PLATFORM_AUTH_ACCESS_USERNAME
-        )
+        headers["X-Bkiam-Operator"] = validated_request_data.get(self.operator_field) or get_platform_operator()
         return headers
 
     def before_request(self, kwargs: dict) -> dict:
@@ -148,8 +154,8 @@ class RetrieveCallbackSystemResource(RetrieveSystemResource):
     """复用系统详情接口，仅以应用身份读取回调认证 token。"""
 
     TIMEOUT = (5, 10)
-
-    use_multi_tenant_mode = staticmethod(use_multi_tenant_mode)
+    # 系统详情包含回调凭据，仅记录下方脱敏后的错误元数据。
+    support_data_collect = False
 
     def parse_response(self, response):
         try:

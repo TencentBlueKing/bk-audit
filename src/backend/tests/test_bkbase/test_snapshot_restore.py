@@ -1894,9 +1894,54 @@ class SnapshotRestoreTests(TestCase):
         self.assertEqual(len(self.puts()), 1)
         self.assertEqual(self.operation()["writes"]["data_source"]["observed"], "running")
 
-    def test_retry_with_an_old_accepted_source_plan_refuses_to_resend(self):
+    def _persist_legacy_source_plan(self):
+        source_value = deepcopy(self.resources["source"])
+        target = snapshot_restore._desired(source_value)
+        source_value["spec"]["desired_status"] = "stopped"
+        target["spec"]["desired_status"] = "running"
+        step = self.operation()["plan"]["data_source"]
+        for field in ("source_digest_scope", "relationship", "source_generation", "source_was_stopped"):
+            step.pop(field, None)
+        step.update(
+            baseline=source._replay_resource_digest(source_value),
+            target=source._replay_resource_digest(target),
+        )
+        self.snapshot.save(update_fields=["bkbase_v4_resources"])
+        return deepcopy(step)
+
+    def test_legacy_asset_restore_without_operator_resumes_the_same_accepted_write(self):
+        self.downstream_running()
+        self.enable()
+        legacy_step = self._persist_legacy_source_plan()
+        self.advance()
+        with mock.patch.object(snapshot_restore, "BKBASE_V4_MAX_POLLS", 1):
+            self.advance(SnapshotRunningStatus.FAILED)
+        self.ready("source")
+        self.resources["source"]["metadata"]["annotations"]["bk_username"] = "platform_operator"
+
+        self.enable()
+        self.advance(SnapshotRunningStatus.RUNNING)
+
+        self.assertEqual(self.operation()["plan"]["data_source"], legacy_step)
+        self.assertEqual([name for name, _ in self.puts()], ["source"])
+
+    def test_legacy_asset_restore_with_matching_operator_digest_still_advances(self):
+        self.downstream_running()
+        self.resources["source"]["metadata"]["annotations"]["bk_username"] = "previous_operator"
+        self.enable()
+        legacy_step = self._persist_legacy_source_plan()
+        self.advance()
+        self.ready("source")
+
+        self.advance(SnapshotRunningStatus.RUNNING)
+
+        self.assertEqual(self.operation()["plan"]["data_source"], legacy_step)
+        self.assertEqual([name for name, _ in self.puts()], ["source"])
+
+    def test_retry_with_an_old_accepted_source_plan_refuses_to_resend_when_digest_differs(self):
         self.downstream_running()
         old_source = deepcopy(self.resources["source"])
+        old_source["metadata"]["annotations"]["bk_username"] = "previous_operator"
         old_target = snapshot_restore._desired(old_source)
         old_source["spec"]["desired_status"] = "stopped"
         old_target["spec"]["desired_status"] = "running"
@@ -1911,6 +1956,7 @@ class SnapshotRestoreTests(TestCase):
         }
         self.snapshot.save(update_fields=["bkbase_v4_resources"])
         self.ready("source")
+        self.resources["source"]["metadata"]["annotations"]["bk_username"] = "different_operator"
 
         self.advance(SnapshotRunningStatus.FAILED)
         with self.assertRaisesRegex(BKBaseResourceMappingError, "DataSource configuration drifted"):

@@ -79,6 +79,7 @@ MIDDLEWARE += (
     "apigw_manager.apigw.authentication.ApiGatewayJWTGenericMiddleware",  # JWT 认证
     "apigw_manager.apigw.authentication.ApiGatewayJWTAppMiddleware",  # JWT 透传的应用信息
     "apigw_manager.apigw.authentication.ApiGatewayJWTUserMiddleware",  # JWT 透传的用户信息
+    "core.middleware.tenant_router.TenantCookieMiddleware",  # 用于验证租户id的中间件
 )
 
 # 默认数据库自增字段
@@ -244,6 +245,16 @@ ITSM_V4_WORKFLOW_PORTAL_ID = os.getenv("BKAPP_ITSM_V4_WORKFLOW_PORTAL_ID", "DEFA
 # 默认保留 V3：现有部署无需任何升级配置即沿用旧契约；
 # 仅明确设置 BKAPP_ENABLE_ITSM_V4=True 的目标环境才升级 ITSM4（单租户、国内/海外多租户均可显式启用）。
 BKAPP_ENABLE_ITSM_V4 = os.getenv("BKAPP_ENABLE_ITSM_V4", "False").strip().lower() in ("true", "1", "yes", "on")
+# 首装导入开关：默认关闭，仅首装环境显式开启。
+BKAPP_ENABLE_ITSM_V4_MIGRATE = os.getenv("BKAPP_ENABLE_ITSM_V4_MIGRATE", "False").strip().lower() in (
+    "true",
+    "1",
+    "yes",
+    "on",
+)
+# 迁移包路径：JSON 文件绝对路径，或仅含一份 JSON 的绝对目录，或 BASE_DIR 下仅含一份 JSON 的子目录
+ITSM_V4_MIGRATE_FILE_PATH = os.getenv("ITSM_V4_MIGRATE_FILE_PATH", "support-files/migrate_files")
+ITSM_V4_APPROVER = os.getenv("ITSM_V4_APPROVER", "admin")  # 仅固定审批节点的审批人
 BK_VISION_API_NAME = os.getenv("BKAPP_BK_VISION_API_NAME", "bk-vision")
 BK_VISION_API_URL = os.getenv("BKAPP_BK_VISION_API_URL")
 
@@ -366,6 +377,10 @@ SWAGGER_SETTINGS = {
     "DEFAULT_GENERATOR_CLASS": "bk_resource.utils.generators.BKResourceOpenAPISchemaGenerator",
 }
 
+DEFAULT_REDIS_TAGS = [
+    tag for tag in os.getenv("BKAPP_DEFAULT_REDIS_TAGS", "Bk-Audit,inland,enable,usr").split(",") if tag
+]
+
 SPECTACULAR_SETTINGS = {
     'TITLE': 'Audit',
     'DESCRIPTION': '审计中心 API',
@@ -471,8 +486,8 @@ BK_IAM_SYSTEM_ID = os.getenv("BKAPP_IAM_SYSTEM_ID", "bk-audit")
 BUILTIN_ASSET_SYSTEM_ID = os.getenv("BKAPP_BUILTIN_ASSET_SYSTEM_ID", "")
 BK_IAM_SYSTEM_NAME = os.getenv("BKAPP_IAM_SYSTEM_NAME", "审计中心")
 BK_IAM_USE_APIGATEWAY = True
-BK_IAM_APIGATEWAY_URL = os.getenv("BKAPP_BK_IAM_APIGATEWAY_URL")
-BK_IAM_RESOURCE_API_HOST = os.getenv("BKAPP_BK_IAM_RESOURCE_API_HOST")
+BK_IAM_APIGATEWAY_URL = os.getenv("BKAPP_BK_IAM_APIGATEWAY_URL", "").strip()
+BK_IAM_RESOURCE_API_HOST = (os.getenv("BKAPP_BK_IAM_RESOURCE_API_HOST") or "").strip()
 # 显式指定完整回调地址时，模型注册和运行时的自有端点校验使用同一配置。
 IAM_V4_CALLBACK_URL = os.getenv("BKAPP_IAM_V4_CALLBACK_URL", "").strip()
 # 权限主链路后端：v3 使用现有 IAM V3 SDK，v4 使用审计中心 IAM V4 兼容层。
@@ -515,6 +530,8 @@ BKAPP_RUM_SAMPLE_RATE = os.getenv("BKAPP_RUM_SAMPLE_RATE", "")
 BKAPP_RUM_TOKEN = os.getenv("BKAPP_RUM_TOKEN", "")
 
 # FeatureToggle
+# 单租户沿用原有默认值；多租户需要区分显式配置与默认值。
+AI_CAPABILITY_FEATURE_OVERRIDE = os.getenv("BKAPP_FEATURE_AI_CAPABILITY")
 FEATURE_TOGGLE = {
     "bkbase_aiops": os.getenv("BKAPP_FEATURE_BKBASE_AIOPS", "deny"),
     "bklog_otlp": os.getenv("BKAPP_FEATURE_BKLOG_OTLP", "on"),
@@ -525,6 +542,7 @@ FEATURE_TOGGLE = {
     "storage_edit": os.getenv("BKAPP_FEATURE_STORAGE_EDIT", "deny"),
     "enable_doris": os.getenv("BKAPP_FEATURE_ENABLE_DORIS", "on"),
     "check_bkvision_share_permission": os.getenv("BKAPP_FEATURE_CHECK_BKVISION_SHARE_PERMISSION", "on"),
+    "ai_capability": "available" if AI_CAPABILITY_FEATURE_OVERRIDE is None else AI_CAPABILITY_FEATURE_OVERRIDE,
     "bksec": os.getenv("BKAPP_FEATURE_BKSEC", "on"),
 }
 
@@ -538,6 +556,7 @@ INDEX_VERSION_NUMBER = os.getenv("BKAPP_INDEX_VERSION_NUMBER", "v1")
 BK_MONITOR_METRIC_PROXY_URL = os.getenv("BKAPP_BK_MONITOR_METRIC_PROXY_URL", "")
 
 # BkBase
+BKBASE_GEOG_AREA_CODE = os.getenv("BKAPP_BKBASE_GEOG_AREA_CODE", "inland")
 BKBASE_QUERY_SYNC_ACTION = os.getenv("BKAPP_BKBASE_QUERY_SYNC_ACTION", "/v3/queryengine/query_sync/")
 BKBASE_PROJECT_ID = os.getenv("BKAPP_BKBASE_PROJECT_ID")
 BKBASE_PROJECT_NAME = os.getenv("BKAPP_BKBASE_PROJECT_NAME", gettext_lazy("审计中心"))
@@ -550,17 +569,18 @@ BKBASE_DATA_TOKEN = get_secret("BKAPP_BKBASE_DATA_TOKEN", "")
 
 # BKBase协议版本独立于多租户开关，默认保留V3。
 BKBASE_API_VERSION = os.getenv("BKAPP_BKBASE_API_VERSION", "v3")
+BKBASE_V4_INIT_TIMEOUT_SECONDS = os.getenv("BKAPP_BKBASE_V4_INIT_TIMEOUT_SECONDS", "300")
+BKBASE_V4_FLOW_OBSERVE_TIMEOUT_SECONDS = os.getenv("BKAPP_BKBASE_V4_FLOW_OBSERVE_TIMEOUT_SECONDS", "600")
 BKBASE_V4_SYSTEM_SNAPSHOT_CREATE = os.getenv("BKAPP_BKBASE_V4_SYSTEM_SNAPSHOT_CREATE", "{}")
-BKBASE_V4_TENANT = os.getenv("BKAPP_BKBASE_V4_TENANT", "default")
 BKBASE_V4_NAMESPACE = os.getenv("BKAPP_BKBASE_V4_NAMESPACE", "")
 BKBASE_V4_DATA_SOURCE_NAMESPACE = os.getenv("BKAPP_BKBASE_V4_DATA_SOURCE_NAMESPACE", "").strip() or BKBASE_V4_NAMESPACE
-# API Push 默认查询审计和 BKLog 的项目，环境变量可追加同步项目。
+# BKLog 普通日志、API Push / 默认插件 DataID 默认按「审计数据源项目 → 审计 Flow 项目 → bklog → 环境变量追加」优先级查找。
 BKBASE_V4_API_PUSH_SOURCE_PROJECTS = tuple(
     dict.fromkeys(
         project.strip()
         for project in (
-            BKBASE_V4_NAMESPACE,
             BKBASE_V4_DATA_SOURCE_NAMESPACE,
+            BKBASE_V4_NAMESPACE,
             "bklog",
             *os.getenv("BKAPP_BKBASE_V4_API_PUSH_SOURCE_PROJECTS", "").split(","),
         )
@@ -750,6 +770,25 @@ if BKPAAS_MULTI_TENANT_MODE and not AUDIT_INSTANCE_TENANT_ID:
 BK_TENANT_ID = (
     AUDIT_INSTANCE_TENANT_ID if BKPAAS_MULTI_TENANT_MODE else (os.getenv("BKPAAS_APP_TENANT_ID") or "tencent")
 )
+BKBASE_V4_TENANT = os.getenv("BKAPP_BKBASE_V4_TENANT", BK_TENANT_ID if BKPAAS_MULTI_TENANT_MODE else "default")
+
+# 多租户模式下前置 AuditTokenBackend 补齐存量管理员 tenant_id 落库，同时保留原后端以兼容旧 Session。
+if BKPAAS_MULTI_TENANT_MODE and "blueapps.account.backends.UserBackend" in AUTHENTICATION_BACKENDS:
+    _user_backend_idx = AUTHENTICATION_BACKENDS.index("blueapps.account.backends.UserBackend")
+    AUTHENTICATION_BACKENDS = (
+        AUTHENTICATION_BACKENDS[:_user_backend_idx]
+        + ("core.backends.AuditTokenBackend",)
+        + AUTHENTICATION_BACKENDS[_user_backend_idx:]
+    )
+
+# 非多租户模式下的应用态默认用户名（get_admin_username 回退）
+COMMON_USERNAME = os.getenv("BKAPP_COMMON_USERNAME", "admin")
+
+# APP_ID
+APP_ID = os.getenv("APP_ID", "")
+
+# APP_TOKEN
+APP_TOKEN = get_secret("APP_TOKEN", "")
 
 # CORS 允许的 header
 CORS_ALLOW_HEADERS = [
@@ -962,6 +1001,9 @@ CORS_EXPOSE_HEADERS = ['Content-Disposition']
 
 # Doris 事件表入库配置
 EVENT_DORIS_EXPIRES = os.getenv("BKAPP_EVENT_DORIS_EXPIRES", "1080d")
+
+# 普通日志 BKBase V4 Doris 副本新建时的可选保留期；空值沿用平台默认。
+LOG_DORIS_EXPIRES = os.getenv("BKAPP_LOG_DORIS_EXPIRES", "")
 
 # 日志订阅查询最大时间范围（毫秒），默认 30 天
 LOG_SUBSCRIPTION_MAX_TIME_RANGE = int(os.getenv("BKAPP_LOG_SUBSCRIPTION_MAX_TIME_RANGE", 30 * 24 * 60 * 60 * 1000))

@@ -80,7 +80,11 @@
             v-if="rtMetaLoading"
             :height="16"
             :width="72" />
-          <template v-else>{{ rtMeta.managers?.join(',') || '-' }}</template>
+          <audit-user-names
+            v-else
+            empty-text="-"
+            separator=","
+            :users="rtMeta.managers" />
         </span>
       </div>
       <div class="detail-row detail-row-tags">
@@ -97,6 +101,7 @@
           <edit-tag
             v-else-if="bizRoleMembers.length"
             :data="bizRoleMembers"
+            is-user
             :show-copy="false" />
           <template v-else>
             -

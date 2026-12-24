@@ -1,5 +1,6 @@
 """验证新 PULL 状态机制和敏感级别兼容。"""
 from unittest import mock
+from uuid import UUID
 
 import requests
 from django.db import connection
@@ -210,30 +211,45 @@ class SnapshotProvisioningTests(FastTransactionTestCase):
             status=SnapshotRunningStatus.PREPARING,
         )
         handler = HttpPullHandler(system, resource_type, snapshot, JoinDataType.ASSET)
-        handler.update_or_create()
+        operation_id = "0123456789abcdef0123456789abcdef"
+        with mock.patch.object(source.uuid, "uuid4", return_value=UUID(operation_id)):
+            handler.update_or_create()
         operation = snapshot.bkbase_v4_resources["source_provision"]
+        conn_name = "audit_conn_" + operation_id
+        source_name = "audit_source_" + operation_id
+        self.assertEqual(operation["operation_id"], operation_id)
+        self.assertEqual(operation["conn_name"], conn_name)
+        self.assertEqual(operation["source_name"], source_name)
         conn = {
             "kind": "DataConn",
-            "metadata": {"tenant": "default", "namespace": "project_a", "name": operation["conn_name"]},
+            "metadata": {"tenant": "default", "namespace": "project_a", "name": conn_name},
             "status": {"phase": "Ok"},
         }
         binding = snapshot.bkbase_v4_resources.copy()
         binding["source_provision"] = {**operation, "stage": "conn_accepted"}
         Snapshot.objects.filter(pk=snapshot.pk).update(bkbase_v4_resources=binding)
-        with mock.patch.object(source.api.bk_base_v4, "data_conn_get", return_value=conn), mock.patch.object(
+        with mock.patch.object(
+            source.api.bk_base_v4, "data_conn_get", return_value=conn
+        ) as get_conn, mock.patch.object(
             source.api.bk_base_v4, "data_source_create", side_effect=requests.Timeout("unknown")
         ) as post:
             with self.assertRaises(requests.Timeout):
                 handler.advance_provision()
+            get_conn.assert_called_once_with(tenant="default", namespace="project_a", name=conn_name)
+            self.assertEqual(post.call_args.kwargs["metadata"]["name"], source_name)
             handler.advance_provision()
             snapshot.refresh_from_db()
             self.assertEqual(snapshot.status, SnapshotRunningStatus.PREPARING)
             self.assertNotIn("data_source", snapshot.bkbase_v4_resources)
+            self.assertEqual(snapshot.bkbase_v4_resources["source_provision"]["conn_name"], conn_name)
+            self.assertEqual(snapshot.bkbase_v4_resources["source_provision"]["source_name"], source_name)
             with mock.patch.object(source.time, "time", return_value=20000000000):
                 handler.advance_provision()
             snapshot.refresh_from_db()
             self.assertEqual(snapshot.status, SnapshotRunningStatus.FAILED)
             self.assertNotIn("data_source", snapshot.bkbase_v4_resources)
+            self.assertEqual(snapshot.bkbase_v4_resources["source_provision"]["conn_name"], conn_name)
+            self.assertEqual(snapshot.bkbase_v4_resources["source_provision"]["source_name"], source_name)
             post.assert_called_once()
 
     def test_accepted_source_failed_or_drifted_remains_stoppable(self):
@@ -422,12 +438,21 @@ class SnapshotProvisioningTests(FastTransactionTestCase):
             post.assert_called_once()
             clean.assert_not_called()
 
+    @override_settings(
+        BKPAAS_MULTI_TENANT_MODE=True,
+        BK_TENANT_ID="default",
+        BK_IAM_RESOURCE_API_HOST="https://source.test",
+        BUILTIN_ASSET_SYSTEM_ID="provision_test",
+    )
     def test_pull_handler_records_connection_intent_before_waiting_for_data_id(self):
         system = System.objects.create(
             system_id="provision_test", namespace="audit", callback_url="https://source.test", auth_token="synthetic"
         )
         resource_type = ResourceType.objects.create(
-            system_id=system.system_id, resource_type_id="asset", unique_id="provision_test:asset", path="/resources"
+            system_id=system.system_id,
+            resource_type_id="asset",
+            unique_id="provision_test:asset",
+            path="/api/v1/iam/resources/",
         )
         snapshot = Snapshot.objects.create(
             system_id=system.system_id,
@@ -454,6 +479,10 @@ class SnapshotProvisioningTests(FastTransactionTestCase):
             conn_post.assert_not_called()
             handler.advance_provision()
             conn_post.assert_called_once()
+            self.assertEqual(
+                conn_post.call_args.kwargs["spec"]["conn_info"]["headers"]["X-Bk-Tenant-Id"],
+                "default",
+            )
             source_post.assert_not_called()
             operation = snapshot.bkbase_v4_resources["source_provision"]
             conn_ref = {
@@ -525,3 +554,39 @@ class SnapshotProvisioningTests(FastTransactionTestCase):
                 self.assertEqual(snapshot.status, SnapshotRunningStatus.PREPARING)
                 self.assertEqual(conn_post.call_count, 1)
                 self.assertEqual(source_post.call_count, 1)
+
+    def test_expired_conn_inflight_rejects_unowned_same_name_connection(self):
+        system = System.objects.create(
+            system_id="unowned_inflight_test",
+            namespace="audit",
+            callback_url="https://source.test",
+            auth_token="synthetic",
+        )
+        resource_type = ResourceType.objects.create(
+            system_id=system.system_id,
+            resource_type_id="asset",
+            unique_id="unowned_inflight_test:asset",
+            path="/resources",
+        )
+        snapshot = Snapshot.objects.create(
+            system_id=system.system_id,
+            resource_type_id="asset",
+            join_data_type=JoinDataType.ASSET,
+            status=SnapshotRunningStatus.PREPARING,
+        )
+        handler = HttpPullHandler(system, resource_type, snapshot, JoinDataType.ASSET)
+        handler.update_or_create()
+        snapshot.refresh_from_db()
+        operation = snapshot.bkbase_v4_resources["source_provision"]
+        operation["stage"] = "conn_inflight"
+        operation["claim_expires"] = 0
+        snapshot.save(update_fields=["bkbase_v4_resources"])
+        unowned_conn = {
+            "kind": "DataConn",
+            "metadata": {"tenant": "default", "namespace": "audit", "name": operation["conn_name"], "annotations": {}},
+            "status": {"phase": "Ok"},
+        }
+        with mock.patch("services.web.bkbase.source.api.bk_base_v4.data_conn_get", return_value=unowned_conn):
+            handler.advance_provision()
+        snapshot.refresh_from_db()
+        self.assertEqual(snapshot.status, SnapshotRunningStatus.FAILED)

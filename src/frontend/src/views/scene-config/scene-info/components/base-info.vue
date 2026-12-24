@@ -79,6 +79,7 @@
                 class="user-info">
                 <edit-tag
                   :data="row.rawValue"
+                  is-user
                   :max="5">
                   <template #suffix>
                     <audit-icon
@@ -137,6 +138,9 @@
                 type="loading" />
             </span>
             <!-- 普通字段 -->
+            <audit-user-display
+              v-else-if="row.key === 'updatedBy'"
+              :user-id="row.value" />
             <template v-else>
               {{ displayText(row.value) }}
             </template>
