@@ -189,6 +189,8 @@ export default {
     请选择集群: 'Please select Cluster',
     请输入采集路径: 'Please enter the log path',
     请选择所属空间: 'Please select the workspace',
+    '采集新建权限校验失败，请重试': 'Could not verify permission to create a log collection. Please try again.',
+    '获取采集新建权限申请链接失败，请重试': 'Could not get the link to request permission to create a log collection. Please try again.',
     请输入任务名称: 'Please enter the task name',
     请输入英文名称: 'Please enter the english name',
     无数据: 'No-data',
