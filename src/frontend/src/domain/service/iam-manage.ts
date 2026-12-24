@@ -16,8 +16,6 @@
 */
 import ApplyDataModel from '@model/iam/apply-data';
 
-import type { IRequestPayload } from '@utils/request';
-
 import IamManageSource from '../source/iam-manage';
 
 export default {
@@ -25,8 +23,8 @@ export default {
    * @desc 检查当前用户对该动作是否有权限
    * @param { Object } params
    */
-  check(params: { action_ids: string, resources?: string }, payload?: IRequestPayload) {
-    return IamManageSource.check(params, payload)
+  check(params: { action_ids: string, resources?: string }) {
+    return IamManageSource.check(params)
       .then(({ data }) => data);
   },
   /**
@@ -41,8 +39,8 @@ export default {
    * @desc 获取权限申请数据
    * @param { Object } params
    */
-  getApplyData(params: { action_ids: string, resources?: string }, payload?: IRequestPayload) {
-    return IamManageSource.getApplyData(params, payload)
+  getApplyData(params: { action_ids: string, resources?: string }) {
+    return IamManageSource.getApplyData(params)
       .then(({ data }) => new ApplyDataModel(data));
   },
 };

@@ -18,9 +18,7 @@
   <div>
     <auth-component
       v-if="bizId && spaceTypeId === 'bkcc'"
-      :key="bizId"
       action-id="create_collection_v2_bk_log"
-      :permission="hasCreatePermission ? true : 'normal'"
       :resource="bizId">
       <ip-selector
         :biz-id="bizId"
@@ -54,7 +52,6 @@
     modelValue: Array<any>,
     type?: string,
     bizId?: number,
-    hasCreatePermission?: boolean,
     spaceTypeId: string,
   }
   interface IResult {

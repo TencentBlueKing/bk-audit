@@ -82,30 +82,30 @@
               :loading="isBizListLoading || isSpacePermissionLoading">
               <bk-select
                 ref="bizSelectRef"
+                v-model="localFormData.bk_biz_id"
                 :clearable="false"
-                :disabled="isEditMode || isSpacePermissionLoading || isSubmiting"
+                :disabled="isEditMode || isSpacePermissionLoading"
                 display-key="displayName"
                 enable-virtual-render
                 filterable
                 id-key="id"
                 :input-search="false"
                 :list="bizList"
-                :model-value="localFormData.bk_biz_id"
                 :no-match-text="t('无匹配数据')"
                 :placeholder="t('请选择所属空间')"
                 :popover-options="{
                   extCls: 'bk-biz-id-select',
                 }"
                 :search-placeholder="t('请输入关键字')"
-                @update:model-value="handleBizIdChange">
+                @change="handleBizIdChange">
                 <template #virtualScrollRender="{ item }">
                   <div
                     class="biz-option-row"
-                    @click.capture="handleBizOptionClick($event, item.id)">
+                    @click.capture="handleBizOptionClick">
                     <auth-component
-                      :action-id="createAction"
+                      action-id="create_collection_v2_bk_log"
                       :label="`${item.name}(${item.id})`"
-                      :permission="!deniedSpaceIds.has(item.id)"
+                      :permission="isSpacePermissionLoading || !item.permissionReady ? true : item.hasCreatePermission"
                       :resource="item.id"
                       :value="item.id">
                       <div style="display: flex;">
@@ -131,7 +131,6 @@
           <component
             :is="renderComponent"
             ref="componentRef"
-            v-bind="renderCom === 'physics' ? { authorizedSpaceId } : {}"
             :data="localFormData"
             :is-edit-mode="isEditMode"
             :space-type-id="spaceTypeId"
@@ -154,18 +153,13 @@
         </div>
       </audit-form>
     </bk-loading>
-    <permission-dialog
-      v-if="spaceApplyData"
-      :apply-data="spaceApplyData"
-      close-on-applied
-      @cancel="spaceApplyData = undefined" />
     <template #action>
       <bk-button @click="handlePrevious">
         {{ t('上一步') }}
       </bk-button>
       <bk-button
        
-        :disabled="!isFormValid || isSpacePermissionLoading"
+        :disabled="!isFormValid"
         :loading="isSubmiting"
         theme="primary"
         @click="handleNext" style="margin-left: var(--bk-theme-space-8)">
@@ -181,7 +175,7 @@
 </template>
 <script setup lang="ts">
   import _ from 'lodash';
-  import { computed, markRaw, onBeforeUnmount, onDeactivated, ref } from 'vue';
+  import { computed, ref } from 'vue';
   import { useI18n } from 'vue-i18n';
   import { useRoute, useRouter } from 'vue-router';
 
@@ -189,14 +183,11 @@
   import CollectorManageService from '@service/collector-manage';
   import IamManageService from '@service/iam-manage';
 
+  import type BizModel from '@model/biz/biz';
   import CollectorCreateResultModel from '@model/collector/collector-create-result';
   import CollectorDetailModel from '@model/collector/collector-detail';
-  import type ApplyDataModel from '@model/iam/apply-data';
 
-  import useMessage from '@hooks/use-message';
   import useUrlSearch from '@hooks/use-url-search';
-
-  import PermissionDialog from '@components/apply-permission/dialog.vue';
 
   import ContainerEnvironmentType from './components/container/environment-type.vue';
   import RenderContainer from './components/container/render-container.vue';
@@ -215,13 +206,17 @@
     (e: 'next', step?: number): void;
     (e: 'previous', step?: number): void;
   }
+  interface SpaceCreatePermission {
+    hasCreatePermission?: boolean;
+    permissionReady?: boolean;
+    disabled?: boolean;
+  }
 
   const props = defineProps<Props>();
   const emit = defineEmits<Emits>();
   const formRef = ref();
   const bizSelectRef = ref();
   const { t } = useI18n();
-  const { messageError } = useMessage();
   const route = useRoute();
   const router = useRouter();
   const { appendSearchParams } = useUrlSearch();
@@ -235,12 +230,8 @@
 
   const isSubmiting = ref(false);
   const isEditDataLoading = ref(false);
-  const createAction = 'create_collection_v2_bk_log';
-  const spaceApplyData = ref<ApplyDataModel>();
-  const deniedSpaceIds = ref(new Set<number>());
-  const authorizedSpaceId = ref<number>();
-  const activeSpaceCheck = ref<symbol>();
-  const isSpacePermissionLoading = computed(() => activeSpaceCheck.value !== undefined);
+  const isSpacePermissionLoading = ref(false);
+  const initBizList = ref<Array<BizModel>>([]);
   const renderCom = ref('physics');
   const localFormData = ref({ ...props.formData });
   const yaml = ref('');
@@ -297,8 +288,7 @@
   });
   const spaceTypeId = computed(() => {
     if (localFormData.value.bk_biz_id && bizList.value.length) {
-      const matched = bizList.value.find(item => Number(item.id) === Number(localFormData.value.bk_biz_id));
-      return matched?.space_type_id || '';
+      return bizList.value.filter(item => Number(item.id) === localFormData.value.bk_biz_id)[0].space_type_id;
     }
     return '';
   });
@@ -314,9 +304,6 @@
       },
       defaultValue: new CollectorDetailModel(),
       manual: true,
-      onFinally: () => {
-        isEditDataLoading.value = false;
-      },
       onSuccess: (data) => {
         localFormData.value.collector_config_id = data.collector_config_id;
         localFormData.value.collector_config_name = data.collector_config_name;
@@ -339,6 +326,7 @@
         }
         editCollectorData = data;
         editCollectorFormDataClone = _.cloneDeep(localFormData.value);
+        isEditDataLoading.value = false;
 
         // 触发更改steps
         // emits('changeEnvironment', data.environment);
@@ -350,19 +338,55 @@
   const {
     loading: isBizListLoading,
     data: bizList,
-  } = useRequest(async () => {
-    const spaces = await BizService.fetchList(isEditMode ? {} : { has_permission: true });
-    for (const space of spaces) {
-      space.id = Number(space.id);
-    }
-    // 查看权限只用于排序，不代表可以新建采集。
-    const [viewable, others] = _.partition(spaces, space => space.permission?.view_business_v2_bk_log);
-    // 空间列表只整体替换，权限状态独立维护，避免为十万级选项建立深层响应式依赖。
-    return markRaw(viewable.concat(others));
-  }, {
+  } = useRequest(BizService.fetchList, {
+    defaultParams: isEditMode ? {} : { has_permission: true },
     defaultValue: [],
     manual: true,
+    onSuccess: () => {
+      bizList.value.forEach((item) => {
+        // eslint-disable-next-line no-param-reassign
+        item.id = Number(item.id);
+      });
+      // 所属空间的下拉列表里把用户有权限的展示在前面
+      handleFilterBizList();
+    },
   });
+
+  const handleFilterBizList = () => {
+    const spaces = bizList.value.slice();
+    if (!spaces.length) {
+      isSpacePermissionLoading.value = false;
+      return;
+    }
+    isSpacePermissionLoading.value = true;
+
+    // 全部 check 完成前不写入单项权限，避免先显示无权再变成有权
+    Promise.all(spaces.map(async (item) => {
+      try {
+        const data = await IamManageService.check({
+          action_ids: 'create_collection_v2_bk_log',
+          resources: String(item.id),
+        });
+        return Boolean(data.create_collection_v2_bk_log);
+      } catch {
+        return false;
+      }
+    })).then((results) => {
+      spaces.forEach((item, index) => {
+        const biz = item as BizModel & SpaceCreatePermission;
+        const allowed = results[index];
+        biz.permissionReady = true;
+        biz.hasCreatePermission = allowed;
+        biz.disabled = !allowed;
+      });
+      const allowedList = spaces.filter(item => (item as BizModel & SpaceCreatePermission).hasCreatePermission);
+      const deniedList = spaces.filter(item => !(item as BizModel & SpaceCreatePermission).hasCreatePermission);
+      bizList.value = allowedList.concat(deniedList);
+      initBizList.value = _.cloneDeep(bizList.value);
+    }).finally(() => {
+      isSpacePermissionLoading.value = false;
+    });
+  };
 
   const {
     run: handleSubmitCollectorBcs,
@@ -394,69 +418,25 @@
     },
   });
 
-  // 步骤由 keep-alive 缓存，离开时废弃未完成的检查，防止晚到的响应覆盖表单或弹窗。
-  const invalidateSpaceCheck = () => {
-    activeSpaceCheck.value = undefined;
-    spaceApplyData.value = undefined;
+  // 点击选项先收起下拉，避免权限申请弹窗弹出后浮层仍压在后面
+  const handleBizOptionClick = () => {
+    bizSelectRef.value?.hidePopover();
   };
-  onDeactivated(invalidateSpaceCheck);
-  onBeforeUnmount(invalidateSpaceCheck);
 
-  const handleBizIdChange = async (id: number) => {
-    if (isEditMode || isSubmiting.value || isSpacePermissionLoading.value || spaceApplyData.value
-      || id === localFormData.value.bk_biz_id || !Number.isSafeInteger(id)
-      || !bizList.value.some(item => item.id === id)) {
+  // 切换业务时需要重置采集目标数据
+  let lastValidBizId = localFormData.value.bk_biz_id;
+  const handleBizIdChange = () => {
+    const selected = bizList.value.find(item => item.id === localFormData.value.bk_biz_id) as
+      | (BizModel & SpaceCreatePermission)
+      | undefined;
+    // 校验未返回，或 check 确认无权时，不保留这次选择
+    if (selected && (!selected.permissionReady || !selected.hasCreatePermission)) {
+      localFormData.value.bk_biz_id = lastValidBizId;
       return;
     }
-    const check = Symbol();
-    activeSpaceCheck.value = check;
-    const params = { action_ids: createAction, resources: String(id) };
-    const payload = { catchError: true, silent: true };
-    try {
-      const result = await IamManageService.check(params, payload).catch(() => undefined);
-      if (activeSpaceCheck.value !== check) {
-        return;
-      }
-      const allowed = result?.[createAction];
-      if (typeof allowed !== 'boolean') {
-        messageError(t('采集新建权限校验失败，请重试'));
-        return;
-      }
-      if (!allowed) {
-        deniedSpaceIds.value.add(id);
-        // 公共弹窗会把空链接解释成已有权限；此处只以 check 为准。
-        const data = await IamManageService.getApplyData(params, payload).catch(() => undefined);
-        if (activeSpaceCheck.value !== check) {
-          return;
-        }
-        if (typeof data?.apply_url !== 'string' || !data.apply_url.trim()) {
-          messageError(t('获取采集新建权限申请链接失败，请重试'));
-          return;
-        }
-        spaceApplyData.value = data;
-        return;
-      }
-      // 容器组件监听 bk_biz_id 并重置集群，只能在确认有权限后写入。
-      deniedSpaceIds.value.delete(id);
-      authorizedSpaceId.value = id;
-      localFormData.value.bk_biz_id = id;
-      localFormData.value.bcs_cluster_id = '';
-      localFormData.value.target_node_type = '';
-      localFormData.value.target_nodes = [];
-    } finally {
-      if (activeSpaceCheck.value === check) {
-        activeSpaceCheck.value = undefined;
-      }
-    }
-  };
-
-  const handleBizOptionClick = (event: MouseEvent, id: number) => {
-    if (deniedSpaceIds.value.has(id)) {
-      // 重新选择已锁定的空间时先复查，不让遮罩直接重复打开申请弹窗。
-      event.stopPropagation();
-      bizSelectRef.value?.hidePopover();
-      handleBizIdChange(id);
-    }
+    lastValidBizId = localFormData.value.bk_biz_id;
+    localFormData.value.target_node_type = '';
+    localFormData.value.target_nodes = [];
   };
 
   // 动态校验yaml
@@ -486,9 +466,6 @@
 
   // 提交采集
   const handleNext = () => {
-    if (isSpacePermissionLoading.value || isSubmiting.value) {
-      return;
-    }
     isSubmiting.value = true;
     formRef.value.validate()
       .then(() => {
