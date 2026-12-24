@@ -100,6 +100,7 @@ class RiskAdmin(admin.ModelAdmin):
         "display_status",
         "current_operator_short",
         "notice_users_short",
+        "notice_target_snapshot_short",
         "risk_label",
         "manual_synced",
         "auto_generate_report",
@@ -117,6 +118,7 @@ class RiskAdmin(admin.ModelAdmin):
         StrategyFilter,
     ]
     list_per_page = 50  # 减少每页数量以提升性能
+    readonly_fields = ["notice_target_snapshot"]
 
     def get_queryset(self, request):
         """
@@ -173,6 +175,11 @@ class RiskAdmin(admin.ModelAdmin):
         return self._truncate_json_field(obj.confirmer)
 
     confirmer_short.short_description = _("确认人")
+
+    def notice_target_snapshot_short(self, obj: Risk) -> str:
+        return self._truncate_json_field(obj.notice_target_snapshot)
+
+    notice_target_snapshot_short.short_description = _("通知目标快照")
 
 
 @admin.register(ProcessApplication)

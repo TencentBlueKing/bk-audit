@@ -18,14 +18,34 @@ to the current version of the project delivered to anyone in the future.
 
 from django.contrib import admin
 
-from apps.notice.models import NoticeGroup, NoticeLogV2
+from apps.notice.models import (
+    NoticeConvergenceBucket,
+    NoticeConvergenceRule,
+    NoticeGroup,
+    NoticeLogV2,
+    NoticePlatformTemplate,
+)
 
 
 @admin.register(NoticeGroup)
 class NoticeGroupAdmin(admin.ModelAdmin):
-    list_display = ["group_id", "group_name", "group_member", "is_system", "description", "is_deleted"]
-    list_filter = ["is_deleted"]
+    list_display = [
+        "group_id",
+        "group_name",
+        "group_member",
+        "wecom_group_summary",
+        "is_system",
+        "description",
+        "is_deleted",
+    ]
+    list_filter = ["is_deleted", "is_system"]
     search_fields = ["group_id", "group_name"]
+
+    def wecom_group_summary(self, obj):
+        groups = obj.wecom_groups or []
+        return ", ".join(
+            str(item.get("chat_id") or item.get("name") or "") for item in groups if isinstance(item, dict)
+        )
 
 
 @admin.register(NoticeLogV2)
@@ -37,11 +57,73 @@ class NoticeLogV2Admin(admin.ModelAdmin):
         "agg_key",
         "msg_type",
         "receivers",
+        "original_receivers",
         "title",
         "create_at",
         "schedule_at",
         "schedule_result",
+        "event_type",
+        "converge_status",
+        "is_test",
+        "dedup_key",
     ]
-    list_filter = ["relate_type", "schedule_result"]
-    search_fields = ["title", "agg_key", "relate_id"]
+    list_filter = ["relate_type", "schedule_result", "event_type", "converge_status", "is_test"]
+    search_fields = ["title", "agg_key", "relate_id", "dedup_key"]
     ordering = ["-id"]
+
+
+@admin.register(NoticeConvergenceRule)
+class NoticeConvergenceRuleAdmin(admin.ModelAdmin):
+    list_display = ["id", "name", "event_types", "window_minutes", "enabled", "updated_at"]
+    list_filter = ["enabled"]
+    search_fields = ["name"]
+    ordering = ["id"]
+
+
+@admin.register(NoticeConvergenceBucket)
+class NoticeConvergenceBucketAdmin(admin.ModelAdmin):
+    list_display = [
+        "id",
+        "event_type",
+        "final_recipient",
+        "channel",
+        "scene_id",
+        "status",
+        "count",
+        "window_start",
+        "window_end",
+        "updated_at",
+    ]
+    list_filter = ["event_type", "channel", "status"]
+    search_fields = ["final_recipient", "active_key"]
+    readonly_fields = [
+        "id",
+        "event_type",
+        "final_recipient",
+        "channel",
+        "scene_id",
+        "rule_snapshot",
+        "notice_log_ids",
+        "window_start",
+        "window_end",
+        "status",
+        "active_key",
+        "count",
+        "updated_at",
+    ]
+    ordering = ["-id"]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(NoticePlatformTemplate)
+class NoticePlatformTemplateAdmin(admin.ModelAdmin):
+    list_display = ["id", "template_type", "channel", "title", "updated_at"]
+    list_filter = ["template_type", "channel"]
+    search_fields = ["title", "body"]
+    readonly_fields = ["created_at", "created_by", "updated_at", "updated_by"]
+    ordering = ["template_type", "channel"]
