@@ -340,6 +340,11 @@ def _validate_emit_batches(batches: Any) -> List[dict]:
         receivers = item.get("receivers")
         if not isinstance(receivers, list) or not receivers:
             raise ValidationError({"receivers": "receivers 不能为空"})
+        if channel != NoticeChannel.MAIL.value:
+            for receiver in receivers:
+                value = _receiver_final_value(receiver)
+                if "@" in value:
+                    raise ValidationError({"receivers": "邮箱成员仅支持邮件渠道"})
         recipients = _unique_final_recipients(receivers)
         original_receivers = item.get("original_receivers")
         if original_receivers is None:
@@ -432,12 +437,16 @@ def _append_log_to_convergence_bucket(
 
 
 def _enqueue_notice_batch(log_ids: List[int], context: Optional[dict] = None, bucket_id: Any = None) -> None:
-    """投递通知批次发送任务。"""
+    """投递通知批次发送任务。
+
+    事件入队可能发生在调用方事务内，需等事务提交后再投递，避免 worker 查不到尚未提交的行。
+    """
     from apps.notice.tasks import send_notice_batch
 
     if not log_ids:
         return
-    send_notice_batch.delay(log_ids=log_ids, context=context, bucket_id=bucket_id)
+    log_ids = list(log_ids)
+    transaction.on_commit(lambda: send_notice_batch.delay(log_ids=log_ids, context=context, bucket_id=bucket_id))
 
 
 def _build_emit_dedup_key(

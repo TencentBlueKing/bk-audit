@@ -413,6 +413,8 @@ class RiskHandler:
                 self._snapshot_scene_followers(risk)
             # 创建时限实例（含未启用占位），固化原始配置与解析有效值
             self._create_deadline(risk, dispatch_result)
+            # 时限实例里的升级用户组在实例创建后确定，此时再固化进 notice_target_snapshot.escalation
+            self._sync_escalation_snapshot(risk, dispatch_result)
         logger.info("[CreateRisk] Risk created. risk_id=%s", risk.risk_id)
         self._record(counter, event, RiskEventProcessResult.CREATED.value)
 
@@ -493,14 +495,15 @@ class RiskHandler:
         # 快照关注人通知组完整信息（发送通知按快照的用户与通知方式）
         risk.notice_group_snapshot = parser.parse_groups_snapshot(followers)
         update_fields += ["current_operator", "notice_users", "notice_group_snapshot"]
-        # 新链路：按角色固化用户组配置快照（含机器人群绑定）
+        # 新链路：按角色固化用户组配置快照（含机器人群绑定；角色成员按当前处理人上下文展开固化）
+        # escalation 统一在 _sync_escalation_snapshot 中补入（此处先保留空列表作为占位）
         from services.web.risk.notice_target import build_target_snapshot
 
         risk.notice_target_snapshot = build_target_snapshot(
             processor=processors,
             follower=followers,
             confirmer=confirmers if dispatch_result.dispatch_mode == DispatchMode.AFTER_CONFIRM else [],
-            escalation=[],
+            risk=risk,
         )
         update_fields += ["notice_target_snapshot"]
         risk.save(update_fields=update_fields)
@@ -534,11 +537,53 @@ class RiskHandler:
         parser = RiskNoticeParser(risk=risk)
         risk.notice_users = parser.parse_groups(notice_groups)
         risk.notice_group_snapshot = parser.parse_groups_snapshot(notice_groups)
-        # 新链路：场景策略固化关注人；处理人由后续流转补入
+        # 新链路：场景策略固化关注人；处理人快照由后续流转（update_operator）补入
         from services.web.risk.notice_target import build_target_snapshot
 
-        risk.notice_target_snapshot = build_target_snapshot(follower=notice_groups)
+        operator_groups = self._get_scene_operator_groups(risk, strategy)
+        risk.notice_target_snapshot = build_target_snapshot(
+            processor=operator_groups,
+            follower=notice_groups,
+            escalation=self._get_escalation_groups(None, risk),
+            risk=risk,
+        )
         risk.save(update_fields=["notice_users", "notice_group_snapshot", "notice_target_snapshot"])
+
+    def _get_scene_operator_groups(self, risk: Risk, strategy) -> List[NoticeGroup]:
+        """场景策略的处理人通知组：优先命中发现规则的 processor，否则取策略的 processor_groups。"""
+        processor_group_ids = list(getattr(strategy, "processor_groups", None) or [])
+        if getattr(risk, "strategy_rule_id", None):
+            from services.web.strategy_v2.models import StrategyRule
+
+            rule = StrategyRule._base_manager.filter(rule_id=risk.strategy_rule_id).first()
+            if rule and rule.processor:
+                processor_group_ids = list(rule.processor)
+        if not processor_group_ids:
+            return []
+        return list(NoticeGroup.objects.filter(group_id__in=processor_group_ids))
+
+    def _get_escalation_user_group_id(self, dispatch_result, risk: Risk) -> Optional[int]:
+        """解析建单时限配置里的升级用户组 ID（来自 escalation.user_group_id）。"""
+        if dispatch_result is not None:
+            config = getattr(dispatch_result.rule, "deadline_config", None) or {}
+        elif getattr(risk, "strategy_rule_id", None):
+            from services.web.strategy_v2.models import StrategyRule
+
+            rule = StrategyRule._base_manager.filter(rule_id=risk.strategy_rule_id).first()
+            config = (rule.deadline_config or {}) if rule else {}
+        else:
+            config = {}
+        escalation = (config or {}).get("escalation") or {}
+        if not (config or {}).get("enabled") or not escalation.get("enabled"):
+            return None
+        return escalation.get("user_group_id")
+
+    def _get_escalation_groups(self, dispatch_result, risk: Risk) -> List[NoticeGroup]:
+        """建单时的升级用户组：来自时限配置 escalation.user_group_id，固化进 notice_target_snapshot.escalation。"""
+        group_id = self._get_escalation_user_group_id(dispatch_result, risk)
+        if not group_id:
+            return []
+        return list(NoticeGroup.objects.filter(group_id=group_id))
 
     def _create_deadline(self, risk: Risk, dispatch_result) -> None:
         """固化时限配置到 RiskDeadlineInstance；未启用也写占位。"""
@@ -562,6 +607,17 @@ class RiskHandler:
             strategy_id=risk.strategy_id,
             matched_rule_id=matched_rule_id,
         )
+
+    def _sync_escalation_snapshot(self, risk: Risk, dispatch_result) -> None:
+        """时限实例创建后再补一次升级组快照（覆盖 escalation 仅在实例创建时确定的路径）。"""
+        from services.web.risk.notice_target import sync_escalation_snapshot
+
+        groups = self._get_escalation_groups(dispatch_result, risk)
+        changed = False
+        for group in groups:
+            changed = sync_escalation_snapshot(risk, group) or changed
+        if changed:
+            risk.save(update_fields=["notice_target_snapshot"])
 
     def _get_strategy_scene_id(self, strategy_id) -> Optional[int]:
         """
@@ -616,10 +672,10 @@ class RiskHandler:
         from services.web.risk.deadline import get_current_cycle_no
         from services.web.risk.notice_target import build_notice_batches
 
-        batches = build_notice_batches(risk, "confirmer", scene_id=risk.scene_id)
-        if not batches:
-            return
         try:
+            batches = build_notice_batches(risk, "confirmer", scene_id=risk.scene_id)
+            if not batches:
+                return
             emit_notice_event(
                 event_type=EventType.CONFIRM.value,
                 risk_id=risk.risk_id,

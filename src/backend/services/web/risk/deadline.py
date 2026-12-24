@@ -124,10 +124,17 @@ def create_deadline_instance(
 
 @transaction.atomic
 def start_deadline(risk: Risk, started_at: Optional[datetime.datetime] = None) -> None:
-    """首次进入待处理开始计时；转单不调用本函数。"""
-    instance = RiskDeadlineInstance.objects.filter(
-        risk_id=risk.risk_id, cycle_no=1, status=DeadlineStatus.PENDING.value
-    ).first()
+    """进入待处理开始计时。
+
+    对当前最新周期生效：重开创建的新周期同样从 PENDING 启动；
+    已 ACTIVE 的周期幂等跳过，因此转单等再次调用不会重置已有计时。
+    """
+    instance = (
+        RiskDeadlineInstance.objects.select_for_update()
+        .filter(risk_id=risk.risk_id, status=DeadlineStatus.PENDING.value)
+        .order_by("-cycle_no")
+        .first()
+    )
     if instance is None or not instance.resolved_duration:
         return
     started_at = started_at or timezone.now()
@@ -144,12 +151,17 @@ def start_deadline(risk: Risk, started_at: Optional[datetime.datetime] = None) -
     if instance.escalation_user_group_id:
         escalation = (instance.config_snapshot or {}).get("escalation") or {}
         delay = escalation.get("delay")
+        delay_unit = escalation.get("unit") or "day"
         try:
             delay = int(delay)
         except (TypeError, ValueError):
             delay = None
         if delay is not None and delay > 0:
-            instance.escalation_at = _next_workday_10am(due_at + datetime.timedelta(days=delay))
+            if delay_unit == "hour":
+                base = due_at + datetime.timedelta(hours=delay)
+            else:
+                base = due_at + datetime.timedelta(days=delay)
+            instance.escalation_at = _next_workday_10am(base)
             update_fields.append("escalation_at")
     instance.save(update_fields=update_fields)
 

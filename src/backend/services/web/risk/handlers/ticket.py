@@ -190,6 +190,8 @@ class RiskFlowBaseHandler:
         self.next_step_required = False
         # 关单原因（CloseReason 值），仅在 CloseRisk 路径由调用方显式传入
         self.close_reason = None
+        # update_operator 清空 current_operator 前记录的处理人，供关单/误报通知使用
+        self._notice_operators_before_clear: Optional[List[str]] = None
 
     def init_rule(self) -> None:
         if self.risk.rule_id:
@@ -307,6 +309,8 @@ class RiskFlowBaseHandler:
         if locked is not None:
             self.risk.status = locked.status
         self.pre_check(*args, **kwargs)
+        # 关单/误报会在 update_operator 清空 current_operator，先记录清空前的处理人供通知使用
+        self._notice_operators_before_clear = list(self.risk.current_operator or [])
         process_result = self.process(*args, **kwargs)
         self.update_operator(process_result=process_result, *args, **kwargs)
         self.update_status(process_result=process_result, *args, **kwargs)
@@ -342,6 +346,7 @@ class RiskFlowBaseHandler:
         新链路生命周期钩子：首次进入待处理启动计时，关单/误报停止计时，并触发事件通知。
 
         与既有 enable_notice 发送逻辑并存，直至旧链路下线；统一走 A 的 emit_notice_event。
+        通知异常只记录日志、不向上抛出，避免阻断风险流转事务。
         """
         from apps.notice.send_service import emit_notice_event
         from services.web.risk.deadline import (
@@ -349,40 +354,45 @@ class RiskFlowBaseHandler:
             start_deadline,
             stop_deadline,
         )
-        from services.web.risk.notice_target import build_notice_batches
-
-        if self.risk.status == RiskStatus.AWAIT_PROCESS and self.__class__.__name__ in (
-            "NewRisk",
-            "ConfirmRisk",
-            "ReOpen",
-            "ReOpenMisReport",
-            "FirstApprove",
-        ):
-            start_deadline(self.risk)
-
-        # 关单/误报/白名单/自动关单：停计时（不受渠道开关影响）
-        if self.risk.status == RiskStatus.CLOSED:
-            stop_deadline(self.risk.risk_id)
-
-        event_type = self.get_notice_event_type()
-        if not event_type:
-            return
-        role = (
-            "confirmer"
-            if event_type == EventType.CONFIRM.value
-            else ("escalation" if event_type == EventType.ESCALATE.value else "processor")
+        from services.web.risk.notice_target import (
+            build_notice_batches,
+            sync_processor_snapshot,
         )
-        batches = build_notice_batches(self.risk, role, scene_id=self.risk.scene_id)
-        if not batches:
-            return
-        emit_notice_event(
-            event_type=event_type,
-            risk_id=self.risk.risk_id,
-            scene_id=self.risk.scene_id or 0,
-            cycle_no=get_current_cycle_no(self.risk.risk_id),
-            batches=batches,
-            source_id=self.get_notice_source_id(),
-        )
+
+        try:
+            if self.risk.status == RiskStatus.AWAIT_PROCESS:
+                # 状态 + 实例状态驱动：当前周期为 pending 且进入待处理即启动；已 active 时幂等跳过，
+                # 因此转单（TransOperator）不会重置已有计时，重开（新 cycle_no）会启动新周期。
+                start_deadline(self.risk)
+
+            # 关单/误报/白名单/自动关单：停计时（不受渠道开关影响）
+            if self.risk.status == RiskStatus.CLOSED:
+                stop_deadline(self.risk.risk_id)
+
+            # 通知的处理器：关单/误报会在 update_operator 清空 current_operator，需使用清空前的处理人
+            notify_operators = list(getattr(self, "_notice_operators_before_clear", None) or [])
+
+            # 处理人变更后同步处理人快照（role 成员按最新处理人重算）
+            if sync_processor_snapshot(self.risk, operators=notify_operators):
+                self.risk.save(update_fields=["notice_target_snapshot"])
+
+            event_type = self.get_notice_event_type()
+            if not event_type:
+                return
+            role = "confirmer" if event_type == EventType.CONFIRM.value else "processor"
+            batches = build_notice_batches(self.risk, role, operators=notify_operators, scene_id=self.risk.scene_id)
+            if not batches:
+                return
+            emit_notice_event(
+                event_type=event_type,
+                risk_id=self.risk.risk_id,
+                scene_id=self.risk.scene_id or 0,
+                cycle_no=get_current_cycle_no(self.risk.risk_id),
+                batches=batches,
+                source_id=self.get_notice_source_id(),
+            )
+        except Exception as err:  # NOCC:broad-except(通知失败不阻断风险流转)
+            logger.exception("[NoticeLifecycle] risk_id=%s err=%s", self.risk.risk_id, err)
 
     def get_notice_event_type(self) -> Optional[str]:
         """按 handler 类别映射业务事件类型；无对应事件返回 None。"""
@@ -1339,10 +1349,10 @@ class AutoProcess(RiskFlowBaseHandler):
         from services.web.risk.deadline import get_current_cycle_no
         from services.web.risk.notice_target import build_notice_batches
 
-        batches = build_notice_batches(self.risk, "processor", scene_id=self.risk.scene_id)
-        if not batches:
-            return
         try:
+            batches = build_notice_batches(self.risk, "processor", scene_id=self.risk.scene_id)
+            if not batches:
+                return
             emit_notice_event(
                 event_type=EventType.PACKAGE_FAILED.value,
                 risk_id=self.risk.risk_id,

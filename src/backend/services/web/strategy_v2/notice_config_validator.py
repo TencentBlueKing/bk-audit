@@ -103,7 +103,7 @@ def validate_deadline_config(config: Dict[str, Any]) -> None:
 
 
 def validate_notice_template_config(config: Dict[str, Any]) -> None:
-    """校验策略模板配置；mode=custom 需完整四渠道快照。"""
+    """校验策略模板配置；mode=custom 需完整四渠道快照并复用 A 侧模板校验（变量白名单/Jinja 语法/邮件主题）。"""
     if not config:
         return
     if not isinstance(config, dict):
@@ -119,8 +119,25 @@ def validate_notice_template_config(config: Dict[str, Any]) -> None:
         if missing:
             raise NoticeConfigError(gettext("自定义模板缺少渠道：%s") % ", ".join(sorted(missing)))
         for channel, item in templates.items():
+            if channel not in VALID_TEMPLATE_CHANNELS:
+                raise NoticeConfigError(gettext("自定义模板渠道不合法：%s") % channel)
             if not isinstance(item, dict) or not item.get("body"):
                 raise NoticeConfigError(gettext("模板渠道 %s 缺少正文") % channel)
+            validate_custom_template(channel, item.get("title", ""), item.get("body", ""))
+
+
+def validate_custom_template(channel: str, title: str, body: str) -> None:
+    """复用 A 侧模板引擎校验自定义模板（变量白名单、Jinja 语法、邮件主题必填）。"""
+    from apps.notice.constants import TemplateType
+    from apps.notice.template_engine import validate_template
+
+    try:
+        validated = validate_template(TemplateType.RISK_PROCESS.value, channel, title, body)
+    except Exception as err:  # NOCC:broad-except(模板引擎异常统一转为配置错误)
+        raise NoticeConfigError(str(err))
+    errors = validated.get("errors") or []
+    if errors:
+        raise NoticeConfigError(gettext("模板渠道 %s 校验失败：%s") % (channel, "；".join(errors)))
 
 
 def validate_rule_notice_configs(rule_data: Dict[str, Any]) -> None:
