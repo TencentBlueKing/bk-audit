@@ -100,4 +100,7 @@ class TestProcessOneRiskMaxRetry(TestCase):
             mocked_process_class.return_value.run.assert_not_called()
             mocked_trans_operator.assert_called_once_with(risk_id=risk.risk_id, operator=system_operator)
             mocked_trans_operator.return_value.run.assert_called_once()
-            mocked_cache.delete.assert_called_once_with(key=cache_key)
+            self.assertEqual(
+                mocked_cache.delete.call_args_list,
+                [mock.call(f"process_one_risk:lock_retry:{risk.risk_id}"), mock.call(key=cache_key)],
+            )
