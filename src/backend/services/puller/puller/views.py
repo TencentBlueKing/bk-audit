@@ -16,11 +16,8 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
-import json
-
 from bk_resource.settings import bk_resource_settings
 from blueapps.utils.logger import logger
-from django.utils.translation import gettext
 from drf_yasg.utils import swagger_auto_schema
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -56,48 +53,49 @@ class ResourcesView(APIView):
         },
     )
     def post(self, request, *args, **kwargs):
-        method = request.data.get("method")
-        try:
-            handler = getattr(self, method)
-            data = handler(request, *args, **kwargs)
-            logger.info(
-                f"[{self.__class__.__module__}.{self.__class__.__name__}] "
-                f"RequestData => {json.dumps(request.data)}; "
-                f"ResponseData => {json.dumps(data)}"
-            )
-            return Response(data)
-        except AttributeError:
-            logger.info(
-                f"[{self.__class__.__module__}.{self.__class__.__name__}] "
-                f"RequestData => {json.dumps(request.data)}; "
-                f"ResponseData => {NotImplementedError.__name__}"
-            )
-            raise NotImplementedError(f"{gettext('未实现方法')} => {method}")
-
-    def fetch_instance_list(self, request, *args, **kwargs):
-        type_name = request.data.get("type")
-        if type_name == "resource_type":
-            return self.get_data(ResourceTypeFetchHandler, request)
-        if type_name == "action":
-            return self.get_data(ActionFetchHandler, request)
-        raise NotImplementedError(f"{gettext('未实现类型')} => {type_name}")
-
-    def fetch_resource_type_schema(self, request, *args, **kwargs):
-        type_name = request.data.get("type")
-        if type_name == "resource_type":
-            return self.get_schema(ResourceTypeFetchHandler, request)
-        if type_name == "action":
-            return self.get_schema(ActionFetchHandler, request)
-        raise NotImplementedError(f"{gettext('未实现类型')} => {type_name}")
-
-    def get_data(self, fetch_handler, request):
         serializer = ResourceViewRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        data = serializer.validated_data
-        filter_data = data.get("filter", {})
-        return fetch_handler(
-            filter_data.get("start_time"), filter_data.get("end_time"), data.get("page")
-        ).fetch_instance_list()
+        params = serializer.validated_data
 
-    def get_schema(self, fetch_handler, request):
-        return {"type": "object", "properties": fetch_handler.get_schema()}
+        methods = {
+            "fetch_instance_list": self.get_data,
+            "fetch_resource_type_schema": self.get_schema,
+        }
+
+        fetch_handlers = {
+            "resource_type": ResourceTypeFetchHandler,
+            "action": ActionFetchHandler,
+        }
+
+        method = methods[params["method"]]
+        fetch_handler = fetch_handlers[params["type"]]
+
+        data = method(fetch_handler, params)
+        return Response(data)
+
+    def get_data(self, fetch_handler, params):
+        filter_data = params.get("filter", {})
+
+        data = fetch_handler(
+            filter_data.get("start_time"),
+            filter_data.get("end_time"),
+            params.get("page"),
+        ).fetch_instance_list()
+        logger.info(
+            "Resource fetch succeed: method=%s, type=%s, count=%s, returned=%s",
+            params["method"],
+            params["type"],
+            data["count"],
+            len(data["results"]),
+        )
+        return data
+
+    def get_schema(self, fetch_handler, params):
+        properties = fetch_handler.get_schema()
+        logger.info(
+            "Resource fetch succeed: method=%s, type=%s, field_count=%s",
+            params["method"],
+            params["type"],
+            len(properties),
+        )
+        return {"type": "object", "properties": properties}

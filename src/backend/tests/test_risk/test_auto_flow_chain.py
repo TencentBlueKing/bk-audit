@@ -331,7 +331,7 @@ class SyncAutoResultFanoutTest(TicketTest):
 
             node.refresh_from_db()
             self.assertEqual(node.status, TicketNodeStatus.FINISHED)
-            mock_advance.assert_called_once_with(risk_id=risk.risk_id)
+            mock_advance.assert_called_once_with(risk_id=risk.risk_id, trigger_node_id=str(node.id))
 
     def test_node_id_running_task_does_not_advance_flow(self):
         """节点未结束（套餐执行中）不推进流转"""

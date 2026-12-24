@@ -19,6 +19,7 @@ to the current version of the project delivered to anyone in the future.
 import abc
 import datetime
 import json
+import uuid
 from typing import Any, List, Optional
 
 from bk_resource import api, resource
@@ -63,10 +64,18 @@ from services.web.risk.models import (
 )
 from services.web.risk.parser import RiskNoticeParser
 from services.web.risk.utils import (
+    SOP_STATUS_WRITE_CONFLICT,
+    SOP_STATUS_WRITE_RETRY_GRACE,
+    SOP_STATUS_WRITE_TERMINAL_KEEP,
+    build_itsm_approve_callback_url,
     build_pa_constants,
+    build_sops_task_callback_url,
     calc_task_duration,
     calc_task_start_timestamp,
+    flush_pending_callback,
     is_user_input_constant,
+    mark_callback_pending,
+    resolve_sops_status_write_decision,
 )
 from services.web.strategy_v2.constants import StrategyType
 from services.web.strategy_v2.models import Strategy
@@ -178,11 +187,15 @@ class RiskFlowBaseHandler:
         RiskStatus.AWAIT_PROCESS: RiskDisplayStatus.PROCESSING,  # 默认"处理中"
     }
 
-    def __init__(self, risk_id: str, operator: str):
+    def __init__(self, risk_id: str, operator: str, trigger_node_id: Optional[str] = None):
         self.risk: Risk = Risk.objects.get(risk_id=risk_id)
         self.operator = operator
+        self.trigger_node_id = str(trigger_node_id or "")
         self.rule: RiskRule = None
         self.process_application: ProcessApplication = None
+        self._sops_task_id = ""
+        self._itsm_ticket_id = ""
+        self._callback_token = ""
         self.init_rule()
         self.init_process_application()
         self.strategy: Strategy = Strategy.objects.filter(strategy_id=self.risk.strategy_id).first()
@@ -304,6 +317,21 @@ class RiskFlowBaseHandler:
         locked = Risk.objects.select_for_update().filter(risk_id=self.risk.risk_id).only("status").first()
         if locked is not None:
             self.risk.status = locked.status
+        if self.trigger_node_id:
+            current_history = self.risk.last_history
+            if (
+                current_history is None
+                or getattr(current_history._state, "adding", True)
+                or str(current_history.id) != self.trigger_node_id
+            ):
+                logger.info(
+                    "[RiskFlow] skip stale trigger node risk_id=%s trigger_node_id=%s current_node_id=%s",
+                    self.risk.risk_id,
+                    self.trigger_node_id,
+                    getattr(current_history, "id", None),
+                )
+                self.next_step_required = False
+                return
         self.pre_check(*args, **kwargs)
         process_result = self.process(*args, **kwargs)
         self.update_operator(process_result=process_result, *args, **kwargs)
@@ -384,6 +412,12 @@ class RiskFlowBaseHandler:
         fields = {}
         if self.itsm_version:
             fields["itsm_version"] = self.itsm_version
+        if self._sops_task_id:
+            fields["sops_task_id"] = self._sops_task_id
+        if self._itsm_ticket_id:
+            fields["itsm_ticket_id"] = self._itsm_ticket_id
+        if self._callback_token:
+            fields["callback_token"] = self._callback_token
         self._create_history_node(
             process_result, self.build_history(process_result=process_result, *args, **kwargs), **fields
         )
@@ -415,13 +449,19 @@ class RiskFlowBaseHandler:
             "duration": process_result.get("duration"),
             "pa_id": process_result.get("pa_id"),
             "extra": extra,
+            "last_synced_at": timezone.now(),
         }
         if action == AutoProcess.__name__:
             create_params["sops_start_time"] = (
                 calc_task_start_timestamp(process_result.get("status") or {}) or create_params["timestamp"]
             )
         create_params.update(fields)
-        return TicketNode.objects.create(**create_params)
+        node = TicketNode.objects.create(**create_params)
+        token = create_params.get("callback_token") or ""
+        if token:
+            source = "sops" if action == AutoProcess.__name__ else "itsm"
+            transaction.on_commit(lambda token=token, source=source: flush_pending_callback(token, source=source))
+        return node
 
     def _has_same_history(self, process_result: dict, extra: dict) -> bool:
         """窗口期内是否已存在内容完全相同的流转节点"""
@@ -728,10 +768,16 @@ class ForApprove(RiskFlowBaseHandler):
         if itsm_version == ItsmVersion.V4:
             ticket_id = self.load_approve_ticket_id()
             if ticket_id:
+                stored_status = self._load_stored_terminal_status()
+                if stored_status is not None:
+                    return {"status": stored_status}
                 return {"status": get_itsm_ticket_status(ticket_id)}
         elif itsm_version == ItsmVersion.V3:
             sn = self.load_approve_sn()
             if sn:
+                stored_status = self._load_stored_terminal_status()
+                if stored_status is not None:
+                    return {"status": stored_status}
                 return {"status": api.bk_itsm.ticket_approve_result(sn=[sn])[0]}
 
         # 手动传入处理套餐需要重新初始化处理套餐
@@ -755,13 +801,21 @@ class ForApprove(RiskFlowBaseHandler):
         form_data = self._build_approve_form_data(ticket_info)
         options = self._build_approve_options(ticket_info)
 
-        ticket = api.bk_itsm_v4.ticket_create(
-            operator=get_platform_operator(),
-            workflow_key=self.process_application.approve_service_id,
-            form_data=form_data,
-            options=options,
-            is_submit=True,
-        )
+        create_kwargs = {
+            "operator": get_platform_operator(),
+            "workflow_key": self.process_application.approve_service_id,
+            "form_data": form_data,
+            "options": options,
+            "is_submit": True,
+        }
+        if settings.BKAUDIT_CALLBACK_URL_PREFIX:
+            callback_token = uuid.uuid4().hex
+            mark_callback_pending(callback_token)
+            create_kwargs["callback_url"] = build_itsm_approve_callback_url()
+            create_kwargs["callback_token"] = callback_token
+            self._callback_token = callback_token
+        ticket = api.bk_itsm_v4.ticket_create(**create_kwargs)
+        self._itsm_ticket_id = str(ticket.get("id") or "")
         status = get_itsm_ticket_status(ticket["id"])
         return {"ticket": ticket, "status": status}
 
@@ -837,6 +891,17 @@ class ForApprove(RiskFlowBaseHandler):
 
         return self.risk.last_history.process_result.get("ticket", {}).get("sn", "") or ""
 
+    def _load_stored_terminal_status(self) -> Optional[dict]:
+        """节点已由回调/同步写入终态时直接复用，避免链式推进再次回源 ITSM。"""
+
+        node = self.risk.last_history
+        if node is None or node.action != ForApprove.__name__ or node.status != TicketNodeStatus.FINISHED:
+            return None
+        status = (node.process_result or {}).get("status") or {}
+        if status.get("current_status") in TicketStatus.get_finished_status():
+            return status
+        return None
+
     def update_status(self, process_result: dict, **kwargs) -> None:
         # 审批状态回写前复查：期间被人工关闭则跳过（BKSEC 1578946 并发一致性）
         if _skip_status_update_if_closed(self.risk.risk_id, self.__class__.__name__):
@@ -867,7 +932,8 @@ class ForApprove(RiskFlowBaseHandler):
             current_status = process_result.get("status") or {}
             if current_status.get("current_status") != history_status.get("current_status"):
                 self.risk.last_history.process_result.update(process_result)
-                self.risk.last_history.save(update_fields=["process_result"])
+                self.risk.last_history.last_synced_at = timezone.now()
+                self.risk.last_history.save(update_fields=["process_result", "last_synced_at"])
 
     def build_history(self, process_result: dict, *args, **kwargs) -> dict:
         return kwargs
@@ -1035,8 +1101,15 @@ class AutoProcess(RiskFlowBaseHandler):
             "bk_biz_id": settings.DEFAULT_BK_BIZ_ID,
             "template_id": self.process_application.sops_template_id,
         }
+        if settings.BKAUDIT_CALLBACK_URL_PREFIX:
+            callback_token = uuid.uuid4().hex
+            mark_callback_pending(callback_token)
+            params["callback_url"] = build_sops_task_callback_url(callback_token)
+            params["callback_version"] = "v2"
+            self._callback_token = callback_token
         # 没有任务创建任务
         result = api.bk_sops.create_task(**params)
+        self._sops_task_id = str(result.get("task_id") or "")
         api.bk_sops.start_task(task_id=result["task_id"], bk_biz_id=settings.DEFAULT_BK_BIZ_ID)
         try:
             task_status = api.bk_sops.get_task_status(task_id=result["task_id"], bk_biz_id=settings.DEFAULT_BK_BIZ_ID)
@@ -1150,16 +1223,71 @@ class AutoProcess(RiskFlowBaseHandler):
         node, task_id = self._locate_open_task()
         if not task_id:
             return None
+        # 无论后续提前返回还是正常回写，状态都归属该任务节点，避免落到 last_history 的其他节点。
+        self._reused_task_node = node
         # 查询状态是幂等操作。异常统一抛出，由 process_one_risk 计数并封顶转人工，
         # 避免依赖不稳定的错误码/HTTP 状态码分类。
-        status = api.bk_sops.get_task_status(task_id=task_id, bk_biz_id=settings.DEFAULT_BK_BIZ_ID)
+        existing_status = ((node.process_result or {}).get("status") or {}) if node is not None else {}
+        reused_terminal = existing_status.get("state") in SOPSTaskStatus.get_finished_status()
+        if reused_terminal:
+            # 回调/同步已写入终态时直接复用，避免链式推进再次回源 SOPS。
+            status = existing_status
+        else:
+            status = api.bk_sops.get_task_status(task_id=task_id, bk_biz_id=settings.DEFAULT_BK_BIZ_ID)
+        decision = resolve_sops_status_write_decision(
+            node.process_result if node is not None else None,
+            existing_status,
+            status,
+        )
+        if decision in (SOP_STATUS_WRITE_CONFLICT, SOP_STATUS_WRITE_TERMINAL_KEEP):
+            logger.warning(
+                "[AutoProcess] status write skipped decision=%s node_id=%s task_id=%s existing=%s incoming=%s",
+                decision,
+                getattr(node, "id", None),
+                task_id,
+                existing_status.get("state"),
+                status.get("state"),
+            )
+            return {"status": existing_status or status}
+        if decision == SOP_STATUS_WRITE_RETRY_GRACE:
+            logger.info(
+                "[AutoProcess] retry grace skip stale failure node_id=%s task_id=%s",
+                getattr(node, "id", None),
+                task_id,
+            )
+            return {"status": {"state": SOPSTaskStatus.RUNNING.value}}
         process_result = {"status": status}
         process_result = self._attach_failure_hint(process_result, task_id=task_id)
-        # 状态写回任务所属节点，避免落到后来插入的人工处理节点上。
-        self._reused_task_node = node
         # 本地 RUNNING 只是候选。真实状态已结束时立刻标完成，后续不再凭这个字段复用。
         # 本轮仍返回终态，风险状态机才能离开自动处理，而不会另建一条任务。
         if status.get("state") in SOPSTaskStatus.get_finished_status():
+            if reused_terminal and node is not None and node.status == TicketNodeStatus.FINISHED:
+                return process_result
+            if not reused_terminal and node is not None:
+                # 回源期间回调可能已写入终态，保存前锁内重读并按轮次/终态保护裁决，避免旧查询覆盖新结果。
+                with transaction.atomic():
+                    locked_node = TicketNode.objects.select_for_update().get(id=node.id)
+                    locked_status = (locked_node.process_result or {}).get("status") or {}
+                    locked_decision = resolve_sops_status_write_decision(
+                        locked_node.process_result,
+                        locked_status,
+                        status,
+                    )
+                    if locked_decision in (SOP_STATUS_WRITE_CONFLICT, SOP_STATUS_WRITE_TERMINAL_KEEP):
+                        logger.warning(
+                            "[AutoProcess] query status write skipped decision=%s "
+                            "node_id=%s task_id=%s existing=%s incoming=%s",
+                            locked_decision,
+                            locked_node.id,
+                            task_id,
+                            locked_status.get("state"),
+                            status.get("state"),
+                        )
+                        return {"status": locked_status or status}
+                    if locked_decision == SOP_STATUS_WRITE_RETRY_GRACE:
+                        return {"status": {"state": SOPSTaskStatus.RUNNING.value}}
+                    self._close_finished_task_node(locked_node, process_result)
+                return process_result
             self._close_finished_task_node(node, process_result)
         return process_result
 
@@ -1168,6 +1296,17 @@ class AutoProcess(RiskFlowBaseHandler):
         # last_history 会被人工处理/新建等节点顶掉，只看它会误判为"没有任务"从而重复建单。
         # is_test=False：测试单同样记为 AutoProcess 且乐观写入执行中，
         # 若不排除，发过测试单的风险单会被判定为"已有任务"，正式派单不建任务。
+        if self.trigger_node_id:
+            trigger_node = TicketNode.objects.filter(
+                id=self.trigger_node_id,
+                risk_id=self.risk.risk_id,
+                action=AutoProcess.__name__,
+                is_test=False,
+            ).first()
+            if trigger_node:
+                task_id = str((trigger_node.process_result or {}).get("task", {}).get("task_id", "") or "")
+                if task_id:
+                    return trigger_node, task_id
         running_node = (
             TicketNode.objects.filter(
                 risk_id=self.risk.risk_id,
@@ -1198,7 +1337,8 @@ class AutoProcess(RiskFlowBaseHandler):
         merged.update(process_result)
         node.process_result = merged
         node.status = TicketNodeStatus.FINISHED
-        update_fields = ["process_result", "status"]
+        node.last_synced_at = timezone.now()
+        update_fields = ["process_result", "status", "last_synced_at"]
         if "duration" in process_result:
             node.duration = process_result["duration"]
             update_fields.append("duration")
@@ -1220,7 +1360,9 @@ class AutoProcess(RiskFlowBaseHandler):
                 merged = dict(node.process_result or {})
                 merged.update(process_result)
                 node.process_result = merged
+                node.last_synced_at = timezone.now()
                 update_fields.append("process_result")
+                update_fields.append("last_synced_at")
                 # duration 任务耗时写入执行记录
                 if "duration" in process_result:
                     node.duration = process_result["duration"]

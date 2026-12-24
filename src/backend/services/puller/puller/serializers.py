@@ -16,6 +16,7 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
+from django.utils.translation import gettext_lazy
 from rest_framework import serializers
 
 from apps.meta.models import Action, ResourceType
@@ -55,8 +56,14 @@ class ResourceViewPageSerializer(serializers.Serializer):
 
 
 class ResourceViewRequestSerializer(serializers.Serializer):
-    type = serializers.CharField()
-    method = serializers.CharField()
+    type = serializers.ChoiceField(
+        choices=["resource_type", "action"],
+        error_messages={"invalid_choice": gettext_lazy("未实现类型")},
+    )
+    method = serializers.ChoiceField(
+        choices=["fetch_instance_list", "fetch_resource_type_schema"],
+        error_messages={"invalid_choice": gettext_lazy("未实现方法")},
+    )
     filter = ResourceViewFilterSerializer(required=False)
     page = ResourceViewPageSerializer(required=False)
 
