@@ -1158,6 +1158,9 @@ class ApiToolExecutorTestCase(DjangoTestCase):
             url=expected_url,
             headers=expected_headers,
             timeout=int(os.getenv("API_EXECUTE_DEFAULT_TIMEOUT", "120")),
+            stream=False,
+            allow_redirects=True,
+            hooks=mock.ANY,
             params={
                 "query_param": "test_query",
                 "start_time": 1672502400000,  # 2023-01-01 00:00:00 in ms
@@ -1223,7 +1226,7 @@ class ApiToolExecutorTestCase(DjangoTestCase):
 
     @patch('requests.request')
     def test_execute_request_exception(self, mock_requests_request):
-        mock_requests_request.side_effect = requests.RequestException("boom")
+        mock_requests_request.side_effect = requests.RequestException("connection failed: /?key=sample-secret")
 
         params_data = {
             "tool_variables": [
@@ -1241,7 +1244,7 @@ class ApiToolExecutorTestCase(DjangoTestCase):
         self.assertEqual(result.status_code, 500)
         self.assertIsNone(result.result)
         self.assertEqual(result.err_type, ApiToolErrorType.REQUEST_ERROR)
-        self.assertEqual(result.message, "boom")
+        self.assertEqual(result.message, "调用上游接口失败")
 
     def test_render_request_params_missing_required(self):
         params_data = {
@@ -1751,8 +1754,8 @@ class TestApiToolExecutor(TestCase):
 
     @mock.patch('services.web.tool.executor.tool.logger.info')
     @mock.patch('services.web.tool.executor.tool.requests.request')
-    def test_execute_with_ieop_auth_masks_app_secret_in_body_log(self, mock_request, mock_logger_info):
-        """测试IEOP认证日志中body的app_secret会脱敏"""
+    def test_execute_with_ieop_auth_omits_body_from_log(self, mock_request, mock_logger_info):
+        """IEOP 认证请求日志只记录方法"""
         from services.web.tool.executor.tool import ApiToolExecutor
 
         mock_response = mock.Mock()
@@ -1764,14 +1767,12 @@ class TestApiToolExecutor(TestCase):
         params = {"tool_variables": [{"raw_name": "user_id", "value": "12345"}]}
         executor.execute(params)
 
-        log_message = mock_logger_info.call_args[0][0]
-        self.assertIn("'app_secret': '***'", log_message)
-        self.assertNotIn("test_app_secret", log_message)
+        mock_logger_info.assert_called_once_with("API tool upstream request: method=%s", "POST")
 
     @mock.patch('services.web.tool.executor.tool.logger.info')
     @mock.patch('services.web.tool.executor.tool.requests.request')
-    def test_execute_with_ieop_auth_masks_app_secret_in_query_log(self, mock_request, mock_logger_info):
-        """测试IEOP认证日志中query参数的app_secret会脱敏"""
+    def test_execute_with_ieop_auth_omits_query_from_log(self, mock_request, mock_logger_info):
+        """IEOP 认证请求日志不记录 URL 和 Query 参数"""
         from services.web.tool.constants import (
             ApiAuthMethod,
             ApiConfig,
@@ -1804,9 +1805,7 @@ class TestApiToolExecutor(TestCase):
         params = {"tool_variables": [{"raw_name": "user_id", "value": "12345"}]}
         executor.execute(params)
 
-        log_message = mock_logger_info.call_args[0][0]
-        self.assertIn("'app_secret': '***'", log_message)
-        self.assertNotIn("test_app_secret", log_message)
+        mock_logger_info.assert_called_once_with("API tool upstream request: method=%s", "GET")
 
     @mock.patch('services.web.tool.executor.tool.requests.request')
     def test_execute_with_path_params(self, mock_request):
@@ -2249,7 +2248,7 @@ class TestApiToolExecutor(TestCase):
 
         self.assertEqual(result.status_code, 500)
         self.assertEqual(result.err_type, ApiToolErrorType.REQUEST_ERROR)
-        self.assertIn("Connection timeout", result.message)
+        self.assertEqual(result.message, "调用上游接口失败")
 
     @mock.patch('services.web.tool.executor.tool.requests.request')
     def test_execute_ieop_auth_url_parsing(self, mock_request):
@@ -2615,17 +2614,12 @@ class TestApiToolPathParamValidation(TestCase):
                 self.assertIn("路径参数", cm.exception.detail)
                 mock_request.assert_not_called()
 
-    def test_execute_allows_empty_path_param(self):
+    def test_execute_rejects_missing_required_path_param(self):
         executor = ApiToolExecutor(self._build_config().model_dump())
-
-        with mock.patch(
-            'services.web.tool.executor.tool.requests.request',
-            return_value=self._mock_response(),
-        ) as mock_request:
-            result = executor.execute({"tool_variables": [{"raw_name": "user_id", "value": ""}]})
-
-        self.assertEqual(result.status_code, 200)
-        self.assertEqual(mock_request.call_args[1]["url"], "https://api.example.com/v1/users//profile")
+        with mock.patch("services.web.tool.executor.tool.requests.request") as mock_request:
+            with self.assertRaises(InputVariableMissingError):
+                executor.execute({"tool_variables": [{"raw_name": "user_id", "value": ""}]})
+        mock_request.assert_not_called()
 
     def test_rejected_path_param_skips_auth_and_request(self):
         from services.web.tool.constants import (

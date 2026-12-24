@@ -16,17 +16,12 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
-from django.utils.translation import gettext_lazy
 from rest_framework import status
 from rest_framework.renderers import JSONRenderer
 from rest_framework.settings import api_settings
 from rest_framework.status import is_success
 
-# 第三方接口异常时按 status_code 分桶，外层 message 走固定文案，原文留在 data.data。
-_TOOL_EXECUTE_FORBIDDEN_MESSAGE = gettext_lazy("无数据权限，请联系场景管理员")
-_TOOL_EXECUTE_BAD_REQUEST_MESSAGE = gettext_lazy("参数异常，联系场景管理员")
-_TOOL_EXECUTE_SERVER_ERROR_MESSAGE = gettext_lazy("请求异常，联系场景管理员")
-_TOOL_EXECUTE_GENERIC_MESSAGE = gettext_lazy("调用接口错误，请联系场景管理员")
+from core.utils.tool_errors import upstream_error, upstream_failed
 
 
 class APIRenderer(JSONRenderer):
@@ -86,25 +81,19 @@ class APIRenderer(JSONRenderer):
 
     @staticmethod
     def _extract_tool_execute_message(data):
-        """第三方失败时按 status_code 返回固定文案，原文留在 data.data；HTTP 200 不改写。"""
-        if not isinstance(data, dict) or "tool_type" not in data:
+        """三方错误仅提供展示文案，不能触发审计自身的 IAM 权限申请。"""
+        if not isinstance(data, dict) or data.get("tool_type") != "api":
             return None
         inner = data.get("data")
         if not isinstance(inner, dict):
             return None
-        status_code = inner.get("status_code")
-        if not isinstance(status_code, int):
-            return None
-        if status_code == 200:
-            return None
-        if status_code == 403:
-            return _TOOL_EXECUTE_FORBIDDEN_MESSAGE
-        if status_code == 400:
-            return _TOOL_EXECUTE_BAD_REQUEST_MESSAGE
-        if status_code == 500:
-            return _TOOL_EXECUTE_SERVER_ERROR_MESSAGE
-        if status_code >= 400:
-            return _TOOL_EXECUTE_GENERIC_MESSAGE
+        status = inner.get("http_status", inner.get("status_code"))
+        result = inner.get("result")
+        if isinstance(status, int) and upstream_failed(status, result):
+            return upstream_error(result, status, inner.get("debug_stage"))
+        # 上游 HTTP 200 后仍可能解析或转存失败。只读取执行器生成的提示，不读取业务 JSON 的同名字段。
+        if inner.get("err_type") == "request_error":
+            return inner.get("message") or upstream_error(None)
         return None
 
     def format_error_message(self, error):  # pylint: disable=no-self-use
