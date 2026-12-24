@@ -1268,7 +1268,7 @@ class ToolResourceTestCase(TestCase):
         self.assertIn("data_sources", result["config"])
         self.assertEqual(result["config"]["data_sources"][0]["config"]["sql_template"], "SELECT 1")
 
-    @patch("services.web.tool.resources.ToolExecutorFactory")
+    @patch("services.web.tool.resource_execution.ToolExecutorFactory")
     def test_tool_execute_debug_api(self, mock_factory):
         mock_executor = MagicMock()
         mock_result = MagicMock()
@@ -1304,7 +1304,7 @@ class ToolResourceTestCase(TestCase):
         )
         mock_executor.execute.assert_called_once_with(request_data["params"])
 
-    @patch("services.web.tool.resources.ToolExecutorFactory")
+    @patch("services.web.tool.resource_execution.ToolExecutorFactory")
     def test_tool_execute_debug_not_support(self, mock_factory):
         mock_factory.return_value.create_from_config.side_effect = ToolTypeNotSupport()
         request_data = {
