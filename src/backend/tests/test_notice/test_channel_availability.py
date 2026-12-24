@@ -58,18 +58,21 @@ class ChannelAvailabilityTests(SimpleTestCase):
             result = GetMsgType().request()
         self.assertEqual([row["id"] for row in result], ["rtx"])
 
-    def test_notice_config_rejects_wecom_group_and_unknown_channel(self):
-        for channel in ["wecom_group", "unknown_channel"]:
-            with self.subTest(channel=channel):
-                serializer = NoticeConfigSerializer(data={"msg_type": channel})
-                self.assertFalse(serializer.is_valid())
-                self.assertIn("msg_type", serializer.errors)
+    def test_notice_config_rejects_unknown_channel(self):
+        serializer = NoticeConfigSerializer(data={"msg_type": "unknown_channel"})
+        self.assertFalse(serializer.is_valid())
+        self.assertIn("msg_type", serializer.errors)
 
-    def test_create_and_update_reject_wecom_group_before_persistence(self):
+    def test_notice_config_allows_wecom_group_declaration(self):
+        serializer = NoticeConfigSerializer(data={"msg_type": "wecom_group"})
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+
+    @override_settings(BKBASE_API_VERSION="v4", LANGUAGE_CODE="zh-hans")
+    def test_create_and_update_require_wecom_groups_for_wecom_group_declaration(self):
         for resource, identity in [(CreateNoticeGroup(), {"scene_id": 7}), (UpdateNoticeGroup(), {"group_id": 7})]:
             with self.subTest(resource=type(resource).__name__), mock.patch.object(
                 resource, "perform_request", side_effect=AssertionError("Must reject before persistence")
-            ):
+            ), mock.patch("apps.notice.serializers.is_wecom_group_enabled", return_value=True):
                 with self.assertRaises(Exception) as caught:
                     resource.request(
                         **identity,
@@ -77,7 +80,7 @@ class ChannelAvailabilityTests(SimpleTestCase):
                         group_member=["synthetic_user"],
                         notice_config=[{"msg_type": "wecom_group"}],
                     )
-                self.assertIn("群聊绑定", str(caught.exception))
+                self.assertIn("至少绑定一个企业微信群", str(caught.exception))
 
     def test_create_and_update_reject_weixin_before_persistence(self):
         for resource, identity in [(CreateNoticeGroup(), {"scene_id": 7}), (UpdateNoticeGroup(), {"group_id": 7})]:

@@ -350,13 +350,16 @@ def get_groups_by_ids(group_ids: Iterable[int]) -> List[NoticeGroup]:
 
 
 def _personal_channels(groups_snapshot: List[dict]) -> List[str]:
-    """汇总组快照中的个人渠道（rtx/mail/sms/voice），去重保序。"""
+    """汇总组快照中的个人渠道（rtx/mail/sms/voice），去重保序。
+
+    notice_config 允许声明 wecom_group 作为渠道标记，但群接收对象是 {chat_id, bot_key, group_id}，
+    由 wecom_groups 单独展开，故此处过滤掉 wecom_group，避免用用户名发群渠道。
+    """
     channels: List[str] = []
     for snapshot in groups_snapshot or []:
         for item in snapshot.get("channels") or []:
             channel = item.get("msg_type") if isinstance(item, dict) else item
-            # wecom_group 不写入 notice_config，由 wecom_groups 单独展开
-            if channel and channel not in channels:
+            if channel and channel != NoticeChannel.WECOM_GROUP.value and channel not in channels:
                 channels.append(channel)
     return channels
 

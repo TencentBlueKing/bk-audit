@@ -30,6 +30,7 @@ from apps.notice.constants import (
     ADMIN_NOTICE_GROUP_ID,
     NOTICE_GROUP_NAME_REGEX,
     NOTICE_WHITELIST_USER_KEY,
+    PERSONAL_NOTICE_CHANNELS,
     WEIXIN_UNAVAILABLE_MESSAGE,
     EventType,
     MemberType,
@@ -213,19 +214,13 @@ class NoticeConfigSerializer(serializers.Serializer):
     msg_type = serializers.CharField(label=gettext_lazy("通知方式"))
 
     def validate_msg_type(self, value):
-        """保存时拒绝已退出渠道及非个人渠道，存量详情仍按原配置返回。"""
+        """保存时允许个人渠道及企业微信群渠道声明，拒绝已退出/非法渠道。"""
+        if value == MsgType.WEIXIN.value and value not in get_supported_msg_types():
+            raise serializers.ValidationError(WEIXIN_UNAVAILABLE_MESSAGE)
+        allowed = set(PERSONAL_NOTICE_CHANNELS) | {MsgType.WECOM_GROUP.value}
         if value == MsgType.WEIXIN.value:
-            if value not in get_supported_msg_types():
-                raise serializers.ValidationError(WEIXIN_UNAVAILABLE_MESSAGE)
-            return value
-        if value == MsgType.WECOM_GROUP.value:
-            raise serializers.ValidationError(gettext("企业微信群请通过群聊绑定单独配置"))
-        if value not in {
-            MsgType.RTX.value,
-            MsgType.MAIL.value,
-            MsgType.SMS.value,
-            MsgType.VOICE.value,
-        }:
+            allowed.add(MsgType.WEIXIN.value)
+        if value not in allowed:
             raise serializers.ValidationError(gettext("不支持的通知方式"))
         return value
 
@@ -291,10 +286,29 @@ class EditNoticeGroupSerializer(serializers.ModelSerializer):
 
     def validate(self, attrs: dict) -> dict:
         data = super().validate(attrs)
-        if not data.get("group_member"):
-            raise serializers.ValidationError({"group_member": gettext("成员不能为空")})
-        if not data.get("notice_config"):
-            raise serializers.ValidationError({"notice_config": gettext("通知渠道不能为空")})
+        group_member = data.get("group_member") or []
+        notice_config = data.get("notice_config") or []
+        wecom_groups = data.get("wecom_groups") or []
+        channels = {item.get("msg_type") for item in notice_config if isinstance(item, dict)}
+
+        # 企业微信群渠道声明或群绑定任一出现，均需开关开启
+        if (wecom_groups or MsgType.WECOM_GROUP.value in channels) and not is_wecom_group_enabled():
+            raise serializers.ValidationError({"wecom_groups": gettext("企业微信群通知未启用")})
+        # 声明了企业微信群渠道时须提供群绑定，避免空渠道声明
+        if MsgType.WECOM_GROUP.value in channels and not wecom_groups:
+            raise serializers.ValidationError({"wecom_groups": gettext("请至少绑定一个企业微信群")})
+        # 绑定了群但未声明企业微信群渠道时，补上渠道声明
+        if wecom_groups and MsgType.WECOM_GROUP.value not in channels:
+            notice_config.append({"msg_type": MsgType.WECOM_GROUP.value})
+            data["notice_config"] = notice_config
+            channels.add(MsgType.WECOM_GROUP.value)
+
+        # 纯群通知组允许无成员、无个人渠道；否则成员与个人渠道不能为空
+        if MsgType.WECOM_GROUP.value not in channels:
+            if not group_member:
+                raise serializers.ValidationError({"group_member": gettext("成员不能为空")})
+            if not notice_config:
+                raise serializers.ValidationError({"notice_config": gettext("通知渠道不能为空")})
         return data
 
 
