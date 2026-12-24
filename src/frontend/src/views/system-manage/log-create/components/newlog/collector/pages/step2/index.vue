@@ -339,6 +339,7 @@
     loading: isBizListLoading,
     data: bizList,
   } = useRequest(BizService.fetchList, {
+    defaultParams: isEditMode ? {} : { has_permission: true },
     defaultValue: [],
     manual: true,
     onSuccess: () => {

@@ -31,8 +31,8 @@ class BizManage extends ModuleBase {
   }
 
   // 业务列表
-  getAll() {
-    return Request.get<Array<BizModel>>(`${this.module}/spaces/`);
+  getAll(params: { has_permission?: boolean } = {}) {
+    return Request.get<Array<BizModel>>(`${this.module}/spaces/`, { params });
   }
   // 业务拓扑
   getAllTopo(params: {

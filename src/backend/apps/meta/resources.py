@@ -132,6 +132,7 @@ from apps.meta.serializers import (
     GetResourceTypeSchemaRequestSerializer,
     GetSensitiveObjRequestSerializer,
     GetSensitiveObjResponseSerializer,
+    GetSpacesMineRequestSerializer,
     GetSpacesMineResponseSerializer,
     GlobalMetaConfigInfoSerializer,
     GlobalMetaConfigListSerializer,
@@ -1028,12 +1029,13 @@ class GetSpacesMineResource(Resource):
     name = gettext_lazy("获取空间列表")
     tags = ["Space"]
     many_response_data = True
+    RequestSerializer = GetSpacesMineRequestSerializer
     ResponseSerializer = GetSpacesMineResponseSerializer
 
     def perform_request(self, validated_request_data):
         # V2版本 空间
         if settings.BKLOG_PERMISSION_VERSION == "2":
-            return api.bk_log.get_spaces_mine()
+            return api.bk_log.get_spaces_mine(**validated_request_data)
         # V1版本 业务列表
         data = api.bk_log.bizs_list()
         for biz in data:
