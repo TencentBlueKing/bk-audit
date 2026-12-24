@@ -1405,33 +1405,6 @@
     !findPortraitUsageDenial(scopeAllowedAccountTypes.value, accountType)
   );
 
-  // 本地预览：?profile_preview=1 直接展示微信 / QQ 的两行、暂无和更多，不请求接口
-  const applyAccountPreview = () => {
-    if (String(route.query.profile_preview || '') !== '1') return false;
-    hasQueried.value = true;
-    userInfo.value = {
-      avatar: '',
-      wecom: 'preview.user',
-      username: '预览用户',
-      wechat: 'wx_current_a;wx_current_b;wx_current_c;wx_current_d',
-      qq: '',
-      status: '在职',
-      department: '审计中心 / 预览部门',
-      responsibilityCount: 2,
-      riskLevel: '中',
-    };
-    historyAccounts.value = [
-      { type: '微信', account: 'wx_history_a' },
-      { type: '微信', account: 'wx_history_b' },
-      { type: 'QQ', account: 'qq_history_a' },
-      { type: 'QQ', account: 'qq_history_b' },
-      { type: 'QQ', account: 'qq_history_c' },
-      { type: 'QQ', account: 'qq_history_d' },
-    ];
-    gameList.value = [];
-    return true;
-  };
-
   const applyUrlQueryIfPresent = () => {
     if (!props.toolUid || hasAppliedUrlQuery.value) return false;
     // 游戏详情 URL 也会带 openid/wecom 等字段；仅在当前路由为本智能页时才解析执行，避免误触发其它账号类型查询
@@ -1468,9 +1441,6 @@
   };
 
   onMounted(() => {
-    if (applyAccountPreview()) {
-      return;
-    }
     if (applyUrlQueryIfPresent()) {
       return;
     }
@@ -1486,13 +1456,6 @@
       });
     }
   });
-
-  watch(
-    () => route.query.profile_preview,
-    () => {
-      applyAccountPreview();
-    },
-  );
 
   watch(
     () => [props.toolUid, props.toolConfig, route.params.uid, getSmartPageIntentKey()] as const,
