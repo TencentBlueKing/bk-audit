@@ -34,6 +34,7 @@ from services.web.tool.exceptions import (
 from services.web.tool.executor.smart_page import render_sql_template
 from services.web.tool.models import ToolDataSource
 from services.web.tool.permissions import (
+    ToolInputPermissionMixin,
     active_tool_scope_scenes,
     get_binding_visible_scenes,
     get_resource_visible_scenes,
@@ -101,7 +102,7 @@ def platform_dependencies(schema):
     return {parameter["source"]["uid"] for parameter in schema if parameter["source"]["kind"] == "platform"}
 
 
-class ToolDataSources:
+class ToolDataSources(ToolInputPermissionMixin):
     """按当前范围验证共享来源，并为候选查询和执行重验复用同一套参数绑定。
 
     缓存仅在一次请求内有效。后续请求会重新读取配置、授权和候选，以感知管理端变更。
@@ -195,7 +196,7 @@ class ToolDataSources:
         source = self._get_source(source_uid)
         return self._query(source, values, source.name)
 
-    def query_field(self, tool, raw_name, values):
+    def query_field(self, tool, raw_name, values, username):
         """用已保存工具的字段定位数据源，调用方只提供当前依赖值。"""
         fields = self._fields(tool.config)
         field = fields.get(raw_name)
@@ -203,6 +204,16 @@ class ToolDataSources:
             raise ToolDataSourceDoesNotExist()
         self._authorize_sources([field.data_source.uid], tool_uid=tool.uid)
         self._check_field(field, fields, set(), {})
+        bindings = field.data_source.param_bindings
+        if values.keys() - bindings.keys():
+            raise _field_error(raw_name, gettext("含有工具未绑定的数据源参数"))
+        # 参数名由数据源定义，权限按工具字段判断。省略可选依赖也要校验，避免清空隐藏条件。
+        variables = [
+            {"raw_name": name, "value": values.get(param)}
+            for param, name in bindings.items()
+            if not fields[name].is_show
+        ]
+        self._validate_input_defaults(tool, variables, username)
         return self._query(self._get_source(field.data_source.uid), values, field.raw_name)
 
     def validate_config(self, config, tool_uid=None, *, tool_binding=None):

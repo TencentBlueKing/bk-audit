@@ -2,14 +2,12 @@
 
 import traceback
 from copy import deepcopy
-from typing import List, Tuple
 
 from blueapps.utils.logger import logger
 from blueapps.utils.request_provider import get_local_request
 from django.utils.translation import gettext, gettext_lazy
 from pydantic import ValidationError as PydanticValidationError
 
-from apps.permission.handlers.actions import ActionEnum
 from core.exceptions import ValidationError as RequestValidationError
 from core.models import get_request_username
 from core.sql.parser.praser import SqlQueryAnalysis
@@ -17,14 +15,16 @@ from services.web.common.caller_permission import (
     CurrentType,
     assert_caller_context_permission,
 )
-from services.web.common.constants import BindingResourceType, ScopeType
-from services.web.common.scope_permission import ScopeContext, ScopePermission
+from services.web.common.constants import BindingResourceType
+from services.web.common.scope_permission import ScopePermission
 from services.web.scene.constants import ResourceVisibilityType
 from services.web.tool.async_execution import execute_api_tool, execute_debug_trial
 from services.web.tool.constants import (
     ApiDebugStage,
+    ApiFieldCategory,
     ToolExecutionSource,
     ToolTypeEnum,
+    api_input_is_empty,
     api_tool_has_dynamic_fields,
 )
 from services.web.tool.data_sources import ToolDataSources, tool_request_scope
@@ -32,7 +32,10 @@ from services.web.tool.exceptions import ToolDoesNotExist, ToolExecutionUnavaila
 from services.web.tool.executor.model import APIToolExecuteParams
 from services.web.tool.executor.tool import ToolExecutorFactory
 from services.web.tool.models import Tool
-from services.web.tool.permissions import require_tool_management_scope
+from services.web.tool.permissions import (
+    ToolInputPermissionMixin,
+    require_tool_management_scope,
+)
 from services.web.tool.protocol import ExecutionProtocol
 from services.web.tool.serializer_execution import (
     ExecuteToolReqSerializer,
@@ -56,7 +59,7 @@ def _api_params(params):
         raise RequestValidationError(gettext("参数 params.%(field)s 格式错误或缺失") % {"field": location}) from None
 
 
-class ExecuteTool(ToolBase):
+class ExecuteTool(ToolInputPermissionMixin, ToolBase):
     """
     工具执行
 
@@ -243,36 +246,23 @@ class ExecuteTool(ToolBase):
             raise ToolExecutionUnavailable()
         return protocol, None
 
-    def _get_user_allowed_scopes(self, username: str) -> Tuple[List[str], List[str]]:
-        """
-        获取用户有权限的场景和系统列表。
-        """
-        scope_permission = ScopePermission(username=username)
-        scene_ids = scope_permission.get_scene_ids(ScopeContext(ScopeType.CROSS_SCENE), ActionEnum.VIEW_SCENE)
-        system_ids = scope_permission.get_system_ids(ScopeContext(ScopeType.CROSS_SYSTEM), ActionEnum.VIEW_SYSTEM)
-
-        return [str(scene_id) for scene_id in scene_ids], list(system_ids)
-
     def _validate_default_value_permissions(self, tool, params, username):
-        """校验执行时默认值的权限
-
-        校验规则：
-        1. 允许用户使用其权限范围内场景/系统。
-        2. 工具授权范围（ResourceBinding）与用户权限范围的交集。
-        3. 仅对 is_show=False（用户不可见）的参数做校验；is_show=True 的参数
-           用户可自由修改，无需校验（用户可见场景）。
-        """
-        from services.web.common.default_value_validator import DefaultValueValidator
-
-        config = tool.config
-        if not config:
+        config = tool.config or {}
+        if not config.get("default_value_overrides"):
             return
-
-        default_value_overrides = config.get("default_value_overrides", {})
-        if not default_value_overrides:
-            return
-
         tool_variables = params.get("tool_variables", [])
+        if tool.tool_type == ToolTypeEnum.API and api_tool_has_dynamic_fields(config):
+            # 选中动态字段后，执行会用缺省值重查候选。省略绑定的隐藏条件与显式清空应遵守相同权限。
+            values = {item["raw_name"]: item["value"] for item in tool_variables}
+            dependencies = set()
+            for field in config["input_variable"]:
+                if field.get("field_category") == ApiFieldCategory.DYNAMIC_SELECT and not api_input_is_empty(
+                    ApiFieldCategory.DYNAMIC_SELECT, values.get(field["raw_name"])
+                ):
+                    dependencies.update(field["data_source"].get("param_bindings", {}).values())
+            tool_variables = tool_variables + [
+                {"raw_name": name, "value": None} for name in dependencies - values.keys()
+            ]
         output = config.get("output_config") or {}
         if tool.tool_type == ToolTypeEnum.API and output.get("enable_pagination"):
             # Page controls are declared separately and validated by the API executor.
@@ -284,18 +274,7 @@ class ExecuteTool(ToolBase):
             page_names.difference_update(variable.get("raw_name") for variable in config.get("input_variable", []))
             tool_variables = [variable for variable in tool_variables if variable.get("raw_name") not in page_names]
 
-        # 获取用户有权限的场景和系统
-        user_allowed_scene_ids, user_allowed_system_ids = self._get_user_allowed_scopes(username)
-
-        validator = DefaultValueValidator()
-        validator.validate_tool_default_values(
-            tool_config=config,
-            tool_variables=tool_variables,
-            resource_type=ResourceVisibilityType.TOOL,
-            resource_id=tool.uid,
-            user_allowed_scene_ids=set(user_allowed_scene_ids),
-            user_allowed_system_ids=set(user_allowed_system_ids),
-        )
+        self._validate_input_defaults(tool, tool_variables, username)
 
     def _validate_usage_limits(self, tool, params, username):
         """校验执行时的账号类型使用限制（用户权限维度）

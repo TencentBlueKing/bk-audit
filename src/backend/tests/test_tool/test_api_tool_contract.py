@@ -320,6 +320,33 @@ def test_poll_query_collision_rejected_on_save_and_trial(async_config, query):
     assert "task_id" in str(serializer.errors["config"]["output_config.polling.poll_request"])
 
 
+@pytest.mark.parametrize("stage", ["submit", "poll"])
+@pytest.mark.parametrize("key", ["app_code", "app%5Fsecret", "operator"])
+def test_ieop_get_rejects_inline_auth_keys_on_save_and_trial(async_config, stage, key):
+    submit = async_config["api_config"]
+    submit["auth_config"] = {
+        "method": "ieop_auth",
+        "config": {"app_code": "sample", "app_secret": "test", "secret_id": "sample", "secret_key": "test"},
+    }
+    request = submit if stage == "submit" else async_config["output_config"]["polling"]["poll_request"]
+    request["method"] = "GET"
+    request["url"] += f"?page=1&{key}="
+    params = {"debug_stage": stage}
+    if stage == "poll":
+        params["poll_params"] = [{"position": "path", "name": "task_id", "value": "sample-id"}]
+    with pytest.raises(SerializerValidationError, match="URL"):
+        serializers.validate_api_tool_config(async_config)
+    trial = serializers.ToolExecuteDebugSerializer(data={"tool_type": "api", "config": async_config, "params": params})
+    assert not trial.is_valid()
+    assert "URL" in str(trial.errors["config"])
+
+    request["method"] = "POST"
+    serializers.validate_api_tool_config(async_config)
+    request["method"] = "GET"
+    submit["auth_config"] = {"method": "none"}
+    serializers.validate_api_tool_config(async_config)
+
+
 @pytest.mark.parametrize("method, position", [("GET", "query"), ("POST", "body")])
 @pytest.mark.parametrize("name", ["app_code", "app_secret", "operator"])
 def test_ieop_poll_uses_poll_method_to_reserve_auth_parameters(async_config, method, position, name):

@@ -412,7 +412,7 @@ sequenceDiagram
 
 轮询 URL 路径仅支持已声明的 `{参数名}` 占位符，不支持转义花括号、格式说明符或转换标记。IEOP POST 的 `body.data` 会尝试按 JSON 解包，因此不能绑定轮询映射、动态选值及其依赖；普通输入仍沿用原有解包行为。
 
-`params.poll_params` 是对象数组。每项必填 `position`、`name` 和非 `null` 的 `value`。`position` 可取 `path`、`query` 或 `body`。保存配置时的固定路径值与试调路径值均须是非空字符串或整数，且不能为 `.` 或 `..`。Query 和 Body 值仍按各自位置接收 JSON 值。按 `poll_request.parameters` 的位置和名称组合各填一项。不同位置的同名参数可填不同值。轮询 Query 参数、提交时的动态选值及其依赖的 Query 参数都不能与各自 URL 中已有的查询参数重名，即使 URL 中的值为空。使用 IEOP 认证时，轮询的 GET Query 或 POST Body 中不能映射 `app_code`、`app_secret`、`operator`，这些参数由认证组件写入。缺项、多项、重复组合或非法值均返回 400。没有轮询参数时传空数组。可先省略任务 ID 提取、状态和结果映射。
+`params.poll_params` 是对象数组。每项必填 `position`、`name` 和非 `null` 的 `value`。`position` 可取 `path`、`query` 或 `body`。保存配置时的固定路径值与试调路径值均须是非空字符串或整数，且不能为 `.` 或 `..`。Query 和 Body 值仍按各自位置接收 JSON 值。按 `poll_request.parameters` 的位置和名称组合各填一项。不同位置的同名参数可填不同值。轮询 Query 参数、提交时的动态选值及其依赖的 Query 参数都不能与各自 URL 中已有的查询参数重名，即使 URL 中的值为空。使用 IEOP 认证时，提交和轮询的 GET 地址中不能直接填写 `app_code`、`app_secret`、`operator`。轮询的 GET Query 或 POST Body 中不能映射 `app_code`、`app_secret`、`operator`，这些参数由认证组件写入。缺项、多项、重复组合或非法值均返回 400。没有轮询参数时传空数组。可先省略任务 ID 提取、状态和结果映射。
 
 ```json
 {
@@ -512,7 +512,7 @@ sequenceDiagram
 - 平台依赖只声明 `source.kind=platform` 和 `uid`，按父候选实际类型绑定，工具引用和平台依赖均不配置多选。当前平台数据源组件为单选。
 - 候选查询按每个依赖自己的 `required` 判断是否必填。选填空值不生成 SQL 绑定，模板应按变量是否存在决定是否拼接对应条件。
 
-工具的动态单选定义使用 `field_category: "dynamic_select"`。`data_source.uid` 引用数据源 UID，`data_source.param_bindings` 的键为 `parameter_schema[].name`，值为工具配置内对应字段的 `raw_name`。候选请求的 `params` 使用依赖名作键，取绑定字段的当前表单值。正式执行和完整调试提交 `params.tool_variables`，由后端按绑定再次查询并校验所选值。
+工具的动态单选定义使用 `field_category: "dynamic_select"`。`data_source.uid` 引用数据源 UID，`data_source.param_bindings` 的键为 `parameter_schema[].name`，值为工具配置内对应字段的 `raw_name`。候选请求的 `params` 使用依赖名作键，取绑定字段的当前表单值。已保存工具仅接受实际绑定的依赖。隐藏依赖与正式执行共用默认值权限校验，不能通过省略或清空参数绕过限制。正式执行和完整调试提交 `params.tool_variables`，由后端按绑定再次查询并校验所选值。
 
 动态单选提交到上游的参数由 `position` 和 `var_name` 共同确定。同一位置内，动态字段及其绑定的前置条件均不能与其他输入、时间拆分字段、启用的分页参数或 IEOP 自动写入的认证参数同名。时间范围按拆分后的起止参数名分别检查。不同位置可同名。执行时每个 `tool_variables` 元素都需要 `raw_name` 和 `value`，缺失时返回 400 并标出字段路径。
 

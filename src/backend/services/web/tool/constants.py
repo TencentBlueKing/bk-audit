@@ -493,12 +493,15 @@ class ApiConfig(BaseModel):
     )
     headers: List[ParamField] = PydanticField(title=gettext_lazy("请求头"))
 
-    def validate_auth_targets(self, method, targets):
+    def validate_auth_targets(self, method, url, targets):
         """提交与轮询共用认证配置，但 IEOP 写入的位置取决于各自的请求方法。"""
         if not isinstance(self.auth_config, IEOPAuthItem):
             return
         position = ApiVariablePosition.QUERY if method == ApiRequestMethod.GET else ApiVariablePosition.BODY
-        for name in ("app_code", "app_secret", "operator"):
+        auth_names = {"app_code", "app_secret", "operator"}
+        if position == ApiVariablePosition.QUERY:
+            validate_url_query_names(urlsplit(url).query, auth_names)
+        for name in auth_names:
             if (position, name) in targets:
                 raise ValueError(gettext("请求参数 %s.%s 与 IEOP 认证参数冲突") % (position, name))
         # IEOP POST 会尝试将 data 字符串解包为 JSON，受保护的参数必须保持原值。
@@ -886,7 +889,9 @@ class ApiPollRequest(BaseModel):
     parameters: List[ApiPollingParameter] = PydanticField(default_factory=list)
 
     def validate_auth(self, api_config):
-        api_config.validate_auth_targets(self.method, {(param.position, param.name) for param in self.parameters})
+        api_config.validate_auth_targets(
+            self.method, self.url, {(param.position, param.name) for param in self.parameters}
+        )
 
     @model_validator(mode="after")
     def validate_request(self):
@@ -1035,11 +1040,10 @@ class ApiToolRequestConfig(BaseModel):
             else:
                 yield field.position, field.var_name, field.raw_name
 
-    @model_validator(mode="after")
-    def validate_dynamic_targets(self):
+    def _dynamic_targets(self):
         protected = dynamic_input_names(self.input_variable)
         if not protected:
-            return self
+            return set()
 
         # 按实际发出的参数检查，时间范围的起止值分别占用一个位置。普通字段间沿用原有规则。
         owners = {}
@@ -1053,8 +1057,14 @@ class ApiToolRequestConfig(BaseModel):
                 )
             owners[target] = raw_name
 
-        targets = {target for target, owner in owners.items() if owner in protected}
-        self.api_config.validate_auth_targets(self.api_config.method, targets)
+        return {target for target, owner in owners.items() if owner in protected}
+
+    @model_validator(mode="after")
+    def validate_request_targets(self):
+        targets = self._dynamic_targets()
+        self.api_config.validate_auth_targets(self.api_config.method, self.api_config.url, targets)
+        if not targets:
+            return self
         validate_url_query_names(
             urlsplit(self.api_config.url).query,
             {name for position, name in targets if position == ApiVariablePosition.QUERY},

@@ -28,6 +28,7 @@ from apps.feature.handlers import FeatureHandler
 from apps.permission.handlers.actions import ActionEnum
 from core.exceptions import PermissionException, ValidationError
 from core.models import get_request_username
+from services.web.common import default_value_validator
 from services.web.common.caller_permission import (
     extract_caller_context,
     extract_extra_variables,
@@ -39,10 +40,45 @@ from services.web.common.scope_permission import (
     ScopeInstancePermission,
     ScopePermission,
 )
-from services.web.scene.constants import BindingType, SceneStatus, VisibilityScope
+from services.web.scene.constants import (
+    BindingType,
+    ResourceVisibilityType,
+    SceneStatus,
+    VisibilityScope,
+)
 from services.web.scene.models import ResourceBinding, Scene
 from services.web.tool.exceptions import BkVisionSearchPermissionProhibited
 from services.web.tool.models import Tool
+
+
+class ToolInputPermissionMixin:
+    def _get_user_allowed_scopes(self, username: str) -> tuple[list[str], list[str]]:
+        """
+        获取用户有权限的场景和系统列表。
+        """
+        scope_permission = ScopePermission(username=username)
+        scene_ids = scope_permission.get_scene_ids(ScopeContext(ScopeType.CROSS_SCENE), ActionEnum.VIEW_SCENE)
+        system_ids = scope_permission.get_system_ids(ScopeContext(ScopeType.CROSS_SYSTEM), ActionEnum.VIEW_SYSTEM)
+
+        return [str(scene_id) for scene_id in scene_ids], list(system_ids)
+
+    def _validate_input_defaults(self, tool, tool_variables, username):
+        """候选和执行共用授权范围及隐藏字段规则，避免选项先于执行泄露。"""
+        config = tool.config or {}
+        if not tool_variables or not config.get("default_value_overrides"):
+            return
+
+        user_allowed_scene_ids, user_allowed_system_ids = self._get_user_allowed_scopes(username)
+
+        validator = default_value_validator.DefaultValueValidator()
+        validator.validate_tool_default_values(
+            tool_config=config,
+            tool_variables=tool_variables,
+            resource_type=ResourceVisibilityType.TOOL,
+            resource_id=tool.uid,
+            user_allowed_scene_ids=set(user_allowed_scene_ids),
+            user_allowed_system_ids=set(user_allowed_system_ids),
+        )
 
 
 class CallerContextPermission(BasePermission):
