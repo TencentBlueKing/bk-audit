@@ -22,7 +22,6 @@ import math
 import re
 from typing import List, Optional, Set, Tuple, Union
 
-from bk_resource import resource
 from blueapps.utils.logger import logger
 from django.conf import settings
 from django.db import transaction
@@ -33,7 +32,7 @@ from rest_framework.settings import api_settings
 
 from apps.meta.models import GlobalMetaConfig
 from apps.meta.utils.format import preprocess_data
-from apps.notice.constants import RelateType
+from apps.notice.constants import RelateType  # noqa: F401 (旧链路常量保留兼容)
 from apps.notice.handlers import ErrorMsgHandler
 from apps.notice.models import NoticeGroup
 from apps.permission.handlers.actions import ActionEnum
@@ -495,7 +494,9 @@ class RiskHandler:
         # 快照关注人通知组完整信息（发送通知按快照的用户与通知方式）
         risk.notice_group_snapshot = parser.parse_groups_snapshot(followers)
         update_fields += ["current_operator", "notice_users", "notice_group_snapshot"]
-        # 新链路：按角色固化用户组配置快照（含机器人群绑定；角色成员按当前处理人上下文展开固化）
+        # 新链路：按角色固化用户组配置快照（含机器人群绑定；角色成员按当前处理人上下文展开固化，
+        # 同时保留 raw_members 原始模板，供后续按最新处理人重建）
+        # 建单时 current_operator 刚写出，关注人/确认人里的“责任人”角色应按事件责任人展开。
         # escalation 统一在 _sync_escalation_snapshot 中补入（此处先保留空列表作为占位）
         from services.web.risk.notice_target import build_target_snapshot
 
@@ -504,6 +505,7 @@ class RiskHandler:
             follower=followers,
             confirmer=confirmers if dispatch_result.dispatch_mode == DispatchMode.AFTER_CONFIRM else [],
             risk=risk,
+            operators=list(risk.operator or []),
         )
         update_fields += ["notice_target_snapshot"]
         risk.save(update_fields=update_fields)
@@ -537,7 +539,10 @@ class RiskHandler:
         parser = RiskNoticeParser(risk=risk)
         risk.notice_users = parser.parse_groups(notice_groups)
         risk.notice_group_snapshot = parser.parse_groups_snapshot(notice_groups)
-        # 新链路：场景策略固化关注人；处理人快照由后续流转（update_operator）补入
+        # 新链路：场景策略固化处理人/关注人/升级组快照。
+        # 建单时 current_operator 尚未产生（NewRisk.update_operator 才写），角色成员（如“责任人”）
+        # 按事件责任人 risk.operator 展开，同时保留 raw_members 原始模板；后续处理人变更时由
+        # sync_processor_snapshot 按最新 current_operator 重建。
         from services.web.risk.notice_target import build_target_snapshot
 
         operator_groups = self._get_scene_operator_groups(risk, strategy)
@@ -546,6 +551,7 @@ class RiskHandler:
             follower=notice_groups,
             escalation=self._get_escalation_groups(None, risk),
             risk=risk,
+            operators=list(risk.operator or []),
         )
         risk.save(update_fields=["notice_users", "notice_group_snapshot", "notice_target_snapshot"])
 
@@ -609,13 +615,17 @@ class RiskHandler:
         )
 
     def _sync_escalation_snapshot(self, risk: Risk, dispatch_result) -> None:
-        """时限实例创建后再补一次升级组快照（覆盖 escalation 仅在实例创建时确定的路径）。"""
+        """时限实例创建后再补一次升级组快照（覆盖 escalation 仅在实例创建时确定的路径）。
+
+        升级组内的角色成员（如“责任人”）按事件责任人 risk.operator 展开，并保留原始模板，
+        后续处理人变更时由发送期的 _recomputed_groups 按最新处理人重建。
+        """
         from services.web.risk.notice_target import sync_escalation_snapshot
 
         groups = self._get_escalation_groups(dispatch_result, risk)
         changed = False
         for group in groups:
-            changed = sync_escalation_snapshot(risk, group) or changed
+            changed = sync_escalation_snapshot(risk, group, operators=list(risk.operator or [])) or changed
         if changed:
             risk.save(update_fields=["notice_target_snapshot"])
 
@@ -649,21 +659,11 @@ class RiskHandler:
     def _send_confirm_notice(self, risk: Risk, confirmer: List[str]) -> None:
         """
         PENDING_CONFIRM 阶段通知确认人，确认人接收后经确认接口流转。
+
+        DEPRECATED: 旧链路（Apps Notice 聚合发送）已停用，确认通知改由新链路
+        emit_notice_event(confirm) 发送；保留函数体仅供旧测试/调用方兼容，不再产生旧链路日志。
         """
-        if not confirmer:
-            return
-        try:
-            resource.notice.send_notice(
-                relate_type=RelateType.RISK,
-                relate_id=risk.pk,
-                agg_key=f"risk_confirm:{risk.risk_id}",
-                msg_type=["mail"],
-                receivers=confirmer,
-                title=gettext("风险单待确认"),
-                content=gettext("风险单[%s]等待您的确认") % risk.risk_id,
-            )
-        except Exception as err:  # NOCC:broad-except(通知失败不阻断主流程)
-            logger.exception("[SendConfirmNoticeFailed] risk_id=%s, err=%s", risk.risk_id, err)
+        logger.debug("[SendConfirmNoticeSkipped] legacy notice disabled, risk_id=%s", risk.risk_id)
 
     def _emit_confirm_event(self, risk: Risk) -> None:
         """新链路：进入待确认时向确认人发送 confirm 事件。"""
@@ -716,36 +716,17 @@ class RiskHandler:
         """
         发送通知给关注人
 
-        关注人及通知方式统一按风险生成时固化的通知组快照发送，
-        保证通知对象、通知方式与风险生成时一致，后续策略/规则/通知组
-        的变更均不影响历史风险的通知行为。
+        DEPRECATED: 旧链路（Apps Notice 聚合发送）已停用。关注人通知改由新链路
+        emit_notice_event(risk_process/close_misreport/package_failed) 的 follower 角色批次发送；
+        保留函数体仅供旧测试/调用方兼容，不再写入旧链路日志。
         """
-
-        if not risk.notice_group_snapshot:
-            return
-        # is_todo=False：关注人通知（非待办）。通知模板 builder 依据 agg_key 中，是否包含 "is_todo:True" 来区分"待办/关注"文案，需与 send_notice 保持格式一致。
-        is_todo = False
-        for snapshot in risk.notice_group_snapshot:
-            resource.notice.send_notice(
-                relate_type=RelateType.RISK,
-                relate_id=risk.pk,
-                agg_key=f"notice_group:{snapshot.get('group_id')}::strategy:{risk.strategy_id}::is_todo:{is_todo}",
-                msg_type=[c.get("msg_type") for c in snapshot.get("notice_config", []) if "msg_type" in c],
-                receivers=snapshot.get("group_member", []),
-            )
+        logger.debug("[SendRiskNoticeSkipped] legacy notice disabled, risk_id=%s", risk.risk_id)
 
     @classmethod
     def send_notice(cls, risk: Risk, notice_groups: Union[QuerySet, List[NoticeGroup]], is_todo: bool) -> None:
         """
         发送通知
-        """
 
-        # 发送通知
-        for notice_group in notice_groups:
-            resource.notice.send_notice(
-                relate_type=RelateType.RISK,
-                relate_id=risk.pk,
-                agg_key=f"notice_group:{notice_group.group_id}::strategy:{risk.strategy_id}::is_todo:{is_todo}",
-                msg_type=[c.get("msg_type") for c in notice_group.notice_config if "msg_type" in c],
-                receivers=RiskNoticeParser(risk=risk).parse_group(notice_group),
-            )
+        DEPRECATED: 旧链路（Apps Notice 聚合发送）已停用，保留方法签名兼容旧调用。
+        """
+        logger.debug("[SendNoticeSkipped] legacy notice disabled, risk_id=%s", risk.risk_id)

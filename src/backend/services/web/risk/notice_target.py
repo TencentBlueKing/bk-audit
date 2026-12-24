@@ -15,7 +15,7 @@ specific language governing permissions and limitations under the License.
 We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple, Union
 
 from bk_resource import resource
 from blueapps.utils.logger import logger
@@ -40,9 +40,13 @@ EMAIL_MEMBER_TYPE = MemberType.EMAIL.value
 EMAIL_CHANNELS = {NoticeChannel.MAIL.value}
 
 # 用户组快照形态：
-# {group_id, group_name, members:[{type,value}], channels:[...], wecom_groups:[...]}
-# 写：建单时按风险上下文将 role 成员展开为 user 成员固化，发送期不再现查；
+# {group_id, group_name, members:[{type,value}], raw_members:[原始成员(含role token)],
+#  channels:[...], wecom_groups:[...]}
+# 写：建单时固化 user/email 成员，同时保留 raw_members 原始模板（含 role token）；
+#     处理人变更（转单/重开/关闭等）后，按 raw_members + 最新处理人重建 members。
 # 读：保留 user/email 类型，按渠道过滤（邮箱仅支持邮件）。
+# 说明：role 成员在建单时可能因 current_operator 尚未就绪展开为空，故必须保留原始模板，
+# 不能仅凭展开后的 members 判断是否需要重建。
 
 
 def _get_scene_role_members(scene_id: Optional[int], field: str) -> List[str]:
@@ -145,7 +149,8 @@ def build_group_snapshot(
     """
     固化单个用户组配置（模板不进快照，发送时取最新）。
 
-    角色成员在建单时展开为 user 成员固化；未传 risk 时保留原成员（兼容旧调用）。
+    同时保留 raw_members 原始成员模板（含 role token）：角色成员在建单时可能因
+    current_operator 尚未产生而展开为空，发送/流转时需按原始模板 + 最新处理人重建。
     """
     raw_members = list(group.group_member or [])
     if risk is not None:
@@ -156,6 +161,7 @@ def build_group_snapshot(
         "group_id": group.group_id,
         "group_name": group.group_name,
         "members": members,
+        "raw_members": raw_members,
         "channels": list(group.notice_config or []),
         "wecom_groups": list(getattr(group, "wecom_groups", None) or []),
     }
@@ -184,48 +190,87 @@ def build_target_snapshot(
     }
 
 
+def _snapshot_template_members(snapshot: dict) -> List[object]:
+    """
+    取快照组用于重算的原始成员模板。
+
+    优先 raw_members（建单时固化的原始模板，含 role token）；存量快照无该字段时回退 members。
+    """
+    raw_members = snapshot.get("raw_members")
+    if raw_members:
+        return list(raw_members)
+    return list(snapshot.get("members") or [])
+
+
+def _is_role_member(raw: object) -> bool:
+    """判断原始成员是否为 role 类型（兼容旧字符串写法）。"""
+    try:
+        return normalize_group_member(raw)["type"] == MemberType.ROLE.value
+    except Exception:  # NOCC:broad-except(非法成员按非角色处理)
+        return False
+
+
+def _recompute_group_members(
+    snapshot: dict,
+    risk: Optional[Risk],
+    operators: Optional[List[str]],
+) -> List[Dict[str, str]]:
+    """
+    按原始成员模板 + 最新处理人重建快照组成员。
+
+    - 显式 user / email 成员原样保留；
+    - role 成员按传入 operators 展开（operators 为空时 role 展开为空，不误发）；
+    - 无法解析的成员忽略。
+    """
+    template = _snapshot_template_members(snapshot)
+    return _normalize_snapshot_members(template, risk=risk, operators=operators or [])
+
+
+def _materialize_members(groups_snapshot: List[dict]) -> List[Dict[str, str]]:
+    """把原始成员模板里的非角色成员归一并去重（用于发送期即使角色展开为空也保留显式成员）。"""
+    result: List[Dict[str, str]] = []
+    seen = set()
+    for snapshot in groups_snapshot or []:
+        for member in _normalize_snapshot_members(_snapshot_template_members(snapshot)):
+            key = (member["type"], member["value"])
+            if key in seen:
+                continue
+            seen.add(key)
+            result.append(member)
+    return result
+
+
+def _has_role_template(snapshot: dict) -> bool:
+    """快照组原始模板是否包含 role 成员（仅这类组需要随处理人重建）。"""
+    for item in _snapshot_template_members(snapshot):
+        if isinstance(item, dict):
+            if item.get("type") == MemberType.ROLE.value:
+                return True
+        elif _is_role_member(item):
+            return True
+    return False
+
+
 def _recomputed_groups(
     groups_snapshot: List[dict],
     risk: Optional[Risk],
     operators: List[str],
 ) -> List[dict]:
     """
-    按最新处理人重算快照成员：仅对仍含 role 成员的快照组生效，保留 email 等非角色成员。
+    按最新处理人重算快照成员：基于 raw_members 原始模板（含 role token）重建 members，
+    保留 email 等非角色成员；无原始模板时回退当前 members。
 
-    用于两处：
+    用于：
     - 同步处理器快照（sync_processor_snapshot）；
-    - 兼容存量快照中未展开的 role 成员（发送期兜底）。
+    - 发送期按最新处理人解析（build_notice_batches）。
     """
     recomputed: List[dict] = []
     for snapshot in groups_snapshot or []:
-        raw_members = snapshot.get("members") or []
-        has_role = False
-        for item in raw_members:
-            if isinstance(item, dict) and item.get("type") == MemberType.ROLE.value:
-                has_role = True
-                break
-        if not has_role:
+        if not _has_role_template(snapshot):
             recomputed.append(dict(snapshot))
             continue
-        if risk is None or not operators:
-            recomputed.append(dict(snapshot))
-            continue
-        expanded = _expand_members(raw_members, risk, operators)
-        # 保留原始非角色成员（如 email）
-        seen = {(item["type"], item["value"]) for item in expanded}
-        for item in raw_members:
-            if isinstance(item, dict) and item.get("type") == MemberType.ROLE.value:
-                continue
-            try:
-                member = normalize_group_member(item)
-            except Exception:  # NOCC:broad-except(非法成员跳过)
-                continue
-            key = (member["type"], member["value"])
-            if key not in seen:
-                seen.add(key)
-                expanded.append(member)
         updated = dict(snapshot)
-        updated["members"] = expanded
+        updated["members"] = _recompute_group_members(snapshot, risk, operators)
         recomputed.append(updated)
     return recomputed
 
@@ -330,44 +375,104 @@ def _filter_members_for_channel(
 def _resolve_role_members_and_channels(
     risk: Risk,
     role: str,
-    operators: List[str],
+    operators: Optional[List[str]],
 ) -> Tuple[List[Dict[str, str]], List[str]]:
     """
     确定某角色用于构建批次的成员与个人渠道。
 
-    优先使用快照（组快照含渠道与 wecom_groups）；无快照时回退旧字段并默认 mail 渠道。
+    快照组存在时基于原始成员模板（raw_members）按最新处理人重建；解析后为空时
+    回退旧字段（处理人取 current_operator，确认人取 confirmer），避免空快照吞掉通知。
     """
     snapshot = risk.notice_target_snapshot or {}
     groups_snapshot = snapshot.get(role) or []
+    resolved_operators = list(operators) if operators is not None else list(risk.current_operator or [])
     if groups_snapshot:
-        members = resolve_members(groups_snapshot, risk=risk, operators=operators)
-        return members, _personal_channels(groups_snapshot)
+        groups = _recomputed_groups(groups_snapshot, risk, resolved_operators)
+        members = resolve_members(groups, risk=risk, operators=resolved_operators)
+        if members:
+            return members, _personal_channels(groups_snapshot)
+        # 角色成员展开为空（如处理人尚未产生）时，仍保留显式成员，避免整组被吞；
+        # 若显式成员也为空再回退旧字段（邮件渠道）。
+        explicit_members = _materialize_members(groups_snapshot)
+        if explicit_members:
+            return explicit_members, _personal_channels(groups_snapshot)
 
     members = [
         {"type": MemberType.USER.value, "value": recipient}
-        for recipient in resolve_from_snapshot_or_legacy(risk, role, operators=operators)
+        for recipient in resolve_from_snapshot_or_legacy(risk, role, operators=resolved_operators)
         if recipient
     ]
     return members, ["mail"]
 
 
+def _merge_follower_batches(processor_batches: List[dict], follower_batches: List[dict]) -> List[dict]:
+    """
+    合并处理人与关注人批次：同渠道上关注人中去掉已被处理人覆盖的接收人（同人同渠道处理人优先）。
+
+    - 个人渠道按接收人值去重（同一渠道的不同角色批次合并为一条）；
+    - 企业微信群按 chat_id 去重（保留原 group 目标）；
+    - 处理人批次在前，保证覆盖同一接收人。
+    """
+    merged = [dict(batch) for batch in processor_batches]
+    personal_index = {batch["channel"]: batch for batch in merged if batch.get("channel") != "wecom_group"}
+    wecom_index = next((batch for batch in merged if batch.get("channel") == "wecom_group"), None)
+    for follower in follower_batches:
+        channel = follower.get("channel")
+        if channel == "wecom_group":
+            if wecom_index is None:
+                wecom_index = dict(follower)
+                merged.append(wecom_index)
+                continue
+            existing = {item.get("chat_id") for item in wecom_index.get("receivers", []) if isinstance(item, dict)}
+            for item in follower.get("receivers", []):
+                if isinstance(item, dict) and item.get("chat_id") not in existing:
+                    existing.add(item.get("chat_id"))
+                    wecom_index["receivers"].append(item)
+            continue
+        target = personal_index.get(channel)
+        if target is None:
+            target = dict(follower)
+            merged.append(target)
+            personal_index[channel] = target
+            continue
+        covered = {
+            member.get("value") for member in target.get("original_receivers", []) or [] if isinstance(member, dict)
+        }
+        covered.update(target.get("receivers", []))
+        extra_members = [
+            member
+            for member in follower.get("original_receivers", []) or []
+            if isinstance(member, dict) and member.get("value") not in covered
+        ]
+        if not extra_members:
+            continue
+        target["original_receivers"] = list(target.get("original_receivers", [])) + extra_members
+        for member in extra_members:
+            if member["value"] not in target["receivers"]:
+                target["receivers"].append(member["value"])
+    return merged
+
+
 def build_notice_batches(
     risk: Risk,
-    role: str,
+    role: Union[str, Iterable[str]],
     operators: Optional[List[str]] = None,
     scene_id: Optional[int] = None,
 ) -> List[dict]:
     """
     按快照/回退字段展开通知批次：个人渠道批次 + 企业微信群批次。
 
+    role 支持多角色（如 ["processor", "follower"]）：同渠道同人按处理人优先去重。
     - 邮箱成员仅进入 mail 批次，且受通知开关约束；
     - 企业微信群开关关闭时不生成 wecom_group 批次，避免生命周期钩子被校验异常阻断。
     """
+    roles = [role] if isinstance(role, str) else list(role)
+    primary_role = roles[0] if roles else "processor"
     snapshot = risk.notice_target_snapshot or {}
-    groups_snapshot = snapshot.get(role) or []
     operators = list(operators) if operators is not None else list(risk.current_operator or [])
 
-    members, personal_channels = _resolve_role_members_and_channels(risk, role, operators)
+    members, personal_channels = _resolve_role_members_and_channels(risk, primary_role, operators)
+    groups_snapshot = snapshot.get(primary_role) or []
     external_email_enabled = is_external_email_enabled()
 
     batches: List[dict] = []
@@ -379,7 +484,7 @@ def build_notice_batches(
         batches.append(
             {
                 "channel": channel,
-                "batch_key": f"{role}:{channel}",
+                "batch_key": f"{primary_role}:{channel}",
                 "receivers": receivers,
                 "original_receivers": list(channel_members),
             }
@@ -409,75 +514,19 @@ def build_notice_batches(
             batches.append(
                 {
                     "channel": "wecom_group",
-                    "batch_key": f"{role}:wecom_group",
+                    "batch_key": f"{primary_role}:wecom_group",
                     "receivers": group_targets,
                     "original_receivers": group_targets,
                 }
             )
 
+    # 多角色（处理人 + 关注人）：同渠道同人去重，处理人优先
+    for extra_role in roles[1:]:
+        extra_batches = build_notice_batches(risk, extra_role, operators=operators, scene_id=scene_id)
+        if extra_batches:
+            batches = _merge_follower_batches(batches, extra_batches)
+
     return batches
-
-
-def _processor_role_members(groups_snapshot: List[dict]) -> List[Dict[str, str]]:
-    """收集组快照中的角色成员（role 类型）。"""
-    role_members: List[Dict[str, str]] = []
-    seen = set()
-    for snapshot in groups_snapshot or []:
-        for item in snapshot.get("members") or []:
-            if not isinstance(item, dict) or item.get("type") != MemberType.ROLE.value:
-                continue
-            key = (item["type"], item.get("value"))
-            if key in seen:
-                continue
-            seen.add(key)
-            role_members.append(dict(item))
-    return role_members
-
-
-def _replace_role_members_in_groups(
-    groups_snapshot: List[dict],
-    old_role_members: List[Dict[str, str]],
-    new_role_members: List[Dict[str, str]],
-) -> List[dict]:
-    """把快照组中的旧角色成员替换为按最新处理人重算的成员，保留其余成员顺序与去重。"""
-    old_keys = {(item["type"], item.get("value")) for item in old_role_members}
-    updated_groups: List[dict] = []
-    for snapshot in groups_snapshot or []:
-        updated = dict(snapshot)
-        members: List[Dict[str, str]] = []
-        seen = set()
-        for item in snapshot.get("members") or []:
-            if isinstance(item, dict):
-                key = (item.get("type"), item.get("value"))
-                if key in old_keys:
-                    continue
-            else:
-                # 旧字符串角色成员，按 role 值替换
-                try:
-                    normalized = normalize_group_member(item)
-                except Exception:  # NOCC:broad-except(非法成员跳过)
-                    continue
-                key = (normalized["type"], normalized["value"])
-                if key in old_keys:
-                    continue
-                if key in seen:
-                    continue
-                seen.add(key)
-                members.append(normalized)
-                continue
-            if key in seen:
-                continue
-            seen.add(key)
-            members.append(dict(item))
-        for item in new_role_members:
-            key = (item["type"], item["value"])
-            if key in seen:
-                continue
-            seen.add(key)
-            members.append(dict(item))
-        updated["members"] = members
-        updated_groups.append(updated)
-    return updated_groups
 
 
 def sync_processor_snapshot(
@@ -485,22 +534,18 @@ def sync_processor_snapshot(
     operators: Optional[List[str]] = None,
 ) -> bool:
     """
-    处理人变更后（转单/重开/确认/审批回退等）同步 notice_target_snapshot.processor。
+    处理人变更后（转单/重开/确认/审批回退/关闭等）同步 notice_target_snapshot.processor。
 
-    仅同步仍含角色成员的快照组：按最新处理人重算角色成员，非角色成员（如显式用户、邮箱）保留。
-    无角色成员或无快照时无需同步（发送期由 current_operator 回退）。
+    基于原始成员模板（raw_members，含 role token）按最新处理人重建 members；
+    显式 user/email 成员原样保留。无 processor 快照时由发送期回退 current_operator。
     返回是否发生变更。
     """
     snapshot = risk.notice_target_snapshot or {}
     processor_groups = snapshot.get("processor") or []
     if not processor_groups:
         return False
-    old_role_members = _processor_role_members(processor_groups)
-    if not old_role_members:
-        return False
     operators = list(operators) if operators is not None else list(risk.current_operator or [])
-    new_role_members = _expand_members(old_role_members, risk, operators)
-    updated_groups = _replace_role_members_in_groups(processor_groups, old_role_members, new_role_members)
+    updated_groups = _recomputed_groups(processor_groups, risk, operators)
     if updated_groups == processor_groups:
         return False
     updated_snapshot = dict(snapshot)
@@ -509,10 +554,14 @@ def sync_processor_snapshot(
     return True
 
 
-def sync_escalation_snapshot(risk: Risk, group: Optional[NoticeGroup]) -> bool:
+def sync_escalation_snapshot(
+    risk: Risk,
+    group: Optional[NoticeGroup],
+    operators: Optional[List[str]] = None,
+) -> bool:
     """
     升级组在建单后可能才确定（时限配置的 escalation.user_group_id），
-    将升级用户组固化进 notice_target_snapshot.escalation。返回是否发生变更。
+    将升级用户组固化进 notice_target_snapshot.escalation（保留原始成员模板与渠道）。返回是否发生变更。
     """
     snapshot = risk.notice_target_snapshot or {}
     if not group:
@@ -521,7 +570,8 @@ def sync_escalation_snapshot(risk: Risk, group: Optional[NoticeGroup]) -> bool:
     existing_ids = {item.get("group_id") for item in escalation if isinstance(item, dict)}
     if group.group_id in existing_ids:
         return False
-    escalation = list(escalation) + [build_group_snapshot(group, risk=risk)]
+    operator_list = list(operators) if operators is not None else list(getattr(risk, "operator", None) or [])
+    escalation = list(escalation) + [build_group_snapshot(group, risk=risk, operators=operator_list)]
     updated_snapshot = dict(snapshot)
     updated_snapshot["escalation"] = escalation
     risk.notice_target_snapshot = updated_snapshot

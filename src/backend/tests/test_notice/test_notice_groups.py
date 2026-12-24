@@ -316,19 +316,50 @@ class NoticeBatchTests(SimpleTestCase):
         self.assertEqual(self._build(risk, "processor")[0]["channel"], NoticeChannel.MAIL.value)
         self.assertEqual(self._build(risk, "confirmer")[0]["receivers"], ["carol"])
 
-    def test_processor_snapshot_has_no_role_members_after_creation(self):
-        risk = _notice_risk(current_operator=["alice"])
+    def test_scene_strategy_processor_snapshot_with_empty_operator_is_rebuilt(self):
+        # 建单时 current_operator 为空 → 快照成员展开为空，但原始模板 raw_members 保留 role token；
+        # NewRisk 后按最新 current_operator 重建，处理人批次非空。
+        risk = _notice_risk(current_operator=[], operator=["alice"])
         fake_resource = SimpleNamespace(user_manage=SimpleNamespace(retrieve_leader=lambda id: f"leader-{id}"))
         with mock.patch("services.web.risk.notice_target.resource", fake_resource):
             snapshot = build_target_snapshot(
-                processor=[_notice_group(1, [{"type": "role", "value": "责任人"}, {"type": "role", "value": "责任人上级"}])],
+                processor=[_notice_group(1, [{"type": "role", "value": "责任人"}])],
+                follower=[_notice_group(2, [{"type": "user", "value": "fan"}], channels=["mail"])],
                 risk=risk,
+                operators=[],
             )
+        self.assertEqual(snapshot["processor"][0]["members"], [])
+        self.assertEqual(snapshot["processor"][0]["raw_members"], [{"type": "role", "value": "责任人"}])
         risk.notice_target_snapshot = snapshot
         risk.current_operator = ["bob"]
-        self.assertFalse(sync_processor_snapshot(risk))
+        self.assertTrue(sync_processor_snapshot(risk))
         values = [item["value"] for item in risk.notice_target_snapshot["processor"][0]["members"]]
-        self.assertEqual(values, ["alice", "leader-alice"])
+        self.assertEqual(values, ["bob"])
+        # 批次：处理人 + 关注人（含处理人同人时去重）
+        with mock.patch("services.web.risk.notice_target.is_wecom_group_enabled", return_value=False), mock.patch(
+            "services.web.risk.notice_target.is_external_email_enabled", return_value=False
+        ):
+            batches = build_notice_batches(risk, ["processor", "follower"], operators=["bob"])
+        by_channel = {batch["channel"]: batch for batch in batches}
+        self.assertEqual(set(by_channel), {"mail"})
+        self.assertEqual(by_channel["mail"]["receivers"], ["bob", "fan"])
+
+    def test_build_notice_batches_falls_back_when_snapshot_members_empty(self):
+        risk = _notice_risk(
+            current_operator=["bob"],
+            notice_target_snapshot={
+                "processor": [
+                    {
+                        "group_id": 1,
+                        "members": [],
+                        "raw_members": [{"type": "role", "value": "责任人"}],
+                        "channels": [{"msg_type": "mail"}],
+                    }
+                ]
+            },
+        )
+        batches = self._build(risk)
+        self.assertEqual(batches[0]["receivers"], ["bob"])
 
     def test_sync_processor_snapshot_recomputes_legacy_role_snapshot(self):
         risk = _notice_risk(current_operator=["bob"])
@@ -350,7 +381,45 @@ class NoticeBatchTests(SimpleTestCase):
             changed = sync_processor_snapshot(risk)
         self.assertTrue(changed)
         values = [item["value"] for item in risk.notice_target_snapshot["processor"][0]["members"]]
-        self.assertEqual(values, ["keep", "bob", "leader-bob"])
+        self.assertEqual(set(values), {"keep", "bob", "leader-bob"})
+
+    def test_multi_role_batches_dedupe_processor_over_follower(self):
+        risk = _notice_risk(
+            current_operator=["alice"],
+            notice_target_snapshot={
+                "processor": [
+                    {
+                        "group_id": 1,
+                        "members": [{"type": "user", "value": "alice"}],
+                        "channels": [{"msg_type": "rtx"}, {"msg_type": "mail"}],
+                        "wecom_groups": [{"chat_id": "chat-1", "bot_key": "b1"}],
+                    }
+                ],
+                "follower": [
+                    {
+                        "group_id": 2,
+                        "members": [
+                            {"type": "user", "value": "alice"},
+                            {"type": "user", "value": "carol"},
+                        ],
+                        "channels": [{"msg_type": "rtx"}, {"msg_type": "mail"}],
+                        "wecom_groups": [
+                            {"chat_id": "chat-1", "bot_key": "b1"},
+                            {"chat_id": "chat-2", "bot_key": "b2"},
+                        ],
+                    }
+                ],
+            },
+        )
+        with mock.patch("services.web.risk.notice_target.is_wecom_group_enabled", return_value=True), mock.patch(
+            "services.web.risk.notice_target.is_external_email_enabled", return_value=False
+        ):
+            batches = build_notice_batches(risk, ["processor", "follower"])
+        by_channel = {batch["channel"]: batch for batch in batches}
+        self.assertEqual(by_channel["rtx"]["receivers"], ["alice", "carol"])
+        self.assertEqual(by_channel["mail"]["receivers"], ["alice", "carol"])
+        chat_ids = [item["chat_id"] for item in by_channel["wecom_group"]["receivers"]]
+        self.assertEqual(chat_ids, ["chat-1", "chat-2"])
 
 
 class _NoopAtomic:
@@ -394,6 +463,148 @@ def _deadline_instance(status="pending", cycle_no=1, escalation=None, config=Non
     )
 
 
+class DeadlineDefaultResolutionTests(SimpleTestCase):
+    """时限启用时 value_type=fixed/field，空/非正整数/字段取不到回退默认值（7 天 / 1 天 7 次 / 升级 14 天）。"""
+
+    def test_duration_falls_back_to_seven_days(self):
+        for raw in (
+            None,
+            "",
+            "abc",
+            0,
+            -3,
+            {"value": None, "unit": "day"},
+            {"value": 0, "unit": "day"},
+            {"value": -1, "unit": "day"},
+            {"value": "x", "unit": "day"},
+            {"value": 5, "unit": "week"},
+            {"value_type": "field", "token": "deadline_days", "unit": "day"},
+        ):
+            with self.subTest(raw=raw):
+                resolved = deadline_module._resolve_duration({"duration": raw})
+                self.assertEqual(resolved, {"value": 7, "unit": "day"})
+
+    def test_duration_keeps_valid_positive_int(self):
+        self.assertEqual(
+            deadline_module._resolve_duration({"duration": {"value": 3, "unit": "hour"}}), {"value": 3, "unit": "hour"}
+        )
+        self.assertEqual(
+            deadline_module._resolve_duration({"duration": {"value": 2, "unit": "day"}}), {"value": 2, "unit": "day"}
+        )
+
+    def test_reminder_falls_back_to_every_day_seven_times(self):
+        for raw in (
+            None,
+            {"interval": "", "unit": "day"},
+            {"interval": 0, "unit": "day"},
+            {"interval": "abc", "unit": "day"},
+            {"interval": 1, "unit": "week"},
+            {"value_type": "field", "token": "reminder_interval", "unit": "day"},
+        ):
+            with self.subTest(raw=raw):
+                resolved = deadline_module._resolve_reminder({"reminder": raw})
+                self.assertEqual(resolved, {"interval": 1, "unit": "day", "max_count": 7})
+
+    def test_reminder_max_count_invalid_falls_back_and_unlimited_kept(self):
+        resolved = deadline_module._resolve_reminder({"reminder": {"interval": 2, "unit": "hour", "max_count": "abc"}})
+        self.assertEqual(resolved, {"interval": 2, "unit": "hour", "max_count": 7})
+        unlimited = deadline_module._resolve_reminder({"reminder": {"interval": 2, "unit": "hour", "unlimited": True}})
+        self.assertEqual(unlimited, {"interval": 2, "unit": "hour", "max_count": None})
+
+    def test_escalation_delay_falls_back_to_fourteen_days_when_enabled(self):
+        resolved = deadline_module._resolve_escalation(
+            {"escalation": {"enabled": True, "delay": "", "unit": "day", "user_group_id": 3}}
+        )
+        self.assertEqual(
+            resolved,
+            {"enabled": True, "delay": 14, "unit": "day", "user_group_id": 3},
+        )
+        disabled = deadline_module._resolve_escalation(
+            {"escalation": {"enabled": False, "delay": 14, "unit": "day", "user_group_id": 3}}
+        )
+        self.assertEqual(disabled, {})
+
+    def test_field_value_type_resolves_event_fields(self):
+        context = {"event": {"deadline_days": "5", "escalation_days": "10"}}
+        resolved = deadline_module._resolve_duration(
+            {"duration": {"value_type": "field", "token": "deadline_days", "unit": "day"}}, context
+        )
+        self.assertEqual(resolved, {"value": 5, "unit": "day"})
+        escalation = deadline_module._resolve_escalation(
+            {
+                "escalation": {
+                    "enabled": True,
+                    "value_type": "field",
+                    "token": "event.escalation_days",
+                    "unit": "day",
+                    "user_group_id": 3,
+                }
+            },
+            context,
+        )
+        self.assertEqual(escalation, {"enabled": True, "delay": 10, "unit": "day", "user_group_id": 3})
+
+    def test_field_empty_or_invalid_falls_back_to_default(self):
+        context = {"event": {"deadline_days": "", "bad": "abc", "zero": "0"}}
+        for token in ("deadline_days", "bad", "zero", "not_exists"):
+            with self.subTest(token=token):
+                resolved = deadline_module._resolve_duration(
+                    {"duration": {"value_type": "field", "token": token, "unit": "day"}}, context
+                )
+                self.assertEqual(resolved, {"value": 7, "unit": "day"})
+
+    def test_render_deadline_config_freezes_field_to_fixed(self):
+        config = {
+            "enabled": True,
+            "duration": {"value_type": "field", "token": "deadline_days", "unit": "day"},
+            "reminder": {"value_type": "field", "token": "reminder_interval", "unit": "day", "max_count": 7},
+            "escalation": {
+                "enabled": True,
+                "value_type": "field",
+                "token": "escalation_days",
+                "unit": "day",
+                "user_group_id": 3,
+            },
+        }
+        context = {"event": {"deadline_days": "5", "reminder_interval": "2", "escalation_days": "10"}}
+        rendered = deadline_module.render_deadline_config(config, context)
+        self.assertEqual(
+            rendered["duration"],
+            {"value_type": "fixed", "token": "deadline_days", "value": 5, "unit": "day"},
+        )
+        self.assertEqual(rendered["reminder"]["value_type"], "fixed")
+        self.assertEqual(rendered["reminder"]["interval"], 2)
+        self.assertEqual(rendered["escalation"]["delay"], 10)
+        # 字段缺失时用全局默认固化，且不再依赖事件上下文即可解析
+        missing = deadline_module.render_deadline_config(config, {"event": {}})
+        self.assertEqual(missing["duration"]["value"], 7)
+        resolved = deadline_module.resolve_deadline_config(config, risk=None)
+        self.assertEqual(resolved["duration"], {"value": 7, "unit": "day"})
+
+    def test_validate_deadline_config_value_type_field(self):
+        # field 合法：token 必填
+        validate_deadline_config(
+            {
+                "enabled": True,
+                "duration": {"value_type": "field", "token": "deadline_days", "unit": "day"},
+                "reminder": {"value_type": "field", "token": "remind_days", "unit": "day", "max_count": 7},
+                "escalation": {
+                    "enabled": True,
+                    "value_type": "field",
+                    "token": "esc_days",
+                    "unit": "day",
+                    "user_group_id": 3,
+                },
+            }
+        )
+        for bad in (
+            {"value_type": "field", "unit": "day"},  # 缺 token
+            {"value_type": "unknown", "value": 7, "unit": "day"},  # 非法 value_type
+        ):
+            with self.subTest(bad=bad), self.assertRaises(NoticeConfigError):
+                validate_deadline_config({"enabled": True, "duration": bad})
+
+
 class StartDeadlineTests(SimpleTestCase):
     def _call(self, qs):
         # start_deadline 在模块导入时被 @transaction.atomic 包装，需要调用其 __wrapped__
@@ -434,6 +645,171 @@ class StartDeadlineTests(SimpleTestCase):
         self.assertGreater(instance.escalation_at, instance.due_at)
 
 
+class EscalationSnapshotTests(SimpleTestCase):
+    """升级组快照：建单固化（保留 role 模板）→ 升级发送按最新处理人重建。"""
+
+    def test_escalation_group_keeps_role_template_and_sends_channels(self):
+        from apps.notice.models import NoticeGroup
+        from services.web.risk.notice_target import (
+            build_notice_batches,
+            build_target_snapshot,
+        )
+
+        risk = SimpleNamespace(
+            risk_id="risk-1",
+            scene_id=1,
+            operator=["alice"],
+            current_operator=[],
+            notice_target_snapshot={},
+        )
+        group = NoticeGroup(
+            group_id=9,
+            group_name="esc",
+            group_member=[{"type": "role", "value": "责任人"}],
+            notice_config=[{"msg_type": "rtx"}, {"msg_type": "mail"}],
+            wecom_groups=[{"chat_id": "chat-1", "bot_key": "b1"}],
+        )
+        snapshot = build_target_snapshot(escalation=[group], risk=risk, operators=["alice"])
+        risk.notice_target_snapshot = snapshot
+        self.assertEqual(snapshot["escalation"][0]["raw_members"], [{"type": "role", "value": "责任人"}])
+        self.assertEqual(snapshot["escalation"][0]["members"], [{"type": "user", "value": "alice"}])
+        # 处理人变更为 bob 后，升级批次按最新处理人重建并保留 rtx/mail/wecom_group 渠道
+        with mock.patch("services.web.risk.notice_target.is_wecom_group_enabled", return_value=True), mock.patch(
+            "services.web.risk.notice_target.is_external_email_enabled", return_value=False
+        ):
+            batches = build_notice_batches(risk, "escalation", operators=["bob"])
+        by_channel = {batch["channel"]: batch for batch in batches}
+        self.assertEqual(set(by_channel), {"rtx", "mail", "wecom_group"})
+        self.assertEqual(by_channel["rtx"]["receivers"], ["bob"])
+        self.assertEqual(by_channel["mail"]["receivers"], ["bob"])
+        self.assertEqual(by_channel["wecom_group"]["receivers"][0]["chat_id"], "chat-1")
+
+
+class NoticeLifecycleTests(SimpleTestCase):
+    """sync_notice_lifecycle：事件角色映射、处理人上下文取新旧值、多角色批次。"""
+
+    def _risk(self, **kwargs):
+        defaults = {
+            "risk_id": "risk-1",
+            "scene_id": 1,
+            "is_deleted": False,
+            "status": "await_process",
+            "risk_label": "normal",
+            "current_operator": ["bob"],
+            "operator": ["alice"],
+            "confirmer": [],
+            "notice_group_snapshot": [],
+            "notice_users": ["fan"],
+            "save": mock.Mock(),
+            "notice_target_snapshot": {
+                "processor": [
+                    {
+                        "group_id": 1,
+                        "group_name": "g",
+                        "members": [],
+                        "raw_members": [{"type": "role", "value": "责任人"}],
+                        "channels": [{"msg_type": "mail"}],
+                        "wecom_groups": [],
+                    }
+                ],
+                "follower": [
+                    {
+                        "group_id": 2,
+                        "group_name": "f",
+                        "members": [{"type": "user", "value": "fan"}],
+                        "raw_members": [{"type": "user", "value": "fan"}],
+                        "channels": [{"msg_type": "mail"}],
+                        "wecom_groups": [],
+                    }
+                ],
+            },
+        }
+        defaults.update(kwargs)
+        return SimpleNamespace(**defaults)
+
+    def _make_handler(self, cls_name, risk, before_clear=None, event_type=None, close_reason=None):
+        handler = type(
+            cls_name,
+            (),
+            {
+                "risk": risk,
+                "close_reason": close_reason,
+                "_notice_operators_before_clear": before_clear,
+            },
+        )()
+        # 复用真实方法实现：绑定自 RiskFlowBaseHandler
+        from services.web.risk.handlers.ticket import RiskFlowBaseHandler
+
+        handler.sync_notice_lifecycle = RiskFlowBaseHandler.sync_notice_lifecycle.__get__(handler)
+        handler._resolve_notice_operators = RiskFlowBaseHandler._resolve_notice_operators.__get__(handler)
+        handler.get_notice_roles = RiskFlowBaseHandler.get_notice_roles.__get__(handler)
+        handler.get_notice_event_type = RiskFlowBaseHandler.get_notice_event_type.__get__(handler)
+        handler.get_notice_source_id = RiskFlowBaseHandler.get_notice_source_id.__get__(handler)
+        return handler
+
+    def test_trans_operator_uses_new_operator_and_both_roles(self):
+        # 转单：使用更新后 current_operator 重建处理人快照，并同时发送处理人 + 关注人
+        risk = self._risk(current_operator=["bob"])
+        handler = self._make_handler("TransOperator", risk, before_clear=["alice"])
+        emit = mock.Mock()
+        with mock.patch("apps.notice.send_service.emit_notice_event", emit), mock.patch(
+            "services.web.risk.deadline.start_deadline"
+        ), mock.patch("services.web.risk.deadline.get_current_cycle_no", return_value=1), mock.patch(
+            "services.web.risk.notice_target.is_wecom_group_enabled", return_value=False
+        ), mock.patch(
+            "services.web.risk.notice_target.is_external_email_enabled", return_value=False
+        ):
+            handler.sync_notice_lifecycle()
+        self.assertEqual(risk.notice_target_snapshot["processor"][0]["members"], [{"type": "user", "value": "bob"}])
+        batches = emit.call_args.kwargs["batches"]
+        receivers = [r for b in batches if b["channel"] == "mail" for r in b["receivers"]]
+        self.assertIn("bob", receivers)
+        self.assertIn("fan", receivers)
+
+    def test_close_risk_uses_before_clear_operators_and_follower(self):
+        # 关单：current_operator 已清空，使用清空前处理人；同时发关注人
+        risk = self._risk(status="closed", current_operator=[])
+        handler = self._make_handler("CloseRisk", risk, before_clear=["alice"], close_reason="manual_close")
+        emit = mock.Mock()
+        with mock.patch("apps.notice.send_service.emit_notice_event", emit), mock.patch(
+            "services.web.risk.deadline.stop_deadline"
+        ), mock.patch("services.web.risk.deadline.get_current_cycle_no", return_value=1), mock.patch(
+            "services.web.risk.notice_target.is_wecom_group_enabled", return_value=False
+        ), mock.patch(
+            "services.web.risk.notice_target.is_external_email_enabled", return_value=False
+        ):
+            handler.sync_notice_lifecycle()
+        self.assertEqual(emit.call_args.kwargs["event_type"], "close_misreport")
+        batches = emit.call_args.kwargs["batches"]
+        receivers = [r for b in batches if b["channel"] == "mail" for r in b["receivers"]]
+        self.assertEqual(receivers, ["alice", "fan"])
+        # 不应用空 current_operator 覆盖 processor 快照
+        self.assertEqual(risk.notice_target_snapshot["processor"][0]["members"], [{"type": "user", "value": "alice"}])
+
+    def test_auto_close_does_not_emit_notice(self):
+        risk = self._risk(status="closed", current_operator=[])
+        handler = self._make_handler("CloseRisk", risk, before_clear=["alice"], close_reason="auto_close")
+        emit = mock.Mock()
+        with mock.patch("apps.notice.send_service.emit_notice_event", emit), mock.patch(
+            "services.web.risk.deadline.stop_deadline"
+        ), mock.patch("services.web.risk.deadline.get_current_cycle_no", return_value=1):
+            handler.sync_notice_lifecycle()
+        emit.assert_not_called()
+
+    def test_confirm_event_only_confirmer(self):
+        risk = self._risk(status="await_process", confirmer=["carol"])
+        handler = type("Dummy", (), {"risk": risk})()
+        from services.web.risk.handlers.ticket import RiskFlowBaseHandler
+
+        handler.get_notice_roles = RiskFlowBaseHandler.get_notice_roles.__get__(handler)
+        self.assertEqual(handler.get_notice_roles("confirm"), ["confirmer"])
+        self.assertEqual(handler.get_notice_roles("overdue"), ["processor"])
+        self.assertEqual(handler.get_notice_roles("escalate"), ["processor"])
+        self.assertEqual(handler.get_notice_roles("risk_process"), ["processor", "follower"])
+        self.assertEqual(handler.get_notice_roles("close_misreport"), ["processor", "follower"])
+        self.assertEqual(handler.get_notice_roles("package_failed"), ["processor", "follower"])
+
+
 class DispatchOneInstanceTests(SimpleTestCase):
     def _risk(self):
         return SimpleNamespace(
@@ -441,9 +817,11 @@ class DispatchOneInstanceTests(SimpleTestCase):
             scene_id=1,
             is_deleted=False,
             current_operator=[],
+            operator=[],
             confirmer=[],
             notice_group_snapshot=[],
             notice_users=[],
+            save=mock.Mock(),
             notice_target_snapshot={
                 "processor": [
                     {
@@ -552,3 +930,4 @@ class DispatchOneInstanceTests(SimpleTestCase):
         batch_channels = {batch["channel"] for batch in emit.call_args.kwargs["batches"]}
         self.assertEqual(batch_channels, {"rtx"})
         self.assertEqual(risk.notice_target_snapshot["escalation"][0]["group_id"], 2)
+        risk.save.assert_called()

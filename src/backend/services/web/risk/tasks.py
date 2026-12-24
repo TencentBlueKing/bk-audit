@@ -1447,11 +1447,7 @@ DISPATCH_INSTANCE_BATCH_SIZE = 200
 
 def _build_escalation_batches(risk: Risk, instance: RiskDeadlineInstance, scene_id: int) -> list:
     """构建升级通知批次：优先走 notice_target_snapshot.escalation；无快照时按升级组现查并固化。"""
-    from services.web.risk.notice_target import (
-        build_group_snapshot,
-        get_groups_by_ids,
-        sync_escalation_snapshot,
-    )
+    from services.web.risk.notice_target import build_group_snapshot, get_groups_by_ids
 
     batches = build_notice_batches(risk, "escalation", scene_id=scene_id)
     if batches:
@@ -1463,11 +1459,12 @@ def _build_escalation_batches(risk: Risk, instance: RiskDeadlineInstance, scene_
     group = groups[0] if groups else None
     if group is None:
         return []
-    # 存量风险无 escalation 快照：即时固化后走统一构建逻辑（保留组配置的渠道）
+    # 存量风险无 escalation 快照：即时固化（保留组配置的渠道与原始模板）并落库，避免每次重建
     snapshot = dict(risk.notice_target_snapshot or {})
-    snapshot["escalation"] = [build_group_snapshot(group, risk=risk)]
+    operators = list(getattr(risk, "operator", None) or [])
+    snapshot["escalation"] = [build_group_snapshot(group, risk=risk, operators=operators)]
     risk.notice_target_snapshot = snapshot
-    sync_escalation_snapshot(risk, group)
+    risk.save(update_fields=["notice_target_snapshot"])
     return build_notice_batches(risk, "escalation", scene_id=scene_id)
 
 

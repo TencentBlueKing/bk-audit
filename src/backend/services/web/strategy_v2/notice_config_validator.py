@@ -20,6 +20,7 @@ from typing import Any, Dict, List
 from django.utils.translation import gettext
 
 VALID_DURATION_UNITS = {"hour", "day"}
+VALID_VALUE_TYPES = {"fixed", "field"}
 VALID_TEMPLATE_CHANNELS = {"rtx", "mail", "sms", "voice"}
 VALID_TEMPLATE_MODES = {"default", "custom"}
 
@@ -40,13 +41,33 @@ def _check_positive_int(value: Any, empty_msg: str, invalid_msg: str) -> None:
         raise NoticeConfigError(gettext(invalid_msg))
 
 
+def _validate_numeric_item(item: dict, number_key: str, **kwargs) -> None:
+    """
+    校验数值项（duration.value / reminder.interval / escalation.delay）。
+
+    - value_type=fixed（默认）：number_key 必须为正整数；
+    - value_type=field：token 必填（指向事件字段名），解析不到或非法时运行期回退全局默认值。
+    兼容旧配置：未传 value_type 且 number_key 为正整数即合法。
+    """
+    value_type = item.get("value_type") or "fixed"
+    if value_type not in VALID_VALUE_TYPES:
+        raise NoticeConfigError(gettext("value_type 仅支持 fixed/field"))
+    if value_type == "field":
+        token = item.get("token")
+        if not isinstance(token, str) or not token.strip():
+            raise NoticeConfigError(gettext("value_type=field 时必须填写事件字段 token"))
+        return
+    _check_positive_int(item.get(number_key), kwargs["empty_msg"], kwargs["invalid_msg"])
+
+
 def _validate_duration(duration: Any) -> None:
     if not isinstance(duration, dict):
         raise NoticeConfigError(gettext("启用时限时必须填写完成时限 duration"))
-    _check_positive_int(
-        duration.get("value"),
-        "完成时限必须填写 value",
-        "完成时限必须为正整数",
+    _validate_numeric_item(
+        duration,
+        "value",
+        empty_msg="完成时限必须填写 value",
+        invalid_msg="完成时限必须为正整数",
     )
     if duration.get("unit") not in VALID_DURATION_UNITS:
         raise NoticeConfigError(gettext("完成时限 unit 仅支持 hour/day"))
@@ -55,10 +76,11 @@ def _validate_duration(duration: Any) -> None:
 def _validate_reminder(reminder: Any) -> None:
     if not isinstance(reminder, dict):
         raise NoticeConfigError(gettext("催单配置必须为对象"))
-    _check_positive_int(
-        reminder.get("interval"),
-        "催单必须填写间隔 interval",
-        "催单间隔必须为正整数",
+    _validate_numeric_item(
+        reminder,
+        "interval",
+        empty_msg="催单必须填写间隔 interval",
+        invalid_msg="催单间隔必须为正整数",
     )
     if reminder.get("unit") not in VALID_DURATION_UNITS:
         raise NoticeConfigError(gettext("催单单位仅支持 hour/day"))
@@ -73,10 +95,11 @@ def _validate_escalation(escalation: Any) -> None:
         raise NoticeConfigError(gettext("升级配置必须为对象"))
     if not escalation.get("enabled"):
         return
-    _check_positive_int(
-        escalation.get("delay"),
-        "启用升级时必须填写延迟 delay",
-        "升级延迟必须为正整数",
+    _validate_numeric_item(
+        escalation,
+        "delay",
+        empty_msg="启用升级时必须填写延迟 delay",
+        invalid_msg="升级延迟必须为正整数",
     )
     if escalation.get("unit") not in VALID_DURATION_UNITS:
         raise NoticeConfigError(gettext("升级单位仅支持 hour/day"))

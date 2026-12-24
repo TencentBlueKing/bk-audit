@@ -40,8 +40,6 @@ from apps.permission.handlers.actions import ActionEnum
 from apps.sops.constants import SOPSTaskStatus
 from core.exceptions import RiskStatusInvalid
 from services.web.risk.constants import (
-    DEFAULT_RISK_OPERATE_NOTICE_CONFIG,
-    RISK_OPERATE_NOTICE_CONFIG_KEY,
     SECURITY_PERSON_KEY,
     ApproveTicketFields,
     BkSecPushStatus,
@@ -345,8 +343,11 @@ class RiskFlowBaseHandler:
         """
         新链路生命周期钩子：首次进入待处理启动计时，关单/误报停止计时，并触发事件通知。
 
-        与既有 enable_notice 发送逻辑并存，直至旧链路下线；统一走 A 的 emit_notice_event。
-        通知异常只记录日志、不向上抛出，避免阻断风险流转事务。
+        统一走 A 的 emit_notice_event；通知异常只记录日志、不向上抛出，避免阻断风险流转事务。
+        事件接收角色：
+        - risk_process / close_misreport / package_failed：处理人 + 关注人（同渠道同人去重，处理人优先）；
+        - confirm：仅确认人；
+        - overdue / escalate：仅处理人 / 升级组。
         """
         from apps.notice.send_service import emit_notice_event
         from services.web.risk.deadline import (
@@ -369,18 +370,19 @@ class RiskFlowBaseHandler:
             if self.risk.status == RiskStatus.CLOSED:
                 stop_deadline(self.risk.risk_id)
 
-            # 通知的处理器：关单/误报会在 update_operator 清空 current_operator，需使用清空前的处理人
-            notify_operators = list(getattr(self, "_notice_operators_before_clear", None) or [])
+            # 通知的处理人上下文：仅清空 current_operator 的事件（关单/误报）使用清空前的处理人，
+            # 其余事件使用更新后的 current_operator。
+            notify_operators = self._resolve_notice_operators()
 
-            # 处理人变更后同步处理人快照（role 成员按最新处理人重算）
+            # 处理人变更后同步处理人快照（基于原始成员模板 + 最新处理人重建）
             if sync_processor_snapshot(self.risk, operators=notify_operators):
                 self.risk.save(update_fields=["notice_target_snapshot"])
 
             event_type = self.get_notice_event_type()
             if not event_type:
                 return
-            role = "confirmer" if event_type == EventType.CONFIRM.value else "processor"
-            batches = build_notice_batches(self.risk, role, operators=notify_operators, scene_id=self.risk.scene_id)
+            roles = self.get_notice_roles(event_type)
+            batches = build_notice_batches(self.risk, roles, operators=notify_operators, scene_id=self.risk.scene_id)
             if not batches:
                 return
             emit_notice_event(
@@ -394,12 +396,33 @@ class RiskFlowBaseHandler:
         except Exception as err:  # NOCC:broad-except(通知失败不阻断风险流转)
             logger.exception("[NoticeLifecycle] risk_id=%s err=%s", self.risk.risk_id, err)
 
+    def _resolve_notice_operators(self) -> List[str]:
+        """
+        解析本次事件使用的处理人上下文。
+
+        - 清空 current_operator 的事件（CloseRisk/MisReport/ConfirmAsMisReport）使用更新前处理人；
+        - 其余事件（NewRisk/TransOperator/ReOpen/ForApprove/AutoProcess/OperateFailed）使用更新后处理人；
+        - CustomProcess 等未变更处理人的事件沿用当前 current_operator。
+        """
+        name = self.__class__.__name__
+        if name in ("CloseRisk", "MisReport", "ConfirmAsMisReport"):
+            return list(getattr(self, "_notice_operators_before_clear", None) or [])
+        return list(self.risk.current_operator or [])
+
+    def get_notice_roles(self, event_type: str) -> List[str]:
+        """按事件类型返回接收角色（有序：处理人在前，同渠道同人优先处理人）。"""
+        if event_type == EventType.CONFIRM.value:
+            return ["confirmer"]
+        if event_type in (EventType.OVERDUE.value, EventType.ESCALATE.value):
+            return ["processor"]
+        return ["processor", "follower"]
+
     def get_notice_event_type(self) -> Optional[str]:
         """按 handler 类别映射业务事件类型；无对应事件返回 None。"""
         name = self.__class__.__name__
         if name in ("NewRisk", "ReOpen", "ReOpenMisReport", "TransOperator"):
             return EventType.RISK_PROCESS.value
-        if name in ("CloseRisk", "MisReport"):
+        if name in ("CloseRisk", "MisReport", "ConfirmAsMisReport"):
             # 仅 manual_close / misreport 发通知；auto_close / whitelist_close 只停计时
             if self.close_reason not in CloseReason.need_notice():
                 return None
@@ -567,20 +590,12 @@ class RiskFlowBaseHandler:
     def notice_current_operator(self) -> None:
         """
         通知当前责任人
+
+        DEPRECATED: 旧链路（Apps Notice 聚合发送）已停用。处理人通知改由新链路
+        sync_notice_lifecycle 的 emit_notice_event(risk_process) 发送；
+        保留空实现仅供旧测试/调用方兼容，不再写入旧链路日志。
         """
-
-        if not self.enable_notice or not self.risk.current_operator or not isinstance(self.risk.current_operator, list):
-            return
-
-        # 初始化虚拟通知组
-        notice_group = NoticeGroup(
-            group_member=self.risk.current_operator,
-            notice_config=GlobalMetaConfig.get(
-                RISK_OPERATE_NOTICE_CONFIG_KEY, default=DEFAULT_RISK_OPERATE_NOTICE_CONFIG
-            ),
-        )
-        # 构造通知内容
-        RiskHandler.send_notice(risk=self.risk, notice_groups=[notice_group], is_todo=True)
+        logger.debug("[NoticeCurrentOperatorSkipped] legacy notice disabled, risk_id=%s", self.risk.risk_id)
 
 
 def _skip_status_update_if_closed(risk_id: str, flow: str) -> bool:
