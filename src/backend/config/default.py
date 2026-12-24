@@ -196,7 +196,9 @@ APIGW_DEFINITION_SETTINGS = {"BK_APIGW_NAME": BK_APIGW_NAME}
 USE_APIGW = strtobool(os.getenv("BKAPP_USE_APIGW", "False"))
 
 # ESB配置
-BK_COMPONENT_API_URL = os.getenv("BKAPP_BK_COMPONENT_API_URL", os.getenv("BK_COMPONENT_API_URL"))
+BK_COMPONENT_API_URL = os.getenv(
+    "BKAPP_BK_COMPONENT_API_URL", os.getenv("BK_COMPONENT_API_URL", "https://bkapi.bkop.woa.com")
+)
 
 BK_CW_AITSM_APIGW_NAME = os.getenv("BKAPP_BK_CW_AITSM_APIGW_NAME", "cw-aitsm")
 BK_USER_APIGW_NAME = os.getenv("BKAPP_BK_USER_APIGW_NAME", "bk-user")
