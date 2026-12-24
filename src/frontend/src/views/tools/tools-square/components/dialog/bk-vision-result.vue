@@ -74,7 +74,7 @@
   }
 
   interface Error {
-    data: Record<string, any>,
+    data?: Record<string, any> | null,
     message: string,
     status: number
   }
@@ -174,12 +174,13 @@
 
   // 错误处理
   const handleError = (_type: 'dashboard' | 'chart' | 'action' | 'others', err: Error) => {
-    if (err.data.code === '9900403') {
+    if (err.data?.code === '9900403') {
       const iamResult = new IamApplyDataModel(err.data.data || {});
       // 页面展示没权限提示
       emitBus('permission-page', iamResult);
     } else {
-      messageError(err.message);
+      const message = err.data?.message;
+      messageError(typeof message === 'string' && message.trim() ? message : err.message);
     }
   };
 
