@@ -467,14 +467,14 @@ export const collectJsonPaths = (value: unknown, prefix = ''): string[] => {
   if (Array.isArray(value)) {
     return value.flatMap((item, index) => {
       const path = `${prefix}[${index}]`;
-      if (item && typeof item === 'object') return [path, ...collectJsonPaths(item, path)];
+      if (item && typeof item === 'object') return collectJsonPaths(item, path);
       return [path];
     });
   }
   if (value && typeof value === 'object') {
     return Object.entries(value as Record<string, unknown>).flatMap(([key, child]) => {
       const path = prefix ? `${prefix}.${key}` : key;
-      if (child && typeof child === 'object') return [path, ...collectJsonPaths(child, path)];
+      if (child && typeof child === 'object') return collectJsonPaths(child, path);
       return [path];
     });
   }

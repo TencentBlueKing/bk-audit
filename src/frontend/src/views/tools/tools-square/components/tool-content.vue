@@ -67,12 +67,18 @@
             </div>
           </bk-form>
           <div v-if="source === ''">
-            <bk-button
-              :loading="analysisLocked"
-              theme="primary"
-              @click.stop="submit" style="margin-right: var(--bk-theme-space-8)">
-              {{ usage.actionText }}
-            </bk-button>
+            <span
+              class="query-action-wrap"
+              :class="{ 'is-busy': analysisLocked }">
+              <bk-button
+                class="query-action-btn"
+                :class="{ 'is-busy': analysisLocked }"
+                :loading="analysisLocked"
+                theme="primary"
+                @click.stop="submit">
+                {{ usage.actionText }}
+              </bk-button>
+            </span>
             <bk-button
               :disabled="analysisLocked"
               @click.stop="handleReset" style="margin-right: var(--bk-theme-space-8)">
@@ -106,7 +112,7 @@
             </bk-button>
           </div>
           <bk-alert
-            v-if="isApiTool && analysisPhase === 'success'"
+            v-if="isApiTool && analysisPhase === 'success' && usageScene !== 'data_query'"
             class="analysis-done-alert"
             theme="success">
             <template #icon>
@@ -117,7 +123,7 @@
             <template #title>
               <span>已完成{{ usage.actionText }}，耗时 {{ elapsedText }}</span>
               <bk-button
-                v-if="activeExecutionId"
+                v-if="activeExecutionId && usageScene !== 'data_query'"
                 class="phase-link"
                 text
                 theme="primary"
@@ -153,11 +159,11 @@
                 class="phase-spinner"
                 type="loading" />
               <div class="phase-title">{{ usage.actionText }}中...</div>
-              <div class="phase-desc">任务完成后自动显示结果</div>
+              <div class="phase-desc">{{ usage.actionText }}完成后自动显示结果</div>
               <div class="phase-meta">
                 <span class="phase-time">已耗时 <b>{{ elapsedText || '--' }}</b></span>
                 <bk-button
-                  v-if="activeExecutionId"
+                  v-if="activeExecutionId && usageScene !== 'data_query'"
                   class="phase-link"
                   text
                   theme="primary"
@@ -203,7 +209,7 @@
               <div class="phase-meta">
                 <span class="phase-time">耗时 <b>{{ elapsedText }}</b></span>
                 <bk-button
-                  v-if="activeExecutionId"
+                  v-if="activeExecutionId && usageScene !== 'data_query'"
                   class="phase-link"
                   text
                   theme="primary"
@@ -279,10 +285,11 @@
     :refill-locked="analysisLocked || entryQuerying"
     :scene="usageScene || 'data_query'"
     :business-labels="businessLabels"
+    :show-detail="usageScene !== 'data_query'"
     @detail="openHistoryDetail"
     @refill="refillHistory"
     @retry="loadHistory"
-    @update:is-show="historyShow = $event" />
+    @update:is-show="onHistoryShowChange" />
   <task-detail-drawer
     audience="plaza"
     :error="detailError"
@@ -293,7 +300,7 @@
     :show-mask="!historyShow"
     :business-labels="businessLabels"
     @preview="openReport"
-    @update:is-show="detailShow = $event" />
+    @update:is-show="onDetailShowChange" />
   <report-preview-drawer
     :file="previewFile"
     :is-show="reportShow"
@@ -481,7 +488,7 @@
   const showResultArea = computed(() => !resultLocked.value
     && (!isApiTool.value || analysisPhase.value === 'success'));
   const failureTitle = computed(() => (
-    analysisPhase.value === 'timeout' ? '任务超时' : `${usage.value.actionText}失败`
+    analysisPhase.value === 'timeout' ? `${usage.value.actionText}超时` : `${usage.value.actionText}失败`
   ));
   const analysisReason = ref('');
   const resultHasFields = ref(false);
@@ -595,7 +602,7 @@
       || (detail?.status === 'submit_unknown'
         ? '提交结果未知，请到历史记录确认'
         : (status === 'timeout'
-          ? '任务超时，请稍后重新分析'
+          ? `${usage.value.actionText}超时，请稍后重新${usage.value.actionText}`
           : '工具执行失败，请联系场景管理员处理'));
   };
 
@@ -951,7 +958,7 @@
     } else {
       analysisPhase.value = timeout ? 'timeout' : 'failed';
       analysisReason.value = failureText || (timeout
-        ? '任务超时，请稍后重新分析'
+        ? `${usage.value.actionText}超时，请稍后重新${usage.value.actionText}`
         : '工具执行失败，请联系场景管理员处理');
     }
   };
@@ -985,7 +992,7 @@
       publishExecutionDetail(detail);
     } catch (error: any) {
       if (ticket !== detailTicket) return;
-      detailError.value = error?.message || '任务详情读取失败';
+      detailError.value = error?.message || '详情读取失败';
     } finally {
       if (ticket === detailTicket) detailLoading.value = false;
     }
@@ -998,6 +1005,19 @@
     detailError.value = '';
     openedDetailId.value = '';
   });
+
+  const onHistoryShowChange = (show: boolean) => {
+    historyShow.value = show;
+    if (!show) {
+      detailShow.value = false;
+      reportShow.value = false;
+    }
+  };
+
+  const onDetailShowChange = (show: boolean) => {
+    detailShow.value = show;
+    if (!show) reportShow.value = false;
+  };
 
   const openCurrentDetail = () => {
     if (!activeExecutionId.value) return;
@@ -1145,6 +1165,24 @@
   display: flex;
   gap: 19px;
   align-items: center;
+}
+
+.query-action-wrap {
+  display: inline-flex;
+  margin-right: var(--bk-theme-space-8);
+}
+
+.query-action-wrap.is-busy {
+  cursor: not-allowed;
+}
+
+.query-action-btn.is-busy {
+  pointer-events: none;
+}
+
+.query-action-btn.is-busy:active,
+.query-action-btn.is-busy:hover {
+  filter: none;
 }
 
 .history-entry {
@@ -1415,7 +1453,7 @@
     }
 
     .top-search-table-title {
-      margin-bottom: var(--bk-theme-space-8);
+      margin-bottom: var(--bk-theme-space-16);
       font-size: 12px;
       line-height: 20px;
       letter-spacing: 0;

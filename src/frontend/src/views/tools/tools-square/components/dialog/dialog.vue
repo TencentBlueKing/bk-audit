@@ -1089,7 +1089,7 @@
     margin-top: var(--bk-theme-space-12);
 
     .top-search-table-title {
-      margin-bottom: var(--bk-theme-space-8);
+      margin-bottom: var(--bk-theme-space-16);
       font-size: 12px;
       line-height: 20px;
       letter-spacing: 0;

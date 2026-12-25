@@ -199,7 +199,6 @@
   } from '@/utils/assist/scene-system-params';
   import {
     buildSearchValuesCacheKey,
-    clearSearchValuesCacheByUid,
     getSearchItemDefaultValue,
   } from '@/views/tools/tools-square/utils/search-item-default';
   import {
@@ -1332,11 +1331,7 @@
     window.open(routeData.href, '_blank');
   };
 
-  // smart_page（审计用户画像）查询状态在 sessionStorage 中按 toolUid 区分存储的 key 前缀
-  // 关闭工具 tab 时清理对应 key，避免下次打开时仍恢复上次输入
-  const STORAGE_KEY_PROFILE_QUERY_PREFIX = 'tool_audit_profile_query_';
-
-  // 监听工具列表变化，清理已关闭工具的缓存数据
+  // 监听工具列表变化，只清运行时实例。查询参数留给下次打开回填。
   watch(
     () => props.toolList,
     (newList) => {
@@ -1346,7 +1341,6 @@
         if (!activeUids.has(uid)) {
           delete toolDetailMap.value[uid];
           delete searchListMap.value[uid];
-          searchValuesMap.value = clearSearchValuesCacheByUid(searchValuesMap.value, uid);
           delete toolContentRefs.value[uid];
         }
       });
@@ -1358,23 +1352,6 @@
           delete gameDetailToolUidMap.value[uid];
         }
       });
-      // 清理已关闭的 smart_page 工具在 sessionStorage 中保存的查询输入
-      // key 格式为 前缀 + uid[:scene:xx | :system:xx]
-      try {
-        Object.keys(sessionStorage)
-          .filter(key => key.startsWith(STORAGE_KEY_PROFILE_QUERY_PREFIX))
-          .forEach((key) => {
-            const cacheKey = key.slice(STORAGE_KEY_PROFILE_QUERY_PREFIX.length);
-            if (!cacheKey) return;
-            const stillOpen = [...activeUids].some(uid => cacheKey === uid || cacheKey.startsWith(`${uid}:`));
-            if (!stillOpen) {
-              sessionStorage.removeItem(key);
-            }
-          });
-      } catch {
-        // 静默处理
-      }
-      syncSearchValuesToStorage();
     },
     { deep: true },
   );

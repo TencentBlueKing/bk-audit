@@ -17,7 +17,7 @@
     :show-footer="false"
     show-header-slot
     title=""
-    :quick-close="false"
+    :quick-close="true"
     :show-mask="showMask"
     :width="960"
     :z-index="100020"

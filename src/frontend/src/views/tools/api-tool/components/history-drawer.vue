@@ -18,7 +18,7 @@
   <audit-sideslider
     :is-show="isShow"
     :show-footer="false"
-    :quick-close="false"
+    :quick-close="true"
     :title="drawerTitle"
     :width="analysis ? 1280 : 960"
     :z-index="100000"
@@ -98,16 +98,17 @@
 </template>
 <script setup lang="tsx">
   import tippy, { type Instance, type SingleTarget } from 'tippy.js';
-  import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+  import { computed, nextTick, onUnmounted, ref, watch } from 'vue';
 
-  import ShowTooltipsText from '@components/show-tooltips-text/index.vue';
   import TableSkeleton from '@components/table-skeleton/index.vue';
   import TdesignList from '@components/tdesign-list/index.vue';
 
   import { mapExecution, resolveToolElapsed } from '../execution-map';
   import { executionListOrigin, subscribeExecutionDetail } from '../execution-sync';
-  import { displayGameBusinessValue, type GameBusinessLabelMap } from '../game-business-label';
+  import { type GameBusinessLabelMap } from '../game-business-label';
   import { usageCopy, type ResultFile } from '../ui-extension';
+
+  import HistoryConditionTags from './history-condition-tags.vue';
 
   export type RecordAudience = 'plaza' | 'debug';
 
@@ -161,12 +162,15 @@
     refillLocked?: boolean;
     /** 游戏业务 ID 到显示名。只影响条件展示，不改回填值。 */
     businessLabels?: GameBusinessLabelMap;
+    /** 数据查询不展示任务详情入口 */
+    showDetail?: boolean;
   }>(), {
     audience: 'plaza',
     loading: false,
     error: '',
     refillLocked: false,
     businessLabels: () => ({}),
+    showDetail: true,
   });
 
   const emit = defineEmits<Emits>();
@@ -203,19 +207,6 @@
       : record;
     statusPatch.value = { ...statusPatch.value, [record.id]: next };
   });
-  const hoverKey = ref('');
-  let popTimer: number | undefined;
-  let pointerDown = false;
-  const markPointerDown = () => {
-    pointerDown = true;
-  };
-  const markPointerUp = () => {
-    pointerDown = false;
-  };
-  const popStillHovered = () => Boolean(
-    document.querySelector('.history-condition-pop:hover')
-    || document.querySelector('[data-tippy-root]:hover'),
-  );
   let failTip: Instance | null = null;
   const hideFailTip = () => {
     failTip?.destroy();
@@ -239,25 +230,6 @@
     });
     failTip.show();
   };
-  const openPop = (key: string) => {
-    window.clearTimeout(popTimer);
-    hoverKey.value = key;
-  };
-  const closePop = (key: string) => {
-    window.clearTimeout(popTimer);
-    const tryClose = () => {
-      // 选中文字时指针可能暂时离开浮层，松手前不要收起，方便复制。
-      if (pointerDown || popStillHovered()) {
-        popTimer = window.setTimeout(tryClose, 200);
-        return;
-      }
-      if (hoverKey.value === key) hoverKey.value = '';
-    };
-    popTimer = window.setTimeout(tryClose, 200);
-  };
-  const keepPop = () => {
-    window.clearTimeout(popTimer);
-  };
   const now = ref(Date.now());
   const listedRows = ref<HistoryRecord[]>([]);
   let durationTimer: number | undefined;
@@ -277,16 +249,9 @@
       now.value = Date.now();
     }, 1000);
   }, { immediate: true });
-  onMounted(() => {
-    window.addEventListener('pointerdown', markPointerDown, true);
-    window.addEventListener('pointerup', markPointerUp, true);
-  });
   onUnmounted(() => {
     stopDurationTimer();
     stopHistoryPoll();
-    window.clearTimeout(popTimer);
-    window.removeEventListener('pointerdown', markPointerDown, true);
-    window.removeEventListener('pointerup', markPointerUp, true);
     hideFailTip();
     stopExecutionSync();
   });
@@ -323,65 +288,13 @@
     return '失败';
   };
 
-  const conditionValue = (item: HistoryCondition) => (
-    displayGameBusinessValue(item.rawName, item.value, props.businessLabels || {}) || '--'
-  );
-
   const renderConditions = (row: HistoryRecord) => {
     const conditions = row.conditions.filter(item => !item.hidden);
     if (!conditions.length) return '--';
     return (
-      <span class="history-tags audit-tag-no-ellipsis">
-        {conditions.map((item) => {
-          const key = `${row.id}-${item.label}`;
-          return (
-            <bk-popover
-              key={key}
-              arrow
-              boundary="body"
-              clickContentAutoHide={false}
-              disableOutsideClick
-              extCls="history-condition-pop"
-              isShow={hoverKey.value === key}
-              padding={0}
-              placement="bottom"
-              theme="light"
-              trigger="manual"
-              zIndex={100030}
-              v-slots={{
-                default: () => (
-                  <bk-tag
-                    class="audit-tag-no-ellipsis"
-                    onMouseenter={() => openPop(key)}
-                    onMouseleave={() => closePop(key)}>
-                    {`${item.label} ${conditionValue(item)}`}
-                  </bk-tag>
-                ),
-                content: () => (
-                  <div
-                    class="history-pop"
-                    onMouseenter={keepPop}
-                    onMouseleave={() => closePop(key)}>
-                    {conditions.map(condition => (
-                      <div class="history-pop-row" key={`${key}-${condition.label}`}>
-                        <div class="history-pop-label">
-                          <ShowTooltipsText
-                            data={condition.label}
-                            maxWidth={320} />
-                          <span>：</span>
-                        </div>
-                        <ShowTooltipsText
-                          class="history-pop-value"
-                          data={conditionValue(condition)}
-                          maxWidth={320} />
-                      </div>
-                    ))}
-                  </div>
-                ),
-              }} />
-          );
-        })}
-      </span>
+      <HistoryConditionTags
+        businessLabels={props.businessLabels}
+        conditions={conditions} />
     );
   };
 
@@ -398,9 +311,9 @@
       || Object.values(patch).some(row => row.status === 'running' && !listedIds.has(row.id));
     const refillTip = (row: HistoryRecord) => {
       if (row.status === 'running') {
-        return analysis.value ? '任务进行中暂不可重新分析' : '任务进行中暂不可重新查询';
+        return analysis.value ? '分析进行中暂不可重新分析' : '查询进行中暂不可重新查询';
       }
-      if (hasRunningExecution) return '已有任务正在执行中';
+      if (hasRunningExecution) return analysis.value ? '已有分析正在执行中' : '已有查询正在执行中';
       return '';
     };
     return [
@@ -463,12 +376,14 @@
       {
         title: '操作',
         colKey: 'ops',
-        width: showRefill ? 180 : 120,
+        width: showRefill ? (props.showDetail ? 180 : 120) : (props.showDetail ? 120 : 100),
         cell: (_: unknown, { row }: { row: HistoryRecord }) => {
           const current = currentRow(row);
           return (
           <span class="history-ops">
-            <bk-button text theme="primary" onClick={() => emit('detail', current)}>查看详情</bk-button>
+            {props.showDetail ? (
+              <bk-button text theme="primary" onClick={() => emit('detail', current)}>查看详情</bk-button>
+            ) : null}
             {showRefill ? (
               <span
                 class="history-refill"
@@ -603,10 +518,22 @@
     z-index: 100050 !important;
   }
 
+  :deep(.history-tags-host) {
+    display: flex;
+    width: 100%;
+    height: 42px;
+    margin: -8px 0;
+  }
+
   :deep(.history-tags) {
     display: inline-flex;
-    flex-wrap: wrap;
-    gap: var(--bk-theme-space-4);
+    width: max-content;
+    max-width: 100%;
+    height: 42px;
+  }
+
+  :deep(td:has(.history-tags-host)) {
+    height: 42px;
   }
 
   :deep(th.history-duration-col),
