@@ -62,6 +62,32 @@ class NoticeGroupCompatibilityTests(SimpleTestCase):
         self.assertEqual(set(members), {"alice", "bob", "carol", "leader"})
         self.assertEqual(set(IgnoreMemberVariableParser().parse_groups([group])), {"bob", "carol"})
 
+    def test_risk_parser_filters_email_but_snapshot_keeps_it(self):
+        group = NoticeGroup(
+            group_id=1,
+            group_name="mixed",
+            group_member=[
+                {"type": "user", "value": "bob"},
+                {"type": "email", "value": "a@example.com"},
+            ],
+            notice_config=[{"msg_type": "mail"}],
+            description="",
+        )
+        risk = SimpleNamespace(operator=["alice"])
+        self.assertEqual(set(RiskNoticeParser(risk=risk).parse_groups([group])), {"bob"})
+        snapshot = RiskNoticeParser(risk=risk).parse_groups_snapshot([group])
+        self.assertEqual(set(snapshot[0]["group_member"]), {"bob", "a@example.com"})
+
+    def test_email_only_group_detection(self):
+        from apps.notice.utils import is_email_only_group
+
+        self.assertTrue(is_email_only_group([{"type": "email", "value": "a@example.com"}]))
+        self.assertFalse(
+            is_email_only_group([{"type": "user", "value": "bob"}, {"type": "email", "value": "a@example.com"}])
+        )
+        self.assertFalse(is_email_only_group([]))
+        self.assertFalse(is_email_only_group(["$OPERATOR"]))
+
     def test_wecom_group_switch_and_bot_key_encryption(self):
         data = {
             "group_name": "synthetic_notice",
@@ -79,6 +105,67 @@ class NoticeGroupCompatibilityTests(SimpleTestCase):
             serializer = EditNoticeGroupSerializer(data=data)
             self.assertTrue(serializer.is_valid(), serializer.errors)
             self.assertEqual(serializer.validated_data["wecom_groups"][0]["bot_key"], "enc:secret")
+
+    def test_channel_constraints_by_member_type(self):
+        base = {"group_name": "synthetic_notice"}
+        with mock.patch("apps.notice.serializers.is_wecom_group_enabled", return_value=True):
+            # 含邮箱成员：渠道只能是 mail
+            ok = EditNoticeGroupSerializer(
+                data={
+                    **base,
+                    "group_member": [{"type": "email", "value": "a@example.com"}],
+                    "notice_config": [{"msg_type": "mail"}],
+                }
+            )
+            self.assertTrue(ok.is_valid(), ok.errors)
+            for bad_config, bad_wecom in (
+                ([{"msg_type": "rtx"}], None),
+                ([{"msg_type": "mail"}, {"msg_type": "rtx"}], None),
+                ([{"msg_type": "mail"}], [{"chat_id": "chat-1", "bot_key": "secret"}]),
+                ([], None),
+            ):
+                payload = {
+                    **base,
+                    "group_member": [{"type": "email", "value": "a@example.com"}],
+                    "notice_config": bad_config,
+                }
+                if bad_wecom:
+                    payload["wecom_groups"] = bad_wecom
+                serializer = EditNoticeGroupSerializer(data=payload)
+                self.assertFalse(serializer.is_valid())
+                self.assertIn("notice_config", serializer.errors)
+
+            # 非邮箱成员：渠道不限（个人渠道与企微群渠道均可）
+            normal = EditNoticeGroupSerializer(
+                data={
+                    **base,
+                    "group_member": [{"type": "user", "value": "alice"}],
+                    "notice_config": [{"msg_type": "rtx"}, {"msg_type": "mail"}],
+                }
+            )
+            self.assertTrue(normal.is_valid(), normal.errors)
+
+            # 无成员：仅支持企业微信群通知，且必须绑定群
+            group_only = EditNoticeGroupSerializer(
+                data={
+                    **base,
+                    "group_member": [],
+                    "notice_config": [{"msg_type": "wecom_group"}],
+                    "wecom_groups": [{"chat_id": "chat-1", "bot_key": "secret"}],
+                }
+            )
+            self.assertTrue(group_only.is_valid(), group_only.errors)
+            for bad_config, bad_wecom in (
+                ([{"msg_type": "wecom_group"}], None),
+                ([{"msg_type": "wecom_group"}, {"msg_type": "mail"}], [{"chat_id": "chat-1", "bot_key": "secret"}]),
+                ([], None),
+            ):
+                payload = {**base, "group_member": [], "notice_config": bad_config}
+                if bad_wecom:
+                    payload["wecom_groups"] = bad_wecom
+                serializer = EditNoticeGroupSerializer(data=payload)
+                self.assertFalse(serializer.is_valid())
+                self.assertIn("notice_config", serializer.errors)
 
     def test_bot_key_display_permission_and_audit_sanitization(self):
         group = NoticeGroup(

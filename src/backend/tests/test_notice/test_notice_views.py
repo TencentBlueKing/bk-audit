@@ -120,3 +120,43 @@ class TestListAllNoticeGroup(TestCase):
 
         self.assertIn(notice_group_1.group_id, group_ids)
         self.assertNotIn(notice_group_2.group_id, group_ids)
+
+    def test_list_all_notice_group_exclude_email_only(self):
+        normal = NoticeGroup.objects.create(
+            group_name="notice-group-normal",
+            group_member=[{"type": "user", "value": "admin"}],
+            notice_config=[{"msg_type": "mail"}],
+        )
+        email_only = NoticeGroup.objects.create(
+            group_name="notice-group-email-only",
+            group_member=[{"type": "email", "value": "a@example.com"}],
+            notice_config=[{"msg_type": "mail"}],
+        )
+        BindingMetadataHelper.create_resource_binding(
+            resource_id=str(normal.group_id),
+            resource_type=ResourceVisibilityType.NOTICE_GROUP,
+            scene_id=self.scene_1.scene_id,
+        )
+        BindingMetadataHelper.create_resource_binding(
+            resource_id=str(email_only.group_id),
+            resource_type=ResourceVisibilityType.NOTICE_GROUP,
+            scene_id=self.scene_1.scene_id,
+        )
+
+        # 不传 / false：全部返回（时限升级等纯通知场景可选纯邮箱组）
+        all_ids = [
+            item["id"]
+            for item in self.resource.notice.list_all_notice_group.request({"scene_id": self.scene_1.scene_id})
+        ]
+        self.assertIn(normal.group_id, all_ids)
+        self.assertIn(email_only.group_id, all_ids)
+
+        # true：隔绝掉纯邮箱组（处理人/关注人/确认人选组）
+        filtered_ids = [
+            item["id"]
+            for item in self.resource.notice.list_all_notice_group.request(
+                {"scene_id": self.scene_1.scene_id, "exclude_email_only": True}
+            )
+        ]
+        self.assertIn(normal.group_id, filtered_ids)
+        self.assertNotIn(email_only.group_id, filtered_ids)

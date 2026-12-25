@@ -26,7 +26,6 @@ from django.conf import settings
 from django.utils.translation import gettext_lazy
 
 from api.constants import APIProvider
-from api.domains import BK_CMSI_API_URL
 from api.utils import get_endpoint
 from core.bk_api_base import AuditBkApiResource
 
@@ -35,32 +34,35 @@ class CMSIResource(AuditBkApiResource, abc.ABC):
     module_name = "bk_cmsi"
     application_only = True
     platform_authorization = True
-    use_external_app_credentials = True
+    use_external_channel = False
     IS_STANDARD_FORMAT = False
 
+    @property
+    def base_url(self):
+        """多租户走 APIGW；旧渠道走原环境 ESB；新渠道使用 BKAPP_CMSI_URL。"""
+        if self.use_multi_tenant_mode():
+            return get_endpoint(settings.BK_CMSI_APIGW_NAME, APIProvider.APIGW, stage="prod")
+        if self.use_external_channel and settings.BK_CMSI_API_URL:
+            return settings.BK_CMSI_API_URL
+        return get_endpoint(settings.CMSI_ESB_NAME, APIProvider.ESB, stage="prod")
+
     def add_esb_info_before_request(self, params: dict) -> dict:
-        """配置外部环境身份时复用该身份访问 CMSI；短信接口保留平台应用凭证。"""
+        """新渠道在完整配置外部环境身份时复用该身份，否则沿用平台身份。"""
         params = super().add_esb_info_before_request(params)
+        if not self.use_external_channel:
+            return params
         app_code = os.getenv("BKAPP_BKSEC_PLUGIN_APP_CODE")
         app_secret = os.getenv("BKAPP_BKSEC_PLUGIN_APP_SECRET")
         cloud_access_token = os.getenv("BKAPP_CLOUD_ACCESS_TOKEN")
         if app_code and app_secret and cloud_access_token:
-            if self.use_external_app_credentials:
-                params["bk_app_code"] = app_code
-                params["bk_app_secret"] = app_secret
+            params["bk_app_code"] = app_code
+            params["bk_app_secret"] = app_secret
             params["access_token"] = cloud_access_token
             params.pop("bk_username", None)
             cloud_username = os.getenv("BKAPP_CLOUD_ACCESS_USERNAME")
             if cloud_username:
                 params["bk_username"] = cloud_username
         return params
-
-    @property
-    def base_url(self):
-        """多租户模式切换到 CMSI APIGW"""
-        if self.use_multi_tenant_mode():
-            return get_endpoint(settings.BK_CMSI_APIGW_NAME, APIProvider.APIGW, stage="prod")
-        return BK_CMSI_API_URL
 
     def parse_response(self, response: requests.Response) -> any:
         # V1 部分成功仍返回 200，保留原始结果供通知记录；失败时 SDK 会丢失嵌套错误。
@@ -148,8 +150,6 @@ class SendMsg(CMSIResource):
     name = gettext_lazy("发送消息")
     method = "POST"
 
-    use_external_app_credentials = False
-
     @property
     def action(self):
         if self.use_multi_tenant_mode():
@@ -189,9 +189,11 @@ class NewWecomSender(CMSIResource):
     name = gettext_lazy("创建企业微信群机器人发送者")
     method = "POST"
     action = "/new_wecom_sender/"
+    use_external_channel = True
 
 
 class SendWecomRobot(CMSIResource):
     name = gettext_lazy("发送企业微信群机器人消息")
     method = "POST"
     action = "/send_wecom_robot/"
+    use_external_channel = True
