@@ -17,6 +17,7 @@ to the current version of the project delivered to anyone in the future.
 """
 
 import abc
+import os
 
 import requests
 from bk_resource import BkApiResource
@@ -30,7 +31,24 @@ from api.domains import BK_TOF_API_URL
 class TOFResource(BkApiResource, abc.ABC):
     base_url = BK_TOF_API_URL
     module_name = "bk_tof"
+    platform_authorization = True
     IS_STANDARD_FORMAT = False
+
+    def add_esb_info_before_request(self, params: dict) -> dict:
+        """配置 BKSEC 插件应用凭证时复用该身份访问外部环境，同时保留平台用户身份参数。"""
+        params = super().add_esb_info_before_request(params)
+        app_code = os.getenv("BKAPP_BKSEC_PLUGIN_APP_CODE")
+        app_secret = os.getenv("BKAPP_BKSEC_PLUGIN_APP_SECRET")
+        cloud_access_token = os.getenv("BKAPP_CLOUD_ACCESS_TOKEN")
+        if app_code and app_secret and cloud_access_token:
+            params["bk_app_code"] = app_code
+            params["bk_app_secret"] = app_secret
+            params["access_token"] = cloud_access_token
+            params.pop("bk_username", None)
+            cloud_username = os.getenv("BKAPP_CLOUD_ACCESS_USERNAME")
+            if cloud_username:
+                params["bk_username"] = cloud_username
+        return params
 
     def parse_response(self, response: requests.Response) -> any:
         data = super().parse_response(response)

@@ -17,6 +17,7 @@ to the current version of the project delivered to anyone in the future.
 """
 
 import abc
+import os
 
 import requests
 from bk_resource import BkApiResource
@@ -30,7 +31,26 @@ from api.domains import BK_CMSI_API_URL
 class CMSIResource(BkApiResource, abc.ABC):
     base_url = BK_CMSI_API_URL
     module_name = "bk_cmsi"
+    platform_authorization = True
+    use_external_app_credentials = True
     IS_STANDARD_FORMAT = False
+
+    def add_esb_info_before_request(self, params: dict) -> dict:
+        """配置外部环境身份时复用该身份访问 CMSI；短信接口保留平台应用凭证。"""
+        params = super().add_esb_info_before_request(params)
+        app_code = os.getenv("BKAPP_BKSEC_PLUGIN_APP_CODE")
+        app_secret = os.getenv("BKAPP_BKSEC_PLUGIN_APP_SECRET")
+        cloud_access_token = os.getenv("BKAPP_CLOUD_ACCESS_TOKEN")
+        if app_code and app_secret and cloud_access_token:
+            if self.use_external_app_credentials:
+                params["bk_app_code"] = app_code
+                params["bk_app_secret"] = app_secret
+            params["access_token"] = cloud_access_token
+            params.pop("bk_username", None)
+            cloud_username = os.getenv("BKAPP_CLOUD_ACCESS_USERNAME")
+            if cloud_username:
+                params["bk_username"] = cloud_username
+        return params
 
     def parse_response(self, response: requests.Response) -> any:
         data = super().parse_response(response)
@@ -79,6 +99,7 @@ class SendMsg(CMSIResource):
     name = gettext_lazy("发送消息")
     method = "POST"
     action = "/send_msg/"
+    use_external_app_credentials = False
 
 
 class SendWeixin(CMSIResource):
