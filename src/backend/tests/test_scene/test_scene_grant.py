@@ -21,6 +21,7 @@ from api.bk_iam_v4.default import (
     ListAuthorizationSubjectResource,
 )
 from services.web.scene.constants import (
+    SYNC_SCENE_PERMISSION_PERIODIC_TASK_MINUTE,
     ApplicationStatus,
     GrantStatus,
     ITSMV4TicketStatus,
@@ -782,3 +783,13 @@ class TestSceneApproverVariesByScene(TestCase):
             [item.approvers for item in ScenePermissionApplication.objects.order_by("id")],
             [["alice"], ["bob"]],
         )
+
+
+class TestScenePermissionPollIntervalDefault(TestCase):
+    """验证场景权限申请轮询默认周期为 10 分钟。"""
+
+    def test_default_sync_minute_is_every_10_minutes(self):
+        self.assertEqual(SYNC_SCENE_PERMISSION_PERIODIC_TASK_MINUTE, "*/10")
+        expected_minutes = {0, 10, 20, 30, 40, 50}
+        self.assertEqual(sync_scene_application_status.run_every.minute, expected_minutes)
+        self.assertEqual(retry_scene_permission_grant.run_every.minute, expected_minutes)

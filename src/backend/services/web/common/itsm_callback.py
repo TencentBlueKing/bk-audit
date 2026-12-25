@@ -1,13 +1,11 @@
 # -*- coding: utf-8 -*-
-"""ITSM 审批回调统一验证：来源校验、常量时间令牌比较、服务端回查工单三步缺一不可。"""
+"""ITSM 审批回调统一验证：网关应用认证由 APIGWViewSet 负责，此处执行常量时间令牌比较与服务端回查。"""
 
 import hmac
 
 from bk_resource import api
 from blueapps.utils.logger import logger
-from django.conf import settings
 
-from core.utils.tools import get_app_info
 from services.web.scene.constants import ITSMV4TicketStatus
 from services.web.scene.permission import _extract_reject_reason_from_logs
 
@@ -24,21 +22,6 @@ def verify_callback_token(stored_token: str, provided_token: str) -> bool:
     if not stored or not provided:
         return False
     return hmac.compare_digest(stored.encode("utf-8"), provided.encode("utf-8"))
-
-
-def _verify_source_app() -> None:
-    """校验回调来源应用必须为 ITSM；DEVELOP 环境沿用 get_app_info 的本地放行约定。"""
-
-    if settings.RUN_MODE == "DEVELOP":
-        return
-    try:
-        app = get_app_info()
-    except Exception as exc:  # pylint: disable=broad-except
-        raise ItsmCallbackError("invalid source app") from exc
-    expected = (getattr(settings, "BK_ITSM_APP_CODE", "") or "").strip()
-    actual = str(getattr(app, "bk_app_code", "") or "")
-    if not expected or actual != expected:
-        raise ItsmCallbackError("invalid source app")
 
 
 def _normalize_status(detail: dict) -> str:
@@ -132,15 +115,13 @@ def _query_itsm_ticket(ticket_id: str) -> dict:
 
 
 def verify_itsm_callback(*, ticket_id: str, callback_token: str, stored_token: str) -> dict:
-    """审批回调三步统一验证。
+    """审批回调统一验证（网关应用认证在 APIGWViewSet / APIGWPermission 完成）。
 
-    1. 来源应用必须是 ITSM（settings.BK_ITSM_APP_CODE）；
-    2. 常量时间比较本地令牌与回调令牌，本地令牌为空视为已作废；
-    3. 以服务端凭证回查 ITSM 工单详情与日志，以回查结果为准并记录实际审批人。
+    1. 常量时间比较本地令牌与回调令牌，本地令牌为空视为已作废；
+    2. 以服务端凭证回查 ITSM 工单详情与日志，以回查结果为准并记录实际审批人。
     通过返回回查得到的权威工单；任一步失败抛 ItsmCallbackError。
     """
 
-    _verify_source_app()
     if not verify_callback_token(stored_token, callback_token):
         raise ItsmCallbackError("invalid token")
     return _query_itsm_ticket(ticket_id)
