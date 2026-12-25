@@ -43,4 +43,4 @@ class GetRiskStageDuration(RiskMeta):
         nodes = TicketNode.objects.filter(
             risk_id=risk.risk_id, is_test=validated_request_data["is_test"], timestamp__lte=as_of.timestamp()
         )
-        return build_timeline(risk, nodes, as_of)
+        return build_timeline(risk, nodes.prefetch_related("status_transitions"), as_of)

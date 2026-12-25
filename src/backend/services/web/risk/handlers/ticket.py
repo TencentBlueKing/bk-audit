@@ -59,6 +59,7 @@ from services.web.risk.models import (
     ProcessApplication,
     Risk,
     RiskRule,
+    RiskStatusTransition,
     TicketNode,
     UserType,
 )
@@ -332,12 +333,22 @@ class RiskFlowBaseHandler:
                 )
                 self.next_step_required = False
                 return
+        previous_status = self.risk.status
         self.pre_check(*args, **kwargs)
         process_result = self.process(*args, **kwargs)
         self.update_operator(process_result=process_result, *args, **kwargs)
         self.update_status(process_result=process_result, *args, **kwargs)
         self.sync_display_status()
-        self.record_history(process_result=process_result, *args, **kwargs)
+        self.external_status = None
+        node = self.record_history(process_result=process_result, *args, **kwargs)
+        if node is not None and (previous_status != self.risk.status or self.external_status):
+            RiskStatusTransition.objects.create(
+                node=node,
+                external_status=self.external_status,
+                from_status=previous_status,
+                to_status=self.risk.status,
+                timestamp=datetime.datetime.now().timestamp(),
+            )
         self.auth_current_operator()
         self.notice_current_operator()
         self.auth_notice_user()
@@ -403,7 +414,7 @@ class RiskFlowBaseHandler:
 
         raise NotImplementedError()
 
-    def record_history(self, process_result: dict, *args, **kwargs) -> None:
+    def record_history(self, process_result: dict, *args, **kwargs) -> Optional[TicketNode]:
         """
         记录流转历史
         """
@@ -418,10 +429,11 @@ class RiskFlowBaseHandler:
             fields["itsm_ticket_id"] = self._itsm_ticket_id
         if self._callback_token:
             fields["callback_token"] = self._callback_token
-        self._create_history_node(
+        node = self._create_history_node(
             process_result, self.build_history(process_result=process_result, *args, **kwargs), **fields
         )
         self.risk.save(update_fields=["last_operate_time"])
+        return node
 
     def _create_history_node(self, process_result: dict, extra: dict, **fields) -> Optional[TicketNode]:
         """写入一条流转历史节点
@@ -575,13 +587,13 @@ class NewRisk(RiskFlowBaseHandler):
         RiskStatus.AWAIT_PROCESS: RiskDisplayStatus.AWAIT_PROCESS,  # 覆盖为"待处理"
     }
 
-    def record_history(self, process_result: dict, *args, **kwargs) -> None:
+    def record_history(self, process_result: dict, *args, **kwargs) -> Optional[TicketNode]:
         # 默认由本方法写出"风险产生"节点（direct 建单路径依赖此行为）。
         # 仅当确认流程已通过 record_create_node() 先行写入该节点时，
         # 由调用方传入 skip_record=True 避免重复记录。
         if kwargs.get("skip_record"):
-            return
-        super().record_history(process_result=process_result, *args, **kwargs)
+            return self.risk.last_history
+        return super().record_history(process_result=process_result, *args, **kwargs)
 
     def pre_check(self, *args, **kwargs) -> None:
         if (
@@ -922,7 +934,7 @@ class ForApprove(RiskFlowBaseHandler):
             self.risk.status = RiskStatus.FOR_APPROVE
         self.risk.save(update_fields=["status"])
 
-    def record_history(self, process_result: dict, **kwargs) -> None:
+    def record_history(self, process_result: dict, **kwargs) -> Optional[TicketNode]:
         # 首次发起需要记录
         if process_result.get("ticket"):
             return super().record_history(process_result, **kwargs)
@@ -931,9 +943,11 @@ class ForApprove(RiskFlowBaseHandler):
             history_status = self.risk.last_history.process_result.get("status") or {}
             current_status = process_result.get("status") or {}
             if current_status.get("current_status") != history_status.get("current_status"):
+                self.external_status = current_status.get("current_status")
                 self.risk.last_history.process_result.update(process_result)
                 self.risk.last_history.last_synced_at = timezone.now()
                 self.risk.last_history.save(update_fields=["process_result", "last_synced_at"])
+            return self.risk.last_history
 
     def build_history(self, process_result: dict, *args, **kwargs) -> dict:
         return kwargs
@@ -1344,7 +1358,7 @@ class AutoProcess(RiskFlowBaseHandler):
             update_fields.append("duration")
         node.save(update_fields=update_fields)
 
-    def record_history(self, process_result: dict, **kwargs) -> None:
+    def record_history(self, process_result: dict, **kwargs) -> Optional[TicketNode]:
         # 首次执行记录完整信息
         if "task" in process_result:
             return super().record_history(process_result, **kwargs)
@@ -1357,6 +1371,7 @@ class AutoProcess(RiskFlowBaseHandler):
             history_status = (node.process_result or {}).get("status") or {}
             update_fields = []
             if current_status.get("state") != history_status.get("state"):
+                self.external_status = current_status.get("state")
                 merged = dict(node.process_result or {})
                 merged.update(process_result)
                 node.process_result = merged
@@ -1377,6 +1392,7 @@ class AutoProcess(RiskFlowBaseHandler):
                 update_fields.append("sops_start_time")
             if update_fields:
                 node.save(update_fields=update_fields)
+            return node
 
     def build_history(self, process_result: dict, *args, **kwargs) -> dict:
         history = {**kwargs}
@@ -1645,9 +1661,9 @@ class ConfirmRisk(RiskFlowBaseHandler):
     def update_operator(self, process_result: dict, *args, **kwargs) -> None:
         pass
 
-    def record_history(self, process_result: dict, *args, **kwargs) -> None:
+    def record_history(self, process_result: dict, *args, **kwargs) -> Optional[TicketNode]:
         self.record_create_node()
-        super().record_history(process_result=process_result, *args, **kwargs)
+        return super().record_history(process_result=process_result, *args, **kwargs)
 
     def post_process(self, process_result: dict, *args, **kwargs) -> None:
         transaction.on_commit(lambda: self._post_confirm_tasks(description=kwargs.get("description", "")))
@@ -1723,9 +1739,9 @@ class ConfirmAsMisReport(RiskFlowBaseHandler):
             description=gettext("%s 标记误报，系统自动关单") % self.operator
         )
 
-    def record_history(self, process_result: dict, *args, **kwargs) -> None:
+    def record_history(self, process_result: dict, *args, **kwargs) -> Optional[TicketNode]:
         self.record_create_node()
-        super().record_history(process_result=process_result, *args, **kwargs)
+        return super().record_history(process_result=process_result, *args, **kwargs)
 
     def build_history(self, process_result: dict, *args, **kwargs) -> dict:
         # 记录确认说明和状态变更，供历史展示

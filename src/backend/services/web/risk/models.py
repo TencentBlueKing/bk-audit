@@ -811,6 +811,22 @@ class TicketNode(models.Model):
         ]
 
 
+class RiskStatusTransition(models.Model):
+    """风险状态实际变更时间，关联原节点以保留同一次处理的多次变更。"""
+
+    node = models.ForeignKey(TicketNode, on_delete=models.CASCADE, related_name="status_transitions")
+    timestamp = models.FloatField(gettext_lazy("Timestamp"))
+    external_status = models.CharField(gettext_lazy("外部状态"), max_length=64, null=True, blank=True)
+    is_retry = models.BooleanField(gettext_lazy("重试"), default=False)
+    from_status = models.CharField(gettext_lazy("原状态"), max_length=32, choices=RiskStatus.choices)
+    to_status = models.CharField(gettext_lazy("新状态"), max_length=32, choices=RiskStatus.choices)
+
+    class Meta:
+        verbose_name = gettext_lazy("风险状态变更")
+        verbose_name_plural = verbose_name
+        ordering = ["timestamp", "id"]
+
+
 class TicketPermission(models.Model):
     """
     Ticket Permission

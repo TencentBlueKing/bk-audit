@@ -328,6 +328,10 @@ class RiskStatus(TextChoices):
     CLOSED = "closed", gettext_lazy("已关单")
 
 
+class RiskStage(TextChoices):
+    DISPATCH_PENDING = "dispatch_pending", gettext_lazy("待派发")
+
+
 class RiskDisplayStatus(TextChoices):
     """
     前端展示状态（随产品需求灵活调整）

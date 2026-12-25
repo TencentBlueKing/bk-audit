@@ -144,6 +144,7 @@ from services.web.risk.models import (
     Risk,
     RiskAuditInstance,
     RiskExperience,
+    RiskStatusTransition,
     TicketNode,
     TicketPermission,
     UserType,
@@ -1549,10 +1550,20 @@ class RetryAutoProcess(RiskMeta):
             node.process_result = process_result
             node.save(update_fields=["status", "process_result", "operator", "last_synced_at"])
             # 若最后一个节点为处理套餐节点，则更新状态为自动处理中，并清理处理人
+            previous_status = risk_locked.status if risk_locked else risk.status
             if risk.last_history.id == node.id:
                 risk.status = RiskStatus.AUTO_PROCESS
                 risk.current_operator = []
                 risk.save(update_fields=["status", "current_operator"])
+            else:
+                risk.status = previous_status
+            RiskStatusTransition.objects.create(
+                node=node,
+                timestamp=time.time(),
+                from_status=previous_status,
+                to_status=risk.status,
+                is_retry=True,
+            )
         # 回源一次最新状态：让 sops_state/attempts 反映本次重试（重试时刻 = 被重试节点的最新 start_time）。
         # SOPS 尚未翻转时（仍为失败态）保留"已发起重试"的执行中标记，由兜底同步修正
         try:
