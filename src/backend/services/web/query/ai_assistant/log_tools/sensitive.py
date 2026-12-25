@@ -15,6 +15,7 @@ from apps.meta.utils.fields import LOG
 from apps.permission.handlers.service import PermissionService
 from services.web.query.ai_assistant.exceptions import SensitiveFieldPermissionDenied
 from services.web.query.ai_assistant.log_tools.schemas import LogFieldRef
+from services.web.query.utils.formatter import protects_raw_log
 
 
 def prepare_sensitive_query_fields(fields: Iterable[LogFieldRef]) -> tuple[LogFieldRef, ...]:
@@ -84,7 +85,7 @@ class SensitiveLogFieldPermissionService:
             username: 认证链取得的用户。
             system_id: 实际查询系统。
             fields: 完整字段路径集合，保留原始路径段。
-            include_raw_log: 为真时，原始日志与系统上的全部敏感规则重叠。
+            include_raw_log: 为真时，原始日志按明细脱敏时会遮罩原文的规则预检。
         Returns:
             每条请求路径的可读状态；私密规则无条件拒绝。
         """
@@ -101,7 +102,7 @@ class SensitiveLogFieldPermissionService:
             path: [
                 rule
                 for rule in sensitive_objects
-                if (include_raw_log and path == LOG.field_name)
+                if (include_raw_log and path == LOG.field_name and protects_raw_log(rule))
                 or any(
                     cls._field_paths_overlap(sensitive_path, path)
                     for sensitive_path in cls._sensitive_field_names(rule)

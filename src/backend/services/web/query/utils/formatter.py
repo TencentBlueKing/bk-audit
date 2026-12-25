@@ -61,6 +61,20 @@ JSON_FORMAT = [
 ]
 
 
+def protects_raw_log(rule: SensitiveObject) -> bool:
+    """用户快照来自关联数据，仅涉及快照的私密规则不限制上游原文。"""
+    return (
+        not rule.is_private
+        or not rule.fields
+        or any(
+            not isinstance(field, dict)
+            or not isinstance(field.get("field_name"), str)
+            or field["field_name"].partition(".")[0] != SNAPSHOT_USER_INFO.field_name
+            for field in rule.fields
+        )
+    )
+
+
 class HitsFormatter:
     """格式化数据输出"""
 
@@ -146,14 +160,7 @@ class HitsFormatter:
                 default_value = field.get("default_value", SENSITIVE_REPLACE_VALUE)
                 args = (self.hit, field_path, default_value)
                 self.hit = drop_dict_item_by_path(*args) if so.is_private else modify_dict_by_path(*args)
-        # 用户快照由关联数据生成，其私密规则只删除快照字段，不连带遮罩上游原文。
-        # 混合规则及其他无权规则继续保留原有的整段遮罩行为。
-        if any(
-            not so.is_private
-            or not so.fields
-            or any(field["field_name"].split(".")[0] != SNAPSHOT_USER_INFO.field_name for field in so.fields)
-            for so in matched_sensitive_objs
-        ):
+        if any(protects_raw_log(so) for so in matched_sensitive_objs):
             self.hit["log"] = SENSITIVE_REPLACE_VALUE
 
     def _check_sensitive_condition(self, sensitive_obj: SensitiveObject) -> bool:
