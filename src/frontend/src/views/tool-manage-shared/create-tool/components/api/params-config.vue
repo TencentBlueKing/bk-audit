@@ -19,7 +19,14 @@
   <div class="params-box bk-theme-form--inline">
     <bk-form-item
       label-width="160">
-      <div class="render-field">
+      <div
+        ref="renderFieldRef"
+        class="render-field"
+        :class="{
+          'is-scrollable-left': stickyScrollLeft,
+          'is-scrollable-right': stickyScrollRight,
+        }"
+        @scroll="syncStickyColumns">
         <div class="params-table-track">
         <div class="field-header-row">
           <div
@@ -402,7 +409,7 @@
   </div>
 </template>
 <script setup lang='tsx'>
-  import { computed, onMounted, ref, watch } from 'vue';
+  import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
   import { useI18n } from 'vue-i18n';
 
   import ToolManageService from '@service/tool-manage';
@@ -898,6 +905,25 @@ Body: 请求体中,一般用于Post请求参数,例如：{ "name": "Tom", "age":
 
   const dataSources = ref<DataSourceInfo[]>([]);
   const toolManageScope = useToolManageContext().scope;
+  const renderFieldRef = ref<HTMLElement | null>(null);
+  const stickyScrollLeft = ref(false);
+  const stickyScrollRight = ref(false);
+  let stickyObserver: ResizeObserver | null = null;
+
+  const syncStickyColumns = () => {
+    const field = renderFieldRef.value;
+    if (!field) {
+      return;
+    }
+    const nameCell = field.querySelector('.field-header-row > .field-value:nth-child(1)') as HTMLElement | null;
+    if (nameCell) {
+      field.style.setProperty('--params-sticky-name-width', `${nameCell.getBoundingClientRect().width}px`);
+    }
+    const maxScroll = field.scrollWidth - field.clientWidth;
+    stickyScrollLeft.value = field.scrollLeft > 1;
+    stickyScrollRight.value = maxScroll > 1 && field.scrollLeft < maxScroll - 1;
+  };
+
   onMounted(() => {
     const sceneId = toolManageScope === 'scene' ? getConcreteSceneId() : undefined;
     ToolManageService.fetchDataSources(sceneId ? { scene_id: sceneId } : {}).then((list) => {
@@ -937,6 +963,28 @@ Body: 请求体中,一般用于Post请求参数,例如：{ "name": "Tom", "age":
         };
       });
     }
+    nextTick(() => {
+      syncStickyColumns();
+      const field = renderFieldRef.value;
+      if (!field || typeof ResizeObserver === 'undefined') {
+        return;
+      }
+      stickyObserver = new ResizeObserver(() => {
+        syncStickyColumns();
+      });
+      stickyObserver.observe(field);
+      const track = field.querySelector('.params-table-track');
+      if (track) {
+        stickyObserver.observe(track);
+      }
+    });
+  });
+  onBeforeUnmount(() => {
+    stickyObserver?.disconnect();
+    stickyObserver = null;
+  });
+  watch(() => paramList.value.length, () => {
+    nextTick(syncStickyColumns);
   });
   defineExpose<Exposes>({
     getData() {
@@ -1271,17 +1319,68 @@ Body: 请求体中,一般用于Post请求参数,例如：{ "name": "Tom", "age":
 
 .field-header-row,
 .field-row {
-  display: grid;
-  grid-template-columns:
-    minmax(120px, 1.5fr)
-    minmax(88px, 1fr)
-    minmax(120px, 1.5fr)
-    minmax(160px, 4fr)
-    148px
-    168px
-    minmax(180px, 2.4fr)
-    128px
-    72px;
+  display: flex;
+  width: max-content;
+  min-width: 100%;
+}
+
+.field-header-row > .field-value,
+.field-row > .field-value {
+  flex-shrink: 0;
+}
+
+.field-header-row > .field-value:nth-child(1),
+.field-row > .field-value:nth-child(1) {
+  flex: 1.5 0 120px;
+  min-width: 120px;
+}
+
+.field-header-row > .field-value:nth-child(2),
+.field-row > .field-value:nth-child(2) {
+  flex: 1 0 88px;
+  min-width: 88px;
+}
+
+.field-header-row > .field-value:nth-child(3),
+.field-row > .field-value:nth-child(3) {
+  flex: 1.5 0 120px;
+  min-width: 120px;
+}
+
+.field-header-row > .field-value:nth-child(4),
+.field-row > .field-value:nth-child(4) {
+  flex: 4 0 160px;
+  min-width: 160px;
+}
+
+.field-header-row > .field-value:nth-child(5),
+.field-row > .field-value:nth-child(5) {
+  flex: 0 0 148px;
+  min-width: 148px;
+}
+
+.field-header-row > .field-value:nth-child(6),
+.field-row > .field-value:nth-child(6) {
+  flex: 0 0 168px;
+  min-width: 168px;
+}
+
+.field-header-row > .field-value:nth-child(7),
+.field-row > .field-value:nth-child(7) {
+  flex: 2.4 0 180px;
+  min-width: 180px;
+}
+
+.field-header-row > .field-value:nth-child(8),
+.field-row > .field-value:nth-child(8) {
+  flex: 0 0 128px;
+  min-width: 128px;
+}
+
+.field-header-row > .field-value:nth-child(9),
+.field-row > .field-value:nth-child(9) {
+  flex: 0 0 72px;
+  min-width: 72px;
 }
 
 .field-header-row {
@@ -1409,6 +1508,101 @@ Body: 请求体中,一般用于Post请求参数,例如：{ "name": "Tom", "age":
   align-items: center;
   height: 100% !important;
   min-height: 42px;
+}
+
+.field-header-row > .field-value:nth-child(1),
+.field-row > .field-value:nth-child(1),
+.field-header-row > .field-value:nth-child(2),
+.field-row > .field-value:nth-child(2),
+.field-header-row > .field-value:last-child,
+.field-row > .field-value:last-child {
+  position: sticky;
+  z-index: 3;
+  overflow: visible;
+}
+
+.field-header-row > .field-value:nth-child(1),
+.field-row > .field-value:nth-child(1) {
+  left: 0;
+}
+
+.field-header-row > .field-value:nth-child(2),
+.field-row > .field-value:nth-child(2) {
+  left: var(--params-sticky-name-width, 120px);
+}
+
+.field-header-row > .field-value:last-child,
+.field-row > .field-value:last-child {
+  right: 0;
+  z-index: 2;
+}
+
+.field-header-row > .field-value:nth-child(1),
+.field-header-row > .field-value:nth-child(2),
+.field-header-row > .field-value:last-child {
+  background: var(--bk-theme-editable-table-header-bg);
+}
+
+.field-row > .field-value:nth-child(1),
+.field-row > .field-value:nth-child(2),
+.field-row > .field-value:last-child {
+  background: var(--bk-theme-table-row-bg);
+}
+
+.field-header-row > .field-value:nth-child(2),
+.field-row > .field-value:nth-child(2),
+.field-header-row > .field-value:last-child,
+.field-row > .field-value:last-child {
+  &::before {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background: inherit;
+    content: '';
+  }
+
+  &::after {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 0;
+    pointer-events: none;
+    content: '';
+    z-index: -2;
+  }
+}
+
+.field-header-row > .field-value:nth-child(2)::after,
+.field-row > .field-value:nth-child(2)::after {
+  right: 0;
+}
+
+.field-header-row > .field-value:last-child::after,
+.field-row > .field-value:last-child::after {
+  left: 0;
+}
+
+.render-field.is-scrollable-left .field-header-row > .field-value:nth-child(2)::before,
+.render-field.is-scrollable-left .field-row > .field-value:nth-child(2)::before {
+  right: -1px;
+}
+
+.render-field.is-scrollable-right .field-header-row > .field-value:last-child,
+.render-field.is-scrollable-right .field-row > .field-value:last-child {
+  border-left-color: transparent;
+}
+
+.render-field.is-scrollable-right .field-header-row > .field-value:last-child::before,
+.render-field.is-scrollable-right .field-row > .field-value:last-child::before {
+  left: -1px;
+}
+
+.render-field.is-scrollable-left .field-header-row > .field-value:nth-child(2)::after,
+.render-field.is-scrollable-left .field-row > .field-value:nth-child(2)::after,
+.render-field.is-scrollable-right .field-header-row > .field-value:last-child::after,
+.render-field.is-scrollable-right .field-row > .field-value:last-child::after {
+  box-shadow: var(--bk-theme-table-fixed-shadow);
 }
 
 .field-row > .field-value:last-child {

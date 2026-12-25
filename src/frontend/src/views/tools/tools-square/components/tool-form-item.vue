@@ -147,10 +147,7 @@
   import MetaManageService from '@service/meta-manage';
   import useRequest from '@hooks/use-request';
 
-  import { DateRange } from '@blueking/date-picker';
-
   import { getSearchItemDefaultValue } from '@views/tools/tools-square/utils/search-item-default';
-  import { toEpochRange } from '@views/tools/tools-square/utils/time-range-value';
 
   import GameLinkedSelect from '@views/tools/api-tool/components/game-linked-select.vue';
   import ToolTimeRangePicker from '@views/tools/api-tool/components/tool-time-range-picker.vue';
@@ -268,17 +265,8 @@
   };
   const handleRangeChange = (value: unknown) => {
     const range = Array.isArray(value) ? value.map(item => String(item)) : [];
-    // 新增工具配置默认值，只用原始值
-    if (props.originModel) {
-      pickerRangeValue.value = range;
-      emitChange(range);
-      return;
-    }
-    // 工具使用查询，使用format值
-    const date = new DateRange(range, 'YYYY-MM-DD HH:mm:ss', window.timezone);
     pickerRangeValue.value = range;
-    // 如果值为空，则返回空数组
-    emitChange(range.length > 0 ? [date.startDisplayText, date.endDisplayText] : []);
+    emitChange(range);
   };
   const handleTimeChange = (value: string) => {
     pickerValue.value = value;
@@ -438,11 +426,7 @@
         emits('change', '');
         return;
       }
-      if (category === 'time-ranger') {
-        emits('change', value);
-        return;
-      }
-      emits('change', toEpochRange(value) || '');
+      emits('change', value);
     },
   });
 </script>

@@ -24,6 +24,7 @@
       'is-disabled': disabled,
     }">
     <date-picker
+      ref="pickerRef"
       v-bind="attrs"
       :disabled="disabled"
       :model-value="displayValue"
@@ -31,8 +32,14 @@
       @update:model-value="handleUpdate" />
     <span
       v-if="rangeText"
+      v-bk-tooltips="{
+        content: absoluteText,
+        disabled: !shortcutText || disabled,
+        placement: 'top',
+      }"
       class="tool-time-range-text"
-      :style="textStyle">{{ rangeText }}</span>
+      :style="textStyle"
+      @click="openPanel">{{ rangeText }}</span>
   </div>
 </template>
 <script setup lang="ts">
@@ -47,7 +54,9 @@
   } from 'vue';
 
   import {
+    formatTimeRangeAbsoluteLabel,
     formatTimeRangeLabel,
+    formatTimeRangeShortcutLabel,
     toTimeRangePickerDisplayValue,
   } from '@views/tools/tools-square/utils/time-range-value';
 
@@ -71,6 +80,7 @@
 
   const attrs = useAttrs();
   const rootRef = ref<HTMLElement>();
+  const pickerRef = ref<{ handleShowPanel?: () => void }>();
   const textStyle = ref<Record<string, string>>({});
   let resizeObserver: ResizeObserver | null = null;
   let retryFrame = 0;
@@ -78,25 +88,56 @@
 
   const displayValue = computed(() => toTimeRangePickerDisplayValue(props.modelValue));
   const rangeText = computed(() => formatTimeRangeLabel(props.modelValue));
+  const shortcutText = computed(() => formatTimeRangeShortcutLabel(props.modelValue));
+  const absoluteText = computed(() => formatTimeRangeAbsoluteLabel(props.modelValue));
 
   const handleUpdate = (value: unknown) => {
     emit('update:modelValue', value);
   };
 
+  const openPanel = () => {
+    if (props.disabled) return;
+    pickerRef.value?.handleShowPanel?.();
+  };
+
   const syncTextInset = () => {
     const root = rootRef.value;
-    if (!root || !rangeText.value) return false;
-    const clock = root.querySelector('.date-content-icon');
-    const icons = root.querySelectorAll('.date-icon');
-    const rightIcon = icons[icons.length - 1];
+    const clock = root?.querySelector('.date-content-icon') as HTMLElement | null;
+    if (!root || !rangeText.value) {
+      if (clock) clock.style.marginLeft = '';
+      return false;
+    }
+    const content = root.querySelector('.date-content');
+    const textEl = root.querySelector('.tool-time-range-text') as HTMLElement | null;
     const rootRect = root.getBoundingClientRect();
-    const clockRect = clock?.getBoundingClientRect();
-    const rightRect = rightIcon?.getBoundingClientRect();
-    if (!clockRect?.width || !rightRect?.width || !rootRect.width) return false;
+    const contentRect = content?.getBoundingClientRect();
+    const clockWidth = clock?.getBoundingClientRect().width || 0;
+    if (!clock || !contentRect?.width || !clockWidth || !textEl || !rootRect.width) return false;
     const gap = 4;
+    const contentStyle = getComputedStyle(content);
+    const padLeft = Number.parseFloat(contentStyle.paddingLeft) || 0;
+    const padRight = Number.parseFloat(contentStyle.paddingRight) || 0;
+    const previousWidth = textEl.style.width;
+    const previousLeft = textEl.style.left;
+    const previousRight = textEl.style.right;
+    textEl.style.width = 'auto';
+    textEl.style.left = '0';
+    textEl.style.right = 'auto';
+    const textWidth = Math.ceil(textEl.getBoundingClientRect().width);
+    textEl.style.width = previousWidth;
+    textEl.style.left = previousLeft;
+    textEl.style.right = previousRight;
+    const innerWidth = Math.max(0, contentRect.width - padLeft - padRight);
+    const maxTextWidth = Math.max(0, innerWidth - clockWidth - gap);
+    const usedTextWidth = Math.min(textWidth, maxTextWidth);
+    const groupWidth = clockWidth + gap + usedTextWidth;
+    const offset = Math.max(0, (innerWidth - groupWidth) / 2);
+    clock.style.marginLeft = `${Math.round(offset)}px`;
+    const clockRect = clock.getBoundingClientRect();
     textStyle.value = {
-      left: `${Math.ceil(clockRect.right - rootRect.left + gap)}px`,
-      right: `${Math.ceil(rootRect.right - rightRect.left + gap)}px`,
+      left: `${Math.round(clockRect.right - rootRect.left + gap)}px`,
+      right: 'auto',
+      width: `${Math.round(usedTextWidth)}px`,
     };
     return true;
   };
@@ -122,6 +163,10 @@
   };
 
   watch(rangeText, () => {
+    if (!rangeText.value) {
+      const clock = rootRef.value?.querySelector('.date-content-icon') as HTMLElement | null;
+      if (clock) clock.style.marginLeft = '';
+    }
     scheduleSyncTextInset();
   });
 
@@ -178,14 +223,17 @@
 
   .tool-time-range-picker.is-filled :deep(.__bk_date_picker__ .date-content) {
     flex: 1 1 auto;
+    justify-content: flex-start;
     min-width: 0;
     overflow: hidden;
   }
 
+  .tool-time-range-picker.is-filled :deep(.date-content-icon) {
+    flex-shrink: 0;
+  }
+
   .tool-time-range-picker.is-filled :deep(.__bk_date_picker__ .date-content > span:not(.date-content-utc)) {
-    visibility: hidden;
-    min-width: 0;
-    overflow: hidden;
+    display: none;
   }
 
   .tool-time-range-picker.is-disabled :deep(.__bk_date_picker__),
@@ -207,11 +255,13 @@
     color: var(--bk-theme-text-default);
     text-overflow: ellipsis;
     white-space: nowrap;
-    pointer-events: none;
+    cursor: pointer;
     transform: translateY(-50%);
   }
 
   .tool-time-range-picker.is-disabled .tool-time-range-text {
     color: var(--bk-theme-text-disabled);
+    cursor: not-allowed;
+    pointer-events: none;
   }
 </style>
