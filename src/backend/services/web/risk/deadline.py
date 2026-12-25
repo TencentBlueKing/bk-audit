@@ -100,7 +100,7 @@ def _resolve_numeric_item(
     default_value: int,
 ) -> int:
     """
-    解析单个数值项（duration.value / reminder.interval / escalation.delay）。
+    解析单个数值项（duration.value / reminder.interval / reminder.max_count / escalation.delay）。
 
     - item 为 dict 且 value_type=field：按 token 取事件字段；
     - 否则（fixed 或直接数字）：取 item[number_key]（或 item 本身）；
@@ -155,9 +155,7 @@ def _resolve_reminder(config: Dict[str, Any], context: Optional[Dict[str, Any]] 
     if unlimited:
         max_count = None
     else:
-        max_count = _parse_positive_int(reminder.get("max_count"))
-        if max_count is None:
-            max_count = DEFAULT_REMINDER["max_count"]
+        max_count = _resolve_numeric_item(reminder.get("max_count"), "value", context, DEFAULT_REMINDER["max_count"])
     return {"interval": parsed["value"], "unit": parsed["unit"], "max_count": max_count}
 
 
@@ -190,6 +188,19 @@ def build_deadline_context(risk: Risk) -> Dict[str, Any]:
         return {}
 
 
+def _freeze_numeric_item(
+    raw: Dict[str, Any],
+    number_key: str,
+    context: Optional[Dict[str, Any]],
+    default_value: int,
+) -> Dict[str, Any]:
+    """把 value_type=field 的数值项固化为等效 fixed 值并写回数字键，保留原始 token 供回溯。"""
+    updated = dict(raw)
+    updated["value_type"] = VALUE_TYPE_FIXED
+    updated[number_key] = _resolve_numeric_item(raw, number_key, context, default_value)
+    return updated
+
+
 def render_deadline_config(config: Dict[str, Any], context: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """
     建单时固化字段引用：把 value_type=field 的项解析为等效 fixed 值并写回对应数字键，
@@ -206,10 +217,17 @@ def render_deadline_config(config: Dict[str, Any], context: Optional[Dict[str, A
     ):
         raw = rendered.get(section)
         if isinstance(raw, dict) and raw.get("value_type") == VALUE_TYPE_FIELD:
-            updated = dict(raw)
-            updated["value_type"] = VALUE_TYPE_FIXED
-            updated[number_key] = _resolve_numeric_item(raw, number_key, context, default_value)
-            rendered[section] = updated
+            rendered[section] = _freeze_numeric_item(raw, number_key, context, default_value)
+    # reminder.max_count 为独立数值项（可选 dict 形式），同样固化其字段引用
+    reminder = rendered.get("reminder")
+    if isinstance(reminder, dict):
+        max_count = reminder.get("max_count")
+        if isinstance(max_count, dict) and max_count.get("value_type") == VALUE_TYPE_FIELD:
+            updated_reminder = dict(reminder)
+            updated_reminder["max_count"] = _freeze_numeric_item(
+                max_count, "value", context, DEFAULT_REMINDER["max_count"]
+            )
+            rendered["reminder"] = updated_reminder
     return rendered
 
 

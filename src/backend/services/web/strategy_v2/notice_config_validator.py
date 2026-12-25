@@ -43,7 +43,7 @@ def _check_positive_int(value: Any, empty_msg: str, invalid_msg: str) -> None:
 
 def _validate_numeric_item(item: dict, number_key: str, **kwargs) -> None:
     """
-    校验数值项（duration.value / reminder.interval / escalation.delay）。
+    校验数值项（duration.value / reminder.interval / reminder.max_count / escalation.delay）。
 
     - value_type=fixed（默认）：number_key 必须为正整数；
     - value_type=field：token 必填（指向事件字段名），解析不到或非法时运行期回退全局默认值。
@@ -86,7 +86,15 @@ def _validate_reminder(reminder: Any) -> None:
         raise NoticeConfigError(gettext("催单单位仅支持 hour/day"))
     if not reminder.get("unlimited"):
         max_count = reminder.get("max_count")
-        if not isinstance(max_count, int) or max_count <= 0:
+        # 兼容旧配置：max_count 为直接正整数；新配置支持 {"value_type", "value"/"token"}
+        if isinstance(max_count, dict):
+            _validate_numeric_item(
+                max_count,
+                "value",
+                empty_msg="催单次数上限必须填写 value",
+                invalid_msg="催单次数上限必须为正整数",
+            )
+        elif isinstance(max_count, bool) or not isinstance(max_count, int) or max_count <= 0:
             raise NoticeConfigError(gettext("催单次数上限必须为正整数（不限次时请勾选不限）"))
 
 
