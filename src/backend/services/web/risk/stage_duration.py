@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from typing import Iterable
 
 from services.web.risk.constants import ItsmVersion, RiskStage, RiskStatus
+from services.web.risk.external_timing import attach_external_timing
 from services.web.risk.handlers.ticket import (
     AutoProcess,
     CloseRisk,
@@ -182,6 +183,7 @@ def build_timeline(risk: Risk, nodes: Iterable[TicketNode], as_of: datetime) -> 
     if active and not active["reason"]:
         active["elapsed_seconds"] = (as_of - active["entered_at"]).total_seconds()
 
+    attach_external_timing(stages, ordered, as_of)
     delay, delay_reason = _interval(risk.event_time, created_at, "clock_skew")
     if not closed_at and ordered:
         rounds.append(_round(round_number, round_start, None, None, None))

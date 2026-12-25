@@ -752,6 +752,11 @@ class TicketNode(models.Model):
         db_index=True,
         help_text=gettext_lazy("处理耗时（秒），用于执行记录排序；未结束/缺失为 null"),
     )
+    external_started_at = models.DateTimeField(gettext_lazy("外部开始时间"), null=True, blank=True)
+    external_finished_at = models.DateTimeField(gettext_lazy("外部结束时间"), null=True, blank=True)
+    local_finished_at = models.DateTimeField(gettext_lazy("本地首次完成时间"), null=True, blank=True)
+    sync_source = models.CharField(gettext_lazy("同步来源"), max_length=32, null=True, blank=True)
+    terminal_reason = models.CharField(gettext_lazy("结束原因"), max_length=32, null=True, blank=True)
     sops_start_time = models.FloatField(
         gettext_lazy("SOps Start Time"),
         null=True,

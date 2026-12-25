@@ -53,6 +53,7 @@ from services.web.risk.constants import (
     TicketNodeStatus,
 )
 from services.web.risk.exceptions import AutoProcessParamsError
+from services.web.risk.external_timing import EXTERNAL_UPDATE_FIELDS, update_sops_timing
 from services.web.risk.handlers.risk import RiskHandler
 from services.web.risk.handlers.rule import RiskRuleHandler
 from services.web.risk.models import (
@@ -72,7 +73,6 @@ from services.web.risk.utils import (
     build_pa_constants,
     build_sops_task_callback_url,
     calc_task_duration,
-    calc_task_start_timestamp,
     flush_pending_callback,
     is_user_input_constant,
     mark_callback_pending,
@@ -463,12 +463,11 @@ class RiskFlowBaseHandler:
             "extra": extra,
             "last_synced_at": timezone.now(),
         }
-        if action == AutoProcess.__name__:
-            create_params["sops_start_time"] = (
-                calc_task_start_timestamp(process_result.get("status") or {}) or create_params["timestamp"]
-            )
         create_params.update(fields)
-        node = TicketNode.objects.create(**create_params)
+        node = TicketNode(**create_params)
+        if action == AutoProcess.__name__:
+            update_sops_timing(node, "creation")
+        node.save(force_insert=True)
         token = create_params.get("callback_token") or ""
         if token:
             source = "sops" if action == AutoProcess.__name__ else "itsm"
@@ -688,7 +687,7 @@ class CloseRisk(RiskFlowBaseHandler):
         )
         for node in nodes:
             try:
-                resource.risk.force_revoke_auto_process(risk_id=self.risk.risk_id, node_id=node.id)
+                resource.risk.force_revoke_auto_process(risk_id=self.risk.risk_id, node_id=node.id, source="close")
             except Exception as err:  # NOCC:broad-except(撤销失败不得阻断关单)
                 logger.exception(
                     "[CloseRisk] revoke auto process failed, risk_id=%s node_id=%s err=%s",
@@ -1350,49 +1349,34 @@ class AutoProcess(RiskFlowBaseHandler):
         merged = dict(node.process_result or {})
         merged.update(process_result)
         node.process_result = merged
-        node.status = TicketNodeStatus.FINISHED
+        update_sops_timing(node, "active")
         node.last_synced_at = timezone.now()
-        update_fields = ["process_result", "status", "last_synced_at"]
-        if "duration" in process_result:
-            node.duration = process_result["duration"]
-            update_fields.append("duration")
-        node.save(update_fields=update_fields)
+        node.save(
+            update_fields=["process_result", "duration", "sops_start_time", *EXTERNAL_UPDATE_FIELDS, "last_synced_at"]
+        )
 
     def record_history(self, process_result: dict, **kwargs) -> Optional[TicketNode]:
         # 首次执行记录完整信息
-        if "task" in process_result:
+        if "task" in process_result and self._reused_task_node is None:
             return super().record_history(process_result, **kwargs)
-        # 状态刷新写回任务所属节点。last_history 可能已是刚插入的人工处理节点。
-        if "status" in process_result:
-            node = self._reused_task_node or self.risk.last_history
-            if node is None or getattr(node._state, "adding", True):
-                return
-            current_status = process_result.get("status") or {}
-            history_status = (node.process_result or {}).get("status") or {}
-            update_fields = []
-            if current_status.get("state") != history_status.get("state"):
-                self.external_status = current_status.get("state")
-                merged = dict(node.process_result or {})
-                merged.update(process_result)
-                node.process_result = merged
-                node.last_synced_at = timezone.now()
-                update_fields.append("process_result")
-                update_fields.append("last_synced_at")
-                # duration 任务耗时写入执行记录
-                if "duration" in process_result:
-                    node.duration = process_result["duration"]
-                    update_fields.append("duration")
-            # 实际开始时间落库（初次同步可能仅有状态没有开始时间，后续刷新到再补）
-            start_ts = calc_task_start_timestamp(current_status)
-            if start_ts is not None and node.sops_start_time != start_ts:
-                node.sops_start_time = start_ts
-                update_fields.append("sops_start_time")
-            elif node.sops_start_time is None:
-                node.sops_start_time = node.timestamp
-                update_fields.append("sops_start_time")
-            if update_fields:
-                node.save(update_fields=update_fields)
+        node = self._reused_task_node or self.risk.last_history
+        if node is None or getattr(node._state, "adding", True):
+            return None
+        status = process_result.get("status") or {}
+        if status.get("state") in SOPSTaskStatus.get_finished_status():
+            self.external_status = status["state"]
+        if node.status == TicketNodeStatus.FINISHED or "status" not in process_result:
             return node
+        node = TicketNode.objects.select_for_update().get(id=node.id)
+        if node.status == TicketNodeStatus.FINISHED:
+            return node
+        node.process_result.update(process_result)
+        node.last_synced_at = timezone.now()
+        update_sops_timing(node, "active")
+        node.save(
+            update_fields=["process_result", "duration", "sops_start_time", *EXTERNAL_UPDATE_FIELDS, "last_synced_at"]
+        )
+        return node
 
     def build_history(self, process_result: dict, *args, **kwargs) -> dict:
         history = {**kwargs}

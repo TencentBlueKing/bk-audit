@@ -1743,8 +1743,18 @@ class ListRuleByPAReqSerializer(serializers.Serializer):
 class TicketNodeSerializer(serializers.ModelSerializer):
     class Meta:
         model = TicketNode
-        # 内部字段不属于流转历史接口返回契约：callback_token 可伪造回调，sops_start_time/last_synced_at 为内部物化字段
-        exclude = ["extra", "sops_start_time", "callback_token", "last_synced_at"]
+        # 回调凭证和内部计时字段不属于流转历史接口返回契约
+        exclude = [
+            "extra",
+            "sops_start_time",
+            "callback_token",
+            "last_synced_at",
+            "external_started_at",
+            "external_finished_at",
+            "local_finished_at",
+            "sync_source",
+            "terminal_reason",
+        ]
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
@@ -1753,6 +1763,7 @@ class TicketNodeSerializer(serializers.ModelSerializer):
 
 
 class ForceRevokeAutoProcessReqSerializer(serializers.Serializer):
+    source = serializers.ChoiceField(choices=["revoke", "close"], default="revoke")
     node_id = serializers.CharField()
     risk_id = serializers.CharField()
 
@@ -2848,6 +2859,7 @@ class RiskApproveCallbackReqSerializer(serializers.Serializer):
 
 
 class RiskStageDurationRequestSerializer(serializers.Serializer):
+    pa_id = serializers.IntegerField(min_value=1, required=False)
     risk_id = serializers.CharField(max_length=255)
     is_test = serializers.BooleanField(default=False)
     as_of = serializers.DateTimeField(default=timezone.now, default_timezone=datetime.timezone.utc)
@@ -2861,6 +2873,25 @@ class RiskStageEventSerializer(serializers.Serializer):
     ambiguous = serializers.BooleanField()
 
 
+class ExternalTimingSerializer(serializers.Serializer):
+    external_id = serializers.CharField(allow_null=True)
+    pa_id = serializers.IntegerField(allow_null=True)
+    result = serializers.CharField(allow_null=True)
+    external_started_at = serializers.DateTimeField(allow_null=True, default_timezone=datetime.timezone.utc)
+    external_finished_at = serializers.DateTimeField(allow_null=True, default_timezone=datetime.timezone.utc)
+    local_finished_at = serializers.DateTimeField(allow_null=True, default_timezone=datetime.timezone.utc)
+    sync_source = serializers.CharField(allow_null=True)
+    terminal_reason = serializers.CharField(allow_null=True)
+    external_duration_seconds = serializers.FloatField(min_value=0, allow_null=True)
+    external_duration_reason = serializers.CharField(allow_null=True)
+    sync_delay_seconds = serializers.FloatField(min_value=0, allow_null=True)
+    sync_delay_reason = serializers.CharField(allow_null=True)
+    entry_to_start_seconds = serializers.FloatField(min_value=0, allow_null=True)
+    entry_to_start_reason = serializers.CharField(allow_null=True)
+    completion_to_exit_seconds = serializers.FloatField(min_value=0, allow_null=True)
+    completion_to_exit_reason = serializers.CharField(allow_null=True)
+
+
 class RiskStatusTransitionSerializer(serializers.Serializer):
     external_status = serializers.CharField(required=False)
     node_id = serializers.CharField()
@@ -2870,6 +2901,7 @@ class RiskStatusTransitionSerializer(serializers.Serializer):
 
 
 class RiskStageSerializer(serializers.Serializer):
+    external = ExternalTimingSerializer(allow_null=True)
     round = serializers.IntegerField(min_value=1)
     attempt = serializers.IntegerField(min_value=1)
     node_id = serializers.CharField()

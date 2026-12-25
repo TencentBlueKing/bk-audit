@@ -226,9 +226,15 @@ class TicketNodeAdmin(admin.ModelAdmin):
         "sops_task_id",
         "itsm_ticket_id",
         "last_synced_at",
+        "pa_id",
+        "external_started_at",
+        "external_finished_at",
+        "local_finished_at",
+        "sync_source",
+        "terminal_reason",
     ]
-    list_filter = ["action", "status"]
-    search_fields = ["risk_id", "sops_task_id", "itsm_ticket_id"]
+    list_filter = ["action", "status", "sync_source", "terminal_reason"]
+    search_fields = ["risk_id", "pa_id", "sops_task_id", "itsm_ticket_id"]
 
 
 @admin.register(RiskStatusTransition)

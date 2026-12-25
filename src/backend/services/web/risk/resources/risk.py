@@ -117,6 +117,12 @@ from services.web.risk.exceptions import (
     ExportRiskNoPermission,
     NL2RiskFilterServiceError,
 )
+from services.web.risk.external_timing import (
+    EXTERNAL_UPDATE_FIELDS,
+    finish_node,
+    sops_retry_snapshot,
+    update_sops_timing,
+)
 from services.web.risk.handlers import EventHandler
 from services.web.risk.handlers.nl2riskfilter import (
     attach_datetime_origin,
@@ -1421,15 +1427,29 @@ class ForceRevokeAutoProcess(RiskMeta):
         node = get_object_or_404(TicketNode, risk_id=risk.risk_id, id=validated_request_data["node_id"])
         if node.action != AutoProcess.__name__:
             raise RiskStatusInvalid(message=gettext("节点类型异常 => %s") % node.action)
-        task_id = node.process_result["task"]["task_id"]
+        source = validated_request_data["source"]
+        task_id = ((node.process_result or {}).get("task") or {}).get("task_id")
+        if not task_id:
+            sync_auto_result(node_id=node.id, source=source)
+            return
         # 判断套餐状态
-        status = api.bk_sops.get_task_status(task_id=task_id, bk_biz_id=settings.DEFAULT_BK_BIZ_ID)
+        try:
+            status = api.bk_sops.get_task_status(task_id=task_id, bk_biz_id=settings.DEFAULT_BK_BIZ_ID)
+        except Exception:  # NOCC:broad-except(关单时外部查询失败仍需记录本地完成)
+            if source != "close":
+                raise
+            logger.exception("[CloseRisk] get_task_status failed, node_id=%s", node.id)
+            with transaction.atomic():
+                node = TicketNode.objects.select_for_update().get(id=node.id)
+                if finish_node(node, source=source, reason="query_failed"):
+                    node.save(update_fields=EXTERNAL_UPDATE_FIELDS)
+            return
         if status["state"] in SOPSTaskStatus.get_finished_status():
-            sync_auto_result(node_id=node.id)
+            sync_auto_result(node_id=node.id, source=source)
             return
         # 终止套餐
         api.bk_sops.operate_task(bk_biz_id=settings.DEFAULT_BK_BIZ_ID, task_id=task_id, action=SOPSTaskOperation.REVOKE)
-        sync_auto_result(node_id=node.id)
+        sync_auto_result(node_id=node.id, source=source)
         setattr(risk, "instance_origin_data", origin_data)
         self.add_audit_instance_to_context(instance=RiskAuditInstance(risk))
 
@@ -1516,6 +1536,7 @@ class RetryAutoProcess(RiskMeta):
             retry_history.append(
                 {
                     "state": round_state,
+                    "timing": sops_retry_snapshot(node, status),
                     "operator": node.operator,
                     "attempts": extract_attempt_records(status, retried_node_ids=retried_before),
                 }
@@ -1541,6 +1562,9 @@ class RetryAutoProcess(RiskMeta):
             # 保护期从最后一次重试调用成功后开始，避免多节点慢调用把 30 秒保护期耗尽。
             process_result["last_retry_at"] = timezone.now().timestamp()
             node.status = TicketNodeStatus.RUNNING
+            node.external_started_at = node.external_finished_at = node.local_finished_at = None
+            node.sync_source = node.terminal_reason = None
+            node.duration = process_result["duration"] = None
             # 顶层 operator 更新为最新操作人（本次重试的人）；各轮现场的执行人已固化在对应快照中
             node.operator = get_request_username()
             node.last_synced_at = timezone.now()
@@ -1548,7 +1572,9 @@ class RetryAutoProcess(RiskMeta):
             process_result["status"] = status
             process_result["status"]["state"] = SOPSTaskStatus.RUNNING
             node.process_result = process_result
-            node.save(update_fields=["status", "process_result", "operator", "last_synced_at"])
+            node.save(
+                update_fields=["process_result", "operator", "duration", *EXTERNAL_UPDATE_FIELDS, "last_synced_at"]
+            )
             # 若最后一个节点为处理套餐节点，则更新状态为自动处理中，并清理处理人
             previous_status = risk_locked.status if risk_locked else risk.status
             if risk.last_history.id == node.id:
@@ -1584,12 +1610,15 @@ class RetryAutoProcess(RiskMeta):
                         expected_execution_round=new_execution_round,
                     )
                     if decision == SOP_STATUS_WRITE_APPLY:
-                        apply_sops_status_to_node(locked_node, latest_status, task_id=str(task_id))
+                        apply_sops_status_to_node(
+                            locked_node, latest_status, task_id=str(task_id), mark_node_status=False
+                        )
+                        update_sops_timing(locked_node, "active")
                         locked_node.last_synced_at = timezone.now()
                         locked_node.save(
                             update_fields=[
                                 "process_result",
-                                "status",
+                                *EXTERNAL_UPDATE_FIELDS,
                                 "duration",
                                 "sops_start_time",
                                 "last_synced_at",

@@ -84,6 +84,11 @@ from services.web.risk.exceptions import (
     AnalyseReportTitleGenerationError,
     ReportConfigError,
 )
+from services.web.risk.external_timing import (
+    EXTERNAL_UPDATE_FIELDS,
+    finish_node,
+    update_sops_timing,
+)
 from services.web.risk.handlers import (
     BKMAlertSyncHandler,
     EventHandler,
@@ -975,9 +980,10 @@ def _sync_approve_node_status(node: TicketNode, ticket: dict) -> None:
     )
 
 
-def _apply_auto_process_status(node: TicketNode, status: dict, task_id: str) -> None:
-    """回填 AutoProcess 节点任务状态及派生展示字段，不修改节点终态/流转状态。"""
+def _apply_auto_process_status(node: TicketNode, status: dict, task_id: str, source: str = "callback") -> None:
+    """在状态写入裁决通过后，同步任务详情和首次完成时间。"""
     apply_sops_status_to_node(node, status, task_id=task_id, mark_node_status=False)
+    update_sops_timing(node, source)
 
 
 _SYNC_ONE_FAIL_PREFIX = "risk:sync_one_fail:"
@@ -1383,18 +1389,20 @@ def _handle_sync_one_failure(
 
 
 @celery_app.task(queue="risk", time_limit=settings.DEFAULT_CACHE_LOCK_TIMEOUT)
-def sync_one_auto_result(node_id: str):
+def sync_one_auto_result(node_id: str, source: str = "poll"):
     """单节点状态同步：拉外部状态回写 TicketNode，节点已结束则推进风险流转。
 
     fan-out 补偿子任务与带 node_id 的直调路径（强制撤销等，task 直接调用即
     同步执行、返回时节点已回写）共用本函数；不加锁，select_for_update 已
-    串行化回写，重复派发最多多拉一次状态。
+    串行化回写，重复派发跳过已完成节点。
     只回写节点、不做关单；关单由链式 process_one_risk 的 AutoProcess.post_process 承担。
     """
 
     try:
         with transaction.atomic():
             node = TicketNode.objects.select_for_update().get(id=node_id)
+            if node.status == TicketNodeStatus.FINISHED:
+                return
             # 审批节点
             if node.action == ForApprove.__name__:
                 ticket = node.process_result.get("ticket") or {}
@@ -1441,20 +1449,9 @@ def sync_one_auto_result(node_id: str):
                     if decision == SOP_STATUS_WRITE_TERMINAL_KEEP:
                         node.status = TicketNodeStatus.FINISHED
                     elif decision == SOP_STATUS_WRITE_APPLY:
-                        _apply_auto_process_status(node, status, task_id=task_id)
-                        node.status = (
-                            TicketNodeStatus.FINISHED
-                            if node.process_result["status"]["state"]
-                            in [
-                                SOPSTaskStatus.EXPIRED,
-                                SOPSTaskStatus.FINISHED,
-                                SOPSTaskStatus.FAILED,
-                                SOPSTaskStatus.REVOKED,
-                            ]
-                            else TicketNodeStatus.RUNNING
-                        )
+                        _apply_auto_process_status(node, status, task_id=task_id, source=source)
                 else:
-                    node.status = TicketNodeStatus.FINISHED
+                    finish_node(node, source=source, reason="missing_id")
             # 其他节点只需要判断不为最后一个，则关闭
             # 或 该风险单已关闭，则关闭
             else:
@@ -1465,7 +1462,15 @@ def sync_one_auto_result(node_id: str):
                 if (last_node and last_node.timestamp > node.timestamp) or (risk and risk.status == RiskStatus.CLOSED):
                     node.status = TicketNodeStatus.FINISHED
             node.last_synced_at = timezone.now()
-            node.save(update_fields=["process_result", "status", "duration", "sops_start_time", "last_synced_at"])
+            node.save(
+                update_fields=[
+                    "process_result",
+                    "duration",
+                    "sops_start_time",
+                    *EXTERNAL_UPDATE_FIELDS,
+                    "last_synced_at",
+                ]
+            )
             cache.delete(_sync_one_fail_key(node_id))
     except _SopsSyncQueryError as query_err:
         original_err = query_err.original
@@ -1535,9 +1540,9 @@ def _apply_callback_terminal(node: TicketNode, callback_success: bool) -> None:
     node.process_result["status"] = status
     # 新一次回调落终态时先清理旧失败提示，失败详情由后续详情补查回填。
     node.process_result.pop("failure_hint", None)
-    node.status = TicketNodeStatus.FINISHED
+    finish_node(node, source="callback", reason="terminal")
     node.last_synced_at = timezone.now()
-    node.save(update_fields=["process_result", "status", "last_synced_at"])
+    node.save(update_fields=["process_result", *EXTERNAL_UPDATE_FIELDS, "last_synced_at"])
 
 
 def _schedule_callback_detail_refresh(node_id: str, retry: int) -> None:
@@ -1654,7 +1659,13 @@ def apply_sops_task_callback(node_id: str, callback_success: bool, execution_rou
                     node.status = TicketNodeStatus.FINISHED
                     node.last_synced_at = timezone.now()
                     node.save(
-                        update_fields=["process_result", "status", "duration", "sops_start_time", "last_synced_at"]
+                        update_fields=[
+                            "process_result",
+                            "duration",
+                            "sops_start_time",
+                            *EXTERNAL_UPDATE_FIELDS,
+                            "last_synced_at",
+                        ]
                     )
                     finalized = True
                     is_test = node.is_test
@@ -1663,7 +1674,15 @@ def apply_sops_task_callback(node_id: str, callback_success: bool, execution_rou
                 _apply_auto_process_status(node, status, task_id=task_id)
                 node.status = TicketNodeStatus.FINISHED
                 node.last_synced_at = timezone.now()
-                node.save(update_fields=["process_result", "status", "duration", "sops_start_time", "last_synced_at"])
+                node.save(
+                    update_fields=[
+                        "process_result",
+                        "duration",
+                        "sops_start_time",
+                        *EXTERNAL_UPDATE_FIELDS,
+                        "last_synced_at",
+                    ]
+                )
                 finalized = True
                 is_test = node.is_test
                 risk_id = node.risk_id
@@ -1701,7 +1720,15 @@ def refresh_auto_process_detail(node_id: str, retry: int = 0):
             if decision == SOP_STATUS_WRITE_APPLY and status.get("state") in SOPSTaskStatus.get_finished_status():
                 _apply_auto_process_status(node, status, task_id=task_id)
                 node.last_synced_at = timezone.now()
-                node.save(update_fields=["process_result", "duration", "sops_start_time", "last_synced_at"])
+                node.save(
+                    update_fields=[
+                        "process_result",
+                        "duration",
+                        "sops_start_time",
+                        *EXTERNAL_UPDATE_FIELDS,
+                        "last_synced_at",
+                    ]
+                )
             else:
                 if decision == SOP_STATUS_WRITE_CONFLICT:
                     logger_celery.warning(
@@ -1734,7 +1761,7 @@ def refresh_auto_process_detail(node_id: str, retry: int = 0):
     if kwargs.get("node_id")
     else "celery:sync_auto_result",
 )
-def sync_auto_result(node_id: str = None):
+def sync_auto_result(node_id: str = None, source: str = "active"):
     """同步处理节点状态
 
     带 node_id：同步直调（强制撤销等请求线程路径），task 直接调用即同步执行，
@@ -1746,7 +1773,7 @@ def sync_auto_result(node_id: str = None):
     """
 
     if node_id:
-        sync_one_auto_result(node_id=node_id)
+        sync_one_auto_result(node_id=node_id, source=source)
         return
 
     # 无 node_id 时收窄候选集：只有审批/套餐节点需要跟外部系统（ITSM/SOPS）同步状态，

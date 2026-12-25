@@ -47,6 +47,7 @@ from services.web.risk.bksec.service import (
     prepare_test_constants,
 )
 from services.web.risk.constants import BkSecPushStatus, TicketNodeStatus
+from services.web.risk.external_timing import EXTERNAL_UPDATE_FIELDS, update_sops_timing
 from services.web.risk.models import Risk, TicketNode
 from services.web.risk.permissions import (
     ensure_risk_view_permission,
@@ -70,7 +71,7 @@ from services.web.risk.utils import (
     apply_sops_status_to_node,
     build_pa_constants,
     build_sops_task_callback_url,
-    calc_task_start_timestamp,
+    calc_task_duration,
     fill_failure_info,
     flush_pending_callback,
     get_execution_round,
@@ -238,14 +239,13 @@ class SendTestTicket(TicketResourceMeta):
         status = api.bk_sops.get_task_status(task_id=result["task_id"], bk_biz_id=settings.DEFAULT_BK_BIZ_ID)
         # 入参快照：与正式派单同口径，供执行记录详情展示（模板取不到时显示名退化为 key）
         pa_constants = build_pa_constants(self._load_template_constants(pa.sops_template_id), constants)
-        TicketNode.objects.create(
+        node = TicketNode(
             risk_id=risk.risk_id,
             # 真实操作人：便于排查"谁发的测试单"（测试单身份由 is_test 区分，不再占用 operator）
             operator=get_request_username(),
             current_operator=[],
             action="AutoProcess",
             timestamp=datetime.datetime.now().timestamp(),
-            sops_start_time=calc_task_start_timestamp(status) or datetime.datetime.now().timestamp(),
             sops_task_id=str(result.get("task_id") or ""),
             callback_token=callback_token,
             last_synced_at=timezone.now(),
@@ -261,14 +261,16 @@ class SendTestTicket(TicketResourceMeta):
                 "test_receivers": validated_request_data["test_receivers"],
                 # 套餐入参快照：状态刷新是原地 update 合并，该键不会被冲掉
                 "pa_constants": pa_constants,
-                "duration": None,  # 测试单创建时无耗时，状态更新时同步
+                "duration": calc_task_duration(status),
             },
-            duration=None,  # 测试单创建时无耗时，状态更新时同步
             pa_id=pa.id,
             extra={},
             status=TicketNodeStatus.RUNNING,
             is_test=True,
         )
+        node.duration = node.process_result["duration"]
+        update_sops_timing(node, "creation")
+        node.save(force_insert=True)
         if callback_token:
             transaction.on_commit(lambda token=callback_token: flush_pending_callback(token, source="sops"))
         logger.info(
@@ -346,9 +348,7 @@ class GetTaskStatus(TicketResourceMeta):
             result["failure_hint"] = failure_hint
 
         # 测试单执行记录状态同步（一次性发送，无轮询任务，由前端查询时更新）
-        if state in SOPSTaskStatus.get_finished_status() and node.status != TicketNodeStatus.FINISHED:
-            from django.db import transaction
-
+        if node.status != TicketNodeStatus.FINISHED:
             with transaction.atomic():
                 node = TicketNode.objects.select_for_update().get(id=node.id)
                 if node.status != TicketNodeStatus.FINISHED:
@@ -365,13 +365,14 @@ class GetTaskStatus(TicketResourceMeta):
                             dict(status),
                             task_id=task_id,
                             failure_hint=failure_hint or None,
-                            mark_node_status=True,
+                            mark_node_status=False,
                         )
+                        update_sops_timing(node, "active")
                         node.last_synced_at = timezone.now()
                         node.save(
                             update_fields=[
                                 "process_result",
-                                "status",
+                                *EXTERNAL_UPDATE_FIELDS,
                                 "duration",
                                 "sops_start_time",
                                 "last_synced_at",
