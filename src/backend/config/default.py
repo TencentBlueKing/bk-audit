@@ -245,6 +245,16 @@ ITSM_V4_WORKFLOW_PORTAL_ID = os.getenv("BKAPP_ITSM_V4_WORKFLOW_PORTAL_ID", "DEFA
 # 默认保留 V3：现有部署无需任何升级配置即沿用旧契约；
 # 仅明确设置 BKAPP_ENABLE_ITSM_V4=True 的目标环境才升级 ITSM4（单租户、国内/海外多租户均可显式启用）。
 BKAPP_ENABLE_ITSM_V4 = os.getenv("BKAPP_ENABLE_ITSM_V4", "False").strip().lower() in ("true", "1", "yes", "on")
+# 首装导入开关：默认关闭，仅首装环境显式开启。
+BKAPP_ENABLE_ITSM_V4_MIGRATE = os.getenv("BKAPP_ENABLE_ITSM_V4_MIGRATE", "False").strip().lower() in (
+    "true",
+    "1",
+    "yes",
+    "on",
+)
+# 迁移包路径：JSON 文件绝对路径，或仅含一份 JSON 的绝对目录，或 BASE_DIR 下仅含一份 JSON 的子目录
+ITSM_V4_MIGRATE_FILE_PATH = os.getenv("ITSM_V4_MIGRATE_FILE_PATH", "support-files/migrate_files")
+ITSM_V4_APPROVER = os.getenv("ITSM_V4_APPROVER", "admin")  # 仅固定审批节点的审批人
 BK_VISION_API_NAME = os.getenv("BKAPP_BK_VISION_API_NAME", "bk-vision")
 BK_VISION_API_URL = os.getenv("BKAPP_BK_VISION_API_URL")
 

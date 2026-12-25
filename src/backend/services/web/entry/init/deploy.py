@@ -3,6 +3,7 @@ import os
 
 from bk_resource import resource
 from django.conf import settings
+from django.core.management.base import CommandError
 from django.db import transaction
 
 from api.bk_base_v4.default import CleanCreateRejected
@@ -277,6 +278,9 @@ class StrictSystemInit:
 
         set_deploy_step("finalize / 确认资源就绪")
         wait.until_ready("deployment finalize", advance)
+        set_deploy_step("finalize / ITSM V4 迁移包导入")
+        if not self.handler.init_itsm_v4():
+            raise CommandError("[InitItsmV4] Unfinished: ITSM V4 迁移包导入未完成，阻断发布")
         print("[InitSystem] Finalize 完成：默认采集、事件入库、内置资产和默认策略已就绪")
 
     def bind_configured_default_plugin_data_ids(self, plugins, *, announce_step=True):
