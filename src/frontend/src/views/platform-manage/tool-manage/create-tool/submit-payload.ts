@@ -145,12 +145,47 @@ export function buildInputDefaultSnapshot(inputVariables: InputVariableItem[]): 
 
 const isSameDefaultValue = (left: any, right: any) => _.isEqual(left, right);
 
+type OverrideParamIdentity = InputVariableItem & {
+  var_name?: string;
+  position?: string;
+  split_config?: {
+    start_field?: string;
+    end_field?: string;
+  };
+};
+
+/** 与 API 参数表 getData 写入的 raw_name 一致：参数名加传参位置。 */
+const generatedParamRawName = (param: OverrideParamIdentity) => {
+  const position = param.position || '';
+  if (param.field_category === 'time_range_select' || param.field_category === 'time-ranger') {
+    return `${param.split_config?.end_field || ''}${param.split_config?.start_field || ''}${position}`;
+  }
+  if (param.var_name && position) return `${param.var_name}${position}`;
+  return param.raw_name || param.var_name || '';
+};
+
+/**
+ * 覆盖值的参数键可能是详情里的 raw_name、参数名，或参数名加传参位置。
+ * 编辑页进入第二步会用 getFields 重写 raw_name，这里对齐到当前参数的 raw_name。
+ */
+const resolveOverrideParamKey = (key: string, inputVariables: OverrideParamIdentity[]) => {
+  const params = inputVariables.filter(param => param.raw_name);
+  const exact = params.find(param => param.raw_name === key);
+  if (exact?.raw_name) return exact.raw_name;
+  const generated = params.find(param => generatedParamRawName(param) === key);
+  if (generated?.raw_name) return generated.raw_name;
+  const byVarName = params.filter(param => param.var_name && param.var_name === key);
+  if (byVarName.length === 1) return byVarName[0].raw_name;
+  return '';
+};
+
 /**
  * 将 scene_param_overrides 与第一步最新参数、当前可见范围对齐：
  * - 移除已删除的参数覆盖
  * - 移除已取消选中的场景/系统
  * - 更新目标名称
  * - 若覆盖值仍等于进入第二步前的第一步默认值，则同步为最新默认值
+ * - API 参数键在 raw_name、参数名、参数名加传参位置之间互相认领
  */
 export function reconcileSceneParamOverrides(
   overrides: Record<string, SceneParamOverride> | undefined,
@@ -167,22 +202,32 @@ export function reconcileSceneParamOverrides(
     return {};
   }
 
-  const validParamKeys = new Set((inputVariables || []).map(v => v.raw_name).filter(Boolean));
+  const params = (inputVariables || []) as OverrideParamIdentity[];
   const existing = overrides || {};
   const result: Record<string, SceneParamOverride> = {};
-  const currentDefaultMap = buildInputDefaultSnapshot(inputVariables || []);
+  const currentDefaultMap = buildInputDefaultSnapshot(params);
 
   validTargetKeys.forEach((key) => {
     const isScene = key.startsWith('scene-');
     const rawId = key.replace(/^(scene|system)-/, '');
     const targetId = isScene ? Number(rawId) : rawId;
     const existingItem = existing[key];
-    const overrideKeys = (existingItem?.override_param_keys || []).filter(k => validParamKeys.has(k));
+    const overrideKeys: string[] = [];
+    const sourceKeyByResolved: Record<string, string> = {};
+    (existingItem?.override_param_keys || []).forEach((sourceKey) => {
+      const resolvedKey = resolveOverrideParamKey(sourceKey, params);
+      if (!resolvedKey || overrideKeys.includes(resolvedKey)) return;
+      overrideKeys.push(resolvedKey);
+      sourceKeyByResolved[resolvedKey] = sourceKey;
+    });
     const paramDefaultValues: Record<string, any> = {};
 
     overrideKeys.forEach((paramKey) => {
+      const sourceKey = sourceKeyByResolved[paramKey];
       const newDefault = currentDefaultMap[paramKey];
-      const existingValue = existingItem?.param_default_values?.[paramKey];
+      const existingValue = existingItem?.param_default_values?.[sourceKey]
+        ?? existingItem?.param_default_values?.[paramKey];
+      const previousValue = previousInputDefaults?.[paramKey] ?? previousInputDefaults?.[sourceKey];
 
       if (existingValue === undefined) {
         paramDefaultValues[paramKey] = newDefault;
@@ -190,7 +235,7 @@ export function reconcileSceneParamOverrides(
       }
 
       if (previousInputDefaults
-        && isSameDefaultValue(existingValue, previousInputDefaults[paramKey])) {
+        && isSameDefaultValue(existingValue, previousValue)) {
         paramDefaultValues[paramKey] = newDefault;
         return;
       }

@@ -58,6 +58,47 @@
           </template>
         </bk-radio-group>
       </bk-form-item>
+      <bk-form-item
+        v-if="isApi"
+        label-width="160"
+        property="usage_scene"
+        required>
+        <template #label>
+          <span
+            v-bk-tooltips="{ content: usageSceneLabelTip }"
+            class="underline-dashed">
+            {{ t('工具使用场景') }}
+          </span>
+        </template>
+        <audit-skeleton
+          v-if="detailLoading"
+          custom-class="tool-field-skeleton"
+          height="32"
+          width="100%" />
+        <div
+          v-else
+          ref="usageSceneRef"
+          class="usage-scene">
+          <bk-radio-group
+            v-model="formData.usage_scene"
+            type="card">
+            <bk-radio-button label="data_query">
+              {{ t('数据查询') }}
+            </bk-radio-button>
+            <bk-radio-button label="data_analysis">
+              {{ t('数据分析') }}
+            </bk-radio-button>
+          </bk-radio-group>
+          <span
+            v-if="usageSceneHint"
+            class="usage-scene-hint">
+            <audit-icon
+              class="usage-scene-hint-icon"
+              type="tishi" />
+            {{ usageSceneHint }}
+          </span>
+        </div>
+      </bk-form-item>
 
       <!-- 数据查询 -->
       <template v-if="!detailLoading && formData.tool_type === 'data_search'">
@@ -158,6 +199,8 @@
 
   import useMessage from '@hooks/use-message';
   import useRequest from '@hooks/use-request';
+
+  import { usageHint } from '@views/tools/api-tool/ui-extension';
 
   import type { ChartListModel, FormData } from '../types';
 
@@ -500,9 +543,21 @@
     }
   });
 
+  const usageSceneRef = ref<HTMLElement>();
+  const isApi = computed(() => formData.value.tool_type === 'api');
+  const usageSceneHint = computed(() => usageHint(formData.value.usage_scene || ''));
+  const usageSceneLabelTip = t('按工具的主要操作选择文案，预览会显示使用页的标题和主按钮');
+  const focusUsageScene = () => {
+    nextTick(() => {
+      usageSceneRef.value?.scrollIntoView({ block: 'center' });
+      usageSceneRef.value?.querySelector('input')?.focus();
+    });
+  };
+
   // 暴露方法供父组件调用
   defineExpose({
     configUid,
+    focusUsageScene,
     getBkVisionUpdateTime: () => bkVisionUpdateTime.value,
   });
 </script>
@@ -510,6 +565,44 @@
 <style lang="postcss" scoped>
 :deep(.tool-field-skeleton) {
   border-radius: var(--bk-theme-control-radius);
+}
+
+.usage-scene {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: var(--bk-theme-space-8);
+  align-items: center;
+  min-height: 32px;
+}
+
+.usage-scene :deep(.bk-radio-group) {
+  flex: none;
+  width: auto;
+}
+
+.usage-scene-hint {
+  display: inline-flex;
+  flex: none;
+  gap: var(--bk-theme-space-8);
+  align-items: center;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--bk-theme-text-default);
+  white-space: nowrap;
+}
+
+.usage-scene-hint-icon {
+  flex: none;
+  font-size: 16px;
+  line-height: 16px;
+  color: var(--bk-theme-text-default);
+}
+
+.underline-dashed {
+  text-decoration: underline;
+  text-decoration-style: dashed;
+  text-decoration-color: var(--bk-theme-border-strong);
+  text-underline-offset: 4px;
 }
 
 .config-type-tip {

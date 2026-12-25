@@ -17,10 +17,15 @@
 <template>
   <bk-sideslider
     v-model:isShow="isShow"
+    ext-cls="api-debug-sideslider"
     quick-close
     :title="t('接口调试')"
     transfer
     :width="640">
+    <div
+      ref="debugShellRef"
+      class="debug-shell"
+      :class="{ 'is-response-open': responseOpen }">
     <div class="debug-body">
       <div class="request-panel">
         <div class="request-row">
@@ -160,10 +165,12 @@
         </bk-button>
       </div>
     </div>
-    <div class="response-panel">
+    <div
+      class="response-panel"
+      :class="responseOpen ? 'is-open' : 'is-collapsed'">
       <div
         class="response-head"
-        @click="responseOpen = !responseOpen">
+        @click="toggleResponse">
         <span class="response-head-title">
           <audit-icon
             :class="{ 'is-collapsed': !responseOpen }"
@@ -291,6 +298,7 @@
         </div>
       </div>
     </div>
+    </div>
     <report-preview-drawer
       :file="previewFile"
       :is-show="reportShow"
@@ -299,7 +307,7 @@
 </template>
 <script setup lang="ts">
   import { cloneDeep } from 'lodash';
-  import { computed, onUnmounted, ref, watch } from 'vue';
+  import { computed, nextTick, onUnmounted, ref, watch } from 'vue';
   import { useI18n } from 'vue-i18n';
 
   import ToolManageService from '@service/tool-manage';
@@ -397,6 +405,7 @@
   const reportShow = ref(false);
   const previewFile = ref<ResultFile | null>(null);
   const formRef = ref();
+  const debugShellRef = ref<HTMLElement>();
   const isShow = ref(false);
   const formModel = ref<Record<string, any>>({});
   // 只保留本次编辑中实际发送过的值，不缓存关闭抽屉前未发送的修改。
@@ -671,6 +680,12 @@
     if (typeof value === 'number') return false;
     return value === null || value === undefined;
   };
+  watch(responsePhase, () => {
+    if (responseOpen.value) scrollDebugToResponseTitle();
+  });
+  watch(runningExecutionId, () => {
+    if (responseOpen.value && responsePhase.value === 'processing') scrollDebugToResponseTitle();
+  });
   watch(formModel, () => {
     if (!Object.keys(debugErrors.value).length) return;
     const next = { ...debugErrors.value };
@@ -817,6 +832,7 @@
     hiddenDefaultError.value = hiddenMissing.length ? `${hiddenMissing.join('、')}的默认值不能为空` : '';
     if (Object.keys(errors).length || hiddenMissing.length) return;
     responseOpen.value = true;
+    scrollDebugToResponseTitle();
     executeDebugRequest();
   };
 
@@ -847,9 +863,31 @@
     formRef.value?.clearValidate();
   };
 
+  const scrollDebugToResponseTitle = () => {
+    nextTick(() => {
+      if (!responseOpen.value) return;
+      const scroller = debugShellRef.value;
+      const head = scroller?.querySelector<HTMLElement>('.response-head');
+      if (!scroller || !head || scroller.scrollHeight <= scroller.clientHeight) return;
+      const maxScroll = scroller.scrollHeight - scroller.clientHeight;
+      if (responsePhase.value === 'processing') {
+        scroller.scrollTop = maxScroll;
+        return;
+      }
+      const headTop = head.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+      scroller.scrollTop = Math.min(maxScroll, Math.max(0, headTop));
+    });
+  };
+
+  const toggleResponse = () => {
+    responseOpen.value = !responseOpen.value;
+    if (responseOpen.value) scrollDebugToResponseTitle();
+  };
+
   const open = (data: FormItem[]) => {
     isShow.value = true;
     responseOpen.value = responsePhase.value !== 'empty';
+    if (responseOpen.value) scrollDebugToResponseTitle();
     if (processing.value) return;
     viewingExecution = false;
     displayApi.value = {
@@ -931,6 +969,19 @@
 </script>
 
 <style lang="postcss" scoped>
+.debug-shell {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.debug-shell.is-response-open {
+  overflow: auto;
+}
+
 .debug-body {
   display: flex;
   flex: 1;
@@ -938,6 +989,15 @@
   gap: 24px;
   padding: 24px 40px;
   overflow: auto;
+}
+
+.debug-shell:not(.is-response-open) .debug-body {
+  padding-bottom: 84px;
+}
+
+.debug-shell.is-response-open .debug-body {
+  flex: none;
+  overflow: visible;
 }
 
 .debug-body :deep(.bk-form-item) {
@@ -1057,6 +1117,26 @@ button.debug-submit {
   padding: 12px 24px 24px;
   background: var(--bk-theme-color-neutral-11);
   box-shadow: 0 -4px 6px rgb(0 0 0 / 8%);
+}
+
+.response-panel.is-collapsed {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 2;
+  padding-bottom: 12px;
+}
+
+.response-panel.is-open {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  position: static;
+}
+
+.response-panel.is-open .response-body {
+  flex: 1;
 }
 
 .response-head {
@@ -1283,7 +1363,7 @@ button.debug-submit {
 }
 
 .json-view {
-  max-height: 428px;
+  max-height: none;
   padding: 12px 16px;
   overflow: auto;
   background: var(--bk-theme-color-neutral-10);
@@ -1562,6 +1642,58 @@ button.debug-submit {
   .open {
     background-color: transparent;  /* 透明背景 */
   }}
+
+/*
+  bk-sideslider 在内容高于视口时会给 .bk-modal-content 写死 height / overflow / scrollbar-gutter。
+  高度一变，ResizeObserver 又按新高度重算，滚动开关来回翻转，JSON 区域就闪并且滚不下去。
+  这里把调试侧栏锁成「标题以下剩余高度」，滚动只发生在 JSON 区域。
+*/
+.api-debug-sideslider .bk-modal-body {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.api-debug-sideslider .bk-modal-header,
+.api-debug-sideslider .bk-modal-footer {
+  flex: none;
+}
+
+.api-debug-sideslider .bk-modal-content {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  height: auto !important;
+  max-height: none !important;
+  min-height: 0;
+  overflow: hidden !important;
+  scrollbar-gutter: auto !important;
+}
+
+.api-debug-sideslider .bk-modal-content > div {
+  display: flex !important;
+  flex: 1 1 auto;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+
+.api-debug-sideslider .bk-sideslider-content {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.api-debug-sideslider .debug-shell {
+  flex: 1 1 auto;
+  min-height: 0;
+}
 
 .bk-sideslider-content:has(.debug-body) {
   display: flex;
