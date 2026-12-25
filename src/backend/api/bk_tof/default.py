@@ -42,6 +42,13 @@ class TOFResource(BkApiResource, abc.ABC):
         if app_code and app_secret:
             params["bk_app_code"] = app_code
             params["bk_app_secret"] = app_secret
+        cloud_access_token = os.getenv("BKAPP_CLOUD_ACCESS_TOKEN")
+        if cloud_access_token:
+            params["access_token"] = cloud_access_token
+            params.pop("bk_username", None)
+        cloud_username = os.getenv("BKAPP_CLOUD_ACCESS_USERNAME")
+        if cloud_username:
+            params["bk_username"] = cloud_username
         return params
 
     def parse_response(self, response: requests.Response) -> any:
