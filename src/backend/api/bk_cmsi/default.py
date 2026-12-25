@@ -38,7 +38,7 @@ class CMSIResource(BkApiResource, abc.ABC):
 
     @property
     def base_url(self):
-        """旧渠道走原环境 ESB；企业微信群等新渠道使用 BKAPP_CMSI_URL。"""
+        """内部邮件、短信等渠道走原环境 ESB；企业微信 RTX 和企微群使用 BKAPP_CMSI_URL。"""
         if self.use_external_channel and settings.BK_CMSI_API_URL:
             return settings.BK_CMSI_API_URL
         return get_endpoint(settings.CMSI_ESB_NAME, APIProvider.ESB, stage="prod")
@@ -96,6 +96,7 @@ class SendRtx(CMSIResource):
     name = gettext_lazy("发送企业微信")
     method = "POST"
     action = "/send_rtx/"
+    use_external_channel = True
 
 
 class SendVoice(CMSIResource):
