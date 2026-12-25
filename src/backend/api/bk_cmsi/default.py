@@ -34,17 +34,18 @@ from core.bk_api_base import AuditBkApiResource
 class CMSIResource(AuditBkApiResource, abc.ABC):
     module_name = "bk_cmsi"
     application_only = True
+    platform_authorization = True
     IS_STANDARD_FORMAT = False
 
     def add_esb_info_before_request(self, params: dict) -> dict:
-        """配置外部环境应用凭证时复用该身份访问 CMSI，否则沿用平台身份。"""
+        """配置外部环境应用凭证时复用该身份访问 CMSI，同时保留平台认证参数。"""
+        params = super().add_esb_info_before_request(params)
         app_code = os.getenv("BKAPP_BKSEC_PLUGIN_APP_CODE")
         app_secret = os.getenv("BKAPP_BKSEC_PLUGIN_APP_SECRET")
         if app_code and app_secret:
             params["bk_app_code"] = app_code
             params["bk_app_secret"] = app_secret
-            return params
-        return super().add_esb_info_before_request(params)
+        return params
 
     @property
     def base_url(self):
