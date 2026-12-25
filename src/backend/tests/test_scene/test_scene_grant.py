@@ -13,6 +13,7 @@ from unittest import mock
 from django.utils import timezone
 
 from services.web.scene.constants import (
+    SYNC_SCENE_PERMISSION_PERIODIC_TASK_MINUTE,
     ApplicationStatus,
     GrantStatus,
     ITSMV4TicketStatus,
@@ -22,6 +23,10 @@ from services.web.scene.permission import (
     _extract_reject_reason_from_logs,
     apply_ticket_result,
     parse_itsm_ticket_from_logs,
+)
+from services.web.scene.tasks import (
+    retry_scene_permission_grant,
+    sync_scene_application_status,
 )
 from tests.base import TestCase
 
@@ -355,3 +360,13 @@ class TestListNoPermissionScenes(TestCase):
         result = ScenePermissionApplication.objects.filter(applicant="test_user")
         self.assertEqual(result.count(), 1)
         self.assertEqual(result.first().applicant, "test_user")
+
+
+class TestScenePermissionPollIntervalDefault(TestCase):
+    """验证场景权限申请轮询默认周期为 10 分钟。"""
+
+    def test_default_sync_minute_is_every_10_minutes(self):
+        self.assertEqual(SYNC_SCENE_PERMISSION_PERIODIC_TASK_MINUTE, "*/10")
+        expected_minutes = {0, 10, 20, 30, 40, 50}
+        self.assertEqual(sync_scene_application_status.run_every.minute, expected_minutes)
+        self.assertEqual(retry_scene_permission_grant.run_every.minute, expected_minutes)

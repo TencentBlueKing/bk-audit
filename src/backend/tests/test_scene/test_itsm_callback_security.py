@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""审批回调回归：来源校验、常量时间令牌、服务端回查、错误绑定与重复通知。"""
+"""审批回调回归：网关应用认证、常量时间令牌、服务端回查、错误绑定与重复通知。"""
 
 import inspect
 from types import SimpleNamespace
@@ -7,12 +7,15 @@ from unittest.mock import patch
 
 from django.test import SimpleTestCase, override_settings
 
+from core.exceptions import AppPermissionDenied
+from core.permissions import APIGWPermission
 from services.web.common.itsm_callback import (
     ItsmCallbackError,
     verify_callback_token,
     verify_itsm_callback,
 )
 from services.web.risk.resources.whitelist import RiskWhitelistCallback
+from services.web.risk.views import RiskWhitelistCallbackViewSet
 from services.web.risk.whitelist.constants import WhitelistStatus, WhitelistType
 from services.web.risk.whitelist.models import RiskWhitelist
 from services.web.risk.whitelist.service import sync_pending_whitelists
@@ -24,11 +27,11 @@ from services.web.scene.constants import (
 from services.web.scene.models import Scene, ScenePermissionApplication
 from services.web.scene.resources import ScenePermissionApplicationCallback
 from services.web.scene.tasks import sync_scene_application_status
+from services.web.scene.views import ScenePermissionCallbackViewSet
 from tests.base import TestCase
 
 DETAIL_PATCH = "services.web.common.itsm_callback.api.bk_itsm_v4.ticket_detail"
 LOGS_PATCH = "services.web.common.itsm_callback.api.bk_itsm_v4.ticket_logs"
-APP_PATCH = "services.web.common.itsm_callback.get_app_info"
 SCENE_GRANT_PATCH = "services.web.scene.permission.grant_scene_role"
 
 
@@ -61,21 +64,14 @@ class ItsmCallbackVerifyTests(SimpleTestCase):
         self.assertFalse(verify_callback_token("secret-token", ""))
         self.assertFalse(verify_callback_token("secret-token", "令牌"))
 
-    @override_settings(RUN_MODE="PRODUCT")
-    @patch(APP_PATCH)
-    def test_source_app_must_be_itsm(self, get_app_info):
-        get_app_info.return_value = SimpleNamespace(bk_app_code="other_app", verified=True)
+    @override_settings(RUN_MODE="PRODUCT", BK_ITSM_APP_CODE="bk_itsm")
+    def test_verify_itsm_callback_does_not_bind_single_app_code(self):
         with self.assertRaises(ItsmCallbackError):
             verify_itsm_callback(
                 ticket_id="ticket-1",
-                callback_token="token",
+                callback_token="wrong-token",
                 stored_token="token",
             )
-
-    @override_settings(RUN_MODE="PRODUCT")
-    @patch(APP_PATCH)
-    def test_itsm_source_app_passes(self, get_app_info):
-        get_app_info.return_value = SimpleNamespace(bk_app_code="bk_itsm", verified=True)
         with patch(DETAIL_PATCH, return_value=_detail()), patch(LOGS_PATCH, return_value=_logs()):
             ticket = verify_itsm_callback(
                 ticket_id="ticket-1",
@@ -84,6 +80,20 @@ class ItsmCallbackVerifyTests(SimpleTestCase):
             )
         self.assertEqual(ticket["status"], ITSMV4TicketStatus.FINISHED)
         self.assertTrue(ticket["approve_result"])
+
+    @override_settings(RUN_MODE="PRODUCT")
+    def test_callback_viewsets_enforce_apigw_permission(self):
+        for viewset_cls in (ScenePermissionCallbackViewSet, RiskWhitelistCallbackViewSet):
+            permissions = viewset_cls().get_permissions()
+            self.assertEqual(len(permissions), 1)
+            self.assertIsInstance(permissions[0], APIGWPermission)
+
+            unverified_request = SimpleNamespace(app=SimpleNamespace(bk_app_code="bk-itsm4", verified=False))
+            with self.assertRaises(AppPermissionDenied):
+                permissions[0].has_permission(unverified_request, None)
+
+            verified_request = SimpleNamespace(app=SimpleNamespace(bk_app_code="bk-itsm4", verified=True))
+            self.assertTrue(permissions[0].has_permission(verified_request, None))
 
     def test_delegated_approver_is_recorded_without_extra_qualification(self):
         with patch(DETAIL_PATCH, return_value=_detail()), patch(LOGS_PATCH, return_value=_logs(operator="delegate_b")):
@@ -250,31 +260,10 @@ class ScenePermissionCallbackSecurityTests(TestCase):
         grant.assert_not_called()
 
     @override_settings(RUN_MODE="PRODUCT")
-    @patch(APP_PATCH)
     @patch(SCENE_GRANT_PATCH)
     @patch(DETAIL_PATCH)
     @patch(LOGS_PATCH)
-    def test_callback_from_non_itsm_app_is_rejected(self, ticket_logs, ticket_detail, grant, get_app_info):
-        get_app_info.return_value = SimpleNamespace(bk_app_code="other_app", verified=True)
-
-        result = ScenePermissionApplicationCallback().perform_request(self._callback_body())
-
-        self.assertFalse(result["result"])
-        self.application.refresh_from_db()
-        self.assertEqual(self.application.status, ApplicationStatus.PENDING)
-        self.assertEqual(self.application.callback_token, "scene-token-1")
-        ticket_detail.assert_not_called()
-        grant.assert_not_called()
-
-    @override_settings(RUN_MODE="PRODUCT")
-    @patch(APP_PATCH)
-    @patch(SCENE_GRANT_PATCH)
-    @patch(DETAIL_PATCH)
-    @patch(LOGS_PATCH)
-    def test_callback_query_failure_keeps_pending_and_retains_token(
-        self, ticket_logs, ticket_detail, grant, _get_app_info
-    ):
-        _get_app_info.return_value = SimpleNamespace(bk_app_code="bk_itsm", verified=True)
+    def test_callback_query_failure_keeps_pending_and_retains_token(self, ticket_logs, ticket_detail, grant):
         ticket_detail.side_effect = RuntimeError("itsm unavailable")
 
         result = ScenePermissionApplicationCallback().perform_request(self._callback_body())
@@ -285,13 +274,13 @@ class ScenePermissionCallbackSecurityTests(TestCase):
         self.assertEqual(self.application.callback_token, "scene-token-1")
         grant.assert_not_called()
 
-    @override_settings(RUN_MODE="PRODUCT")
-    @patch(APP_PATCH)
+    @override_settings(RUN_MODE="PRODUCT", BK_ITSM_APP_CODE="bk_itsm")
     @patch(SCENE_GRANT_PATCH)
     @patch(DETAIL_PATCH)
     @patch(LOGS_PATCH)
-    def test_callback_from_itsm_app_passes(self, ticket_logs, ticket_detail, grant, get_app_info):
-        get_app_info.return_value = SimpleNamespace(bk_app_code="bk_itsm", verified=True)
+    def test_callback_passes_in_product_mode_with_valid_token_and_verified_ticket(
+        self, ticket_logs, ticket_detail, grant
+    ):
         ticket_detail.return_value = _detail(ticket_id="ticket-scene-1")
         ticket_logs.return_value = _logs(operator="alice")
         grant.return_value = {"success": True, "method": "v4_role_grant"}
@@ -301,6 +290,7 @@ class ScenePermissionCallbackSecurityTests(TestCase):
         self.assertTrue(result["result"])
         self.application.refresh_from_db()
         self.assertEqual(self.application.status, ApplicationStatus.APPROVED)
+        self.assertEqual(self.application.callback_token, "")
 
 
 class RiskWhitelistCallbackSecurityTests(TestCase):
@@ -498,19 +488,17 @@ class RiskWhitelistCallbackSecurityTests(TestCase):
         self.assertEqual(rule.status, WhitelistStatus.PENDING)
         self.assertEqual(rule.callback_token, "wl-token-1")
 
-    @override_settings(RUN_MODE="PRODUCT")
-    @patch(APP_PATCH)
+    @override_settings(RUN_MODE="PRODUCT", BK_ITSM_APP_CODE="bk_itsm")
     @patch(LOGS_PATCH)
     @patch(DETAIL_PATCH)
-    def test_callback_from_non_itsm_app_is_rejected(self, ticket_detail, ticket_logs, get_app_info):
+    def test_callback_passes_in_product_mode_with_valid_token_and_verified_ticket(self, ticket_detail, ticket_logs):
         rule = self._create_rule()
-        get_app_info.return_value = SimpleNamespace(bk_app_code="other_app", verified=True)
+        ticket_detail.return_value = _detail(ticket_id="ticket-wl-1")
+        ticket_logs.return_value = _logs(operator="alice")
 
         result = RiskWhitelistCallback().perform_request(self._callback_body())
 
-        self.assertFalse(result["result"])
+        self.assertTrue(result["result"])
         rule.refresh_from_db()
-        self.assertEqual(rule.status, WhitelistStatus.PENDING)
-        self.assertEqual(rule.callback_token, "wl-token-1")
-        ticket_detail.assert_not_called()
-        ticket_logs.assert_not_called()
+        self.assertEqual(rule.status, WhitelistStatus.ACTIVE)
+        self.assertEqual(rule.callback_token, "")

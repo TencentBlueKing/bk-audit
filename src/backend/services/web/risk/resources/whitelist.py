@@ -528,7 +528,7 @@ class RiskWhitelistCallback(RiskWhitelistMeta):
         if rule is None:
             return {"result": False, "message": "invalid callback"}
 
-        # 统一验证：来源应用、常量时间令牌、服务端回查工单真实状态与审批人
+        # 统一验证：网关认证已由 APIGWViewSet 完成，此处校验常量时间令牌并服务端回查工单真实状态与审批人
         try:
             verified_ticket = verify_itsm_callback(
                 ticket_id=ticket_id,
