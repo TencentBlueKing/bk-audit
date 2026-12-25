@@ -5738,6 +5738,60 @@ msgstr "【审计中心】执行自动处理套餐审批"
 msgid "%s 操作关单"
 msgstr "%s 操作关单"
 
+msgid "外部开始时间"
+msgstr "外部开始时间"
+
+msgid "外部结束时间"
+msgstr "外部结束时间"
+
+msgid "本地首次完成时间"
+msgstr "本地首次完成时间"
+
+msgid "同步来源"
+msgstr "同步来源"
+
+msgid "结束原因"
+msgstr "结束原因"
+
+msgid "风险单节点"
+msgstr "风险单节点"
+
+msgid "外部状态"
+msgstr "外部状态"
+
+msgid "原状态"
+msgstr "原状态"
+
+msgid "新状态"
+msgstr "新状态"
+
+msgid "风险状态变更"
+msgstr "风险状态变更"
+
+msgid "待确认"
+msgstr "待确认"
+
+msgid "待派发"
+msgstr "待派发"
+
+msgid "轮询"
+msgstr "轮询"
+
+msgid "补偿轮询"
+msgstr "补偿轮询"
+
+msgid "回调"
+msgstr "回调"
+
+msgid "主动同步"
+msgstr "主动同步"
+
+msgid "创建即完成"
+msgstr "创建即完成"
+
+msgid "治理"
+msgstr "治理"
+
 #~ msgid "BKVision 更新时间"
 #~ msgstr "更新时间"
 

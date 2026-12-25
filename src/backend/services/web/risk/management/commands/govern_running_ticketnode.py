@@ -44,7 +44,7 @@ from django.db import OperationalError, connection, transaction
 from django.db.models import Count
 from django.utils import timezone
 
-from services.web.risk.constants import RiskStatus, TicketNodeStatus
+from services.web.risk.constants import RiskStatus, SyncSource, TicketNodeStatus
 from services.web.risk.handlers.ticket import AutoProcess, ForApprove
 from services.web.risk.models import Risk, TicketNode
 
@@ -452,7 +452,7 @@ class Command(BaseCommand):
                             ).update(
                                 status=TicketNodeStatus.FINISHED,
                                 local_finished_at=timezone.now(),
-                                sync_source="governance",
+                                sync_source=SyncSource.GOVERNANCE,
                                 terminal_reason="forced",
                             )
                             if rowcount:

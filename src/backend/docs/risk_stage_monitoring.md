@@ -4,7 +4,7 @@
 
 ## 部署配置
 
-先应用风险模块迁移 `0076` 和 `0077`，再启动使用新字段的进程。部署定义中，`beat` 负责调度，`risk-worker` 消费 `risk` 队列。复用现有进程和 Redis 缓存即可。
+先应用风险模块迁移至 `0079_ticketnode_external_timing`，再启动使用新字段的进程。部署定义中，`beat` 负责调度，`risk-worker` 消费 `risk` 队列。复用现有进程和 Redis 缓存即可。
 
 在 API 模块的部署环境检查以下配置。已有日志导出或 AI 助手自定义指标时，先核对共享数据源，避免更换配置影响其他模块。
 
@@ -52,7 +52,7 @@ print("task", report_risk_stage_duration.name, "queue", report_risk_stage_durati
 | --- | --- |
 | `strategy_id` | 策略 ID。全局窗口记录为空字符串。 |
 | `stage` | `new` 建单、`for_approve` 审批、`dispatch_pending` 待派发、`auto_process` 套餐执行、`await_deal` 待处理。关单是阶段终点。 |
-| `metric` | `window` 全局窗口、`duration` 阶段停留、`external_duration` 外部审批或执行、`sync_delay` 外部结束到本地首次完成、`entry_to_start` 进入到外部启动、`completion_to_exit` 本地完成到离开阶段。 |
+| `metric` | `window` 全局窗口、`duration` 阶段停留、`external_duration` 外部审批或执行、`sync_delay` 外部结束到本地首次完成。 |
 | `sync_source` | 仅 `sync_delay` 分组。常见值为 `poll` 轮询、`callback` 回调、`compensation_poll` 补偿轮询、`active` 主动同步、`creation` 创建即完成、`revoke` 撤销、`close` 关单、`governance` 治理、`unknown` 未知。其他指标为空字符串。 |
 
 | 面板 | 筛选与分组 | 指标 |
@@ -71,7 +71,7 @@ print("task", report_risk_stage_duration.name, "queue", report_risk_stage_durati
 
 1. 检查 `beat` 和 `risk-worker` 日志，确认任务按周期触发且由 `risk` 队列消费。等待一个完整窗口，在 BKM 查看 `metric=window` 的最新点。
 2. 选一张非测试风险单，记录策略、执行节点和实际阶段退出时间。在对应完成窗口核对 `metric=duration` 的样本量，核对 `metric=sync_delay` 的来源及延迟。只有一个有效样本时，三个分位数相同。
-3. 比较改造前后相同策略、相近负载下的延迟和覆盖率。现有周期同步默认归因于 `poll`，回调及补偿轮询需由实际同步入口传入对应来源。仅有轮询样本时无法验证回调收益。
+3. 比较改造前后相同策略、相近负载下的延迟和覆盖率。无回调凭证的节点归入 `poll`，回调触发的首次完成归入 `callback`，有凭证但超时未同步的节点由周期任务补查，归入 `compensation_poll`。仅有轮询样本时无法验证回调收益。
 
 | 现象 | 检查顺序 |
 | --- | --- |

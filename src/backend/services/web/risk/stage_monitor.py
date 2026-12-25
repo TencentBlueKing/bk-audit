@@ -23,9 +23,11 @@ from datetime import timedelta
 from django.core.cache import cache
 from django.db.models import Exists, OuterRef, Q
 
+from api.bk_monitor.constants import BKMONITOR_METRIC_MAX_BATCH_SIZE
 from core.lock import CacheLock
 from core.monitor import Metric, MetricDimension, MetricField
-from services.web.risk.constants import RiskStatus
+from services.web.risk.constants import RiskStatus, SyncSource
+from services.web.risk.handlers.ticket import CloseRisk
 from services.web.risk.models import Risk, TicketNode
 from services.web.risk.stage_query import iter_timelines
 from services.web.risk.stage_statistics import duration_statistics, external_samples
@@ -37,7 +39,10 @@ def _timelines(start, end):
     recent = nodes.filter(risk_id=OuterRef("pk")).filter(
         Q(timestamp__gte=start.timestamp()) | Q(status_transitions__timestamp__gte=start.timestamp())
     )
-    risks = Risk.objects.filter(~Q(status=RiskStatus.CLOSED) | Exists(recent))
+    later_close = TicketNode.objects.filter(
+        risk_id=OuterRef("pk"), is_test=False, action=CloseRisk.__name__, timestamp__gte=end.timestamp()
+    )
+    risks = Risk.objects.filter(~Q(status=RiskStatus.CLOSED) | Exists(recent) | Exists(later_close))
     return iter_timelines(risks, nodes, end - timedelta(microseconds=1))
 
 
@@ -70,13 +75,13 @@ def _records(start, end):
         for stage in timeline["stages"]:
             group = (timeline["strategy_id"], stage["stage"])
             key = (*group, "duration", "")
-            exited_at = stage["exited_at"]
-            if exited_at is None:
+            if stage["in_progress"]:
                 samples.setdefault(key, [])
                 elapsed = (end - stage["entered_at"]).total_seconds() if stage["elapsed_seconds"] is not None else None
                 active[group].append(elapsed)
                 continue
-            if not start <= exited_at < end:
+            observed_at = stage["exited_at"] or stage["exit_observed_at"]
+            if not start <= observed_at < end:
                 continue
             completed += 1
             samples[key].append((stage["duration_seconds"], stage["reason"]))
@@ -84,8 +89,8 @@ def _records(start, end):
                 source = ""
                 if metric == "sync_delay":
                     source = stage["external"]["sync_source"]
-                    if source not in ("poll", "callback", "active", "create", "revoke", "close"):
-                        source = "unknown"
+                    if source not in SyncSource.values:
+                        source = SyncSource.UNKNOWN
                 samples[(*group, metric, source)].append(sample)
 
     timestamp = int(end.timestamp() * 1000)
@@ -117,8 +122,20 @@ def _records(start, end):
 def report_stage_window(end):
     key = f"risk:stage:reported:{int(end.timestamp())}"
     with CacheLock(f"{key}:lock") as acquired:
-        if not acquired or cache.get(key):
+        if not acquired:
             return
-        metric = RiskStageMetric(records=list(_records(end - timedelta(minutes=10), end)))
-        if metric.report() is not None:
-            cache.set(key, True, timeout=86400)
+        # 每批确认后保存已上报维度，重试时跳过成功批次。
+        sent = cache.get(key) or set()
+        if sent is True:
+            return
+        pending = [
+            row for row in _records(end - timedelta(minutes=10), end) if tuple(row["dimension"].values()) not in sent
+        ]
+        size = BKMONITOR_METRIC_MAX_BATCH_SIZE
+        for offset in range(0, len(pending), size):
+            batch = pending[offset : offset + size]
+            if RiskStageMetric(records=batch).report() is None:
+                return
+            sent.update(tuple(row["dimension"].values()) for row in batch)
+            cache.set(key, sent, timeout=None)
+        cache.set(key, True, timeout=None)

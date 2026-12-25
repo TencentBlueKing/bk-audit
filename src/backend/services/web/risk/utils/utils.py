@@ -476,17 +476,16 @@ def apply_sops_status_to_node(
         )
     else:
         node.process_result.pop("failure_hint", None)
+    if not mark_node_status:
+        return
     duration = calc_task_duration(status)
     node.process_result["duration"] = duration
     node.duration = duration
     start_ts = calc_task_start_timestamp(status)
     node.sops_start_time = start_ts if start_ts is not None else (node.sops_start_time or node.timestamp)
-    if mark_node_status:
-        from services.web.risk.constants import TicketNodeStatus
+    from services.web.risk.constants import TicketNodeStatus
 
-        node.status = (
-            TicketNodeStatus.FINISHED if is_sops_terminal_state(status.get("state")) else TicketNodeStatus.RUNNING
-        )
+    node.status = TicketNodeStatus.FINISHED if is_sops_terminal_state(status.get("state")) else TicketNodeStatus.RUNNING
 
 
 def dispatch_node_sync(node, *, source: str, task_success: Optional[bool] = None) -> dict:

@@ -67,4 +67,4 @@ def _matches(stage, params):
     external = stage["external"] or {}
     if "stage" in params and params["stage"] != stage["stage"]:
         return False
-    return all(params[field] == external.get(field) for field in ("result", "pa_id", "sync_source") if field in params)
+    return "sync_source" not in params or params["sync_source"] == external.get("sync_source")

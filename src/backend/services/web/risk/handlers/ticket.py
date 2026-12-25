@@ -50,11 +50,13 @@ from services.web.risk.constants import (
     RiskDisplayStatus,
     RiskLabel,
     RiskStatus,
+    SyncSource,
     TicketNodeStatus,
 )
 from services.web.risk.exceptions import AutoProcessParamsError
 from services.web.risk.external_timing import (
     EXTERNAL_UPDATE_FIELDS,
+    SOPS_UPDATE_FIELDS,
     update_itsm_timing,
     update_sops_timing,
 )
@@ -471,9 +473,9 @@ class RiskFlowBaseHandler:
         node = TicketNode(**create_params)
         if action == ForApprove.__name__:
             node.pa_id = self.process_application.id
-            update_itsm_timing(node, "creation")
+            update_itsm_timing(node, SyncSource.CREATION)
         elif action == AutoProcess.__name__:
-            update_sops_timing(node, "creation")
+            update_sops_timing(node, SyncSource.CREATION)
         node.save(force_insert=True)
         token = create_params.get("callback_token") or ""
         if token:
@@ -686,6 +688,8 @@ class CloseRisk(RiskFlowBaseHandler):
         撤销失败只记日志：关单不应被撤销失败阻断。
         """
 
+        from services.web.risk.resources.risk import ForceRevokeAutoProcess
+
         nodes = TicketNode.objects.filter(
             risk_id=self.risk.risk_id,
             action=AutoProcess.__name__,
@@ -694,7 +698,7 @@ class CloseRisk(RiskFlowBaseHandler):
         )
         for node in nodes:
             try:
-                resource.risk.force_revoke_auto_process(risk_id=self.risk.risk_id, node_id=node.id, source="close")
+                ForceRevokeAutoProcess.request_for_close(risk_id=self.risk.risk_id, node_id=node.id)
             except Exception as err:  # NOCC:broad-except(撤销失败不得阻断关单)
                 logger.exception(
                     "[CloseRisk] revoke auto process failed, risk_id=%s node_id=%s err=%s",
@@ -937,7 +941,7 @@ class ForApprove(RiskFlowBaseHandler):
                 if current_status.get("current_status") != history_status.get("current_status"):
                     self.external_status = current_status.get("current_status")
                 node.process_result.update(process_result)
-                update_itsm_timing(node, "active")
+                update_itsm_timing(node, SyncSource.ACTIVE)
                 node.last_synced_at = timezone.now()
                 node.save(update_fields=["process_result", *EXTERNAL_UPDATE_FIELDS, "last_synced_at"])
             return node
@@ -1345,11 +1349,9 @@ class AutoProcess(RiskFlowBaseHandler):
         merged = dict(node.process_result or {})
         merged.update(process_result)
         node.process_result = merged
-        update_sops_timing(node, "active")
+        update_sops_timing(node, SyncSource.ACTIVE)
         node.last_synced_at = timezone.now()
-        node.save(
-            update_fields=["process_result", "duration", "sops_start_time", *EXTERNAL_UPDATE_FIELDS, "last_synced_at"]
-        )
+        node.save(update_fields=[*SOPS_UPDATE_FIELDS, "last_synced_at"])
 
     def record_history(self, process_result: dict, **kwargs) -> Optional[TicketNode]:
         # 首次执行记录完整信息
@@ -1368,10 +1370,8 @@ class AutoProcess(RiskFlowBaseHandler):
             return node
         node.process_result.update(process_result)
         node.last_synced_at = timezone.now()
-        update_sops_timing(node, "active")
-        node.save(
-            update_fields=["process_result", "duration", "sops_start_time", *EXTERNAL_UPDATE_FIELDS, "last_synced_at"]
-        )
+        update_sops_timing(node, SyncSource.ACTIVE)
+        node.save(update_fields=[*SOPS_UPDATE_FIELDS, "last_synced_at"])
         return node
 
     def build_history(self, process_result: dict, *args, **kwargs) -> dict:

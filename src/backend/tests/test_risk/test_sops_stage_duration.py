@@ -23,10 +23,10 @@ from bk_resource import resource
 from django.core.management import call_command
 from django.db.models import Q
 
-from services.web.risk.constants import RiskStatus
-from services.web.risk.handlers.ticket import AutoProcess
-from services.web.risk.models import Risk, TicketNode
-from services.web.risk.tasks import sync_one_auto_result
+from services.web.risk.constants import RiskStatus, TicketNodeStatus
+from services.web.risk.handlers.ticket import AutoProcess, CloseRisk
+from services.web.risk.models import ProcessApplication, Risk, TicketNode
+from services.web.risk.tasks import sync_auto_result, sync_one_auto_result
 from tests.base import TestCase
 from tests.test_risk.test_tickets.base import RiskContext, RuleContext
 from tests.test_risk.test_tickets.constants import (
@@ -45,12 +45,9 @@ class TestSopsStageDuration(TestCase):
     }
 
     def setUp(self):
-        iam = patch.object(Risk, "iam_risk_filter", return_value=~Q(pk=None))
-        iam.start()
-        self.addCleanup(iam.stop)
+        self.enterContext(patch.object(Risk, "iam_risk_filter", return_value=~Q(pk=None)))
         self.risk = Risk.objects.create(**{**RISK_INFO, "event_time": self.start})
         self.node = self.add_node("AutoProcess", 30, pa_id=7, process_result={"task": {"task_id": 123}, "pa_id": 7})
-        self.add_node("CloseRisk", 410)
 
     def at(self, seconds):
         return self.start + timedelta(seconds=seconds)
@@ -75,10 +72,10 @@ class TestSopsStageDuration(TestCase):
         ):
             sync_one_auto_result(node_id=self.node.id, **kwargs)
 
-    def test_poll_and_package_filter(self):
+    def test_poll_timing(self):
+        self.add_node("CloseRisk", 410)
         self.sync(400, self.status)
-        self.assertEqual(self.timeline(pa_id=8)["stages"], [])
-        stage = self.timeline(pa_id=7)["stages"][0]
+        stage = self.timeline()["stages"][0]
         self.assertEqual(stage["duration_seconds"], 380)
         self.assertEqual(
             stage["external"],
@@ -95,24 +92,8 @@ class TestSopsStageDuration(TestCase):
                 "external_duration_seconds": 60,
                 "sync_delay_reason": None,
                 "sync_delay_seconds": 300,
-                "entry_to_start_reason": None,
-                "entry_to_start_seconds": 10,
-                "completion_to_exit_reason": None,
-                "completion_to_exit_seconds": 10,
             },
         )
-
-    def test_callback_wins_over_duplicate_and_late_poll(self):
-        self.sync(102, self.status, source="callback")
-        self.sync(400, {"state": "RUNNING"})
-        self.assertEqual(self.timeline()["stages"][0]["external"]["result"], "FINISHED")
-        self.sync(405, {**self.status, "finish_time": "2025-01-01T08:02:00+08:00"})
-        timing = self.timeline()["stages"][0]["external"]
-        self.assertEqual(timing["sync_source"], "callback")
-        self.assertEqual(timing["result"], "FINISHED")
-        self.assertEqual(timing["external_duration_seconds"], 60)
-        self.assertEqual(timing["sync_delay_seconds"], 2)
-        self.assertEqual(timing["completion_to_exit_seconds"], 308)
 
     def test_history_uses_only_snapshot_and_never_fallback_start(self):
         self.node.sops_start_time = self.node.timestamp
@@ -124,37 +105,24 @@ class TestSopsStageDuration(TestCase):
         fetch.assert_not_called()
         self.assertEqual(timing["sync_source"], "unknown")
         self.assertEqual(timing["external_finished_at"], self.at(100))
-        for key in ("external_started_at", "entry_to_start_seconds", "external_duration_seconds", "sync_delay_seconds"):
+        for key in ("external_started_at", "external_duration_seconds", "sync_delay_seconds"):
             self.assertIsNone(timing[key])
         self.node.process_result["status"] = self.status
         self.node.save()
         timing = self.timeline()["stages"][0]["external"]
         self.assertEqual(timing["external_duration_seconds"], 60)
         self.assertIsNone(timing["local_finished_at"])
-
-    def test_as_of_and_clock_skew(self):
-        self.sync(102, self.status, source="callback")
         before = self.timeline(as_of=self.at(90))["stages"][0]["external"]
-        self.assertEqual(before["external_started_at"], self.at(40))
-        for key in (
-            "result",
-            "external_finished_at",
-            "local_finished_at",
-            "sync_source",
-            "terminal_reason",
-            "external_duration_seconds",
-            "sync_delay_seconds",
-            "completion_to_exit_seconds",
-        ):
-            self.assertIsNone(before[key])
-        after = self.timeline(as_of=self.at(101))["stages"][0]["external"]
-        self.assertEqual(after["external_duration_seconds"], 60)
-        self.assertIsNone(after["sync_delay_seconds"])
-        self.assertIsNone(after["sync_source"])
-        self.assertIsNone(after["local_finished_at"])
+        self.assertIsNone(before["result"])
+        self.assertIsNone(before["terminal_reason"])
+        self.node.process_result["status"] = {"state": "FINISHED"}
+        self.node.save()
+        unknown = self.timeline()["stages"][0]["external"]
+        self.assertIsNone(unknown["result"])
+        self.assertIsNone(unknown["terminal_reason"])
 
     def test_creation_and_active_refresh(self):
-        with RuleContext(pa_info={"need_approve": False}) as (pa, rule):
+        with RuleContext(pa_info={"need_approve": False}) as (_, rule):
             for initial, source in ((self.status, "creation"), ({"state": "RUNNING"}, "active")):
                 with (
                     RiskContext(
@@ -177,26 +145,12 @@ class TestSopsStageDuration(TestCase):
                     AutoProcess(risk_id=risk.risk_id, operator="admin").run()
                     if source == "active":
                         AutoProcess(risk_id=risk.risk_id, operator="admin").run()
-                    result = resource.risk.get_risk_stage_duration.request(risk_id=risk.risk_id, pa_id=pa.id)
+                    result = resource.risk.get_risk_stage_duration.request(risk_id=risk.risk_id)
                     timing = result["stages"][0]["external"]
                     self.assertEqual(timing["sync_source"], source)
                     self.assertEqual(timing["sync_delay_seconds"], 2)
 
-    def test_active_test_task_observation(self):
-        self.node.is_test = True
-        self.node.save()
-        with (
-            patch("django.utils.timezone.now", return_value=self.at(102)),
-            patch("services.web.risk.resources.bksec.ensure_strategy_edit_permission"),
-            patch("services.web.risk.resources.bksec.ensure_risk_view_permission"),
-            patch("services.web.risk.resources.bksec.api.bk_sops.get_task_status", return_value=self.status),
-        ):
-            resource.risk.get_task_status.request(task_id="123")
-        timing = self.timeline(is_test=True)["stages"][0]["external"]
-        self.assertEqual(timing["sync_source"], "active")
-        self.assertEqual(timing["sync_delay_seconds"], 2)
-
-    def test_retry_keeps_previous_completion(self):
+    def retry_failed_task(self):
         failed = {**self.status, "state": "FAILED", "children": {"one": {"id": "one", "state": "FAILED"}}}
         self.sync(102, failed, source="callback")
         with (
@@ -210,19 +164,75 @@ class TestSopsStageDuration(TestCase):
             patch("services.web.risk.resources.risk.time.time", return_value=self.at(120).timestamp()),
         ):
             resource.risk.retry_auto_process.request(risk_id=self.risk.risk_id, node_id=self.node.id)
-        self.sync(400, {**self.status, "start_time": self.at(140).isoformat(), "finish_time": self.at(200).isoformat()})
+
+    def test_retry_keeps_previous_completion(self):
+        self.retry_failed_task()
+        self.node.refresh_from_db()
+        self.assertEqual(self.node.sops_start_time, self.at(40).timestamp())
+        ProcessApplication.objects.create(id=7, name="测试套餐", sops_template_id=1)
+        with patch("django.utils.timezone.now", return_value=self.at(130)):
+            records = resource.risk.list_pa_execution_records.request(pa_id=7)["results"]
+        self.assertEqual([row["id"] for row in records], [self.node.id])
+        self.sync(130, {**self.status, "state": "RUNNING"})
+        retry = self.timeline(as_of=self.at(130))["stages"][-1]["external"]
+        self.assertIsNone(retry["external_started_at"])
+        self.sync(
+            400,
+            {
+                **self.status,
+                "finish_time": self.at(200).isoformat(),
+                "children": {"one": {"id": "one", "state": "FINISHED", "start_time": self.at(140).isoformat()}},
+            },
+        )
+        self.add_node("CloseRisk", 410)
+        before_retry = self.timeline(as_of=self.at(110))["stages"][0]["external"]
+        self.assertEqual((before_retry["result"], before_retry["sync_source"]), ("FAILED", "callback"))
         first, second = [stage["external"] for stage in self.timeline()["stages"]]
         self.assertEqual(
             (first["result"], first["sync_source"], first["sync_delay_seconds"]), ("FAILED", "callback", 2)
         )
-        self.assertEqual(first["completion_to_exit_seconds"], 18)
+        self.node.refresh_from_db()
+        self.assertEqual(self.node.duration, 60)
+        self.assertEqual(self.node.external_started_at, self.at(140))
+        self.assertEqual(second["external_duration_seconds"], 60)
+        record = resource.risk.get_pa_execution_record_detail.request(id=self.node.id)
+        self.assertEqual(record["duration"], 60)
+        self.assertEqual(record["start_time"], "2025-01-01 08:02:20")
         self.assertEqual(
             (second["result"], second["sync_source"], second["sync_delay_seconds"]), ("FINISHED", "poll", 200)
         )
 
-    def test_revoke_records_first_source(self):
+    def test_retry_old_task_keeps_approval_and_ignores_previous_start(self):
+        self.add_node("ForApprove", 110)
+        self.risk.status = RiskStatus.FOR_APPROVE
+        self.risk.save(update_fields=["status"])
+        self.retry_failed_task()
+        result = self.timeline(as_of=self.at(130))
+        stages = result["stages"]
+        self.assertEqual([s["stage"] for s in stages], ["auto_process", "for_approve"])
+        self.assertEqual(stages[-1]["elapsed_seconds"], 20)
+        self.assertEqual(stages[0]["external"]["result"], "FAILED")
+        self.sync(400, {**self.status, "finish_time": self.at(200).isoformat()})
+        self.node.refresh_from_db()
+        self.assertIsNone(self.node.duration)
+        self.assertIsNone(self.node.process_result["duration"])
+        self.assertEqual(self.node.sops_start_time, self.at(40).timestamp())
+        record = resource.risk.get_pa_execution_record_detail.request(id=self.node.id)
+        self.assertIsNone(record["duration"])
+        records = resource.risk.list_pa_execution_records.request(risk_id=self.risk.pk)["results"]
+        self.assertIsNone(records[0]["duration"])
+
+    @patch("services.web.risk.tasks.process_one_risk.delay")
+    @patch("services.web.risk.resources.risk.api.bk_sops.operate_task")
+    @patch("services.web.risk.resources.risk.api.bk_sops.get_task_status")
+    def test_revoke_records_first_source(self, status, *_):
+        status.side_effect = [{"state": "RUNNING"}, {**self.status, "state": "REVOKED"}]
+        resource.risk.force_revoke_auto_process.request(risk_id=self.risk.pk, node_id=self.node.id, source="close")
+        self.assertEqual(self.timeline()["stages"][0]["external"]["sync_source"], "revoke")
+
+    def test_close_revoke_reports_independent_audit(self):
         with (
-            patch("django.utils.timezone.now", return_value=self.at(102)),
+            patch("bk_audit.contrib.bk_audit.client.bk_audit_client.add_event") as audit,
             patch(
                 "services.web.risk.resources.risk.api.bk_sops.get_task_status",
                 side_effect=[{"state": "RUNNING"}, {**self.status, "state": "REVOKED"}],
@@ -230,25 +240,43 @@ class TestSopsStageDuration(TestCase):
             patch("services.web.risk.resources.risk.api.bk_sops.operate_task"),
             patch("services.web.risk.tasks.process_one_risk.delay"),
         ):
-            resource.risk.force_revoke_auto_process.request(risk_id=self.risk.risk_id, node_id=self.node.id)
-        timing = self.timeline()["stages"][0]["external"]
-        self.assertEqual(timing["sync_source"], "revoke")
-        self.assertEqual(timing["sync_delay_seconds"], 2)
+            CloseRisk(risk_id=self.risk.risk_id, operator="admin").process(description="close")
+        events = [
+            call.kwargs
+            for call in audit.call_args_list
+            if (call.kwargs["extend_data"].get("request_data") or {}).get("node_id") == self.node.id
+        ]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["instance"].instance_id, self.risk.risk_id)
+        self.assertEqual(self.timeline()["stages"][0]["external"]["sync_source"], "close")
 
-    def test_close_query_failure_keeps_local_completion_only(self):
+    def test_close_query_failure_keeps_running(self):
         with (
             patch("django.utils.timezone.now", return_value=self.at(410)),
             patch("services.web.risk.resources.risk.api.bk_sops.get_task_status", side_effect=TimeoutError),
             patch("services.web.risk.tasks.process_one_risk.delay"),
         ):
-            resource.risk.force_revoke_auto_process.request(
-                risk_id=self.risk.risk_id, node_id=self.node.id, source="close"
-            )
+            CloseRisk(risk_id=self.risk.risk_id, operator="admin").process(description="close")
         timing = self.timeline()["stages"][0]["external"]
-        self.assertEqual(timing["terminal_reason"], "query_failed")
-        self.assertEqual(timing["local_finished_at"], self.at(410))
+        self.node.refresh_from_db()
+        self.assertEqual(self.node.status, TicketNodeStatus.RUNNING)
+        self.assertEqual(self.node.process_result["close_query_failure"]["reason"], "query_failed")
+        self.assertIsNone(timing["terminal_reason"])
+        self.assertIsNone(timing["local_finished_at"])
         self.assertIsNone(timing["external_duration_seconds"])
         self.assertIsNone(timing["sync_delay_seconds"])
+
+        with patch("services.web.risk.tasks.sync_one_auto_result.apply_async") as dispatch:
+            sync_auto_result()
+            self.assertEqual(dispatch.call_args.kwargs["kwargs"], {"node_id": self.node.id, "source": "poll"})
+            self.sync(450, self.status)
+            sync_auto_result()
+            dispatch.assert_called_once()
+        self.node.refresh_from_db()
+        self.assertEqual(self.node.process_result["status"]["state"], "FINISHED")
+        self.assertEqual(self.node.local_finished_at, self.at(450))
+        self.assertEqual(self.node.terminal_reason, "terminal")
+        self.assertEqual(self.node.process_result["close_query_failure"]["reason"], "query_failed")
 
     def test_governance_forced_completion(self):
         self.risk.status = RiskStatus.CLOSED

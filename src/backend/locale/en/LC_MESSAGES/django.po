@@ -5734,6 +5734,60 @@ msgstr "[BKAudit] Process waiting for approve"
 msgid "%s 操作关单"
 msgstr "%s close risk"
 
+msgid "外部开始时间"
+msgstr "External start time"
+
+msgid "外部结束时间"
+msgstr "External end time"
+
+msgid "本地首次完成时间"
+msgstr "First local completion time"
+
+msgid "同步来源"
+msgstr "Sync source"
+
+msgid "结束原因"
+msgstr "Completion reason"
+
+msgid "风险单节点"
+msgstr "Risk ticket node"
+
+msgid "外部状态"
+msgstr "External status"
+
+msgid "原状态"
+msgstr "Previous status"
+
+msgid "新状态"
+msgstr "New status"
+
+msgid "风险状态变更"
+msgstr "Risk status transition"
+
+msgid "待确认"
+msgstr "Pending confirmation"
+
+msgid "待派发"
+msgstr "Pending dispatch"
+
+msgid "轮询"
+msgstr "Polling"
+
+msgid "补偿轮询"
+msgstr "Fallback polling"
+
+msgid "回调"
+msgstr "Callback"
+
+msgid "主动同步"
+msgstr "On-demand sync"
+
+msgid "创建即完成"
+msgstr "Completed on creation"
+
+msgid "治理"
+msgstr "Administrative cleanup"
+
 #~| msgid "更新时间"
 #~ msgid "BKVision 更新时间"
 #~ msgstr "Update Time"

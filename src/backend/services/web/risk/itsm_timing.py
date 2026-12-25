@@ -21,7 +21,7 @@ from bk_resource import api
 from blueapps.utils.logger import logger
 
 from apps.itsm.constants import TicketStatus
-from services.web.risk.constants import ItsmVersion, TicketNodeStatus
+from services.web.risk.constants import ItsmVersion, SyncSource, TicketNodeStatus
 from services.web.risk.models import TicketNode
 from services.web.risk.utils.utils import parse_sops_time
 
@@ -45,6 +45,10 @@ def itsm_timing(node: TicketNode) -> dict:
     result = _approval_result(status)
     if node.status == TicketNodeStatus.FINISHED and result == "running":
         result = "unknown"
+    # 历史审批的终态由工单快照确认，缺失计时只影响耗时样本的有效性。
+    reason = node.terminal_reason
+    if not reason and status.get("current_status") in TicketStatus.get_finished_status():
+        reason = "terminal"
     return {
         "external_id": external_id,
         "pa_id": node.pa_id,
@@ -52,8 +56,8 @@ def itsm_timing(node: TicketNode) -> dict:
         "external_started_at": node.external_started_at,
         "external_finished_at": node.external_finished_at,
         "local_finished_at": node.local_finished_at,
-        "sync_source": node.sync_source,
-        "terminal_reason": node.terminal_reason,
+        "sync_source": node.sync_source or (SyncSource.UNKNOWN if reason else None),
+        "terminal_reason": reason,
     }
 
 

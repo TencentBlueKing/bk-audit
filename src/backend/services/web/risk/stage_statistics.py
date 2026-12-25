@@ -46,7 +46,7 @@ def duration_statistics(samples: Iterable[tuple[float | None, str | None]]) -> d
     }
 
 
-EXTERNAL_METRICS = ("external_duration", "sync_delay", "entry_to_start", "completion_to_exit")
+EXTERNAL_METRICS = ("external_duration", "sync_delay")
 
 
 def external_samples(stage):
@@ -55,8 +55,6 @@ def external_samples(stage):
         return
     for metric in EXTERNAL_METRICS:
         if not external["terminal_reason"] and external[metric + "_seconds"] is None:
-            continue
-        if metric == "completion_to_exit" and not stage["exited_at"]:
             continue
         yield metric, (external[metric + "_seconds"], external[metric + "_reason"])
 
@@ -73,7 +71,7 @@ class StageStatistics:
         self.risks.add(risk_id)
         self.count += 1
         self.results[(stage["external"] or {}).get("result") or "unknown"] += 1
-        if stage["exited_at"] or target:
+        if not stage["in_progress"]:
             self.samples["duration"].append((stage["duration_seconds"], stage["reason"]))
             self.transitions[target] += 1
         if stage["external"]:
@@ -102,7 +100,6 @@ class StrategyStatistics:
         self.missing_creation_count = 0
         self.creation_delays = []
         self.totals = []
-        self.close_gaps = []
         self.stages = defaultdict(StageStatistics)
 
     def add(self, timeline):
@@ -110,11 +107,9 @@ class StrategyStatistics:
             self.missing_creation_count += 1
             return
         self.creation_delays.append((timeline["creation_delay_seconds"], timeline["creation_delay_reason"]))
-        if timeline["closed_at"]:
-            self.totals.append((timeline["total_seconds"], timeline["total_reason"]))
         for item in timeline["rounds"]:
             if item["closed_at"]:
-                self.close_gaps.append((item["close_gap_seconds"], item["close_gap_reason"]))
+                self.totals.append((item["total_seconds"], item["total_reason"]))
 
         # 先按完整路径确定去向，再应用阶段筛选，避免跨越被过滤的节点。
         selected = {id(stage) for stage in timeline["stages"]}
@@ -136,6 +131,5 @@ class StrategyStatistics:
             "missing_creation_count": self.missing_creation_count,
             "creation_delay_seconds": duration_statistics(self.creation_delays),
             "total_seconds": duration_statistics(self.totals),
-            "close_gap_seconds": duration_statistics(self.close_gaps),
             "stages": [stats.summarize(name, created_count) for name, stats in sorted(self.stages.items())],
         }

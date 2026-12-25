@@ -56,8 +56,6 @@ class FunnelStageSerializer(serializers.Serializer):
     transitions = serializers.DictField(child=serializers.IntegerField(min_value=1))
     external_duration_seconds = DurationStatisticsSerializer(required=False)
     sync_delay_seconds = DurationStatisticsSerializer(required=False)
-    entry_to_start_seconds = DurationStatisticsSerializer(required=False)
-    completion_to_exit_seconds = DurationStatisticsSerializer(required=False)
     in_progress_count = serializers.IntegerField(min_value=0)
     duration_seconds = DurationStatisticsSerializer()
 
@@ -67,7 +65,6 @@ class StrategyFunnelSerializer(serializers.Serializer):
     created_count = serializers.IntegerField(min_value=0)
     missing_creation_count = serializers.IntegerField(min_value=0)
     total_seconds = DurationStatisticsSerializer()
-    close_gap_seconds = DurationStatisticsSerializer()
     creation_delay_seconds = DurationStatisticsSerializer()
     stages = FunnelStageSerializer(many=True)
 

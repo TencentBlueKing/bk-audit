@@ -66,7 +66,7 @@ def _interval(start: datetime | None, end: datetime | None, negative_reason: str
     return (end - start).total_seconds(), None
 
 
-def _round(number, start, closed_at, gap, gap_reason):
+def _round(number, start, closed_at):
     total, reason = _interval(start, closed_at, "reversed") if closed_at else (None, None)
     return {
         "round": number,
@@ -74,76 +74,77 @@ def _round(number, start, closed_at, gap, gap_reason):
         "closed_at": closed_at,
         "total_seconds": total,
         "total_reason": reason,
-        "close_gap_seconds": gap,
-        "close_gap_reason": gap_reason,
     }
 
 
-def build_timeline(risk: Risk, nodes: Iterable[TicketNode], as_of: datetime) -> dict:
-    """按实际流转切分阶段，节点的运行状态可能在离开阶段后才更新。"""
-    events = []
-    stages = []
-    attempts = Counter()
-    created_at = closed_at = None
-    rounds = []
-    round_number = 1
-    round_start = None
-    active = None
-    close_gap = close_gap_reason = None
-    cutoff = as_of.timestamp()
-    ordered = sorted((n for n in nodes if n.timestamp <= cutoff), key=lambda n: (*_order_key(n), n.id))
-    ties = Counter(_order_key(n) for n in ordered)
+def _collect_boundaries(ordered, cutoff):
+    """只有实际流转及当前任务重试才参与阶段切分。"""
     stage_ties = Counter()
     seen_attempts = set()
-    transitions = []
     boundaries = []
     for node in ordered:
-        at = datetime.fromtimestamp(node.timestamp, timezone.utc)
-        ambiguous = ties[_order_key(node)] > 1
-        if node.action == ReOpen.__name__:
-            round_number += 1
-        events.append(
-            {"node_id": node.id, "action": node.action, "timestamp": at, "ambiguous": ambiguous, "round": round_number}
-        )
         stage = STAGE_BY_ACTION.get(node.action)
         key = _attempt_key(node)
         if (stage or node.action == CloseRisk.__name__) and key not in seen_attempts:
-            boundaries.append((node.timestamp, _order_key(node)[1], node, stage))
+            boundaries.append((node.timestamp, _order_key(node)[1], node, stage, False))
             stage_ties[_order_key(node)] += 1
             if key:
                 seen_attempts.add(key)
         for change in node.status_transitions.all():
             if change.timestamp > cutoff:
                 continue
-            transition = {
-                "node_id": node.id,
-                "timestamp": datetime.fromtimestamp(change.timestamp, timezone.utc),
-                "from_status": change.from_status,
-                "to_status": change.to_status,
-            }
-            if change.external_status:
-                transition["external_status"] = change.external_status
-            transitions.append(transition)
             if change.is_retry:
-                boundaries.append((change.timestamp, 2, node, RiskStatus.AUTO_PROCESS))
+                # 旧任务重试仅更新执行记录，当前风险阶段由实际流转决定。
+                if change.to_status == RiskStatus.AUTO_PROCESS:
+                    boundaries.append((change.timestamp, 2, node, RiskStatus.AUTO_PROCESS, True))
             elif change.to_status == RiskStatus.AWAIT_PROCESS and node.action != ReOpen.__name__:
-                boundaries.append((change.timestamp, 2, node, RiskStatus.AWAIT_PROCESS))
+                boundaries.append((change.timestamp, 2, node, RiskStatus.AWAIT_PROCESS, False))
             elif change.to_status == RiskStatus.AUTO_PROCESS and node.action != AutoProcess.__name__:
-                boundaries.append((change.timestamp, 2, node, RiskStage.DISPATCH_PENDING))
+                boundaries.append((change.timestamp, 2, node, RiskStage.DISPATCH_PENDING, False))
+
+    return boundaries, stage_ties
+
+
+def build_timeline(risk: Risk, nodes: Iterable[TicketNode], as_of: datetime) -> dict:
+    """按实际流转切分阶段，节点的运行状态可能在离开阶段后才更新。"""
+    stages = []
+    attempts = Counter()
+    created_at = closed_at = None
+    rounds = []
+    round_start = None
+    active = None
+    cutoff = as_of.timestamp()
+    ordered = sorted((n for n in nodes if n.timestamp <= cutoff), key=lambda n: (*_order_key(n), n.id))
+    boundaries, stage_ties = _collect_boundaries(ordered, cutoff)
+    dispatch_times = {timestamp for timestamp, _, _, stage, _ in boundaries if stage == RiskStage.DISPATCH_PENDING}
+
+    def boundary_order(item):
+        timestamp, priority, _, stage, _ = item
+        # 同时发生的审批通过先进入待派发，再由实际执行节点离开。
+        if stage == RiskStatus.AUTO_PROCESS and timestamp in dispatch_times:
+            priority = 2.5
+        return timestamp, priority
 
     round_number = 1
-    for timestamp, _, node, stage in sorted(boundaries, key=lambda item: item[:2]):
+    for timestamp, _, node, stage, is_retry in sorted(boundaries, key=boundary_order):
         at = datetime.fromtimestamp(timestamp, timezone.utc)
         if node.action == ReOpen.__name__:
             round_number += 1
             round_start = at
-            closed_at = close_gap = close_gap_reason = None
-        elif closed_at and stage is not None and stage != RiskStatus.NEW:
-            # 关单后的外部状态回写不能让风险单重新进入在途阶段。
+            closed_at = None
+        elif closed_at and stage != RiskStatus.NEW:
+            # 每轮只取首次关单，保留其后的操作记录直到重开。
             continue
+        if is_retry and active and active["node_id"] != node.id:
+            # 同为自动处理中时，重试旧任务也不能截断另一个任务。
+            if active["stage"] in (RiskStatus.AUTO_PROCESS, RiskStatus.FOR_APPROVE):
+                continue
         if active and active["stage"] == RiskStatus.FOR_APPROVE and stage == RiskStatus.AUTO_PROCESS:
             # 旧审批只有发起记录，不能用执行时间倒推审批结束时间。
             active["reason"] = active["reason"] or "missing_transition"
+            active["in_progress"] = False
+            # 首次确认已离开的时间只用于归属缺失样本，不能作为审批退出时间。
+            active["exit_observed_at"] = at
             stages.append(
                 {
                     **active,
@@ -154,15 +155,14 @@ def build_timeline(risk: Risk, nodes: Iterable[TicketNode], as_of: datetime) -> 
             )
             active = None
         if active:
+            active["in_progress"] = False
             active["exited_at"] = at
             if not active["reason"]:
                 active["duration_seconds"] = (at - active["entered_at"]).total_seconds()
         if stage is None:
             closed_at = at
-            close_gap_reason = active["reason"] if active else "missing_stage"
-            close_gap = None if close_gap_reason else 0
             active = None
-            rounds.append(_round(round_number, round_start, closed_at, close_gap, close_gap_reason))
+            rounds.append(_round(round_number, round_start, closed_at))
             continue
         if stage == RiskStatus.NEW and created_at is None:
             created_at = round_start = at
@@ -174,6 +174,7 @@ def build_timeline(risk: Risk, nodes: Iterable[TicketNode], as_of: datetime) -> 
             "stage": stage,
             "entered_at": at,
             "exited_at": None,
+            "in_progress": True,
             "duration_seconds": None,
             "elapsed_seconds": None,
             "reason": "ambiguous" if stage_ties[_order_key(node)] > 1 else None,
@@ -186,7 +187,7 @@ def build_timeline(risk: Risk, nodes: Iterable[TicketNode], as_of: datetime) -> 
     attach_external_timing(stages, ordered, as_of)
     delay, delay_reason = _interval(risk.event_time, created_at, "clock_skew")
     if not closed_at and ordered:
-        rounds.append(_round(round_number, round_start, None, None, None))
+        rounds.append(_round(round_number, round_start, None))
     total = total_reason = None
     if closed_at:
         total_reason = next((item["total_reason"] for item in rounds if item["total_reason"]), None)
@@ -202,12 +203,8 @@ def build_timeline(risk: Risk, nodes: Iterable[TicketNode], as_of: datetime) -> 
         "creation_delay_seconds": delay,
         "creation_delay_reason": delay_reason,
         "rounds": rounds,
-        "events": events,
-        "transitions": sorted(transitions, key=lambda item: item["timestamp"]),
         "stages": stages,
         "closed_at": closed_at,
-        "close_gap_seconds": close_gap,
-        "close_gap_reason": close_gap_reason,
         "total_seconds": total,
         "total_reason": total_reason,
     }

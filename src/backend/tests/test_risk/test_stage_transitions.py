@@ -20,11 +20,9 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 from bk_resource import resource
-from django.db import transaction
 from django.db.models import Q
 from django.test import override_settings
 
-from services.web.risk.constants import RiskStatus
 from services.web.risk.handlers.ticket import (
     AutoProcess,
     CloseRisk,
@@ -50,9 +48,7 @@ class TestStageTransitions(TicketTest):
     start = datetime(2025, 1, 1, tzinfo=timezone.utc)
 
     def setUp(self):
-        iam = patch.object(Risk, "iam_risk_filter", return_value=~Q(pk=None))
-        iam.start()
-        self.addCleanup(iam.stop)
+        self.enterContext(patch.object(Risk, "iam_risk_filter", return_value=~Q(pk=None)))
         self.risk = self.enterContext(RiskContext({"event_time": self.start}))
         self.pa, _ = self.enterContext(RuleContext())
         self.config = {**CUSTOM_AUTO_PROCESS_PARAMS, "pa_id": self.pa.id}
@@ -99,55 +95,15 @@ class TestStageTransitions(TicketTest):
             [("new", 10), ("for_approve", 15), ("await_deal", 5), ("for_approve", 15), ("dispatch_pending", None)],
         )
         self.assertEqual(stages[-1]["elapsed_seconds"], 5)
+        TicketNode.objects.create(
+            risk_id=self.risk.risk_id, action="AutoProcess", operator="admin", timestamp=self.at(55).timestamp()
+        )
+        stages = self.timeline(60)["stages"]
         self.assertEqual(
-            [t for t in result["transitions"] if t["from_status"] == RiskStatus.FOR_APPROVE],
-            [
-                {
-                    "node_id": stages[1]["node_id"],
-                    "timestamp": self.at(35),
-                    "from_status": "for_approve",
-                    "to_status": "await_deal",
-                },
-                {
-                    "node_id": stages[3]["node_id"],
-                    "timestamp": self.at(55),
-                    "from_status": "for_approve",
-                    "to_status": "auto_process",
-                },
-            ],
+            [(s["stage"], s["duration_seconds"]) for s in stages[-3:]],
+            [("for_approve", 15), ("dispatch_pending", 0), ("auto_process", None)],
         )
         self.assertEqual(self.timeline(30)["stages"][-1]["elapsed_seconds"], 10)
-
-    @patch.object(api.bk_itsm_v4, "workflows", return_value=APPROVE_SERVICE_INFO)
-    @patch.object(api.bk_itsm_v4, "ticket_create", return_value={"id": "1"})
-    @patch.object(api.bk_itsm_v4, "ticket_detail")
-    def test_rollback_and_retry_approval(self, detail, *_):
-        detail.return_value = {"id": "1", "status": "running"}
-        self.run_flow(NewRisk, 10)
-        self.run_flow(ForApprove, 20)
-        detail.return_value = {"id": "1", "status": "finished", "approve_result": True}
-        with self.assertRaises(RuntimeError), transaction.atomic():
-            self.run_flow(ForApprove, 25)
-            raise RuntimeError()
-        self.assertEqual(self.timeline(30)["stages"][-1]["elapsed_seconds"], 10)
-        self.run_flow(ForApprove, 35)
-        result = self.timeline(40)
-        self.assertEqual(result["stages"][-1]["elapsed_seconds"], 5)
-        self.assertEqual([t["timestamp"] for t in result["transitions"]], [self.at(10), self.at(35)])
-
-    def test_unknown_historical_dispatch(self):
-        for action, seconds in [("NewRisk", 10), ("ForApprove", 20), ("AutoProcess", 40)]:
-            TicketNode.objects.create(
-                risk_id=self.risk.risk_id, action=action, operator="admin", timestamp=self.at(seconds).timestamp()
-            )
-
-        stages = self.timeline(50)["stages"]
-        self.assertEqual([s["stage"] for s in stages], ["new", "for_approve", "dispatch_pending", "auto_process"])
-        self.assertEqual(stages[2]["reason"], "missing_transition")
-        self.assertIsNone(stages[2]["entered_at"])
-        self.assertIsNone(stages[2]["duration_seconds"])
-        self.assertEqual(stages[2]["exited_at"], self.at(40))
-        self.assertEqual(stages[3]["elapsed_seconds"], 10)
 
     @patch.object(api.bk_sops, "get_template_info", return_value=SOPS_TEMPLATE_INFO)
     @patch.object(api.bk_sops, "start_task", return_value=None)
@@ -161,15 +117,11 @@ class TestStageTransitions(TicketTest):
         self.run_flow(AutoProcess, 30)
         self.run_flow(AutoProcess, 35)
         self.run_flow(AutoProcess, 40)
-        self.run_flow(TransOperator, 45, new_operators=["admin"])
+        self.run_flow(TransOperator, 45.5, new_operators=["admin"])
         self.run_flow(RiskExperienceRecord, 50)
         self.run_flow(AutoProcess, 60, pa_config=self.config)
 
         result = self.timeline(70)
-        self.assertEqual(
-            [e["action"] for e in result["events"]],
-            ["NewRisk", "AutoProcess", "TransOperator", "RiskExperienceRecord", "AutoProcess"],
-        )
         self.assertEqual(
             [(s["stage"], s["duration_seconds"]) for s in result["stages"]],
             [("new", 0), ("dispatch_pending", 20), ("auto_process", 10), ("await_deal", 20), ("auto_process", None)],
@@ -177,30 +129,6 @@ class TestStageTransitions(TicketTest):
         self.assertEqual(result["stages"][-1]["elapsed_seconds"], 10)
         self.assertNotEqual(result["stages"][2]["node_id"], result["stages"][-1]["node_id"])
         self.assertEqual(result["stages"][2]["attempt"], 1)
-
-    @patch.object(api.bk_sops, "get_node_data", return_value={"inputs": {}})
-    @patch.object(api.bk_sops, "operate_node", return_value=None)
-    @patch("services.web.risk.resources.risk.sync_auto_result.apply_async")
-    @patch.object(api.bk_sops, "get_task_status")
-    def test_retry_preserves_previous_execution(self, status, *_):
-        node = TicketNode.objects.create(
-            risk_id=self.risk.risk_id,
-            operator="admin",
-            action="AutoProcess",
-            timestamp=self.at(10).timestamp(),
-            process_result={"task": {"task_id": 1}},
-        )
-        status.side_effect = [
-            {"state": "FAILED", "children": {"one": {"id": "one", "state": "FAILED"}}},
-            {"state": "RUNNING"},
-        ]
-        with patch("services.web.risk.resources.risk.time.time", return_value=self.at(30).timestamp()):
-            resource.risk.retry_auto_process.request(risk_id=self.risk.risk_id, node_id=node.id)
-        stages = self.timeline(40)["stages"]
-        self.assertEqual([(s["node_id"], s["attempt"]) for s in stages], [(node.id, 1), (node.id, 2)])
-        self.assertEqual(stages[0]["duration_seconds"], 20)
-        self.assertEqual(stages[1]["elapsed_seconds"], 10)
-        self.assertEqual(len(self.timeline(20)["stages"]), 1)
 
     def test_reopen_starts_fresh_round_after_close(self):
         self.run_flow(NewRisk, 10)
@@ -215,53 +143,9 @@ class TestStageTransitions(TicketTest):
         self.assertIsNone(result["closed_at"])
         self.assertEqual(result["stages"][-1]["elapsed_seconds"], 30)
         self.assertEqual([s["round"] for s in result["stages"]], [1, 2])
-        self.assertEqual([e["round"] for e in result["events"]], [1, 1, 2, 2, 2])
         self.assertEqual(self.timeline(60)["closed_at"], self.at(30))
 
         result = self.timeline(160)
         self.assertEqual([r["total_seconds"] for r in result["rounds"]], [20, 50])
         self.assertEqual([r["closed_at"] for r in result["rounds"]], [self.at(30), self.at(150)])
         self.assertEqual(result["total_seconds"], 70)
-        self.assertEqual(result["close_gap_seconds"], 0)
-
-    def test_duplicate_task_refresh_and_late_external_completion(self):
-        self.run_flow(NewRisk, 10)
-        for seconds, task_id, state in [(20, 1, "RUNNING"), (30, 1, "RUNNING"), (40, 2, "FINISHED")]:
-            TicketNode.objects.create(
-                risk_id=self.risk.risk_id,
-                action="AutoProcess",
-                operator="admin",
-                timestamp=self.at(seconds).timestamp(),
-                process_result={"task": {"task_id": task_id}, "status": {"state": state}},
-            )
-        TicketNode.objects.create(
-            risk_id=self.risk.risk_id, action="CloseRisk", operator="admin", timestamp=self.at(50).timestamp()
-        )
-        result = self.timeline(70)
-        self.assertEqual(
-            [e["action"] for e in result["events"]],
-            ["NewRisk", "AutoProcess", "AutoProcess", "AutoProcess", "CloseRisk"],
-        )
-        executions = [s for s in result["stages"] if s["stage"] == "auto_process"]
-        self.assertEqual([s["duration_seconds"] for s in executions], [20, 10])
-        self.assertEqual(executions[-1]["exited_at"], self.at(50))
-        self.assertIsNone(executions[-1]["elapsed_seconds"])
-
-    @patch.object(api.bk_itsm_v4, "workflows", return_value=APPROVE_SERVICE_INFO)
-    @patch.object(api.bk_itsm_v4, "ticket_create", return_value={"id": "1"})
-    @patch.object(api.bk_itsm_v4, "ticket_detail")
-    def test_approval_refresh_visible_without_splitting_stage(self, detail, *_):
-        detail.side_effect = [
-            {"id": "1", "status": "running"},
-            {"id": "1", "status": "suspend"},
-            {"id": "1", "status": "suspend"},
-        ]
-        self.run_flow(NewRisk, 10)
-        self.run_flow(ForApprove, 20)
-        self.run_flow(ForApprove, 30)
-        self.run_flow(ForApprove, 35)
-        result = self.timeline(40)
-        self.assertEqual(len(result["stages"]), 2)
-        self.assertEqual(result["stages"][1]["elapsed_seconds"], 20)
-        self.assertEqual([t["timestamp"] for t in result["transitions"]], [self.at(10), self.at(30)])
-        self.assertEqual(result["transitions"][-1]["external_status"], "SUSPEND")

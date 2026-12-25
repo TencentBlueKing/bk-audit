@@ -1763,7 +1763,6 @@ class TicketNodeSerializer(serializers.ModelSerializer):
 
 
 class ForceRevokeAutoProcessReqSerializer(serializers.Serializer):
-    source = serializers.ChoiceField(choices=["revoke", "close"], default="revoke")
     node_id = serializers.CharField()
     risk_id = serializers.CharField()
 
@@ -2858,14 +2857,6 @@ class RiskApproveCallbackReqSerializer(serializers.Serializer):
     ticket = serializers.DictField(label=gettext_lazy("工单详情"))
 
 
-class RiskStageEventSerializer(serializers.Serializer):
-    round = serializers.IntegerField(min_value=1)
-    node_id = serializers.CharField()
-    action = serializers.CharField()
-    timestamp = serializers.DateTimeField(default_timezone=datetime.timezone.utc)
-    ambiguous = serializers.BooleanField()
-
-
 class ExternalTimingSerializer(serializers.Serializer):
     external_id = serializers.CharField(allow_null=True)
     pa_id = serializers.IntegerField(allow_null=True)
@@ -2879,18 +2870,6 @@ class ExternalTimingSerializer(serializers.Serializer):
     external_duration_reason = serializers.CharField(allow_null=True)
     sync_delay_seconds = serializers.FloatField(min_value=0, allow_null=True)
     sync_delay_reason = serializers.CharField(allow_null=True)
-    entry_to_start_seconds = serializers.FloatField(min_value=0, allow_null=True)
-    entry_to_start_reason = serializers.CharField(allow_null=True)
-    completion_to_exit_seconds = serializers.FloatField(min_value=0, allow_null=True)
-    completion_to_exit_reason = serializers.CharField(allow_null=True)
-
-
-class RiskStatusTransitionSerializer(serializers.Serializer):
-    external_status = serializers.CharField(required=False)
-    node_id = serializers.CharField()
-    timestamp = serializers.DateTimeField(default_timezone=datetime.timezone.utc)
-    from_status = serializers.ChoiceField(choices=RiskStatus.choices)
-    to_status = serializers.ChoiceField(choices=RiskStatus.choices)
 
 
 class RiskStageSerializer(serializers.Serializer):
@@ -2900,6 +2879,7 @@ class RiskStageSerializer(serializers.Serializer):
     node_id = serializers.CharField()
     stage = serializers.ChoiceField(choices=RiskStatus.choices + RiskStage.choices)
     entered_at = serializers.DateTimeField(allow_null=True, default_timezone=datetime.timezone.utc)
+    in_progress = serializers.BooleanField()
     exited_at = serializers.DateTimeField(allow_null=True, default_timezone=datetime.timezone.utc)
     duration_seconds = serializers.FloatField(min_value=0, allow_null=True)
     elapsed_seconds = serializers.FloatField(min_value=0, allow_null=True)
@@ -2912,8 +2892,6 @@ class RiskStageRoundSerializer(serializers.Serializer):
     closed_at = serializers.DateTimeField(allow_null=True, default_timezone=datetime.timezone.utc)
     total_seconds = serializers.FloatField(min_value=0, allow_null=True)
     total_reason = serializers.CharField(allow_null=True)
-    close_gap_seconds = serializers.FloatField(min_value=0, allow_null=True)
-    close_gap_reason = serializers.CharField(allow_null=True)
 
 
 class RiskStageTimelineSerializer(serializers.Serializer):
@@ -2924,18 +2902,13 @@ class RiskStageTimelineSerializer(serializers.Serializer):
     creation_delay_seconds = serializers.FloatField(min_value=0, allow_null=True)
     creation_delay_reason = serializers.CharField(allow_null=True)
     rounds = RiskStageRoundSerializer(many=True)
-    events = RiskStageEventSerializer(many=True)
-    transitions = RiskStatusTransitionSerializer(many=True)
     stages = RiskStageSerializer(many=True)
     closed_at = serializers.DateTimeField(allow_null=True, default_timezone=datetime.timezone.utc)
-    close_gap_seconds = serializers.FloatField(min_value=0, allow_null=True)
-    close_gap_reason = serializers.CharField(allow_null=True)
     total_seconds = serializers.FloatField(min_value=0, allow_null=True)
     total_reason = serializers.CharField(allow_null=True)
 
 
 class RiskStageDurationRequestSerializer(serializers.Serializer):
-    pa_id = serializers.IntegerField(min_value=1, required=False)
     is_test = serializers.BooleanField(default=False)
     as_of = serializers.DateTimeField(default=timezone.now, default_timezone=datetime.timezone.utc)
     risk_id = serializers.CharField(max_length=255, required=False)
@@ -2943,7 +2916,6 @@ class RiskStageDurationRequestSerializer(serializers.Serializer):
     created_from = serializers.DateTimeField(required=False, default_timezone=datetime.timezone.utc)
     created_to = serializers.DateTimeField(required=False, default_timezone=datetime.timezone.utc)
     stage = serializers.ChoiceField(choices=RiskStatus.choices + RiskStage.choices, required=False)
-    result = serializers.CharField(required=False)
     sync_source = serializers.CharField(required=False)
 
     def validate(self, attrs):

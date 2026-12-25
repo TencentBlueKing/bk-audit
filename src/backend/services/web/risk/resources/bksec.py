@@ -46,8 +46,8 @@ from services.web.risk.bksec.service import (
     parse_bksec_config,
     prepare_test_constants,
 )
-from services.web.risk.constants import BkSecPushStatus, TicketNodeStatus
-from services.web.risk.external_timing import EXTERNAL_UPDATE_FIELDS, update_sops_timing
+from services.web.risk.constants import BkSecPushStatus, SyncSource, TicketNodeStatus
+from services.web.risk.external_timing import SOPS_UPDATE_FIELDS, update_sops_timing
 from services.web.risk.models import Risk, TicketNode
 from services.web.risk.permissions import (
     ensure_risk_view_permission,
@@ -269,7 +269,7 @@ class SendTestTicket(TicketResourceMeta):
             is_test=True,
         )
         node.duration = node.process_result["duration"]
-        update_sops_timing(node, "creation")
+        update_sops_timing(node, SyncSource.CREATION)
         node.save(force_insert=True)
         if callback_token:
             transaction.on_commit(lambda token=callback_token: flush_pending_callback(token, source="sops"))
@@ -367,17 +367,9 @@ class GetTaskStatus(TicketResourceMeta):
                             failure_hint=failure_hint or None,
                             mark_node_status=False,
                         )
-                        update_sops_timing(node, "active")
+                        update_sops_timing(node, SyncSource.ACTIVE)
                         node.last_synced_at = timezone.now()
-                        node.save(
-                            update_fields=[
-                                "process_result",
-                                *EXTERNAL_UPDATE_FIELDS,
-                                "duration",
-                                "sops_start_time",
-                                "last_synced_at",
-                            ]
-                        )
+                        node.save(update_fields=[*SOPS_UPDATE_FIELDS, "last_synced_at"])
                     else:
                         logger.info(
                             "[BkSecTestTaskStatus] skip status write node_id=%s task_id=%s decision=%s",

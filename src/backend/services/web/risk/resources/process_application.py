@@ -38,6 +38,7 @@ from services.web.risk.constants import (
     RiskStatus,
     TicketNodeStatus,
 )
+from services.web.risk.external_timing import sops_execution_times
 from services.web.risk.models import ProcessApplication, Risk, RiskRule, TicketNode
 from services.web.risk.serializers import (
     CreateProcessApplicationsReqSerializer,
@@ -56,10 +57,10 @@ from services.web.risk.serializers import (
 )
 from services.web.risk.utils import (
     FAILURE_HINT_MAX_LEN,
-    calc_task_duration,
     calc_task_finish_time,
     calc_task_start_time,
     extract_attempt_records,
+    format_sops_time,
     iter_status_nodes,
 )
 from services.web.scene.constants import ResourceVisibilityType
@@ -358,6 +359,23 @@ class ListRuleByPA(ProcessApplicationMeta):
                 pk_field="rule_id",
             )
         return rules.order_by("-is_enabled", order_field)
+
+
+def _execution_timing(node, result):
+    status = (node.process_result or {}).get("status") or {}
+    start, finish, duration = sops_execution_times(node)
+    # 旧记录保留原始时间展示；重试时只展示有证据的本轮起点。
+    if (node.process_result or {}).get("retry_history"):
+        start_time = format_sops_time(start.isoformat()) if start else node.time
+        finish_time = format_sops_time(finish.isoformat()) if finish else ""
+    else:
+        start_time = calc_task_start_time(status) or node.time
+        finish_time = calc_task_finish_time(status)
+    return {
+        "start_time": start_time,
+        "finish_time": finish_time if result in FINAL_RESULTS else "",
+        "duration": duration if result in FINAL_RESULTS else None,
+    }
 
 
 class ListPAExecutionRecords(ProcessApplicationMeta):
@@ -696,20 +714,13 @@ class ListPAExecutionRecords(ProcessApplicationMeta):
                     "pa_id": pa_id_of_record or 0,
                     "pa_name": current_pa_name,
                     "operator": node.operator,
-                    # start_time 优先取任务实际开始时间（快照），缺失退回记录创建时间；finish_time/duration 仅终态输出
-                    "start_time": calc_task_start_time(process_result.get("status") or {}) or node.time,
-                    "finish_time": (
-                        calc_task_finish_time(process_result.get("status") or {}) if result in FINAL_RESULTS else ""
-                    ),
+                    **_execution_timing(node, result),
                     "sops_task_id": sops_task_id,
                     "sops_task_url": sops_task_url,
                     "sops_state": state,
                     "result": result,
                     "task_name": current_task_name,
                     "trigger": current_trigger,
-                    "duration": (
-                        calc_task_duration(process_result.get("status") or {}) if result in FINAL_RESULTS else None
-                    ),
                     "is_test": node.is_test,
                     "failure_hint": self._build_failure_hint(process_result) if result == "failed" else "",
                 }
@@ -793,14 +804,11 @@ class GetPAExecutionRecordDetail(ProcessApplicationMeta):
             "pa_name": pa_name,
             "trigger": process_result.get("trigger") or "",
             "operator": node.operator,
-            # start_time 优先取任务实际开始时间（快照），缺失退回记录创建时间；finish_time/duration 仅终态输出
-            "start_time": calc_task_start_time(status_info) or node.time,
-            "finish_time": calc_task_finish_time(status_info) if result in FINAL_RESULTS else "",
+            **_execution_timing(node, result),
             "sops_task_id": str((process_result.get("task") or {}).get("task_id", "") or ""),
             "sops_task_url": str((process_result.get("task") or {}).get("task_url", "") or ""),
             "sops_state": state,
             "result": result,
-            "duration": calc_task_duration(status_info) if result in FINAL_RESULTS else None,
             "is_test": node.is_test,
             "failure_hint": ListPAExecutionRecords._build_failure_hint(process_result) if result == "failed" else "",
             # 风险单关联
