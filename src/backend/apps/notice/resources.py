@@ -54,9 +54,11 @@ from apps.notice.serializers import (
     ListAllNoticeGroupResponseSerializer,
     ListNoticeGroupRequestSerializer,
     ListNoticeGroupResponseSerializer,
+    ListNotificationTemplateVariablesRequestSerializer,
     ListPlatformTemplatesRequestSerializer,
     NoticeGroupInfoSerializer,
     NotificationSettingsResponseSerializer,
+    NotificationTemplateVariableSerializer,
     PlatformTemplateItemSerializer,
     PreviewPlatformTemplateRequestSerializer,
     PreviewPlatformTemplateResponseSerializer,
@@ -380,6 +382,30 @@ class GetNoticeCommon(NoticeMeta):
         return {
             "member_variable": choices_to_dict(MemberVariable, val="value", name="label"),
         }
+
+
+class ListNotificationTemplateVariables(NoticeMeta):
+    name = gettext_lazy("查询通知模板变量")
+    RequestSerializer = ListNotificationTemplateVariablesRequestSerializer
+    ResponseSerializer = NotificationTemplateVariableSerializer
+    many_response_data = True
+
+    def perform_request(self, validated_request_data):
+        from apps.notice.template_variables import get_notification_template_variables
+
+        strategy = None
+        strategy_id = validated_request_data.get("strategy_id")
+        if strategy_id:
+            from services.web.strategy_v2.models import Strategy
+
+            strategy = Strategy.objects.filter(strategy_id=strategy_id).first()
+            if strategy is None:
+                raise ValidationError({"strategy_id": f"策略不存在: {strategy_id}"})
+        return get_notification_template_variables(
+            template_type=validated_request_data.get("template_type") or TemplateType.RISK_PROCESS.value,
+            strategy=strategy,
+            event_fields=validated_request_data.get("event_fields") or [],
+        )
 
 
 class ListPlatformTemplates(NoticeMeta):

@@ -467,6 +467,12 @@ class PreviewPlatformTemplateBodySerializer(serializers.Serializer):
     )
     risk_id = serializers.CharField(label=gettext_lazy("风险ID"), required=False, allow_blank=True, allow_null=True)
     strategy_id = serializers.IntegerField(label=gettext_lazy("策略ID"), required=False, allow_null=True)
+    scene_id = serializers.IntegerField(
+        label=gettext_lazy("场景ID"),
+        required=False,
+        allow_null=True,
+        help_text=gettext_lazy("新建策略未保存时用于校验场景策略创建权限"),
+    )
     event_fields = serializers.ListField(
         label=gettext_lazy("事件字段"),
         child=serializers.CharField(allow_blank=False),
@@ -506,6 +512,33 @@ class TestSendPlatformTemplateResponseSerializer(serializers.Serializer):
     success = serializers.BooleanField(label=gettext_lazy("是否成功"))
     message = serializers.CharField(label=gettext_lazy("结果信息"), allow_blank=True)
     delivery_id = serializers.IntegerField(label=gettext_lazy("测试发送记录ID"), required=False, allow_null=True)
+
+
+class ListNotificationTemplateVariablesRequestSerializer(serializers.Serializer):
+    template_type = serializers.ChoiceField(
+        label=gettext_lazy("模板类型"),
+        choices=TemplateType.choices,
+        required=False,
+        default=TemplateType.RISK_PROCESS.value,
+    )
+    strategy_id = serializers.IntegerField(label=gettext_lazy("策略ID"), required=False, allow_null=True)
+    event_fields = serializers.ListField(
+        label=gettext_lazy("事件字段"),
+        child=serializers.CharField(allow_blank=False),
+        required=False,
+        allow_empty=True,
+    )
+
+
+class NotificationTemplateVariableSerializer(serializers.Serializer):
+    group = serializers.ChoiceField(
+        label=gettext_lazy("变量分组"),
+        choices=("risk", "event", "deadline", "convergence"),
+    )
+    token = serializers.CharField(label=gettext_lazy("变量标识"))
+    label = serializers.CharField(label=gettext_lazy("变量名称"), allow_blank=True)
+    description = serializers.CharField(label=gettext_lazy("变量说明"), allow_blank=True)
+    sample = serializers.CharField(label=gettext_lazy("示例值"), allow_blank=True)
 
 
 class NotificationSettingsRuleSerializer(serializers.Serializer):

@@ -273,7 +273,8 @@ def collect_strategy_event_variables(strategy) -> set:
 
 def get_allowed_variables(template_type: str, extra_variables: Optional[set] = None) -> set:
     allowed = set(TEMPLATE_TYPE_VARIABLES.get(template_type, set()))
-    if extra_variables:
+    # 收敛模板只允许 convergence.* 变量，不接收策略或草稿事件字段
+    if extra_variables and template_type != TemplateType.CONVERGENCE.value:
         allowed.update(extra_variables)
     return allowed
 
@@ -283,3 +284,61 @@ def get_variable_definitions(template_type: str, extra_variables: Optional[set] 
         {"token": token, **VARIABLE_DEFINITIONS.get(token, {"label": token, "description": "", "sample": ""})}
         for token in sorted(get_allowed_variables(template_type, extra_variables=extra_variables))
     ]
+
+
+def _variable_group(token: str) -> str:
+    if token.startswith("event.") or token.startswith("event_data["):
+        return "event"
+    return token.split(".", 1)[0]
+
+
+def collect_event_field_variable_definitions(strategy=None, event_fields: Optional[list] = None) -> dict:
+    """收集策略事件字段和草稿字段的变量定义。"""
+    definitions = {}
+    if strategy is not None:
+        for config_key in STRATEGY_EVENT_FIELD_CONFIG_KEYS:
+            fields = strategy.get(config_key) if isinstance(strategy, dict) else getattr(strategy, config_key, None)
+            for field in fields or []:
+                if not isinstance(field, dict):
+                    continue
+                field_name = field.get("field_name")
+                if not isinstance(field_name, str) or not field_name.strip():
+                    continue
+                token = build_event_variable_token(field_name)
+                definitions[token] = {
+                    "label": str(field.get("display_name") or field_name),
+                    "description": str(field.get("description") or ""),
+                    "sample": "",
+                }
+    for field_name in event_fields or []:
+        if not isinstance(field_name, str) or not field_name.strip():
+            continue
+        token = build_event_variable_token(field_name)
+        definitions.setdefault(token, {"label": field_name.strip(), "description": "", "sample": ""})
+    return definitions
+
+
+def get_notification_template_variables(
+    template_type: str,
+    strategy=None,
+    event_fields: Optional[list] = None,
+) -> list:
+    """返回指定模板类型可用的模板变量定义，按变量分组排序。"""
+    extra_definitions = collect_event_field_variable_definitions(strategy=strategy, event_fields=event_fields)
+    allowed = get_allowed_variables(template_type, extra_variables=set(extra_definitions))
+    group_order = {"risk": 0, "event": 1, "deadline": 2, "convergence": 3}
+    result = []
+    for token in sorted(allowed, key=lambda item: (group_order.get(_variable_group(item), 9), item)):
+        definition = extra_definitions.get(token) or VARIABLE_DEFINITIONS.get(
+            token, {"label": token, "description": "", "sample": ""}
+        )
+        result.append(
+            {
+                "group": _variable_group(token),
+                "token": token,
+                "label": definition.get("label", token),
+                "description": definition.get("description", ""),
+                "sample": definition.get("sample", ""),
+            }
+        )
+    return result

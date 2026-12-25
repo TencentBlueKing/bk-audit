@@ -31,6 +31,11 @@ urlpatterns = [
         name="platform-notification-settings",
     ),
     path(
+        "platform/notification-template-variables/",
+        views.PlatformNotificationTemplateVariablesView.as_view(),
+        name="platform-notification-template-variables",
+    ),
+    path(
         "platform/notification-templates/",
         views.PlatformNotificationTemplatesView.as_view(),
         name="platform-notification-templates",
