@@ -59,7 +59,7 @@
             multiple
             multiple-mode="tag"
             :placeholder="t('请选择或输入，按 Enter 创建自定义标签')"
-            :search-placeholder="t('请选择或输入，按 Enter 创建自定义标签')">
+            :search-placeholder="t('请搜索')">
             <bk-option
               v-for="(item, index) in allTagData"
               :id="item.tag_id"
@@ -198,7 +198,7 @@
 
   :deep(.tool-tag-select .bk-select-tag-input) {
     flex: 1 1 auto;
-    width: 100%;
+    width: 1%;
     min-width: 0;
   }
 </style>

@@ -409,6 +409,7 @@ export default {
   请输入英文名称: 'Please enter the english name',
   请输入并Enter结束: 'Press Enter to finish',
   '请选择或输入，按 Enter 创建自定义标签': 'Select or type, press Enter to create a custom tag',
+  请搜索: 'Please search',
   请输入: 'Please enter...',
   输入并回车可创建新标签: 'Enter the name and press Enter to create new tag',
   无匹配数据: 'No match data',
