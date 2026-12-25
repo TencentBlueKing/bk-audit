@@ -2844,3 +2844,42 @@ class BatchActionsPreviewRespSerializer(serializers.Serializer):
 class RiskApproveCallbackReqSerializer(serializers.Serializer):
     callback_token = serializers.CharField(label=gettext_lazy("回调鉴权Token"))
     ticket = serializers.DictField(label=gettext_lazy("工单详情"))
+
+
+class RiskStageDurationRequestSerializer(serializers.Serializer):
+    risk_id = serializers.CharField(max_length=255)
+    is_test = serializers.BooleanField(default=False)
+    as_of = serializers.DateTimeField(default=timezone.now, default_timezone=datetime.timezone.utc)
+
+
+class RiskStageEventSerializer(serializers.Serializer):
+    node_id = serializers.CharField()
+    action = serializers.CharField()
+    timestamp = serializers.DateTimeField(default_timezone=datetime.timezone.utc)
+    ambiguous = serializers.BooleanField()
+
+
+class RiskStageSerializer(serializers.Serializer):
+    node_id = serializers.CharField()
+    stage = serializers.ChoiceField(choices=RiskStatus.choices)
+    entered_at = serializers.DateTimeField(default_timezone=datetime.timezone.utc)
+    exited_at = serializers.DateTimeField(allow_null=True, default_timezone=datetime.timezone.utc)
+    duration_seconds = serializers.FloatField(min_value=0, allow_null=True)
+    elapsed_seconds = serializers.FloatField(min_value=0, allow_null=True)
+    reason = serializers.CharField(allow_null=True)
+
+
+class RiskStageDurationResponseSerializer(serializers.Serializer):
+    risk_id = serializers.CharField()
+    strategy_id = serializers.IntegerField()
+    as_of = serializers.DateTimeField(default_timezone=datetime.timezone.utc)
+    created_at = serializers.DateTimeField(allow_null=True, default_timezone=datetime.timezone.utc)
+    creation_delay_seconds = serializers.FloatField(min_value=0, allow_null=True)
+    creation_delay_reason = serializers.CharField(allow_null=True)
+    events = RiskStageEventSerializer(many=True)
+    stages = RiskStageSerializer(many=True)
+    closed_at = serializers.DateTimeField(allow_null=True, default_timezone=datetime.timezone.utc)
+    close_gap_seconds = serializers.FloatField(min_value=0, allow_null=True)
+    close_gap_reason = serializers.CharField(allow_null=True)
+    total_seconds = serializers.FloatField(min_value=0, allow_null=True)
+    total_reason = serializers.CharField(allow_null=True)

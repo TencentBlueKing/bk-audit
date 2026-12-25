@@ -24,5 +24,6 @@ from services.web.risk.resources.process_application import *  # noqa
 from services.web.risk.resources.report import *  # noqa
 from services.web.risk.resources.risk import *  # noqa
 from services.web.risk.resources.rule import *  # noqa
+from services.web.risk.resources.stage_duration import *  # noqa
 from services.web.risk.resources.subscription import *  # noqa
 from services.web.risk.resources.whitelist import *  # noqa
