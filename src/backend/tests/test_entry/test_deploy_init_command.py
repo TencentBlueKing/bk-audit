@@ -116,6 +116,42 @@ class DeployInitCommandTests(TestCase):
             mock.patch("requests.sessions.Session.request", side_effect=AssertionError("Unexpected HTTP"))
         )
 
+    def _patch_finalize_deps(self, itsm_result=None):
+        """让 finalize 真实执行，但把资源步骤替换为无副作用的替身。"""
+        wait = mock.Mock()
+        self.enterContext(mock.patch("services.web.entry.management.commands.deploy_init.validate_deployment"))
+        self.enterContext(mock.patch("services.web.entry.init.v4_wait.V4InitWait.from_settings", return_value=wait))
+        self.enterContext(mock.patch.object(StrictSystemInit, "bootstrap"))
+        self.enterContext(mock.patch.object(StrictSystemInit, "apply_deployment"))
+        self.enterContext(mock.patch.object(SystemInitHandler, "init_snapshot"))
+        self.enterContext(mock.patch.object(SystemInitHandler, "init_system"))
+        self.enterContext(mock.patch.object(SystemInitHandler, "init_asset"))
+        self.enterContext(mock.patch.object(StrictSystemInit, "ensure_plugins", return_value={}))
+        if itsm_result is not None:
+            return self.enterContext(mock.patch.object(SystemInitHandler, "init_itsm_v4", return_value=itsm_result))
+        return None
+
+    def test_formal_deploy_imports_itsm_v4_migration_when_enabled(self):
+        migrate = self._patch_finalize_deps(True)
+        call_command("deploy_init")
+        migrate.assert_called_once_with()
+
+    @override_settings(BKAPP_ENABLE_ITSM_V4=False)
+    def test_formal_deploy_skips_migration_when_v4_disabled(self):
+        self._patch_finalize_deps()
+        with mock.patch("services.web.entry.init.base.init_itsm_v4") as import_package:
+            call_command("deploy_init")
+        import_package.assert_not_called()
+
+    def test_formal_deploy_blocks_release_when_migration_fails(self):
+        output = StringIO()
+        self._patch_finalize_deps(False)
+        with self.assertRaisesRegex(CommandError, "迁移包导入未完成"):
+            call_command("deploy_init", stdout=output)
+        summary = output.getvalue()
+        self.assertIn("[部署初始化] 失败", summary)
+        self.assertNotIn("[部署初始化] 通过", summary)
+
     def test_formal_entry_is_strict_and_phases_run_once_in_order(self):
         os.environ.pop("BKAPP_INIT_SYSTEM", None)
         calls = []
