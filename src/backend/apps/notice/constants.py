@@ -64,7 +64,7 @@ class MsgType(TextChoices):
     MAIL = "mail", gettext_lazy("邮件")
     VOICE = "voice", gettext_lazy("语音")
     SMS = "sms", gettext_lazy("短信")
-    # 企业微信群（复用 rtx 模板；由 wecom_groups 单独配置，不写入 notice_config）
+    # 企业微信群（复用 rtx 模板；渠道声明写入 notice_config，群绑定在 wecom_groups 单独配置）
     WECOM_GROUP = "wecom_group", gettext_lazy("企业微信群")
 
 
@@ -87,7 +87,7 @@ class NoticeChannel(TextChoices):
     WECOM_GROUP = "wecom_group", gettext_lazy("企业微信群")
 
 
-# 个人通知渠道（写入 notice_config）；wecom_group 由 wecom_groups 单独表达，不写入
+# 个人通知渠道；wecom_group 为群渠道，须配合 wecom_groups 群绑定使用
 PERSONAL_NOTICE_CHANNELS = (MsgType.RTX.value, MsgType.MAIL.value, MsgType.SMS.value, MsgType.VOICE.value)
 
 

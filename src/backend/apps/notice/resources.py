@@ -81,6 +81,7 @@ from apps.notice.template_engine import (
 from apps.notice.utils import (
     encrypt_bot_key,
     get_group_references,
+    is_email_only_group,
     mask_sensitive_data,
     validate_wecom_group_unique,
 )
@@ -220,6 +221,15 @@ class ListAllNoticeGroup(NoticeMeta):
                 resource_type=ResourceVisibilityType.NOTICE_GROUP,
                 pk_field="group_id",
             )
+        # 人员类字段选组时排除仅含邮箱成员的组（邮箱仅用于通知，如时限升级通知组）
+        if validated_request_data.get("exclude_email_only"):
+            email_only_ids = [
+                group.group_id
+                for group in queryset.only("group_id", "group_member")
+                if is_email_only_group(group.group_member)
+            ]
+            if email_only_ids:
+                queryset = queryset.exclude(group_id__in=email_only_ids)
         return queryset
 
 

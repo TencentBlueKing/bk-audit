@@ -193,6 +193,12 @@ class ListAllNoticeGroupRequestSerializer(serializers.Serializer):
     scene_id = serializers.IntegerField(
         label=gettext_lazy("场景ID"), required=False, allow_null=True, help_text="按场景过滤通知组，不传时返回全部通知组"
     )
+    exclude_email_only = serializers.BooleanField(
+        label=gettext_lazy("排除纯邮箱组"),
+        required=False,
+        default=False,
+        help_text="处理人/关注人/确认人选组时传 true，过滤掉仅含邮箱成员的通知组；时限升级等纯通知场景不传",
+    )
 
 
 class RetrieveNoticeGroupRequestSerializer(serializers.Serializer):
@@ -295,25 +301,36 @@ class EditNoticeGroupSerializer(serializers.ModelSerializer):
         notice_config = data.get("notice_config") or []
         wecom_groups = data.get("wecom_groups") or []
         channels = {item.get("msg_type") for item in notice_config if isinstance(item, dict)}
+        wecom_channel = MsgType.WECOM_GROUP.value
+        personal_channels = channels - {wecom_channel}
 
         # 企业微信群渠道声明或群绑定任一出现，均需开关开启
-        if (wecom_groups or MsgType.WECOM_GROUP.value in channels) and not is_wecom_group_enabled():
+        if (wecom_groups or wecom_channel in channels) and not is_wecom_group_enabled():
             raise serializers.ValidationError({"wecom_groups": gettext("企业微信群通知未启用")})
+
+        # 含邮箱成员：邮箱仅支持邮件渠道，不能声明其他渠道或绑定企微群
+        has_email = any(member.get("type") == MemberType.EMAIL.value for member in group_member)
+        if has_email:
+            if personal_channels != {MsgType.MAIL.value} or wecom_channel in channels or wecom_groups:
+                raise serializers.ValidationError({"notice_config": gettext("包含邮箱成员时通知渠道只能选择邮件")})
+            return data
+
         # 声明了企业微信群渠道时须提供群绑定，避免空渠道声明
-        if MsgType.WECOM_GROUP.value in channels and not wecom_groups:
+        if wecom_channel in channels and not wecom_groups:
             raise serializers.ValidationError({"wecom_groups": gettext("请至少绑定一个企业微信群")})
         # 绑定了群但未声明企业微信群渠道时，补上渠道声明
-        if wecom_groups and MsgType.WECOM_GROUP.value not in channels:
-            notice_config.append({"msg_type": MsgType.WECOM_GROUP.value})
+        if wecom_groups and wecom_channel not in channels:
+            notice_config.append({"msg_type": wecom_channel})
             data["notice_config"] = notice_config
-            channels.add(MsgType.WECOM_GROUP.value)
+            channels.add(wecom_channel)
+            personal_channels = channels - {wecom_channel}
 
-        # 纯群通知组允许无成员、无个人渠道；否则成员与个人渠道不能为空
-        if MsgType.WECOM_GROUP.value not in channels:
-            if not group_member:
-                raise serializers.ValidationError({"group_member": gettext("成员不能为空")})
-            if not notice_config:
-                raise serializers.ValidationError({"notice_config": gettext("通知渠道不能为空")})
+        if not group_member:
+            # 无成员：仅支持企业微信群通知，不能配置个人渠道且必须绑定群
+            if personal_channels or not wecom_groups:
+                raise serializers.ValidationError({"notice_config": gettext("无成员时仅支持企业微信群通知")})
+        elif not channels:
+            raise serializers.ValidationError({"notice_config": gettext("通知渠道不能为空")})
         return data
 
 

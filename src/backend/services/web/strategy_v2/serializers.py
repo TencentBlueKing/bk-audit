@@ -35,6 +35,7 @@ from apps.meta.serializers import (
     EnumMappingByCollectionSerializer,
 )
 from apps.notice.models import NoticeGroup
+from apps.notice.utils import is_email_only_group
 from apps.permission.handlers.actions import ActionEnum
 from core.serializers import ChoiceListSerializer, OrderSerializer
 from core.sql.model import HavingCondition, WhereCondition
@@ -287,13 +288,18 @@ class StrategySerializer(serializers.Serializer):
             return
 
         expected_ids = {str(group_id) for group_id in group_ids}
-        existing_ids = {
-            str(group_id)
-            for group_id in NoticeGroup.objects.filter(group_id__in=group_ids).values_list("group_id", flat=True)
-        }
+        groups = {str(group.group_id): group for group in NoticeGroup.objects.filter(group_id__in=group_ids)}
+        existing_ids = set(groups)
         missing_ids = expected_ids - existing_ids
         if missing_ids:
             self._raise_missing_resource_error(field_name, gettext("通知组"), list(missing_ids))
+
+        # 处理人/关注人/确认人等人员字段不能引用仅含邮箱的通知组（邮箱仅用于通知）
+        email_only_ids = [group_id for group_id, group in groups.items() if is_email_only_group(group.group_member)]
+        if email_only_ids:
+            raise serializers.ValidationError(
+                {field_name: gettext("通知组[%s]仅含邮箱成员，不能作为处理人/关注人/确认人引用") % ",".join(sorted(email_only_ids))}
+            )
 
         bound_ids = {
             resource_id
