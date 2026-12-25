@@ -87,6 +87,7 @@ from services.web.risk.exceptions import (
 from services.web.risk.external_timing import (
     EXTERNAL_UPDATE_FIELDS,
     finish_node,
+    update_itsm_timing,
     update_sops_timing,
 )
 from services.web.risk.handlers import (
@@ -947,8 +948,10 @@ def process_one_risk(*, risk_id: str, chain_depth: int = 0, trigger_node_id: Opt
             logger_celery.exception("[ProcessRiskTicket] Schedule next step failed %s %s", risk_id, err)
 
 
-def _sync_approve_node_status(node: TicketNode, ticket: dict) -> None:
+def _sync_approve_node_status(node: TicketNode, ticket: dict, source: str) -> None:
     """同步审批类节点（ForApprove）的 ITSM 工单状态到节点。"""
+    if node.status == TicketNodeStatus.FINISHED:
+        return
     status = None
     if node.itsm_version == ItsmVersion.V4:
         ticket_id = str(ticket.get("id") or "")
@@ -960,7 +963,7 @@ def _sync_approve_node_status(node: TicketNode, ticket: dict) -> None:
             status = api.bk_itsm.ticket_approve_result(sn=[sn])[0]
 
     if status is None:
-        node.status = TicketNodeStatus.FINISHED
+        finish_node(node, source=source, reason="missing_id")
         return
 
     existing_status = (node.process_result or {}).get("status") or {}
@@ -969,15 +972,11 @@ def _sync_approve_node_status(node: TicketNode, ticket: dict) -> None:
         and status.get("current_status") not in TicketStatus.get_finished_status()
     ):
         # 终态单调保护：已结束审批不因随后一次 RUNNING 响应被降级。
-        node.status = TicketNodeStatus.FINISHED
+        update_itsm_timing(node, source)
         return
 
     node.process_result["status"] = status
-    node.status = (
-        TicketNodeStatus.FINISHED
-        if status["current_status"] in TicketStatus.get_finished_status()
-        else TicketNodeStatus.RUNNING
-    )
+    update_itsm_timing(node, source)
 
 
 def _apply_auto_process_status(node: TicketNode, status: dict, task_id: str, source: str = "callback") -> None:
@@ -1406,7 +1405,7 @@ def sync_one_auto_result(node_id: str, source: str = "poll"):
             # 审批节点
             if node.action == ForApprove.__name__:
                 ticket = node.process_result.get("ticket") or {}
-                _sync_approve_node_status(node, ticket)
+                _sync_approve_node_status(node, ticket, source=source)
             # 自动处理套餐节点
             elif node.action == AutoProcess.__name__:
                 task_id = node.process_result.get("task", {}).get("task_id", "")

@@ -105,7 +105,7 @@ class DispatchNodeSyncTest(CallbackEntrypointTestBase):
             result = dispatch_node_sync(self._node(), source="itsm")
 
         self.assertEqual(result, {"result": True, "handled": True})
-        self.assertEqual(mock_sync.call_args.kwargs["kwargs"], {"node_id": "node-1"})
+        self.assertEqual(mock_sync.call_args.kwargs["kwargs"], {"node_id": "node-1", "source": "callback"})
 
     def test_finished_or_duplicate_callback_is_ignored(self):
         finished = self._node(status=TicketNodeStatus.FINISHED)

@@ -53,7 +53,11 @@ from services.web.risk.constants import (
     TicketNodeStatus,
 )
 from services.web.risk.exceptions import AutoProcessParamsError
-from services.web.risk.external_timing import EXTERNAL_UPDATE_FIELDS, update_sops_timing
+from services.web.risk.external_timing import (
+    EXTERNAL_UPDATE_FIELDS,
+    update_itsm_timing,
+    update_sops_timing,
+)
 from services.web.risk.handlers.risk import RiskHandler
 from services.web.risk.handlers.rule import RiskRuleHandler
 from services.web.risk.models import (
@@ -465,7 +469,10 @@ class RiskFlowBaseHandler:
         }
         create_params.update(fields)
         node = TicketNode(**create_params)
-        if action == AutoProcess.__name__:
+        if action == ForApprove.__name__:
+            node.pa_id = self.process_application.id
+            update_itsm_timing(node, "creation")
+        elif action == AutoProcess.__name__:
             update_sops_timing(node, "creation")
         node.save(force_insert=True)
         token = create_params.get("callback_token") or ""
@@ -773,23 +780,19 @@ class ForApprove(RiskFlowBaseHandler):
         3. 自动更新审批状态
         """
 
-        itsm_version = self.risk.last_history.itsm_version
-
-        # 已发起则获取单据状态（V4 按工单 ID 查询，V3 按 sn 查询；ticket_detail 各版本通用）
-        if itsm_version == ItsmVersion.V4:
-            ticket_id = self.load_approve_ticket_id()
-            if ticket_id:
-                stored_status = self._load_stored_terminal_status()
-                if stored_status is not None:
-                    return {"status": stored_status}
-                return {"status": get_itsm_ticket_status(ticket_id)}
-        elif itsm_version == ItsmVersion.V3:
-            sn = self.load_approve_sn()
-            if sn:
-                stored_status = self._load_stored_terminal_status()
-                if stored_status is not None:
-                    return {"status": stored_status}
-                return {"status": api.bk_itsm.ticket_approve_result(sn=[sn])[0]}
+        previous = self.risk.last_history
+        if previous.action == ForApprove.__name__:
+            # 在审批查询前锁住本轮节点，避免与轮询并发写入不同终态。
+            self._approval_node = TicketNode.objects.select_for_update().get(pk=previous.pk)
+            ticket = self._approval_node.process_result.get("ticket") or {}
+            if self._approval_node.status == TicketNodeStatus.FINISHED:
+                status = self._approval_node.process_result.get("status") or {}
+                if status.get("current_status") in TicketStatus.get_finished_status():
+                    return {"status": status}
+            if self._approval_node.itsm_version == ItsmVersion.V4 and ticket.get("id"):
+                return {"status": get_itsm_ticket_status(str(ticket["id"]))}
+            if self._approval_node.itsm_version == ItsmVersion.V3 and ticket.get("sn"):
+                return {"status": api.bk_itsm.ticket_approve_result(sn=[ticket["sn"]])[0]}
 
         # 手动传入处理套餐需要重新初始化处理套餐
         if pa_config:
@@ -902,17 +905,6 @@ class ForApprove(RiskFlowBaseHandler):
 
         return self.risk.last_history.process_result.get("ticket", {}).get("sn", "") or ""
 
-    def _load_stored_terminal_status(self) -> Optional[dict]:
-        """节点已由回调/同步写入终态时直接复用，避免链式推进再次回源 ITSM。"""
-
-        node = self.risk.last_history
-        if node is None or node.action != ForApprove.__name__ or node.status != TicketNodeStatus.FINISHED:
-            return None
-        status = (node.process_result or {}).get("status") or {}
-        if status.get("current_status") in TicketStatus.get_finished_status():
-            return status
-        return None
-
     def update_status(self, process_result: dict, **kwargs) -> None:
         # 审批状态回写前复查：期间被人工关闭则跳过（BKSEC 1578946 并发一致性）
         if _skip_status_update_if_closed(self.risk.risk_id, self.__class__.__name__):
@@ -937,16 +929,18 @@ class ForApprove(RiskFlowBaseHandler):
         # 首次发起需要记录
         if process_result.get("ticket"):
             return super().record_history(process_result, **kwargs)
-        # 已有单据且状态不同则更新状态
         if "status" in process_result:
-            history_status = self.risk.last_history.process_result.get("status") or {}
-            current_status = process_result.get("status") or {}
-            if current_status.get("current_status") != history_status.get("current_status"):
-                self.external_status = current_status.get("current_status")
-                self.risk.last_history.process_result.update(process_result)
-                self.risk.last_history.last_synced_at = timezone.now()
-                self.risk.last_history.save(update_fields=["process_result", "last_synced_at"])
-            return self.risk.last_history
+            node = self._approval_node
+            if node.status != TicketNodeStatus.FINISHED:
+                history_status = node.process_result.get("status") or {}
+                current_status = process_result.get("status") or {}
+                if current_status.get("current_status") != history_status.get("current_status"):
+                    self.external_status = current_status.get("current_status")
+                node.process_result.update(process_result)
+                update_itsm_timing(node, "active")
+                node.last_synced_at = timezone.now()
+                node.save(update_fields=["process_result", *EXTERNAL_UPDATE_FIELDS, "last_synced_at"])
+            return node
 
     def build_history(self, process_result: dict, *args, **kwargs) -> dict:
         return kwargs
@@ -1000,6 +994,8 @@ def get_itsm_ticket_status(ticket_id: str) -> dict:
         "sn": detail.get("sn"),
         "title": detail.get("title") or "",
         "update_at": detail.get("updated_at") or "",
+        "submitted_at": detail.get("submitted_at"),
+        "finished_at": detail.get("finished_at") or detail.get("end_at"),
         "ticket_url": detail.get("frontend_url") or "",
         "updated_by": extract_current_processor(detail),
         "approve_result": detail.get("approve_result"),

@@ -18,8 +18,10 @@ to the current version of the project delivered to anyone in the future.
 
 from django.utils import timezone
 
+from apps.itsm.constants import TicketStatus
 from apps.sops.constants import SOPSTaskStatus
 from services.web.risk.constants import RiskStatus, TicketNodeStatus
+from services.web.risk.itsm_timing import itsm_timing, load_itsm_times
 from services.web.risk.models import TicketNode
 from services.web.risk.utils.utils import parse_sops_time, resolve_task_times
 
@@ -44,6 +46,15 @@ def finish_node(node: TicketNode, *, source, reason, started_at=None, finished_a
     node.sync_source = source
     node.terminal_reason = reason
     return True
+
+
+def update_itsm_timing(node: TicketNode, source: str) -> None:
+    status = node.process_result.get("status") or {}
+    if not node.external_started_at:
+        node.external_started_at = parse_sops_time(status.get("submitted_at"))
+    if status.get("current_status") in TicketStatus.get_finished_status():
+        start, finish = load_itsm_times(node)
+        finish_node(node, source=source, reason="terminal", started_at=start, finished_at=finish)
 
 
 def update_sops_timing(node: TicketNode, source: str) -> None:
@@ -130,17 +141,21 @@ def attach_external_timing(stages, ordered, as_of):
     by_id = {node.id: node for node in ordered}
     for stage in stages:
         stage["external"] = None
-        if stage["stage"] != RiskStatus.AUTO_PROCESS:
+        if stage["stage"] not in (RiskStatus.AUTO_PROCESS, RiskStatus.FOR_APPROVE):
             continue
         node = by_id[stage["node_id"]]
-        timing = _sops_attempt_timing(node, stage["attempt"])
+        if stage["stage"] == RiskStatus.FOR_APPROVE:
+            timing = itsm_timing(node)
+        else:
+            timing = _sops_attempt_timing(node, stage["attempt"])
+        recorded_local = timing["local_finished_at"]
         for key in ("external_started_at", "external_finished_at", "local_finished_at"):
             if timing[key] and timing[key] > as_of:
                 timing[key] = None
         start = timing["external_started_at"]
         finish = timing["external_finished_at"]
         local = timing["local_finished_at"]
-        if node.local_finished_at and not local:
+        if recorded_local and not local:
             timing["sync_source"] = None
             if not finish:
                 timing["terminal_reason"] = timing["result"] = None

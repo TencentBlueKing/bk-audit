@@ -526,7 +526,7 @@ def dispatch_node_sync(node, *, source: str, task_success: Optional[bool] = None
     from services.web.risk.tasks import sync_one_auto_result
 
     sync_one_auto_result.apply_async(
-        kwargs={"node_id": str(node.id)},
+        kwargs={"node_id": str(node.id), "source": "callback"},
         countdown=random.uniform(0, 2),
     )
     return {"result": True, "handled": True}
