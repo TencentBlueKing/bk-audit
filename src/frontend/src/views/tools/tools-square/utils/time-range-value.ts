@@ -26,9 +26,10 @@ export const formatTimeRangeSelectValue = (value: unknown): unknown => {
   return value;
 };
 
-/** 选择器展示用：相对时间展开成绝对起止，避免控件只显示「今天」这类快捷名。 */
+/** 选择器展示用：快捷时间保留原始表达式，手选日期再展开成绝对起止。 */
 export const toTimeRangePickerDisplayValue = (value: unknown): unknown => {
   if (!Array.isArray(value) || value.length === 0) return [];
+  if (formatTimeRangeShortcutLabel(value)) return value;
   return formatTimeRangeSelectValue(value);
 };
 
@@ -52,8 +53,42 @@ export const formatTimeRangeFieldLabel = (item?: Record<string, any> | null): st
   return displayName || names;
 };
 
-/** 工具时间范围控件上的起止文案：开始时间 - 结束时间。 */
+/** 常用时间的简写，例如「近 1 小时」「今天」。手选日期返回空。 */
+export const formatTimeRangeShortcutLabel = (value: unknown): string => {
+  if (
+    !Array.isArray(value)
+    || value.length !== 2
+    || value.some(item => item === null || item === undefined || item === '')
+  ) {
+    return '';
+  }
+  try {
+    const date = new DateRange(value as [string, string], 'YYYY-MM-DD HH:mm:ss', window.timezone);
+    if (!date.isValidate || date.dateMode === 'date') return '';
+    return date.toDisplayString();
+  } catch {
+    return '';
+  }
+};
+
+/** 工具时间范围控件上的文案：快捷时间用简写，其余用开始时间 - 结束时间。 */
 export const formatTimeRangeLabel = (value: unknown): string => {
+  const shortcut = formatTimeRangeShortcutLabel(value);
+  if (shortcut) return shortcut;
+  const range = formatTimeRangeSelectValue(value);
+  if (
+    !Array.isArray(range)
+    || range.length !== 2
+    || !range[0]
+    || !range[1]
+  ) {
+    return '';
+  }
+  return `${range[0]} - ${range[1]}`;
+};
+
+/** 快捷时间悬停时展示的具体起止。 */
+export const formatTimeRangeAbsoluteLabel = (value: unknown): string => {
   const range = formatTimeRangeSelectValue(value);
   if (
     !Array.isArray(range)

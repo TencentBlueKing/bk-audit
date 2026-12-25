@@ -190,6 +190,8 @@
     :get-params="readLiveParams"
     :form-error="responseFormError"
     :is-edit-mode="isEditMode"
+    :debug-attempted="debugAttempted"
+    :fallback-task-id="fallbackTaskId"
     :redebug-hint="redebugHint"
     :request-sample="sendSampleRequest"
     :submit-method="formData.api_config.method"
@@ -229,7 +231,7 @@
     :business-labels="businessLabels"
     @detail="openDebugDetail"
     @refill="debugRecordShow = false"
-    @update:is-show="debugRecordShow = $event" />
+    @update:is-show="onDebugRecordShowChange" />
   <task-detail-drawer
     audience="debug"
     :error="debugDetailError"
@@ -240,7 +242,7 @@
     :show-mask="!debugRecordShow"
     :business-labels="businessLabels"
     @preview="openDebugReport"
-    @update:is-show="debugDetailShow = $event" />
+    @update:is-show="onDebugDetailShowChange" />
   <report-preview-drawer
     :file="debugPreviewFile"
     :is-show="debugReportShow"
@@ -481,6 +483,9 @@
   const canSubmit = computed(() => isSuccess.value && !missingExecution.value);
   watch(canSubmit, passed => emits('getIsDoneDeBug', passed), { immediate: true });
   const responseFormError = ref('');
+  const debugAttempted = ref(false);
+  const fallbackTaskId = ref('');
+  let fallbackTaskIdTicket = 0;
   const debugRecordShow = ref(false);
   const debugRecordLoading = ref(false);
   const debugDetailShow = ref(false);
@@ -519,6 +524,10 @@
   watch(() => props.formDataConfig?.uid, () => {
     businessLabelCache.reset();
     if (debugRecordShow.value || debugDetailShow.value) ensureBusinessLabels();
+    loadFallbackTaskId();
+  });
+  watch(() => responseConfig.value.task_id_path, () => {
+    loadFallbackTaskId();
   });
   const openDebugDetail = async (record: HistoryRecord) => {
     if (!record.id) return;
@@ -748,9 +757,92 @@
   type ResultKind = 'json' | 'files' | 'mixed';
   let pendingResult: { res: string; resultKind: ResultKind } | undefined;
   const handleDebugStart = () => {
+    debugAttempted.value = true;
     pendingResult = undefined;
     cacheCurrentOutputConfig();
     session.start();
+  };
+
+  const onDebugRecordShowChange = (show: boolean) => {
+    debugRecordShow.value = show;
+    if (!show) {
+      debugDetailShow.value = false;
+      debugReportShow.value = false;
+    }
+  };
+
+  const onDebugDetailShowChange = (show: boolean) => {
+    debugDetailShow.value = show;
+    if (!show) debugReportShow.value = false;
+  };
+
+  const readByPath = (payload: unknown, path: string) => path.split('.').filter(Boolean)
+    .reduce<unknown>((current, key) => {
+      if (!current || typeof current !== 'object') return undefined;
+      return (current as Record<string, unknown>)[key];
+    }, payload);
+
+  const parseMaybeJson = (payload: unknown) => {
+    if (typeof payload !== 'string') return payload;
+    try {
+      return JSON.parse(payload);
+    } catch {
+      return payload;
+    }
+  };
+
+  const extractTaskId = (detail: any, path: string) => {
+    const trimmed = path.trim();
+    if (!trimmed) return '';
+    const sources = [
+      detail?.upstream_response?.submit?.response,
+      detail?.submit_response,
+      detail?.submit_result,
+      detail?.result,
+    ];
+    for (const source of sources) {
+      const parsed = parseMaybeJson(source);
+      const value = readByPath(parsed, trimmed);
+      if (value === undefined || value === null || value === '' || typeof value === 'object') continue;
+      return String(value);
+    }
+    return '';
+  };
+
+  const loadFallbackTaskId = async () => {
+    const ticket = ++fallbackTaskIdTicket;
+    const path = responseConfig.value.task_id_path.trim();
+    // 路径一变就丢掉上一次按旧路径取出的任务 ID，避免弹窗继续回填。
+    fallbackTaskId.value = '';
+    const uid = props.formDataConfig?.uid;
+    if (!props.isEditMode || !uid || !path) {
+      return;
+    }
+    try {
+      const data = await ToolManageService.fetchExecutions({
+        source: 'debug',
+        tool_uid: uid,
+        ...debugHistoryScope(),
+        page: 1,
+        page_size: 20,
+      });
+      if (ticket !== fallbackTaskIdTicket) return;
+      const rows: Array<Record<string, any>> = Array.isArray(data?.results) ? data.results : [];
+      const succeeded = rows.filter(row => row?.status === 'succeeded' && row?.execution_id);
+      for (const row of succeeded) {
+        const detail = await ToolManageService.fetchExecutionDetail(String(row.execution_id));
+        if (ticket !== fallbackTaskIdTicket) return;
+        // 只按当前页面的任务 ID 取值路径读取，路径对不上就不回填。
+        const taskId = extractTaskId(detail, path);
+        if (taskId) {
+          fallbackTaskId.value = taskId;
+          return;
+        }
+      }
+    } catch {
+      if (ticket !== fallbackTaskIdTicket) return;
+      fallbackTaskId.value = '';
+    }
   };
 
   const handleDeBugDone = (
@@ -762,6 +854,7 @@
     if (isSucc) pendingResult = { res, resultKind };
     session.finish(isSucc, executionId);
     if (canSubmit.value) messageSuccess('调试成功');
+    if (isSucc) loadFallbackTaskId();
   };
 
   // 请求完成时可能已修改配置，只有回到发起调试的配置才可应用响应。
@@ -963,6 +1056,7 @@
         // 参数组件在 mounted 中归一化参数，待其就绪后再建立详情基准。
         nextTick(() => {
           session.restore(hasRestoredDebug, data.output_config?.last_debug_execution_id);
+          loadFallbackTaskId();
           if (!hasRestoredDebug) return;
           nextTick(() => {
             initResultConfig(data);

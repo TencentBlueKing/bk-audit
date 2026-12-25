@@ -16,7 +16,6 @@
 -->
 <template>
   <card-part-vue
-    ref="cardRef"
     :title="t('基础信息')">
     <template #content>
       <div class="flex-center">
@@ -55,71 +54,21 @@
             v-else
             v-model="formData.tags"
             allow-create
-            class="bk-select"
+            class="bk-select tool-tag-select"
             filterable
-            :input-search="false"
             multiple
             multiple-mode="tag"
-            :placeholder="t('请选择')"
-            :search-placeholder="t('请输入关键字')">
+            :placeholder="t('请选择或输入，按 Enter 创建自定义标签')"
+            :search-placeholder="t('请选择或输入，按 Enter 创建自定义标签')">
             <bk-option
               v-for="(item, index) in allTagData"
+              :id="item.tag_id"
               :key="index"
-              :label="item.tag_name"
-              :value="item.tag_id" />
+              :name="item.tag_name" />
           </bk-select>
         </bk-form-item>
       </div>
       <div class="base-info-row">
-        <bk-form-item
-          class="mr16"
-          :class="{ 'is-required': isApi }"
-          label-width="160"
-          property="usage_scene"
-          :required="isApi"
-          style="flex: 1;">
-          <template #label>
-            <span
-              v-bk-tooltips="{ content: usageSceneLabelTip }"
-              class="underline-dashed">
-              {{ t('工具使用场景') }}
-            </span>
-          </template>
-          <audit-skeleton
-            v-if="detailLoading"
-            custom-class="tool-field-skeleton"
-            height="32"
-            width="100%" />
-          <div
-            v-else
-            ref="usageSceneRef"
-            v-bk-tooltips="{
-              content: apiSceneTip,
-              disabled: isApi,
-            }"
-            class="usage-scene"
-            :class="{ 'is-disabled': !isApi }">
-            <bk-radio-group
-              v-model="formData.usage_scene"
-              :disabled="!isApi"
-              type="card">
-              <bk-radio-button label="data_query">
-                {{ t('数据查询') }}
-              </bk-radio-button>
-              <bk-radio-button label="data_analysis">
-                {{ t('数据分析') }}
-              </bk-radio-button>
-            </bk-radio-group>
-            <span
-              v-if="isApi && usageSceneHint"
-              class="usage-scene-hint">
-              <audit-icon
-                class="usage-scene-hint-icon"
-                type="tishi" />
-              {{ usageSceneHint }}
-            </span>
-          </div>
-        </bk-form-item>
         <bk-form-item
           class="square-display-item"
           style="flex: 1;">
@@ -171,10 +120,8 @@
 </template>
 
 <script setup lang="ts">
-  import { computed, nextTick, ref } from 'vue';
+  import { computed, ref } from 'vue';
   import { useI18n } from 'vue-i18n';
-
-  import { usageHint } from '@views/tools/api-tool/ui-extension';
 
   import type { FormData } from '../types';
 
@@ -190,30 +137,15 @@
   }>();
 
   const formData = defineModel<FormData>('formData', { required: true });
-  const cardRef = ref<{ expand: () => void }>();
-  const usageSceneRef = ref<HTMLElement>();
   const trimName = () => {
     const next = (formData.value.name || '').trim();
     if (formData.value.name !== next) formData.value.name = next;
   };
 
-  const focusUsageScene = () => {
-    cardRef.value?.expand();
-    nextTick(() => {
-      usageSceneRef.value?.scrollIntoView({ block: 'center' });
-      usageSceneRef.value?.querySelector('input')?.focus();
-    });
-  };
-
-  defineExpose({ focusUsageScene });
-
   const { t } = useI18n();
   const namePlaceholder = t('请输入，32字符内');
   const squareDisplayTip = t('仅控制工具是否在工具广场展示。关闭后，审计策略中配置的下钻仍可正常使用。');
-  const usageSceneLabelTip = t('按工具的主要操作选择文案，预览会显示使用页的标题和主按钮');
-  const apiSceneTip = t('api场景可使用');
   const isApi = computed(() => formData.value.tool_type === 'api');
-  const usageSceneHint = computed(() => usageHint(formData.value.usage_scene || ''));
   const showInSquare = computed({
     get: () => formData.value.status !== 'unpublished',
     set: (value: boolean) => {
@@ -233,37 +165,6 @@
     align-items: flex-start;
   }
 
-  .usage-scene {
-    display: flex;
-    flex-wrap: nowrap;
-    gap: var(--bk-theme-space-8);
-    align-items: center;
-    min-height: 32px;
-  }
-
-  .usage-scene :deep(.bk-radio-group) {
-    flex: none;
-    width: auto;
-  }
-
-  .usage-scene-hint {
-    display: inline-flex;
-    flex: none;
-    gap: var(--bk-theme-space-8);
-    align-items: center;
-    font-size: 12px;
-    line-height: 20px;
-    color: var(--bk-theme-text-default);
-    white-space: nowrap;
-  }
-
-  .usage-scene-hint-icon {
-    flex: none;
-    font-size: 16px;
-    line-height: 16px;
-    color: var(--bk-theme-text-default);
-  }
-
   .square-display-item {
     flex: 1;
   }
@@ -272,15 +173,6 @@
     display: flex;
     align-items: center;
     height: var(--bk-theme-space-32);
-  }
-
-  .usage-scene.is-disabled {
-    width: fit-content;
-    cursor: not-allowed;
-  }
-
-  .usage-scene.is-disabled :deep(.bk-radio-group) {
-    pointer-events: none;
   }
 
   .underline-dashed {
@@ -292,5 +184,21 @@
 
   :deep(.tool-field-skeleton) {
     border-radius: var(--bk-theme-control-radius);
+  }
+
+  /* bk-select 多选输入默认 width: 1%，空态 placeholder 会被裁成省略号 */
+  :deep(.tool-tag-select) {
+    width: 100%;
+  }
+
+  :deep(.tool-tag-select .bk-select-tag-wrapper) {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  :deep(.tool-tag-select .bk-select-tag-input) {
+    flex: 1 1 auto;
+    width: 100%;
+    min-width: 0;
   }
 </style>

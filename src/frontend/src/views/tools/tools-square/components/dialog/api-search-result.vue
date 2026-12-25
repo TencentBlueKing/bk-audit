@@ -1442,7 +1442,7 @@
   }
 
   .top-search-table-title {
-    margin: 0 0 var(--bk-theme-space-8);
+    margin: 0 0 var(--bk-theme-space-16);
     font-size: 12px;
     font-weight: 400;
     line-height: 20px;
@@ -1451,7 +1451,7 @@
 
   .table-field-divider {
     height: 1px;
-    margin: 0;
+    margin: 0 0 var(--bk-theme-space-16);
     background-color: var(--bk-theme-border-default);
   }
 

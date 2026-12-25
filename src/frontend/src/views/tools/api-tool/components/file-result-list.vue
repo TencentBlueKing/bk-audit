@@ -16,9 +16,24 @@
     v-if="files.length"
     class="file-result-list">
     <div
-      v-if="title"
-      class="file-result-title">
-      {{ title }}
+      v-if="title || files.length > 1"
+      class="file-result-head">
+      <div
+        v-if="title"
+        class="file-result-title">
+        {{ title }}
+      </div>
+      <button
+        v-if="files.length > 1"
+        class="file-download"
+        :disabled="packing"
+        type="button"
+        @click.stop="downloadAll">
+        <audit-icon
+          class="file-download-icon"
+          type="download" />
+        批量下载
+      </button>
     </div>
     <div
       v-for="file in files"
@@ -87,10 +102,11 @@
 
   import ShowTooltipsText from '@components/show-tooltips-text/index.vue';
 
-  import { pdfAttachmentUrl, saveAttachment } from '../execution-map';
+  import { pdfAttachmentUrl, readAttachmentBytes, saveAttachment } from '../execution-map';
   import type { ResultFile } from '../ui-extension';
+  import { buildStoreZip, downloadBlob } from '../zip-store';
 
-  defineProps<{
+  const props = defineProps<{
     files: ResultFile[];
     title?: string;
   }>();
@@ -98,6 +114,7 @@
   const emit = defineEmits<{(e: 'preview', file: ResultFile): void }>();
   const { messageError } = useMessage();
   const downloadingId = ref('');
+  const packing = ref(false);
 
   const canExportPdf = (file: ResultFile) => (file.exportFormats || []).includes('pdf');
 
@@ -129,12 +146,47 @@
       downloadingId.value = '';
     }
   };
+
+  const downloadAll = async () => {
+    if (packing.value) return;
+    packing.value = true;
+    try {
+      const packed = [];
+      for (const file of props.files) {
+        const source = file.downloadUrl || file.url;
+        if (source) {
+          packed.push(await readAttachmentBytes(source, file.name));
+          continue;
+        }
+        if (file.content) {
+          packed.push({
+            name: file.name,
+            data: new TextEncoder().encode(file.content),
+          });
+          continue;
+        }
+        throw new Error('下载失败，请重试');
+      }
+      downloadBlob(buildStoreZip(packed), '结果文件.zip');
+    } catch (error) {
+      messageError(error instanceof Error ? error.message : '下载失败，请重试');
+    } finally {
+      packing.value = false;
+    }
+  };
 </script>
 <style lang="postcss" scoped>
   .file-result-list {
     display: flex;
     flex-direction: column;
     gap: var(--bk-theme-space-12);
+  }
+
+  .file-result-head {
+    display: flex;
+    gap: var(--bk-theme-space-8);
+    align-items: center;
+    justify-content: space-between;
   }
 
   .file-result-title {

@@ -220,11 +220,13 @@
     method: string;
     url: string;
     taskIdPath?: string;
+    fallbackTaskId?: string;
     getParams?: () => Array<Record<string, unknown>>;
   }>(), {
     title: '从提交响应选择任务 ID',
     callMode: 'submit',
     taskIdPath: 'data.task_id',
+    fallbackTaskId: '',
     getParams: undefined,
   });
 
@@ -384,7 +386,15 @@
     parsePaths();
     selectedPath.value = '';
     loadParams();
-    if (props.callMode === 'poll') taskId.value = taskIdFromRecord(props.taskIdPath || '');
+    if (props.callMode === 'poll') {
+      taskId.value = taskIdFromRecord(props.taskIdPath || '') || props.fallbackTaskId.trim();
+    }
+  });
+
+  watch(() => props.fallbackTaskId, (value) => {
+    if (!props.isShow || props.callMode !== 'poll' || taskId.value.trim()) return;
+    const next = value.trim();
+    if (next) taskId.value = next;
   });
 
   const finishSend = () => {

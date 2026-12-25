@@ -32,12 +32,17 @@ export const resolveToolElapsed = (input: {
     if (elapsed < 1) return '--';
     return formatDurationClock(elapsed);
   }
+  if (input.durationMs != null) {
+    const seconds = input.durationMs > 0
+      ? Math.max(1, Math.round(input.durationMs / 1000))
+      : 0;
+    return formatDurationClock(seconds);
+  }
   const end = parseAt(input.finishedAt);
   if (!Number.isNaN(start) && !Number.isNaN(end) && end >= start) {
     return formatDurationClock(Math.floor((end - start) / 1000));
   }
-  if (input.durationMs == null) return '--';
-  return formatDurationClock(Math.max(0, Math.round(input.durationMs / 1000)));
+  return '--';
 };
 
 const filenameFromHeader = (header: string | null, fallback: string) => {
@@ -54,8 +59,7 @@ const filenameFromHeader = (header: string | null, fallback: string) => {
   return plain?.[1] || fallback;
 };
 
-/** 源文件走原下载地址。export_format=pdf 失败时响应是 JSON，把 message 抛出。 */
-export const saveAttachment = async (url: string, fallbackName: string) => {
+const readAttachmentResponse = async (url: string) => {
   const response = await fetch(url, { credentials: 'include' });
   const type = response.headers.get('content-type') || '';
   if (type.includes('json')) {
@@ -63,6 +67,12 @@ export const saveAttachment = async (url: string, fallbackName: string) => {
     throw new Error((body && typeof body.message === 'string' && body.message) || '下载失败');
   }
   if (!response.ok) throw new Error('下载失败');
+  return response;
+};
+
+/** 源文件走原下载地址。export_format=pdf 失败时响应是 JSON，把 message 抛出。 */
+export const saveAttachment = async (url: string, fallbackName: string) => {
+  const response = await readAttachmentResponse(url);
   const blob = await response.blob();
   const name = filenameFromHeader(response.headers.get('content-disposition'), fallbackName);
   const objectUrl = URL.createObjectURL(blob);
@@ -71,6 +81,15 @@ export const saveAttachment = async (url: string, fallbackName: string) => {
   link.download = name;
   link.click();
   URL.revokeObjectURL(objectUrl);
+};
+
+export const readAttachmentBytes = async (url: string, fallbackName: string) => {
+  const response = await readAttachmentResponse(url);
+  const buffer = await response.arrayBuffer();
+  return {
+    name: filenameFromHeader(response.headers.get('content-disposition'), fallbackName),
+    data: new Uint8Array(buffer),
+  };
 };
 
 export const pdfAttachmentUrl = (url?: string) => {
@@ -83,7 +102,7 @@ export const pdfAttachmentUrl = (url?: string) => {
 const formatTime = (value?: string | null) => {
   if (!value) return '--';
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+  return Number.isNaN(date.getTime()) ? value : formatDateTime(date);
 };
 
 const padTime = (value: number) => String(value).padStart(2, '0');

@@ -30,7 +30,6 @@
           :rules="rules">
           <!-- 基础信息 -->
           <base-info
-            ref="baseInfoRef"
             v-model:form-data="formData"
             :all-tag-data="allTagData"
             :detail-loading="showDetailSkeleton"
@@ -182,8 +181,7 @@
   const formRef = ref();
   const validatePageForm = () => formRef.value?.validate?.() ?? Promise.resolve();
   const comRef = ref();
-  const baseInfoRef = ref<{ focusUsageScene: () => void }>();
-  const toolTypeSectionRef = ref();
+  const toolTypeSectionRef = ref<{ focusUsageScene: () => void }>();
 
   const { messageWarn } = useMessage();
   const isCreating = ref(false);
@@ -363,7 +361,7 @@
   const ensureUsageScene = () => {
     if (formData.value.tool_type !== 'api' || formData.value.usage_scene) return true;
     messageWarn('请选择数据查询或数据分析');
-    baseInfoRef.value?.focusUsageScene();
+    toolTypeSectionRef.value?.focusUsageScene();
     return false;
   };
 

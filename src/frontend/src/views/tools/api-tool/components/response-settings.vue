@@ -396,13 +396,13 @@
             请先完成一次成功的完整调试
           </span>
           <span
-            v-else-if="debugState.done && debugState.success"
+            v-else-if="showDebugSuccess"
             class="response-debug-result is-success">
             <audit-icon type="corret-fill" />
             调试成功
           </span>
           <span
-            v-else-if="debugState.done"
+            v-else-if="showDebugFailure"
             class="response-debug-result is-failure">
             <audit-icon type="delete-fill" />
             调试失败
@@ -436,6 +436,7 @@
         :call-mode="pickerCallMode"
         :get-params="getParams"
         :method="pickerMethod"
+        :fallback-task-id="fallbackTaskId"
         :task-id-path="config.task_id_path"
         :title="pickerTitle"
         :url="pickerUrl"
@@ -467,10 +468,14 @@
     formError?: string;
     debugState: { done: boolean; success: boolean; processing?: boolean; missingExecution?: boolean };
     isEditMode?: boolean;
+    debugAttempted?: boolean;
+    fallbackTaskId?: string;
     getParams?: () => Array<Record<string, unknown>>;
     requestSample: (payload?: SampleRequest) => Promise<unknown>;
   }>(), {
     isEditMode: false,
+    debugAttempted: false,
+    fallbackTaskId: '',
     formError: '',
     getParams: undefined,
   });
@@ -480,6 +485,11 @@
     (e: 'open-records'): void;
   }>();
 
+  const showCurrentDebugResult = computed(() => (
+    props.debugState.done && (!props.isEditMode || props.debugAttempted)
+  ));
+  const showDebugSuccess = computed(() => showCurrentDebugResult.value && props.debugState.success);
+  const showDebugFailure = computed(() => showCurrentDebugResult.value && !props.debugState.success);
   const pickerShow = ref(false);
   const extraTouchTick = ref(0);
   const checkedExtras = new WeakSet<object>();
@@ -491,7 +501,7 @@
     props.config.task_id_position === 'path' ? 'URL 路径变量' : '任务 ID 参数名'
   ));
   const positionHint = computed(() => {
-    const path = props.config.task_id_path || 'data.task_id';
+    const path = props.config.task_id_path.trim() || '{任务 ID 取值路径}';
     const name = props.config.task_id_name || 'task_id';
     if (props.config.task_id_position === 'path') {
       return `轮询时用提交结果中 ${path} 的值替换 URL 中的 {${name}}`;
