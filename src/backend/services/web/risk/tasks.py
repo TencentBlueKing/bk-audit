@@ -118,6 +118,7 @@ from services.web.risk.report import AIProvider
 from services.web.risk.report.markdown import render_ai_markdown
 from services.web.risk.report.markdown_extract import extract_markdown_report_body
 from services.web.risk.serializers import CreateEventSerializer
+from services.web.risk.stage_monitor import report_stage_window
 from services.web.risk.utils import (
     SOP_STATUS_WRITE_APPLY,
     SOP_STATUS_WRITE_CONFLICT,
@@ -2254,3 +2255,9 @@ def expire_risk_whitelists():
     from services.web.risk.whitelist.service import expire_whitelists
 
     expire_whitelists()
+
+
+@periodic_task(run_every=crontab(minute="*/10"), queue="risk", time_limit=settings.DEFAULT_CACHE_LOCK_TIMEOUT)
+def report_risk_stage_duration():
+    end = timezone.now()
+    report_stage_window(end.replace(minute=end.minute // 10 * 10, second=0, microsecond=0))

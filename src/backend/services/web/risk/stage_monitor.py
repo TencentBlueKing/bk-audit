@@ -20,8 +20,10 @@ to the current version of the project delivered to anyone in the future.
 from collections import defaultdict
 from datetime import timedelta
 
+from django.core.cache import cache
 from django.db.models import Exists, OuterRef, Q
 
+from core.lock import CacheLock
 from core.monitor import Metric, MetricDimension, MetricField
 from services.web.risk.constants import RiskStatus
 from services.web.risk.models import Risk, TicketNode
@@ -110,3 +112,13 @@ def _records(start, end):
             "dimension": {"strategy_id": strategy_id, "stage": name, "metric": metric, "sync_source": source},
             "metrics": metrics,
         }
+
+
+def report_stage_window(end):
+    key = f"risk:stage:reported:{int(end.timestamp())}"
+    with CacheLock(f"{key}:lock") as acquired:
+        if not acquired or cache.get(key):
+            return
+        metric = RiskStageMetric(records=list(_records(end - timedelta(minutes=10), end)))
+        if metric.report() is not None:
+            cache.set(key, True, timeout=86400)
