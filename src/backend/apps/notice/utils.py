@@ -84,6 +84,19 @@ def normalize_group_members(members: object) -> list:
     return [normalize_group_member(member) for member in members]
 
 
+def is_email_only_group(group_member: object) -> bool:
+    """
+    通知组是否仅含邮箱成员（无内部用户/角色）。
+
+    这类组只能用于通知，不可被风险处理人、关注人、确认人等人员字段引用。
+    """
+    try:
+        members = normalize_group_members(group_member)
+    except ValidationError:
+        return False
+    return bool(members) and all(member["type"] == MemberType.EMAIL.value for member in members)
+
+
 BOT_KEY_PREFIX = "enc:"
 
 
