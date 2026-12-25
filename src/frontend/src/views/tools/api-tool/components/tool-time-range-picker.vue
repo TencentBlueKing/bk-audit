@@ -112,7 +112,7 @@
     const rootRect = root.getBoundingClientRect();
     const contentRect = content?.getBoundingClientRect();
     const clockWidth = clock?.getBoundingClientRect().width || 0;
-    if (!clock || !contentRect?.width || !clockWidth || !textEl || !rootRect.width) return false;
+    if (!clock || !content || !contentRect?.width || !clockWidth || !textEl || !rootRect.width) return false;
     const gap = 4;
     const contentStyle = getComputedStyle(content);
     const padLeft = Number.parseFloat(contentStyle.paddingLeft) || 0;
