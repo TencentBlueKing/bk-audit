@@ -102,7 +102,9 @@
 **ITSM V4** · [接口定义](../bk_itsm_v4/default.py)
 
 多租户用 `BKAPP_BK_CW_AITSM_APIGW_NAME`（默认 `cw-aitsm`）的 `prod`，出站身份切换为租户管理员；单租户用 `BKAPP_BK_ITSM_V4_APIGW_NAME`。流程列表额外按配置发送
-`SYSTEM-TOKEN`，不替代网关凭据。系统／流程创建类接口按初始化需求单独确认，不默认纳入运行态授权；首装导入只用 `SystemMigrate`，见[初始化导入接口与授权](#初始化导入接口与授权)。
+`SYSTEM-TOKEN`，不替代网关凭据。首装通过 `SystemMigrate` 导入流程包，导入请求异常时通过 `SystemWorkflowList` 复核启用流程，见[初始化导入接口与授权](#初始化导入接口与授权)。
+
+场景和白名单审批回调入口由 APIGW 主动授权与 `APIGWViewSet`/`APIGWPermission` 校验网关应用认证（多租户同时校验目标租户头），业务[回调校验](../../services/web/common/itsm_callback.py)执行常量时间逐单 token 比较，再以 `id` 查询 `TicketDetail`、以 `ticket_id` 查询 `TicketLogs`。验收时核对审批结果和操作人，确认重复回调不会重复授权。在审计页面[通过或驳回白名单](../../services/web/risk/whitelist/service.py)还会调用 `TicketHandle`，提交 `ticket_id`、`action.method`、`operator` 和 `portal_id`。
 
 | Resource               | 方法   | 相对路径或配置项                          | 审计侧身份                                | 已见引用                                           |
 |------------------------|--------|-------------------------------------------|-------------------------------------------|----------------------------------------------------|
@@ -126,7 +128,7 @@
 
 审计侧身份：该资源继承 `BKITSMV4`（`platform_authorization=True`、`use_admin_username=True`），多租户替换为租户管理员、单租户沿用 SDK 平台态，不带登录用户凭据。请求体是 `multipart/form-data` 的 `file` 字段（[迁移模板](../../support-files/migrate_files/README.md)），上传前在临时副本改写审批人；成功以 `data.message == "ok"` 为准。
 
-调用顺序按实现对齐：两个开关都启用且**命中本地完成标记** `init_itsm_v4_migrate_finished_check` 时才跳过上传；无标记时先调用 `SystemMigrate` 上传临时副本，只有该请求抛 `APIRequestError` 后，才用已列的 `SystemWorkflowList`（`GET /api/v1/system_workflow/list/`，`system_id` 取模板 `system.code`、`is_enable=True`）核对目标系统下已启用流程是否覆盖模板全部流程名，全部命中才写完成标记并放行。正常重试不会用流程列表代替上传，核对接口异常或流程不全都继续阻断本轮初始化。该接口按配置额外发送 `SYSTEM-TOKEN`（`BKAPP_BK_ITSM_V4_SYSTEM_TOKEN` 或 `SYSTEM_TOKEN`），不替代网关凭据，首装前要同时确认网关授权与 token。`SYSTEM-TOKEN` 属接入系统级凭据，审批材料不填写明文。
+调用顺序按实现对齐：两个开关都启用且**命中本地完成标记** `init_itsm_v4_migrate_finished_check` 时才跳过上传；无标记时先调用 `SystemMigrate` 上传临时副本，只有该请求抛 `APIRequestError` 后，才用已列的 `SystemWorkflowList`（`GET /api/v1/system_workflow/list/`，`system_id` 取模板 `system.code`、`is_enable=True`）核对目标系统下已启用流程是否覆盖模板全部流程名，全部命中才写完成标记并放行。正常重试不会用流程列表代替上传，核对接口异常或流程不全都继续阻断本轮初始化。流程核对优先读取本实例 `GlobalMetaConfig` 的 `ITSM_V4_SYSTEM_TOKEN`，缺省用 `BKAPP_BK_ITSM_V4_SYSTEM_TOKEN`，该变量未设置时再用 `SYSTEM_TOKEN`。有值时额外发送 `SYSTEM-TOKEN`，不替代网关凭据。`SYSTEM-TOKEN` 属接入系统级凭据，审批材料不填写明文。
 
 `SystemCreate`、`SystemWorkflowCreate`、`WorkflowImport`、`WorkflowExport` 虽在[接口定义](../bk_itsm_v4/default.py)中声明，当前发布路径没有调用：模板导出由 ITSM 管理页／导出接口完成，不由审计初始化接口发起，因此不列入审计侧授权清单。
 

@@ -2,7 +2,7 @@
 
 ## 状态与边界
 
-单租户 PaaS 继续使用原 `app_desc.yaml`，不切换入口。采用 Helm 后置初始化模式（`init.mode: post-deploy`，默认 `legacy`）的环境在现有发布过程内自动执行 `deploy_init`，无需另建 Job 或发布控制器。本仓只交付后端和接入说明；Chart 接线、制品发布和现场验收尚未完成。
+单租户 PaaS 继续使用原 `app_desc.yaml`。Helm 实例按实际渲染的 `init.mode` 选择入口。默认 `legacy` 沿用原流程，`post-deploy` 在发布过程中通过后置 Job 执行 `deploy_init`。存量实例沿用原初始化方式时，无需因升级单独新增初始化 Job。
 
 一次后置初始化模式 Helm 发布的顺序：
 
@@ -39,6 +39,7 @@ Chart MR 仅改三处（由 `init.mode: post-deploy` 控制，默认 `legacy` �
 2. 核对 [IAM V4、BKBase V4 和 ITSM 授权](api_authorization.md#多租户升级时核对)。自检用租户管理员读取项目第一页结果表；用户态 POST 需在策略编辑页选择项目，核对普通用户可见的表。
 3. 启用风险白名单时，配 ITSM V4 门户 ID `BKAPP_ITSM_V4_WORKFLOW_PORTAL_ID`、已发布的白名单流程 Key `BKAPP_RISK_WHITELIST_WORKFLOW_KEY` 和审计网关前缀 `BKAPP_BKAUDIT_CALLBACK_URL_PREFIX`（例如 `https://gateway.example.com/api/bk-audit/prod`）。场景审批仍用 `BKAPP_SCENE_PERMISSION_WORKFLOW_KEY`。
 4. 审计网关定义自 `0.0.24` 增加 `POST /risk_whitelist_callback/callback/`。共享网关由发布实例（默认 system）同步一次。已有发布流程覆盖时不用手跑；仅发布 prod 时，在两个回源 Host 已配置的发布实例执行 `BKAPP_BKAUDIT_API_RELEASE_STAGES=prod python manage.py sync_apigw --strict`。其他租户只拉公钥。确认 prod 已发布并给 ITSM 应用授权，再用测试单确认审批回写。
+5. 场景和白名单审批回调由审计网关主动授权与 `APIGWPermission` 完成应用认证（多租户同时核对目标租户头），结合逐单 token 与服务端工单详情/日志回查确认结果，不再要求在业务侧额外比对 `BKAPP_BK_ITSM_APP_CODE`（仅用于拼接 ITSM SaaS 地址）。场景审批轮询默认周期为 `*/10`（可用 `BKAPP_SYNC_SCENE_PERMISSION_MINUTE` 调整）。按[授权清单](api_authorization.md#多租户升级时核对)验证真实回调、审批人及生效结果。首次从 ITSM V3 切换到 V4 时，另核对存量套餐的 `ProcessApplication.approve_service_id` 是否已映射到已发布的 V4 `workflow_key`。首装导入只处理流程包。
 
 ## 发布后只读自检（独立 Job）
 
@@ -180,7 +181,7 @@ Doris 首装示例（`BKAPP_INIT_BKBASE_V4_CONFIG` 的片段）。`storage_refs.
 
 ## ITSM V4 首装迁移包导入
 
-适用于多租户、单租户的**新环境首装**；V3 存量数据迁移环境不需要开启。启用前按[初始化接口授权要求](../api/docs/identity-and-workflow.md#初始化导入接口与授权)申请 `system_migrate` 权限，并核对[内置流程模板](../support-files/migrate_files/README.md)。
+适用于多租户、单租户的**新环境首装**；V3 存量数据迁移环境不需要开启。启用前按[初始化接口授权要求](../api/docs/identity-and-workflow.md#初始化导入接口与授权)申请 `system_migrate` 上传权限和 `system_workflow_list` 查询权限，并核对[内置流程模板](../support-files/migrate_files/README.md)。
 
 | 环境变量 | 默认值 | 作用 |
 | --- | --- | --- |
@@ -217,7 +218,7 @@ ITSM_V4_APPROVER=alice,bob
 | Helm | 前置迁移、工作负载启动、现有业务 Job 按 `init.mode: post-deploy` 改为后置；单租户/system 跑 `sync_apigw --strict`，多租户非 system 跑 `fetch_apigw_public_key` | Pod 不等后置业务 Job；初始化超时或失败算本次发布失败 | 修复本租户配置或平台依赖后重跑同一 Helm 发布，不手拼阶段命令 |
 | 环境配置负责人 | PaaS/部署声明与密钥配置；按部署空间与已启用能力填写 Kafka/HDFS、存储、V4 Ref 与计算集群 | 预检给出变量及字段位置并非零退出，不输出凭据；校验在业务初始化写入前完成 | 修正同一租户配置后重跑同一 Helm 发布；已有一致登记会复用，冲突不自动覆盖 |
 | 审计初始化 | 本租户现有 Helm Job 调用 `deploy_init`，统一检查配置、初始化资源并按原登记续跑 | 明确错误、业务资源等待超时或配置错误均非零退出 | 重跑同一命令，由初始化按资源状态续跑；不要手动删除登记或更换 Ref |
-| ITSM V4 首装导入 | 目标租户 values 配 `BKAPP_ENABLE_ITSM_V4_MIGRATE`、`ITSM_V4_APPROVER`，镜像带[内置模板](../support-files/migrate_files/README.md)；网关侧申请 `system_migrate` | 未导入或远端核对不通过阻断发布，完成标记不写 | 修复授权、模板或审批人后重跑同一 Helm 发布；命中完成标记才跳过上传，无标记先上传、仅 `APIRequestError` 后核对远端已启用流程，核对通过则写标记放行 |
+| ITSM V4 首装导入 | 目标租户 values 配 `BKAPP_ENABLE_ITSM_V4_MIGRATE`、`ITSM_V4_APPROVER`，镜像带[内置模板](../support-files/migrate_files/README.md)；网关侧核对 `system_migrate`、`system_workflow_list` | 未导入或远端核对不通过阻断发布，完成标记不写 | 修复授权、模板或审批人后重跑同一 Helm 发布；命中完成标记才跳过上传，无标记先上传、仅 `APIRequestError` 后核对远端已启用流程，核对通过则写标记放行 |
 | 运维验收 | 隔离环境及放量前现场验收 | 本地单测不等于 Chart 已接线或平台真实可用 | 验证空库 Doris、原 Ref 失败恢复、API/Puller 回调（及实际启用审批时的 ITSM 审批回写）后，再按发布流程放量 |
 
-本仓库只交付后端命令和接入契约；外部发布仓仍须将旧业务 init 与新入口二选一，并在真实镜像/编排验证后自动接入。没有该接线前，不能声称命令会被每次部署自动触发。
+验收时核对目标版本渲染出的 Hook 和实际执行日志，确保旧业务 init 和后置入口只执行其一。后置模式分别保留业务初始化、字段刷新、网关步骤和 Job `Complete` 回执。运行期验收另行记录。
