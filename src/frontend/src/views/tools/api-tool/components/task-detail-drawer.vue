@@ -20,7 +20,7 @@
     :show-footer="false"
     show-header-slot
     title=""
-    :quick-close="false"
+    :quick-close="true"
     :show-mask="showMask"
     :width="640"
     :z-index="100010"
@@ -56,7 +56,7 @@
         :title="alertText" />
       <section>
         <div class="task-section">
-          任务详情
+          {{ sectionTitle }}
         </div>
         <div class="task-fields">
           <div
@@ -236,17 +236,23 @@
   const taskFields = computed(() => {
     const record = props.record;
     if (!record) return [];
+    const idLabel = props.audience === 'debug'
+      ? '调试编号'
+      : (props.scene === 'data_query' ? '查询编号' : '任务编号');
     return [
-      { label: '任务编号', value: record.taskId || '--' },
+      { label: idLabel, value: record.taskId || '--' },
       { label: '响应方式', value: responseModeText(record.responseMode) },
       { label: '提交时间', value: record.time || '--' },
-      { label: '最近更新', value: record.updatedAt || '--' },
       { label: '结束时间', value: record.finishedAt || '--' },
       { label: '耗时', value: durationText.value },
     ];
   });
 
-  const title = computed(() => (props.audience === 'debug' ? '调试详情' : '任务详情'));
+  const title = computed(() => {
+    if (props.audience === 'debug') return '调试详情';
+    return props.scene === 'data_query' ? '查询详情' : '任务详情';
+  });
+  const sectionTitle = computed(() => title.value);
   const runningLabel = computed(() => `${usageCopy(props.scene).actionText}中`);
 
   const statusTag = computed(() => {
