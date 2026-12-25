@@ -264,7 +264,7 @@
 
   .account-type-item {
     width: 88px;
-    margin-left: -var(--bk-theme-space-2);
+    margin-left: -1px;
     font-size: 12px;
     line-height: 30px;
     color: var(--bk-theme-text-default);
