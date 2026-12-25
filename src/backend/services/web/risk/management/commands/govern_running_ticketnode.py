@@ -143,11 +143,7 @@ class Command(BaseCommand):
         self.stdout.write("    (耗时 %.1fs)" % (time.time() - started))
 
         # [D] 候选集（收窄后 sync 会扫的）：沿用 running + 审批/套餐动作，再过滤风险单状态
-        candidate = running.filter(action__in=actions).filter(
-            risk_id__in=Risk.objects.filter(status__in=[RiskStatus.FOR_APPROVE, RiskStatus.AUTO_PROCESS]).values(
-                "risk_id"
-            )
-        )
+        candidate = self.sync_candidates(running, actions)
         candidate_count = candidate.count()
         sync_rows = list(candidate.values("action").annotate(c=Count("id")).order_by("-c"))
         sync_by_action = {row["action"]: row["c"] for row in sync_rows}
@@ -520,12 +516,21 @@ class Command(BaseCommand):
         for label, key in (
             ("TicketNode running 总量", "total"),
             ("ForApprove/AutoProcess running 节点", "candidate"),
-            ("sync_auto_result 单次候选行数", "candidate"),
+            ("sync_auto_result 单次候选行数", "sync_candidates"),
         ):
             b, a = before[key], after[key]
             self.stdout.write("    {:<28} {:>12} {:>12} {:>12}".format(label, b, a, a - b))
         self.stdout.write("")
         return total_updated
+
+    def sync_candidates(self, running, actions):
+        """周期同步候选：running 审批/套餐节点，且风险单仍为 for_approve/auto_process。"""
+
+        return running.filter(action__in=actions).filter(
+            risk_id__in=Risk.objects.filter(status__in=[RiskStatus.FOR_APPROVE, RiskStatus.AUTO_PROCESS]).values(
+                "risk_id"
+            )
+        )
 
     def snapshot(self, ctx):
         """取关键指标快照，用于治理前后对比"""
@@ -533,4 +538,5 @@ class Command(BaseCommand):
         return {
             "total": running.count(),
             "candidate": running.filter(action__in=ctx["actions"]).count(),
+            "sync_candidates": self.sync_candidates(running, ctx["actions"]).count(),
         }
