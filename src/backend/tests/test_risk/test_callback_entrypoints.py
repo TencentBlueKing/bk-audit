@@ -105,7 +105,7 @@ class DispatchNodeSyncTest(CallbackEntrypointTestBase):
             result = dispatch_node_sync(self._node(), source="itsm")
 
         self.assertEqual(result, {"result": True, "handled": True})
-        self.assertEqual(mock_sync.call_args.kwargs["kwargs"], {"node_id": "node-1"})
+        self.assertEqual(mock_sync.call_args.kwargs["kwargs"], {"node_id": "node-1", "source": "callback"})
 
     def test_finished_or_duplicate_callback_is_ignored(self):
         finished = self._node(status=TicketNodeStatus.FINISHED)
@@ -324,7 +324,11 @@ class RefreshAutoProcessDetailTest(CallbackEntrypointTestBase):
             "status": {"state": "FINISHED"},
             "failure_hint": "old failure",
         }
-        node.save(update_fields=["process_result"])
+        completed = timezone.now()
+        node.local_finished_at = completed
+        node.sync_source = "callback"
+        node.terminal_reason = "terminal"
+        node.save(update_fields=["process_result", "local_finished_at", "sync_source", "terminal_reason"])
         status = {
             "state": "FINISHED",
             "start_time": "2026-12-21 10:00:00 +0800",
@@ -340,6 +344,9 @@ class RefreshAutoProcessDetailTest(CallbackEntrypointTestBase):
         self.assertEqual(node.process_result["status"]["state"], "FINISHED")
         self.assertNotIn("failure_hint", node.process_result)
         self.assertEqual(node.duration, 60)
+        self.assertEqual(node.local_finished_at, completed)
+        self.assertEqual(node.sync_source, "callback")
+        self.assertIsNotNone(node.external_finished_at)
         self.assertIsNotNone(node.sops_start_time)
         self.assertIsNotNone(node.last_synced_at)
 

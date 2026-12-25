@@ -41,6 +41,7 @@ from services.web.risk.models import (
     RiskExperience,
     RiskReport,
     RiskRule,
+    RiskStatusTransition,
     TicketNode,
     TicketPermission,
 )
@@ -225,9 +226,23 @@ class TicketNodeAdmin(admin.ModelAdmin):
         "sops_task_id",
         "itsm_ticket_id",
         "last_synced_at",
+        "pa_id",
+        "external_started_at",
+        "external_finished_at",
+        "local_finished_at",
+        "sync_source",
+        "terminal_reason",
     ]
-    list_filter = ["action", "status"]
-    search_fields = ["risk_id", "sops_task_id", "itsm_ticket_id"]
+    list_filter = ["action", "status", "sync_source", "terminal_reason"]
+    search_fields = ["risk_id", "pa_id", "sops_task_id", "itsm_ticket_id"]
+
+
+@admin.register(RiskStatusTransition)
+class RiskStatusTransitionAdmin(admin.ModelAdmin):
+    list_display = ["node", "timestamp", "from_status", "to_status", "external_status", "is_retry"]
+    list_filter = ["from_status", "to_status", "external_status", "is_retry"]
+    search_fields = ["node__risk_id", "node__id"]
+    readonly_fields = list_display
 
 
 @admin.register(TicketPermission)

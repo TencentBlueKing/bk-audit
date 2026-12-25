@@ -752,6 +752,11 @@ class TicketNode(models.Model):
         db_index=True,
         help_text=gettext_lazy("处理耗时（秒），用于执行记录排序；未结束/缺失为 null"),
     )
+    external_started_at = models.DateTimeField(gettext_lazy("外部开始时间"), null=True, blank=True)
+    external_finished_at = models.DateTimeField(gettext_lazy("外部结束时间"), null=True, blank=True)
+    local_finished_at = models.DateTimeField(gettext_lazy("本地首次完成时间"), null=True, blank=True)
+    sync_source = models.CharField(gettext_lazy("同步来源"), max_length=32, null=True, blank=True)
+    terminal_reason = models.CharField(gettext_lazy("结束原因"), max_length=32, null=True, blank=True)
     sops_start_time = models.FloatField(
         gettext_lazy("SOps Start Time"),
         null=True,
@@ -809,6 +814,24 @@ class TicketNode(models.Model):
             models.Index(fields=["action", "risk_id", "sops_start_time"], name="risk_tn_act_risk_start_idx"),
             models.Index(fields=["risk_id", "action", "status", "is_test"], name="risk_tn_risk_act_st_test_idx"),
         ]
+
+
+class RiskStatusTransition(models.Model):
+    """风险状态实际变更时间，关联原节点以保留同一次处理的多次变更。"""
+
+    node = models.ForeignKey(
+        TicketNode, verbose_name=gettext_lazy("风险单节点"), on_delete=models.CASCADE, related_name="status_transitions"
+    )
+    timestamp = models.FloatField(gettext_lazy("Timestamp"))
+    external_status = models.CharField(gettext_lazy("外部状态"), max_length=64, null=True, blank=True)
+    is_retry = models.BooleanField(gettext_lazy("重试"), default=False)
+    from_status = models.CharField(gettext_lazy("原状态"), max_length=32, choices=RiskStatus.choices)
+    to_status = models.CharField(gettext_lazy("新状态"), max_length=32, choices=RiskStatus.choices)
+
+    class Meta:
+        verbose_name = gettext_lazy("风险状态变更")
+        verbose_name_plural = verbose_name
+        ordering = ["timestamp", "id"]
 
 
 class TicketPermission(models.Model):

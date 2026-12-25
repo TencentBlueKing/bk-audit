@@ -328,6 +328,10 @@ class RiskStatus(TextChoices):
     CLOSED = "closed", gettext_lazy("已关单")
 
 
+class RiskStage(TextChoices):
+    DISPATCH_PENDING = "dispatch_pending", gettext_lazy("待派发")
+
+
 class RiskDisplayStatus(TextChoices):
     """
     前端展示状态（随产品需求灵活调整）
@@ -396,6 +400,18 @@ class RiskDisplayStatus(TextChoices):
 
     # 已关单
     CLOSED = "closed", gettext_lazy("已关单")
+
+
+class SyncSource(TextChoices):
+    POLL = "poll", gettext_lazy("轮询")
+    COMPENSATION_POLL = "compensation_poll", gettext_lazy("补偿轮询")
+    CALLBACK = "callback", gettext_lazy("回调")
+    ACTIVE = "active", gettext_lazy("主动同步")
+    CREATION = "creation", gettext_lazy("创建即完成")
+    REVOKE = "revoke", gettext_lazy("撤销")
+    CLOSE = "close", gettext_lazy("关单")
+    GOVERNANCE = "governance", gettext_lazy("治理")
+    UNKNOWN = "unknown", gettext_lazy("未知")
 
 
 class TicketNodeStatus(TextChoices):

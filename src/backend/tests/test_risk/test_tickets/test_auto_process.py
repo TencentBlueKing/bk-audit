@@ -691,7 +691,7 @@ class AutoProcessTest(TicketTest):
                 with mock.patch(
                     "services.web.risk.handlers.ticket.api.bk_sops.get_task_status"
                 ) as get_task_status, mock.patch(
-                    "services.web.risk.handlers.ticket.resource.risk.force_revoke_auto_process",
+                    "services.web.risk.resources.risk.ForceRevokeAutoProcess.request_for_close",
                     mock.Mock(return_value=None),
                 ):
                     AutoProcess(

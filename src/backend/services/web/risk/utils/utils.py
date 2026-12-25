@@ -142,6 +142,15 @@ def _resolve_task_finish_raw(status_info: dict) -> Optional[str]:
     return max(valid, key=lambda item: item[0])[1] if valid else None
 
 
+def resolve_task_times(status_info: dict):
+    """与执行记录共用实际时间解析，运行中只采集开始时间。"""
+    start = parse_sops_time(_resolve_task_start_raw(status_info))
+    finish = None
+    if status_info.get("state") in SOPSTaskStatus.get_finished_status():
+        finish = parse_sops_time(_resolve_task_finish_raw(status_info))
+    return start, finish
+
+
 def calc_task_duration(status_info: dict) -> Optional[int]:
     """耗时（秒）：SOPS 任务实际 start_time/finish_time 之差；未结束/缺失返回 None
 
@@ -151,8 +160,7 @@ def calc_task_duration(status_info: dict) -> Optional[int]:
     status_info = status_info or {}
     if status_info.get("state") not in SOPSTaskStatus.get_finished_status():
         return None
-    start = parse_sops_time(_resolve_task_start_raw(status_info))
-    finish = parse_sops_time(_resolve_task_finish_raw(status_info))
+    start, finish = resolve_task_times(status_info)
     if start and finish:
         return int((finish - start).total_seconds())
     return None
@@ -468,17 +476,16 @@ def apply_sops_status_to_node(
         )
     else:
         node.process_result.pop("failure_hint", None)
+    if not mark_node_status:
+        return
     duration = calc_task_duration(status)
     node.process_result["duration"] = duration
     node.duration = duration
     start_ts = calc_task_start_timestamp(status)
     node.sops_start_time = start_ts if start_ts is not None else (node.sops_start_time or node.timestamp)
-    if mark_node_status:
-        from services.web.risk.constants import TicketNodeStatus
+    from services.web.risk.constants import TicketNodeStatus
 
-        node.status = (
-            TicketNodeStatus.FINISHED if is_sops_terminal_state(status.get("state")) else TicketNodeStatus.RUNNING
-        )
+    node.status = TicketNodeStatus.FINISHED if is_sops_terminal_state(status.get("state")) else TicketNodeStatus.RUNNING
 
 
 def dispatch_node_sync(node, *, source: str, task_success: Optional[bool] = None) -> dict:
@@ -518,7 +525,7 @@ def dispatch_node_sync(node, *, source: str, task_success: Optional[bool] = None
     from services.web.risk.tasks import sync_one_auto_result
 
     sync_one_auto_result.apply_async(
-        kwargs={"node_id": str(node.id)},
+        kwargs={"node_id": str(node.id), "source": "callback"},
         countdown=random.uniform(0, 2),
     )
     return {"result": True, "handled": True}

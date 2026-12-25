@@ -213,7 +213,12 @@ class CallbackReconcileTest(TestCase):
         with mock.patch("services.web.risk.tasks.sync_one_auto_result.apply_async") as mock_dispatch:
             sync_auto_result()
 
-        dispatched_ids = {call.kwargs["kwargs"]["node_id"] for call in mock_dispatch.call_args_list}
+        sources = {
+            call.kwargs["kwargs"]["node_id"]: call.kwargs["kwargs"]["source"] for call in mock_dispatch.call_args_list
+        }
+        self.assertEqual(sources[legacy.id], "poll")
+        self.assertEqual(sources[stale.id], "compensation_poll")
+        dispatched_ids = set(sources)
         self.assertEqual(dispatched_ids, {legacy.id, stale.id, null_stale.id})
         self.assertNotIn(fresh.id, dispatched_ids)
         self.assertNotIn(null_fresh.id, dispatched_ids)
@@ -246,6 +251,8 @@ class CallbackReconcileTest(TestCase):
         self.assertEqual(node.process_result["status"]["state"], "FINISHED")
         self.assertNotIn("failure_hint", node.process_result)
         self.assertIsNotNone(node.last_synced_at)
+        self.assertEqual(node.sync_source, "callback")
+        self.assertIsNotNone(node.local_finished_at)
         mock_refresh.assert_called_once_with(str(node.id), 0)
         mock_process.assert_called_once_with(risk_id=risk.risk_id, trigger_node_id=str(node.id))
 

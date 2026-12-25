@@ -47,6 +47,7 @@ from services.web.risk.constants import (
     RiskDisplayStatus,
     RiskLabel,
     RiskRuleOperator,
+    RiskStage,
     RiskStatus,
     RiskViewType,
 )
@@ -1742,8 +1743,18 @@ class ListRuleByPAReqSerializer(serializers.Serializer):
 class TicketNodeSerializer(serializers.ModelSerializer):
     class Meta:
         model = TicketNode
-        # 内部字段不属于流转历史接口返回契约：callback_token 可伪造回调，sops_start_time/last_synced_at 为内部物化字段
-        exclude = ["extra", "sops_start_time", "callback_token", "last_synced_at"]
+        # 回调凭证和内部计时字段不属于流转历史接口返回契约
+        exclude = [
+            "extra",
+            "sops_start_time",
+            "callback_token",
+            "last_synced_at",
+            "external_started_at",
+            "external_finished_at",
+            "local_finished_at",
+            "sync_source",
+            "terminal_reason",
+        ]
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
@@ -2844,3 +2855,72 @@ class BatchActionsPreviewRespSerializer(serializers.Serializer):
 class RiskApproveCallbackReqSerializer(serializers.Serializer):
     callback_token = serializers.CharField(label=gettext_lazy("回调鉴权Token"))
     ticket = serializers.DictField(label=gettext_lazy("工单详情"))
+
+
+class ExternalTimingSerializer(serializers.Serializer):
+    external_id = serializers.CharField(allow_null=True)
+    pa_id = serializers.IntegerField(allow_null=True)
+    result = serializers.CharField(allow_null=True)
+    external_started_at = serializers.DateTimeField(allow_null=True, default_timezone=datetime.timezone.utc)
+    external_finished_at = serializers.DateTimeField(allow_null=True, default_timezone=datetime.timezone.utc)
+    local_finished_at = serializers.DateTimeField(allow_null=True, default_timezone=datetime.timezone.utc)
+    sync_source = serializers.CharField(allow_null=True)
+    terminal_reason = serializers.CharField(allow_null=True)
+    external_duration_seconds = serializers.FloatField(min_value=0, allow_null=True)
+    external_duration_reason = serializers.CharField(allow_null=True)
+    sync_delay_seconds = serializers.FloatField(min_value=0, allow_null=True)
+    sync_delay_reason = serializers.CharField(allow_null=True)
+
+
+class RiskStageSerializer(serializers.Serializer):
+    external = ExternalTimingSerializer(allow_null=True)
+    round = serializers.IntegerField(min_value=1)
+    attempt = serializers.IntegerField(min_value=1)
+    node_id = serializers.CharField()
+    stage = serializers.ChoiceField(choices=RiskStatus.choices + RiskStage.choices)
+    entered_at = serializers.DateTimeField(allow_null=True, default_timezone=datetime.timezone.utc)
+    in_progress = serializers.BooleanField()
+    exited_at = serializers.DateTimeField(allow_null=True, default_timezone=datetime.timezone.utc)
+    duration_seconds = serializers.FloatField(min_value=0, allow_null=True)
+    elapsed_seconds = serializers.FloatField(min_value=0, allow_null=True)
+    reason = serializers.CharField(allow_null=True)
+
+
+class RiskStageRoundSerializer(serializers.Serializer):
+    round = serializers.IntegerField(min_value=1)
+    started_at = serializers.DateTimeField(allow_null=True, default_timezone=datetime.timezone.utc)
+    closed_at = serializers.DateTimeField(allow_null=True, default_timezone=datetime.timezone.utc)
+    total_seconds = serializers.FloatField(min_value=0, allow_null=True)
+    total_reason = serializers.CharField(allow_null=True)
+
+
+class RiskStageTimelineSerializer(serializers.Serializer):
+    risk_id = serializers.CharField()
+    strategy_id = serializers.IntegerField()
+    as_of = serializers.DateTimeField(default_timezone=datetime.timezone.utc)
+    created_at = serializers.DateTimeField(allow_null=True, default_timezone=datetime.timezone.utc)
+    creation_delay_seconds = serializers.FloatField(min_value=0, allow_null=True)
+    creation_delay_reason = serializers.CharField(allow_null=True)
+    rounds = RiskStageRoundSerializer(many=True)
+    stages = RiskStageSerializer(many=True)
+    closed_at = serializers.DateTimeField(allow_null=True, default_timezone=datetime.timezone.utc)
+    total_seconds = serializers.FloatField(min_value=0, allow_null=True)
+    total_reason = serializers.CharField(allow_null=True)
+
+
+class RiskStageDurationRequestSerializer(serializers.Serializer):
+    is_test = serializers.BooleanField(default=False)
+    as_of = serializers.DateTimeField(default=timezone.now, default_timezone=datetime.timezone.utc)
+    risk_id = serializers.CharField(max_length=255, required=False)
+    strategy_id = serializers.IntegerField(min_value=1, required=False)
+    created_from = serializers.DateTimeField(required=False, default_timezone=datetime.timezone.utc)
+    created_to = serializers.DateTimeField(required=False, default_timezone=datetime.timezone.utc)
+    stage = serializers.ChoiceField(choices=RiskStatus.choices + RiskStage.choices, required=False)
+    sync_source = serializers.CharField(required=False)
+
+    def validate(self, attrs):
+        if "risk_id" in attrs and ("created_from" in attrs or "created_to" in attrs):
+            raise serializers.ValidationError(gettext_lazy("单据时间线不支持建单时间范围"))
+        if "created_from" in attrs and "created_to" in attrs and attrs["created_from"] >= attrs["created_to"]:
+            raise serializers.ValidationError(gettext_lazy("建单起始时间必须早于结束时间"))
+        return attrs

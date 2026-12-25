@@ -42,8 +42,9 @@ from django.conf import settings
 from django.core.management.base import BaseCommand
 from django.db import OperationalError, connection, transaction
 from django.db.models import Count
+from django.utils import timezone
 
-from services.web.risk.constants import RiskStatus, TicketNodeStatus
+from services.web.risk.constants import RiskStatus, SyncSource, TicketNodeStatus
 from services.web.risk.handlers.ticket import AutoProcess, ForApprove
 from services.web.risk.models import Risk, TicketNode
 
@@ -94,7 +95,7 @@ class Command(BaseCommand):
         finally:
             if out_fh is not None:
                 out_fh.close()
-                self.stdout.write("变更明细已按批写入 {}（回滚即把 status 改回 {}）。".format(options["out"], TicketNodeStatus.RUNNING))
+            self.stdout.write("变更明细已按批写入 {}（回滚时恢复 status 并清空本次写入的完成信息）。".format(options["out"]))
 
     # ------------------------------------------------------------------ 统计
 
@@ -446,8 +447,14 @@ class Command(BaseCommand):
                             rowcount = TicketNode.objects.filter(
                                 id=node_id,
                                 status=TicketNodeStatus.RUNNING,
+                                local_finished_at__isnull=True,
                                 action=action,
-                            ).update(status=TicketNodeStatus.FINISHED)
+                            ).update(
+                                status=TicketNodeStatus.FINISHED,
+                                local_finished_at=timezone.now(),
+                                sync_source=SyncSource.GOVERNANCE,
+                                terminal_reason="forced",
+                            )
                             if rowcount:
                                 group_updated += rowcount
                                 group_changed.append(

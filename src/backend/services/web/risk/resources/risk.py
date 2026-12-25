@@ -95,6 +95,7 @@ from services.web.risk.constants import (
     RiskLabel,
     RiskStatus,
     RiskViewType,
+    SyncSource,
     TicketNodeStatus,
 )
 from services.web.risk.converter.bkbase import (
@@ -116,6 +117,11 @@ from services.web.risk.exceptions import (
     BulkSelectionOverLimit,
     ExportRiskNoPermission,
     NL2RiskFilterServiceError,
+)
+from services.web.risk.external_timing import (
+    SOPS_UPDATE_FIELDS,
+    sops_retry_snapshot,
+    update_sops_timing,
 )
 from services.web.risk.handlers import EventHandler
 from services.web.risk.handlers.nl2riskfilter import (
@@ -144,6 +150,7 @@ from services.web.risk.models import (
     Risk,
     RiskAuditInstance,
     RiskExperience,
+    RiskStatusTransition,
     TicketNode,
     TicketPermission,
     UserType,
@@ -1414,23 +1421,49 @@ class ForceRevokeAutoProcess(RiskMeta):
     RequestSerializer = ForceRevokeAutoProcessReqSerializer
     audit_action = ActionEnum.PROCESS_RISK
 
+    source = SyncSource.REVOKE
+
+    @classmethod
+    def request_for_close(cls, *, risk_id, node_id):
+        # 关单来源仅由内部调用指定，仍走完整的请求校验和独立审计。
+        resource = cls()
+        resource.source = SyncSource.CLOSE
+        return resource.request({"risk_id": risk_id, "node_id": node_id})
+
     def perform_request(self, validated_request_data):
+        source = self.source
         risk = get_object_or_404(Risk, risk_id=validated_request_data["risk_id"])
         origin_data = RiskInfoSerializer(risk).data
         node = get_object_or_404(TicketNode, risk_id=risk.risk_id, id=validated_request_data["node_id"])
         if node.action != AutoProcess.__name__:
             raise RiskStatusInvalid(message=gettext("节点类型异常 => %s") % node.action)
-        task_id = node.process_result["task"]["task_id"]
+        setattr(risk, "instance_origin_data", origin_data)
+        self.add_audit_instance_to_context(instance=RiskAuditInstance(risk))
+        task_id = ((node.process_result or {}).get("task") or {}).get("task_id")
+        if not task_id:
+            sync_auto_result(node_id=node.id, source=source)
+            return
         # 判断套餐状态
-        status = api.bk_sops.get_task_status(task_id=task_id, bk_biz_id=settings.DEFAULT_BK_BIZ_ID)
+        try:
+            status = api.bk_sops.get_task_status(task_id=task_id, bk_biz_id=settings.DEFAULT_BK_BIZ_ID)
+        except Exception:
+            if source == SyncSource.CLOSE:
+                with transaction.atomic():
+                    node = TicketNode.objects.select_for_update().get(id=node.id)
+                    if node.status == TicketNodeStatus.RUNNING:
+                        node.process_result["close_query_failure"] = {
+                            "reason": "query_failed",
+                            "timestamp": time.time(),
+                        }
+                        node.save(update_fields=["process_result"])
+            # 审计记录失败，外层关单处理负责捕获异常。
+            raise
         if status["state"] in SOPSTaskStatus.get_finished_status():
-            sync_auto_result(node_id=node.id)
+            sync_auto_result(node_id=node.id, source=source)
             return
         # 终止套餐
         api.bk_sops.operate_task(bk_biz_id=settings.DEFAULT_BK_BIZ_ID, task_id=task_id, action=SOPSTaskOperation.REVOKE)
-        sync_auto_result(node_id=node.id)
-        setattr(risk, "instance_origin_data", origin_data)
-        self.add_audit_instance_to_context(instance=RiskAuditInstance(risk))
+        sync_auto_result(node_id=node.id, source=source)
 
 
 class RetryAutoProcess(RiskMeta):
@@ -1515,6 +1548,7 @@ class RetryAutoProcess(RiskMeta):
             retry_history.append(
                 {
                     "state": round_state,
+                    "timing": sops_retry_snapshot(node, status),
                     "operator": node.operator,
                     "attempts": extract_attempt_records(status, retried_node_ids=retried_before),
                 }
@@ -1540,6 +1574,13 @@ class RetryAutoProcess(RiskMeta):
             # 保护期从最后一次重试调用成功后开始，避免多节点慢调用把 30 秒保护期耗尽。
             process_result["last_retry_at"] = timezone.now().timestamp()
             node.status = TicketNodeStatus.RUNNING
+            # 列表筛选仍需有效时间，实际重试起点由本轮外部状态确认。
+            if node.sops_start_time is None:
+                node.sops_start_time = node.timestamp
+            node.external_started_at = node.external_finished_at = node.local_finished_at = None
+            node.sync_source = node.terminal_reason = None
+            process_result.pop("close_query_failure", None)
+            node.duration = process_result["duration"] = None
             # 顶层 operator 更新为最新操作人（本次重试的人）；各轮现场的执行人已固化在对应快照中
             node.operator = get_request_username()
             node.last_synced_at = timezone.now()
@@ -1547,12 +1588,22 @@ class RetryAutoProcess(RiskMeta):
             process_result["status"] = status
             process_result["status"]["state"] = SOPSTaskStatus.RUNNING
             node.process_result = process_result
-            node.save(update_fields=["status", "process_result", "operator", "last_synced_at"])
+            node.save(update_fields=["operator", *SOPS_UPDATE_FIELDS, "last_synced_at"])
             # 若最后一个节点为处理套餐节点，则更新状态为自动处理中，并清理处理人
+            previous_status = risk_locked.status if risk_locked else risk.status
             if risk.last_history.id == node.id:
                 risk.status = RiskStatus.AUTO_PROCESS
                 risk.current_operator = []
                 risk.save(update_fields=["status", "current_operator"])
+            else:
+                risk.status = previous_status
+            RiskStatusTransition.objects.create(
+                node=node,
+                timestamp=time.time(),
+                from_status=previous_status,
+                to_status=risk.status,
+                is_retry=True,
+            )
         # 回源一次最新状态：让 sops_state/attempts 反映本次重试（重试时刻 = 被重试节点的最新 start_time）。
         # SOPS 尚未翻转时（仍为失败态）保留"已发起重试"的执行中标记，由兜底同步修正
         try:
@@ -1573,17 +1624,12 @@ class RetryAutoProcess(RiskMeta):
                         expected_execution_round=new_execution_round,
                     )
                     if decision == SOP_STATUS_WRITE_APPLY:
-                        apply_sops_status_to_node(locked_node, latest_status, task_id=str(task_id))
-                        locked_node.last_synced_at = timezone.now()
-                        locked_node.save(
-                            update_fields=[
-                                "process_result",
-                                "status",
-                                "duration",
-                                "sops_start_time",
-                                "last_synced_at",
-                            ]
+                        apply_sops_status_to_node(
+                            locked_node, latest_status, task_id=str(task_id), mark_node_status=False
                         )
+                        update_sops_timing(locked_node, SyncSource.ACTIVE)
+                        locked_node.last_synced_at = timezone.now()
+                        locked_node.save(update_fields=[*SOPS_UPDATE_FIELDS, "last_synced_at"])
                         if not locked_node.is_test and locked_node.status == TicketNodeStatus.FINISHED:
                             trigger_flow_node_id = str(locked_node.id)
                     else:
@@ -1598,7 +1644,7 @@ class RetryAutoProcess(RiskMeta):
         if trigger_flow_node_id:
             process_one_risk.delay(risk_id=risk.risk_id, trigger_node_id=trigger_flow_node_id)
         # 兜底同步：SOPS 状态翻转有延迟，稍后再校准一次
-        sync_auto_result.apply_async(countdown=10, kwargs={"node_id": node.id})
+        sync_auto_result.apply_async(countdown=10, kwargs={"node_id": node.id, "source": SyncSource.POLL})
 
 
 class ReopenRisk(RiskMeta):
