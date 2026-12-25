@@ -2859,6 +2859,9 @@ class RiskApproveCallbackReqSerializer(serializers.Serializer):
 
 
 class RiskStageDurationRequestSerializer(serializers.Serializer):
+    stage = serializers.ChoiceField(choices=RiskStatus.choices + RiskStage.choices, required=False)
+    result = serializers.CharField(required=False)
+    sync_source = serializers.CharField(required=False)
     pa_id = serializers.IntegerField(min_value=1, required=False)
     risk_id = serializers.CharField(max_length=255)
     is_test = serializers.BooleanField(default=False)

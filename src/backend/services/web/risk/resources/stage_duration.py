@@ -27,6 +27,7 @@ from services.web.risk.serializers import (
     RiskStageDurationResponseSerializer,
 )
 from services.web.risk.stage_duration import build_timeline
+from services.web.risk.stage_query import select_stages
 
 
 class GetRiskStageDuration(RiskMeta):
@@ -44,10 +45,5 @@ class GetRiskStageDuration(RiskMeta):
             risk_id=risk.risk_id, is_test=validated_request_data["is_test"], timestamp__lte=as_of.timestamp()
         )
         timeline = build_timeline(risk, nodes.prefetch_related("status_transitions"), as_of)
-        if "pa_id" in validated_request_data:
-            timeline["stages"] = [
-                stage
-                for stage in timeline["stages"]
-                if stage["external"] and stage["external"]["pa_id"] == validated_request_data["pa_id"]
-            ]
+        timeline["stages"] = select_stages(timeline["stages"], validated_request_data)
         return timeline
