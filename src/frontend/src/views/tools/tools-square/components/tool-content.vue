@@ -123,7 +123,7 @@
             <template #title>
               <span>已完成{{ usage.actionText }}，耗时 {{ elapsedText }}</span>
               <bk-button
-                v-if="activeExecutionId && usageScene !== 'data_query'"
+                v-if="activeExecutionId"
                 class="phase-link"
                 text
                 theme="primary"
