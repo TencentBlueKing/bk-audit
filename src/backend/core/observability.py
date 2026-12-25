@@ -45,6 +45,7 @@ from typing import Any, Callable, Collection, Generator
 from opentelemetry import context as otel_context
 from opentelemetry import trace
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
+from opentelemetry.instrumentation.utils import is_instrumentation_enabled
 from opentelemetry.trace import Span, SpanKind, Status, StatusCode
 
 API_SPAN_INSTRUMENTATION_NAME = "bk_audit.bk_resource"
@@ -201,6 +202,10 @@ def _run_api_resource_request_with_span(resource: Any, callback: Callable[[], An
 
 def _run_with_api_resource_span(resource: Any, callback: Callable[[], Any]):
     """在稳定的 APIResource client span 中执行回调。"""
+
+    # 候选 SQL 或上游诊断可能含人员、账号值。上层禁采时跳过自定义 SDK span，仍执行原请求。
+    if not is_instrumentation_enabled():
+        return callback()
 
     span_name = _get_api_resource_span_name(resource)
 

@@ -20,21 +20,65 @@ from typing import Callable, Optional
 
 from bk_resource import api
 from django.utils.translation import gettext
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import BasePermission
 
 from apps.feature.constants import FeatureTypeChoices
 from apps.feature.handlers import FeatureHandler
+from apps.permission.handlers.actions import ActionEnum
 from core.exceptions import PermissionException, ValidationError
 from core.models import get_request_username
+from services.web.common import default_value_validator
 from services.web.common.caller_permission import (
     extract_caller_context,
     extract_extra_variables,
     should_skip_permission,
 )
-from services.web.common.constants import BindingResourceType
-from services.web.common.scope_permission import ScopeInstancePermission
+from services.web.common.constants import BindingResourceType, ScopeType
+from services.web.common.scope_permission import (
+    ScopeContext,
+    ScopeInstancePermission,
+    ScopePermission,
+)
+from services.web.scene.constants import (
+    BindingType,
+    ResourceVisibilityType,
+    SceneStatus,
+    VisibilityScope,
+)
+from services.web.scene.models import ResourceBinding, Scene
 from services.web.tool.exceptions import BkVisionSearchPermissionProhibited
 from services.web.tool.models import Tool
+
+
+class ToolInputPermissionMixin:
+    def _get_user_allowed_scopes(self, username: str) -> tuple[list[str], list[str]]:
+        """
+        获取用户有权限的场景和系统列表。
+        """
+        scope_permission = ScopePermission(username=username)
+        scene_ids = scope_permission.get_scene_ids(ScopeContext(ScopeType.CROSS_SCENE), ActionEnum.VIEW_SCENE)
+        system_ids = scope_permission.get_system_ids(ScopeContext(ScopeType.CROSS_SYSTEM), ActionEnum.VIEW_SYSTEM)
+
+        return [str(scene_id) for scene_id in scene_ids], list(system_ids)
+
+    def _validate_input_defaults(self, tool, tool_variables, username):
+        """候选和执行共用授权范围及隐藏字段规则，避免选项先于执行泄露。"""
+        config = tool.config or {}
+        if not tool_variables or not config.get("default_value_overrides"):
+            return
+
+        user_allowed_scene_ids, user_allowed_system_ids = self._get_user_allowed_scopes(username)
+
+        validator = default_value_validator.DefaultValueValidator()
+        validator.validate_tool_default_values(
+            tool_config=config,
+            tool_variables=tool_variables,
+            resource_type=ResourceVisibilityType.TOOL,
+            resource_id=tool.uid,
+            user_allowed_scene_ids=set(user_allowed_scene_ids),
+            user_allowed_system_ids=set(user_allowed_system_ids),
+        )
 
 
 class CallerContextPermission(BasePermission):
@@ -93,6 +137,62 @@ class UseToolPermission(ScopeInstancePermission):
         except PermissionException as exc:
             reason = str(exc.args[0] if exc.args else exc.message or "").strip().rstrip("。；;，, ")
             raise ValidationError(message=gettext("%(reason)s，联系场景管理员") % {"reason": reason}) from exc
+
+
+def active_tool_scope_scenes(scope=None):
+    scenes = Scene.objects.filter(status=SceneStatus.ENABLED)
+    if scope is None or scope.scope_type == ScopeType.CROSS_SCENE:
+        return scenes
+    if scope.scope_type == ScopeType.SCENE:
+        return scenes.filter(scene_id=scope.scope_id)
+    return scenes.none()
+
+
+def get_resource_visible_scenes(resource_type, resource_id, scene_ids):
+    """在已选的启用场景中保留资源可见的场景。"""
+    if not scene_ids:
+        return set()
+    binding = ResourceBinding.objects.filter(resource_type=resource_type, resource_id=str(resource_id)).first()
+    if binding is None:
+        return set()
+    return get_binding_visible_scenes(binding, scene_ids)
+
+
+def get_binding_visible_scenes(binding, scene_ids):
+    """调用方已筛选启用场景，使用预取绑定时无需重复查场景。"""
+    is_tool = binding.resource_type == BindingResourceType.TOOL
+    if binding.binding_type == BindingType.SCENE_BINDING:
+        if not is_tool:
+            return set()
+        visibility = VisibilityScope.SPECIFIC_SCENES
+    else:
+        visibility = binding.visibility_type
+    if visibility == VisibilityScope.ALL_SCENES or (is_tool and visibility == VisibilityScope.ALL_VISIBLE):
+        return set(scene_ids)
+    if visibility == VisibilityScope.SPECIFIC_SCENES or (is_tool and visibility == VisibilityScope.SCENES_AND_SYSTEMS):
+        return set(scene_ids) & {relation.scene_id for relation in binding.binding_scenes.all()}
+    return set()
+
+
+def require_tool_management_scope(username, scene_id=None, *, tool=None):
+    """管理页只区分平台和所属场景。编辑时以数据库绑定核对入口，避免通过省略场景切换权限。"""
+    permission = ScopePermission(username)
+    scope = ScopeContext(ScopeType.SCENE, scene_id) if scene_id is not None else None
+    if scope:
+        if not permission.check_scope_entry(scope, ActionEnum.MANAGE_SCENE, raise_exception=False):
+            raise PermissionDenied()
+    elif not permission.permission.has_action_any_permission(ActionEnum.MANAGE_PLATFORM):
+        raise PermissionDenied()
+
+    if tool is not None:
+        bindings = ResourceBinding.objects.filter(resource_type=BindingResourceType.TOOL, resource_id=tool.uid)
+        if scope:
+            bindings = bindings.filter(binding_type=BindingType.SCENE_BINDING, binding_scenes__scene_id=scene_id)
+        else:
+            bindings = bindings.filter(binding_type=BindingType.PLATFORM_BINDING)
+        if not bindings.exists():
+            raise PermissionDenied()
+    return scope
 
 
 def check_bkvision_share_permission(user_id, share_uid) -> bool:

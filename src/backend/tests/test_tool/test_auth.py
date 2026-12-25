@@ -19,7 +19,7 @@ import base64
 import hashlib
 import hmac
 import json
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from unittest import TestCase, mock
 
 from services.web.tool.constants import (
@@ -515,8 +515,8 @@ class TestIEOPAuthIntegration(TestCase):
     def test_date_format(self, mock_datetime):
         """测试Date头的格式正确"""
         # Mock datetime.now() 返回固定时间
-        mock_now = datetime(2026, 1, 27, 12, 0, 0)
-        mock_datetime.now.return_value = mock_now
+        mock_now = datetime(2026, 1, 27, 12, 0, tzinfo=timezone(timedelta(hours=8)))
+        mock_datetime.now.side_effect = lambda tz=None: mock_now.astimezone(tz) if tz else mock_now
 
         config = IEOPAuthConfig(
             app_code="test_app", app_secret="test_secret", secret_id="test_id", secret_key="test_key"
@@ -526,5 +526,5 @@ class TestIEOPAuthIntegration(TestCase):
         handler.apply_auth(headers, body={}, url="https://api.example.com/test")
 
         # 验证Date头格式
-        expected_date = mock_now.strftime('%a, %d %b %Y %H:%M:%S GMT')
+        expected_date = "Tue, 27 Jan 2026 04:00:00 GMT"
         self.assertEqual(headers["Date"], expected_date)
