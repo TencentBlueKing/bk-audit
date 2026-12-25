@@ -46,6 +46,21 @@ def duration_statistics(samples: Iterable[tuple[float | None, str | None]]) -> d
     }
 
 
+EXTERNAL_METRICS = ("external_duration", "sync_delay", "entry_to_start", "completion_to_exit")
+
+
+def external_samples(stage):
+    external = stage["external"]
+    if not external:
+        return
+    for metric in EXTERNAL_METRICS:
+        if not external["terminal_reason"] and external[metric + "_seconds"] is None:
+            continue
+        if metric == "completion_to_exit" and not stage["exited_at"]:
+            continue
+        yield metric, (external[metric + "_seconds"], external[metric + "_reason"])
+
+
 class StageStatistics:
     def __init__(self):
         self.risks = set()
@@ -61,14 +76,11 @@ class StageStatistics:
         if stage["exited_at"] or target:
             self.samples["duration"].append((stage["duration_seconds"], stage["reason"]))
             self.transitions[target] += 1
-        external = stage["external"]
-        if external:
-            for metric in ("external_duration", "sync_delay", "entry_to_start", "completion_to_exit"):
+        if stage["external"]:
+            for metric in EXTERNAL_METRICS:
                 self.samples.setdefault(metric, [])
-                if external["terminal_reason"] or external[metric + "_seconds"] is not None:
-                    if metric == "completion_to_exit" and not stage["exited_at"]:
-                        continue
-                    self.samples[metric].append((external[metric + "_seconds"], external[metric + "_reason"]))
+            for metric, sample in external_samples(stage):
+                self.samples[metric].append(sample)
 
     def summarize(self, name, created_count):
         completed = len(self.samples["duration"])
