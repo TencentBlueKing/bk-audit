@@ -218,6 +218,15 @@ class TestLogDetailSearchService(AIAssistantTestCase):
                 self._search(sort=[LogSortItem(field=LogFieldRef(raw_name="username"))])
         self.mock_query.assert_not_called()
 
+    def test_raw_log_search_allows_private_user_snapshot_only(self):
+        self.condition.conditions = [self.make_field_condition(raw_name="log", operator="match_any")]
+        rule = SensitiveObject(is_private=True, fields=[{"field_name": "snapshot_user_info.phone"}])
+        with mock.patch.object(SensitiveObject._objects, "filter", return_value=[rule]):
+            result = self._search(fields=[LogFieldRef(raw_name="username")])
+
+        self.mock_query.assert_called_once()
+        self.assertEqual(result.items[0]["username"], "masked-user")
+
     def test_sensitive_condition_is_rejected_before_doris_query(self):
         """明细列即使不返回敏感值，也不能通过命中数推断敏感条件。"""
 

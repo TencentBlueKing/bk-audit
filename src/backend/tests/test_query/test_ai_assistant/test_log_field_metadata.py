@@ -127,6 +127,43 @@ class TestStatisticsFieldPermissions(AIAssistantTestCase):
         self.assertEqual(permissions.call_count, 1)
         self.assertEqual(set(permissions.call_args.args[0]), {1, 2})
 
+    def test_raw_log_precheck_only_exempts_private_snapshot_rules(self):
+        for names, allowed in (
+            (["snapshot_user_info"], True),
+            (["snapshot_user_info.phone", "snapshot_user_info.level"], True),
+            (["snapshot_user_info_backup.phone"], False),
+            (["snapshot_user_info.phone", "extend_data.secret"], False),
+            ([], False),
+        ):
+            rule = SensitiveObject(is_private=True, fields=[{"field_name": name} for name in names])
+            with self.subTest(names=names), mock.patch.object(SensitiveObject._objects, "filter", return_value=[rule]):
+                access = sensitive.SensitiveLogFieldPermissionService.get_access(
+                    username=self.username, system_id=self.target_system_id, fields={"log"}, include_raw_log=True
+                )
+                self.assertEqual(access, {"log": allowed})
+
+    def test_snapshot_privacy_and_ordinary_permissions_remain_independent(self):
+        rules = [
+            SensitiveObject(id=1, is_private=True, fields=[{"field_name": "snapshot_user_info.phone"}]),
+            SensitiveObject(id=2, fields=[{"field_name": "snapshot_user_info.level"}]),
+        ]
+        for allowed in (False, True):
+            with self.subTest(allowed=allowed), mock.patch.object(
+                SensitiveObject._objects, "filter", return_value=rules
+            ), mock.patch.object(
+                sensitive.PermissionService, "get_sensitive_object_permissions", return_value={"2": allowed}
+            ) as permissions:
+                access = sensitive.SensitiveLogFieldPermissionService.get_access(
+                    username=self.username,
+                    system_id=self.target_system_id,
+                    fields={"log", "snapshot_user_info", "snapshot_user_info.phone"},
+                    include_raw_log=True,
+                )
+                self.assertEqual(
+                    access, {"log": allowed, "snapshot_user_info": False, "snapshot_user_info.phone": False}
+                )
+                permissions.assert_called_once_with([2])
+
     def test_raw_log_is_denied_only_when_a_rule_targets_the_log_path(self):
         """原始日志列只在规则路径本身覆盖 log 时预拒绝。"""
 
