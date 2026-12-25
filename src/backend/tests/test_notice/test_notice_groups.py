@@ -689,13 +689,78 @@ class DeadlineDefaultResolutionTests(SimpleTestCase):
         resolved = deadline_module.resolve_deadline_config(config, risk=None)
         self.assertEqual(resolved["duration"], {"value": 7, "unit": "day"})
 
+    def test_reminder_max_count_field_resolves_and_falls_back(self):
+        context = {"event": {"max_remind": "3", "bad": "abc", "zero": "0"}}
+        # 事件字段可用
+        resolved = deadline_module._resolve_reminder(
+            {
+                "reminder": {
+                    "interval": 1,
+                    "unit": "day",
+                    "max_count": {"value_type": "field", "token": "max_remind"},
+                }
+            },
+            context,
+        )
+        self.assertEqual(resolved, {"interval": 1, "unit": "day", "max_count": 3})
+        # 字段空/非法/缺失回退默认 7 次
+        for token in ("bad", "zero", "not_exists"):
+            with self.subTest(token=token):
+                resolved = deadline_module._resolve_reminder(
+                    {
+                        "reminder": {
+                            "interval": 1,
+                            "unit": "day",
+                            "max_count": {"value_type": "field", "token": token},
+                        }
+                    },
+                    context,
+                )
+                self.assertEqual(resolved["max_count"], 7)
+        # 固定 dict 与旧正整数均兼容
+        fixed = deadline_module._resolve_reminder(
+            {"reminder": {"interval": 1, "unit": "day", "max_count": {"value_type": "fixed", "value": 5}}}
+        )
+        self.assertEqual(fixed["max_count"], 5)
+        legacy = deadline_module._resolve_reminder({"reminder": {"interval": 1, "unit": "day", "max_count": 4}})
+        self.assertEqual(legacy["max_count"], 4)
+
+    def test_render_deadline_config_freezes_max_count_field(self):
+        config = {
+            "enabled": True,
+            "duration": {"value": 7, "unit": "day"},
+            "reminder": {
+                "interval": 1,
+                "unit": "day",
+                "max_count": {"value_type": "field", "token": "max_remind"},
+            },
+        }
+        context = {"event": {"max_remind": "3"}}
+        rendered = deadline_module.render_deadline_config(config, context)
+        self.assertEqual(
+            rendered["reminder"]["max_count"],
+            {"value_type": "fixed", "token": "max_remind", "value": 3},
+        )
+        # 字段缺失时固化默认 7 次，且不再依赖事件上下文
+        missing = deadline_module.render_deadline_config(config, {"event": {}})
+        self.assertEqual(missing["reminder"]["max_count"]["value"], 7)
+        self.assertEqual(
+            deadline_module.resolve_deadline_config(config, risk=None)["reminder"]["max_count"],
+            7,
+        )
+
     def test_validate_deadline_config_value_type_field(self):
-        # field 合法：token 必填
+        # field 合法：token 必填（含 max_count 独立字段引用）
         validate_deadline_config(
             {
                 "enabled": True,
                 "duration": {"value_type": "field", "token": "deadline_days", "unit": "day"},
-                "reminder": {"value_type": "field", "token": "remind_days", "unit": "day", "max_count": 7},
+                "reminder": {
+                    "value_type": "field",
+                    "token": "remind_days",
+                    "unit": "day",
+                    "max_count": {"value_type": "field", "token": "max_remind"},
+                },
                 "escalation": {
                     "enabled": True,
                     "value_type": "field",
@@ -711,6 +776,20 @@ class DeadlineDefaultResolutionTests(SimpleTestCase):
         ):
             with self.subTest(bad=bad), self.assertRaises(NoticeConfigError):
                 validate_deadline_config({"enabled": True, "duration": bad})
+        for bad_max_count in (
+            {"value_type": "field"},  # 缺 token
+            {"value_type": "fixed", "value": 0},  # 非正整数
+            {"value_type": "unknown", "value": 3},  # 非法 value_type
+            True,  # bool
+        ):
+            with self.subTest(bad_max_count=bad_max_count), self.assertRaises(NoticeConfigError):
+                validate_deadline_config(
+                    {
+                        "enabled": True,
+                        "duration": {"value": 7, "unit": "day"},
+                        "reminder": {"interval": 1, "unit": "day", "max_count": bad_max_count},
+                    }
+                )
 
 
 class StartDeadlineTests(SimpleTestCase):
