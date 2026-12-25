@@ -39,7 +39,7 @@ class CMSIResource(AuditBkApiResource, abc.ABC):
 
     @property
     def base_url(self):
-        """多租户走 APIGW；旧渠道走原环境 ESB；新渠道使用 BKAPP_CMSI_URL。"""
+        """多租户走 APIGW；单租户内部邮件/短信等走原环境 ESB，RTX/企微群使用 BKAPP_CMSI_URL。"""
         if self.use_multi_tenant_mode():
             return get_endpoint(settings.BK_CMSI_APIGW_NAME, APIProvider.APIGW, stage="prod")
         if self.use_external_channel and settings.BK_CMSI_API_URL:
@@ -127,6 +127,7 @@ class SendMail(CMSIResource):
 class SendRtx(CMSIResource):
     name = gettext_lazy("发送企业微信")
     method = "POST"
+    use_external_channel = True
 
     @property
     def action(self):
