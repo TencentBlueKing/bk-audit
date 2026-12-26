@@ -14,6 +14,7 @@ from apps.audit.management.commands.generate_mcp_resources import (
     render_resources,
 )
 from core.mcp.schema_adapter import inline_schema, swagger_schema
+from services.web.risk.mcp_tools.details import RiskDetail
 
 
 class TestMCPAdapter(SimpleTestCase):
@@ -46,6 +47,16 @@ class TestMCPAdapter(SimpleTestCase):
             with self.assertRaises(CommandError):
                 call_command("generate_mcp_resources", check=True)
             path.write_text.assert_not_called()
+
+    def test_risk_evidence_allows_null_on_a_typed_openapi_branch(self):
+        schema = inline_schema(RiskDetail.model_json_schema(mode="serialization"))
+        evidence = schema["properties"]["event_evidence"]
+        branches = evidence["anyOf"]
+        self.assertEqual({item["type"] for item in branches}, {"array", "object", "string"})
+        self.assertEqual(sum(bool(item.get("nullable")) for item in branches), 1)
+        converted = swagger_schema(evidence)
+        self.assertTrue(converted["x-nullable"])
+        self.assertNotIn("anyOf", converted)
 
     def test_openapi_nullable_and_scalar_union(self):
         class Child(BaseModel):
