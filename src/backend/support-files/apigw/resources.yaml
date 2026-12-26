@@ -656,7 +656,7 @@ paths:
   /mcp/risk/overview/:
     post:
       operationId: mcp_get_risk_overview
-      description: 查看可见风险总数、视图计数、状态分布与筛选字典。按需探索策略事件字段。零风险场景请查 mcp_list_audit_scenes。
+      description: 查看可见风险总数、视图计数、状态分布与筛选字典。等级分布另列未定级数量 unclassified_risk_level_count。 按需探索策略事件字段。零风险场景请查 mcp_list_audit_scenes。
       tags: []
       parameters:
       - in: body
@@ -817,6 +817,9 @@ paths:
                         additionalProperties:
                           type: integer
                         type: object
+                      unclassified_risk_level_count:
+                        description: 等级为空或未匹配已知等级的风险数，与各等级计数相加等于总数
+                        type: integer
                       by_risk_label:
                         additionalProperties:
                           type: integer
@@ -832,6 +835,7 @@ paths:
                     - latest_event_time
                     - by_status
                     - by_risk_level
+                    - unclassified_risk_level_count
                     - by_risk_label
                     - by_bksec_ticket_status
                     type: object

@@ -36,6 +36,7 @@ from services.web.risk.resources.mcp import (
 from services.web.scene.constants import PanelStatus, ResourceVisibilityType
 from services.web.scene.filters import BindingMetadataHelper
 from services.web.scene.models import Scene
+from services.web.strategy_v2.constants import RiskLevel
 from services.web.strategy_v2.models import Strategy
 from services.web.tool.models import Tool
 from tests.base import TestCase
@@ -78,6 +79,14 @@ class TestMCPRiskDetails(TestCase):
             event_evidence='[{"legacy":"一二三","hidden":"隐藏"}]',
             **kwargs,
         )
+
+    def test_legacy_level_does_not_break_batch_details(self):
+        self.create_risk("legacy", risk_level="high")
+        result = MCPGetRiskDetails().request(risk_ids=["legacy", "first"])
+        self.assertEqual(result["returned_count"], 2)
+        self.assertEqual(result["items"][0]["risk_level"], "HIGH")
+        self.assertEqual(result["items"][0]["risk_level_label"], str(RiskLevel.HIGH.label))
+        self.assertIsNone(result["items"][1]["risk_level"])
 
     def test_snapshot_and_recent_history(self):
         Strategy._objects.filter(pk=self.strategy.pk).update(is_deleted=True)

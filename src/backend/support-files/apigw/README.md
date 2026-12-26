@@ -45,6 +45,8 @@
 
 例如用 `{"view_type":"scene","scene_ids":[1],"fields":["status","risk_level"]}` 调用列表，再把选中的 ID 传给详情工具。默认 `all` 只含 IAM 授权风险，`scene` 另需场景查看权限并排除待确认。个人分派请分别查询 `todo`、`confirm`、`watch`、`processed`，视图可能重叠。按 ID 读取时同时校验 IAM 和本地票据。单查无法访问的对象返回 404，批量响应统一列出缺失或无权访问的 ID。
 
+风险等级取自风险快照。列表与详情将历史小写等级统一为大写，缺失或无法识别的等级返回 `null`。概览中 `summary.by_risk_level` 各档数量与 `summary.unclassified_risk_level_count`（未定级）之和等于 `summary.total_risks`。
+
 截断标记用于判断是否需要续读。字段长度、时间线条数、枚举映射数和报告读取长度可传 0 关闭相应截断。业务数据默认最多 3 MiB，可用 Django 设置 `MCP_MAX_RESPONSE_BYTES` 调整。发生 413 时减少页大小、风险数或展开字段。
 
 ### 更新网关契约

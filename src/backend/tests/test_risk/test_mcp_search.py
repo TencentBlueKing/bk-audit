@@ -41,6 +41,7 @@ from services.web.risk.models import Risk, TicketNode, TicketPermission, UserTyp
 from services.web.risk.resources.mcp import MCPGetRiskOverview, MCPListRisks
 from services.web.risk.resources.risk import ListRisk
 from services.web.scene.models import Scene
+from services.web.strategy_v2.constants import RiskLevel
 from services.web.strategy_v2.models import Strategy, StrategyTag
 from tests.base import TestCase
 
@@ -112,6 +113,41 @@ class TestRiskSearch(TestCase):
         self.assertEqual(set(overview["schema_definitions"]["status"]), set(RiskDisplayStatus.values))
         self.scene_ids.return_value = []
         self.assertEqual(MCPGetRiskOverview().request(view_type="scene")["summary"]["total_risks"], 0)
+
+    def test_overview_counts_unclassified_snapshots_separately(self):
+        self.risk("high")
+        self.risk("middle", risk_level="MIDDLE")
+        self.risk("low", risk_level="LOW")
+        self.risk("unrated", risk_level=None)
+        self.risk("unknown", risk_level="unknown")
+        summary = MCPGetRiskOverview().request(include_view_counts=False)["summary"]
+        self.assertEqual(summary["total_risks"], 5)
+        self.assertEqual(summary["by_risk_level"], {"HIGH": 1, "MIDDLE": 1, "LOW": 1})
+        self.assertEqual(summary["unclassified_risk_level_count"], 2)
+        empty = MCPGetRiskOverview().request(scene_ids=[self.scene.pk + 1])["summary"]
+        self.assertEqual(empty["unclassified_risk_level_count"], 0)
+
+    def test_list_uses_snapshot_level_for_historical_risks(self):
+        self.strategy.risk_level = "LOW"
+        self.strategy.save(update_fields=["risk_level"])
+        self.risk("legacy", risk_level="high")
+        self.risk("unrated", risk_level=None)
+        self.risk("unknown", risk_level="unknown")
+        result = MCPListRisks().request(fields=["risk_level", "risk_level_label"])
+        self.assertCountEqual(
+            result["items"],
+            [
+                {"risk_id": "legacy", "risk_level": "HIGH", "risk_level_label": str(RiskLevel.HIGH.label)},
+                {"risk_id": "unrated", "risk_level": None, "risk_level_label": None},
+                {"risk_id": "unknown", "risk_level": None, "risk_level_label": None},
+            ],
+        )
+
+        summary = MCPGetRiskOverview().request(include_view_counts=False)["summary"]
+        self.assertEqual(summary["by_risk_level"], {"HIGH": 1, "MIDDLE": 0, "LOW": 0})
+        self.assertEqual(summary["unclassified_risk_level_count"], 2)
+        rated = MCPListRisks().request(risk_levels=["HIGH"], fields=["risk_level"])
+        self.assertEqual(rated["items"], [{"risk_id": "legacy", "risk_level": "HIGH"}])
 
     def test_ticket_states_and_distributions(self):
         other = Scene.objects.create(name="应用场景")

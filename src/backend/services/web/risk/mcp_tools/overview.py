@@ -56,6 +56,7 @@ class RiskSummary(BaseModel):
     view_counts_note: str | None = None
     by_status: dict[str, int]
     by_risk_level: dict[str, int]
+    unclassified_risk_level_count: int = Field(description="等级为空或未匹配已知等级的风险数，与各等级计数相加等于总数")
     by_risk_label: dict[str, int]
     by_bksec_ticket_status: dict[str, int]
 
@@ -140,6 +141,8 @@ def _summary(queryset, params, username):
             data[key] = data[key].isoformat()
     for name, choices in groups.items():
         data[name] = {code: data.pop(f"{name}_{code}") for code in choices}
+    # 保留产品可筛选的等级枚举，历史快照缺失的等级单独计数。
+    data["unclassified_risk_level_count"] = data["total_risks"] - sum(data["by_risk_level"].values())
     if params.include_view_counts:
         data["view_counts"] = {
             view.value: data["total_risks"]

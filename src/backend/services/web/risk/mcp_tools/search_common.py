@@ -27,11 +27,15 @@ from services.web.strategy_v2.constants import RiskLevel
 def risk_facts(risk, strategy, scene_name) -> dict:
     """列表与详情共用风险快照，策略或场景缺失时保留原始归属 ID。"""
     ticket = resolve_bksec_ticket_status(risk.bksec_push_status, risk.bksec_ticket_finished)
+    # 历史快照存在小写等级。与产品的大小写不敏感筛选对齐，不能用当前策略补写历史等级。
+    level = (risk.risk_level or "").upper()
+    if level not in RiskLevel.values:
+        level = None
     return {
         "risk_id": risk.risk_id,
         "title": risk.title,
-        "risk_level": risk.risk_level,
-        "risk_level_label": str(RiskLevel.get_label(risk.risk_level)) if risk.risk_level else None,
+        "risk_level": level,
+        "risk_level_label": str(RiskLevel.get_label(level)) if level else None,
         "status": risk.display_status,
         "status_label": str(RiskDisplayStatus.get_label(risk.display_status)),
         "risk_label": risk.risk_label,
