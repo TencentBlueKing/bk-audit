@@ -1087,14 +1087,14 @@ def _sample_flow_collector(collector: CollectorConfig, storage_snapshot: Dict[st
     """一个采集项一个工作单元：1 次 tail + 内存水位查表；任何异常都返回失败状态。"""
     source = {"query_ok": 0, "receive_time": None, "age_seconds": None}
     records: List[Dict[str, Any]] = []
-    failed = False
     try:
         try:
             source = sample_source(collector, timeout=settings.LOG_FLOW_SOURCE_QUERY_TIMEOUT)
         except Exception:  # NOCC:broad-except(单采集项失败不能中断整轮)
-            failed = True
             logger.exception("[CollectorLogFlowCheck] source failed, collector=%s", collector.collector_config_id)
 
+        # sample_source 会将请求异常转为查询失败，成功但无水位仍算采样成功。
+        failed = source["query_ok"] == 0
         source_metrics: Dict[str, int] = {"log_collect_source_query_ok": source["query_ok"]}
         if source["receive_time"] is not None:
             source_metrics["log_collect_source_receive_time"] = source["receive_time"]
