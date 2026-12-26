@@ -201,7 +201,8 @@ class ToolDataSources(ToolInputPermissionMixin):
         """正式候选和执行都先验证上级选值，避免在下级查询中跳过上级的范围限制。"""
         fields = self._fields(tool.config)
         field = fields.get(raw_name)
-        if not isinstance(field, ApiDynamicSelectInputVariable):
+        # 隐藏字段可参与下级选值和执行校验，但使用者不能直接枚举它的候选。
+        if not isinstance(field, ApiDynamicSelectInputVariable) or not field.is_show:
             raise ToolDataSourceDoesNotExist()
         scene_ids = self._authorize_sources([field.data_source.uid], tool_uid=tool.uid)
         parents = {}

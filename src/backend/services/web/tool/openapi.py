@@ -98,7 +98,7 @@ class ToolExecutionAutoSchema(BKResourceAutoSchema):
         "QueryToolDataSource": (
             "按表单依赖查询候选",
             "params 仅传 parameter_schema 声明的参数名，无依赖传空对象。依赖类型由 source 声明，value_type 仅作兼容。按依赖的 required 校验，选填空值不绑定 SQL。"
-            "正式查询先校验父选项，隐藏依赖遵循执行时的默认值权限。若上级候选另需可见字段，按工具 raw_name 通过 parent_values 补充，不能覆盖 params 或隐藏字段。"
+            "正式查询仅支持可见的动态选择器。先校验父选项，隐藏依赖遵循执行时的默认值权限。若上级候选另需可见字段，按工具 raw_name 通过 parent_values 补充，不能覆盖 params 或隐藏字段。"
             "传当前表单的依赖值，返回 items 候选列表。后续查询依赖与执行均回传 value 的原始 JSON 标量。"
             "新建和编辑使用 data_source_uid，场景管理另传 scene_id。正式使用已保存工具时传 uid、raw_name 和当前 scope_type，具体范围还需 scope_id。"
             f"{_SINGLE_PERSON_GUIDE}",

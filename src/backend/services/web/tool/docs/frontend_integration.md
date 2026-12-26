@@ -512,7 +512,7 @@ sequenceDiagram
 - 平台依赖只声明 `source.kind=platform` 和 `uid`，按父候选实际类型绑定，工具引用和平台依赖均不配置多选。当前平台数据源组件为单选。
 - 候选查询按每个依赖自己的 `required` 判断是否必填。选填空值不生成 SQL 绑定，模板应按变量是否存在决定是否拼接对应条件。
 
-工具的动态单选定义使用 `field_category: "dynamic_select"`。`data_source.uid` 引用数据源 UID，`data_source.param_bindings` 的键为 `parameter_schema[].name`，值为工具配置内对应字段的 `raw_name`。候选请求的 `params` 使用依赖名作键，取绑定字段的当前表单值。已保存工具仅接受实际绑定的依赖。隐藏依赖与正式执行共用默认值权限校验，不能通过省略或清空参数绕过限制。正式执行和完整调试提交 `params.tool_variables`，由后端按绑定再次查询并校验所选值。
+工具的动态单选定义使用 `field_category: "dynamic_select"`。`data_source.uid` 引用数据源 UID，`data_source.param_bindings` 的键为 `parameter_schema[].name`，值为工具配置内对应字段的 `raw_name`。候选请求的 `params` 使用依赖名作键，取绑定字段的当前表单值。已保存工具只允许查询可见的动态选择器，仅接受实际绑定的依赖。直接查询隐藏字段返回 404。隐藏依赖与正式执行共用默认值权限校验，不能通过省略或清空参数绕过限制。正式执行和完整调试提交 `params.tool_variables`，由后端按绑定再次查询并校验所选值。
 
 动态单选提交到上游的参数由 `position` 和 `var_name` 共同确定。同一位置内，动态字段及其绑定的前置条件均不能与其他输入、时间拆分字段、启用的分页参数或 IEOP 自动写入的认证参数同名。时间范围按拆分后的起止参数名分别检查。不同位置可同名。执行时每个 `tool_variables` 元素都需要 `raw_name` 和 `value`，缺失时返回 400 并标出字段路径。
 

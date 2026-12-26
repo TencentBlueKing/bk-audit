@@ -332,6 +332,28 @@ def test_dynamic_candidates_keep_the_selected_type_through_execution(account_too
 
 
 @pytest.mark.django_db
+def test_hidden_selector_is_only_queried_internally_for_visible_child(account_tool, candidate_permissions):
+    tool, scene = account_tool
+    candidate_permissions.get_authorized_resource_ids.return_value = [str(scene.scene_id)]
+    business = next(field for field in tool.config["input_variable"] if field["raw_name"] == "game_biz")
+    business.update(is_show=False, default_value="590")
+    tool.config["default_value_overrides"] = {"scenes": {str(scene.scene_id): {"game_biz": "590"}}}
+    tool.save()
+
+    businesses = [{"value": "590", "label": "Allowed"}, {"value": "591", "label": "Restricted"}]
+    accounts = [{"value": "openid-1", "label": "Account"}]
+    with patch("services.web.bkbase.query.query_sync", side_effect=[{"list": businesses}, {"list": accounts}]) as query:
+        with pytest.raises(ToolDataSourceDoesNotExist):
+            _query(tool, "game_biz", scope_id=scene.scene_id)
+        with pytest.raises(ValidationError, match="game_biz"):
+            _query(tool, "account", scope_id=scene.scene_id, params={**ACCOUNT_PARAMS, "cc_id": "591"})
+        query.assert_not_called()
+
+        assert _query(tool, "account", scope_id=scene.scene_id, params=ACCOUNT_PARAMS) == {"items": accounts}
+        assert query.call_count == 2
+
+
+@pytest.mark.django_db
 @pytest.mark.parametrize("unlisted", ["1", True, 2])
 def test_execution_checks_dynamic_dependencies_before_querying_dependent_field(account_tool, unlisted):
     tool, scene = account_tool
