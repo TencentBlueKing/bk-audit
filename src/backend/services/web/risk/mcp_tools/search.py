@@ -215,6 +215,15 @@ class ListRisksRequest(RiskScope):
                 filters[f"{field}__contains"] = [value]
         return filters
 
+    def order_fields(self):
+        # 事件字段只支持单字段排序，交给 BKBase 按事件时间处理同值项。
+        if self.sort[0].lstrip("-").startswith("event_data."):
+            return self.sort
+        # 批量生成的风险可能具有相同的首次发现时间，分页需要唯一的末级排序键。
+        if any(field.lstrip("-") == "risk_id" for field in self.sort):
+            return self.sort
+        return [*self.sort, "-risk_id"]
+
     def returned_fields(self):
         if self.fields is not None:
             selected = list(dict.fromkeys(["risk_id", *self.fields]))
@@ -240,7 +249,7 @@ def _retrieve(params, resource, queryset):
     request = SimpleNamespace(query_params={"page": str(params.page), "page_size": str(params.page_size)})
     kwargs = {
         "request": request,
-        "order_fields": params.sort,
+        "order_fields": params.order_fields(),
         "pagination_class": resource._build_export_pagination_class(params.page_size),
     }
     if params.event_filters:

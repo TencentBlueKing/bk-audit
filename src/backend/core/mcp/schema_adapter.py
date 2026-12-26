@@ -23,6 +23,12 @@ def inline_schema(schema, definitions=None):
             branches = [inline_schema(item, definitions) for item in value if item.get("type") != "null"]
             if len(branches) != len(value):
                 result["nullable"] = True
+                # OpenAPI 3.0 仅在声明 type 的同层识别 nullable。联合类型只放开一个分支，避免 oneOf 重复匹配。
+                if len(branches) > 1:
+                    for branch in branches:
+                        if "type" in branch and "enum" not in branch:
+                            branch["nullable"] = True
+                            break
             if len(branches) == 1:
                 result.update(branches[0])
             else:

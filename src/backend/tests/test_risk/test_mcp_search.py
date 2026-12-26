@@ -149,6 +149,22 @@ class TestRiskSearch(TestCase):
         rated = MCPListRisks().request(risk_levels=["HIGH"], fields=["risk_level"])
         self.assertEqual(rated["items"], [{"risk_id": "legacy", "risk_level": "HIGH"}])
 
+    def test_risk_pages_break_ties_without_overriding_explicit_order(self):
+        for pk in ("b", "d", "a", "c"):
+            self.risk(pk)
+        for params, expected in (
+            ({}, ["d", "c", "b", "a"]),
+            ({"sort": ["-risk_level", "-event_time"]}, ["d", "c", "b", "a"]),
+            ({"sort": ["-event_time", "risk_id"]}, ["a", "b", "c", "d"]),
+        ):
+            with self.subTest(params=params):
+                ids = []
+                for page in (1, 2):
+                    result = MCPListRisks().request(fields=[], page=page, page_size=2, **params)
+                    self.assertEqual(result["total"], 4)
+                    ids.extend(item["risk_id"] for item in result["items"])
+                self.assertEqual(ids, expected)
+
     def test_ticket_states_and_distributions(self):
         other = Scene.objects.create(name="应用场景")
         states = [
@@ -295,6 +311,10 @@ class TestRiskSearch(TestCase):
         with mock.patch.object(ListRisk, "retrieve_via_bkbase", return_value=([row], page, ["sql"])) as retrieve:
             result = MCPListRisks().request(event_filters=filters, sort=["-event_data.port"])
         self.assertEqual(retrieve.call_args.kwargs["event_filters"], filters)
+        self.assertEqual(retrieve.call_args.kwargs["order_fields"], ["-event_data.port"])
+        with mock.patch.object(ListRisk, "retrieve_via_bkbase", return_value=([row], page, [])) as retrieve:
+            MCPListRisks().request(event_filters=filters)
+        self.assertEqual(retrieve.call_args.kwargs["order_fields"], ["-event_time", "-risk_id"])
         self.assertEqual(list(retrieve.call_args.kwargs["base_queryset"].values_list("pk", flat=True)), ["A"])
         self.assertEqual(result["items"][0]["event_data"], {"port": 80})
         self.assertNotIn("sql", result)
