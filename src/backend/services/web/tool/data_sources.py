@@ -168,6 +168,7 @@ class ToolDataSources(ToolInputPermissionMixin):
                 raise ToolDataSourceDoesNotExist()
             checked.add(source.uid)
             pending.update(platform_dependencies(self._schema(source).values()))
+        return scene_ids
 
     def list_sources(self):
         sources = list(ToolDataSource.objects.filter(namespace=self.namespace, is_enabled=True).order_by("name", "uid"))
@@ -202,7 +203,7 @@ class ToolDataSources(ToolInputPermissionMixin):
         field = fields.get(raw_name)
         if not isinstance(field, ApiDynamicSelectInputVariable):
             raise ToolDataSourceDoesNotExist()
-        self._authorize_sources([field.data_source.uid], tool_uid=tool.uid)
+        scene_ids = self._authorize_sources([field.data_source.uid], tool_uid=tool.uid)
         parents = {}
         self._check_field(field, fields, set(), parents)
         parents.pop(raw_name)
@@ -219,7 +220,7 @@ class ToolDataSources(ToolInputPermissionMixin):
             if name in inputs and (type(inputs[name]) is not type(value) or inputs[name] != value):
                 raise _field_error(name, gettext("同一字段的依赖值不一致"))
             inputs[name] = value
-        self._complete_parent_inputs(tool, parents, fields, inputs, parent_values or {})
+        self._complete_parent_inputs(tool, scene_ids, parents, fields, inputs, parent_values or {})
         hidden = [{"raw_name": name, "value": value} for name, value in inputs.items() if not fields[name].is_show]
         self._validate_input_defaults(tool, hidden, username)
         for parent in parents.values():
@@ -227,10 +228,10 @@ class ToolDataSources(ToolInputPermissionMixin):
                 self._validate_selection(parent, inputs)
         return self._query(source, params, raw_name)
 
-    def _complete_parent_inputs(self, tool, parents, fields, inputs, parent_values):
+    @staticmethod
+    def _complete_parent_inputs(tool, scene_ids, parents, fields, inputs, parent_values):
         """从选中的父字段逐层补足间接依赖，未选的可选分支不触发查询。"""
-        scene_id = str(next(iter(self._scene_ids))) if len(self._scene_ids) == 1 else None
-        overrides = (tool.config.get("default_value_overrides") or {}).get("scenes", {}).get(scene_id, {})
+        overrides = (tool.config.get("default_value_overrides") or {}).get("scenes", {})
         remaining = dict(parent_values)
         for parent in reversed(parents.values()):
             if parent.is_empty(inputs.get(parent.raw_name)):
@@ -242,8 +243,13 @@ class ToolDataSources(ToolInputPermissionMixin):
                 if dependency.is_show:
                     inputs[name] = remaining.pop(name, None)
                 else:
-                    # 隐藏的间接依赖不采信请求补值，仍交给正式执行的默认值权限校验。
-                    inputs[name] = overrides.get(name, dependency.default_value)
+                    # 只在依赖链共同可见的场景取值。跨场景不一致时不任选某个覆盖值，
+                    # 沿用原始默认值，由执行侧的默认值权限校验判断是否可用。
+                    default = dependency.default_value
+                    values = [overrides.get(str(sid), {}).get(name, default) for sid in scene_ids]
+                    first = values[0]
+                    consistent = all(type(value) is type(first) and value == first for value in values)
+                    inputs[name] = first if consistent else default
         if remaining:
             raise _field_error(next(iter(remaining)), gettext("只能补充上级候选所需的可见字段"))
 

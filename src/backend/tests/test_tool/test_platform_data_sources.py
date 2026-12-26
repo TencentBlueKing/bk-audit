@@ -1216,15 +1216,19 @@ def test_saved_candidates_check_hidden_dependencies_before_query(candidate_permi
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("hidden", [True, False])
-def test_child_candidates_revalidate_parent_with_its_own_dependencies(candidate_permissions, hidden):
+@pytest.mark.parametrize("hidden, cross_scene", [(True, False), (False, False), (True, True)])
+def test_child_candidates_revalidate_parent_with_its_own_dependencies(candidate_permissions, hidden, cross_scene):
     scene = Scene.objects.create(name="Business owner")
+    scenes = [scene]
+    if cross_scene:
+        scenes.extend([Scene.objects.create(name="Second"), Scene.objects.create(name="Outside business")])
+    scope = {"scope_type": "cross_scene"} if cross_scene else {"scope_id": scene.scene_id}
     candidate_permissions.is_allowed.side_effect = lambda action, *args, **kwargs: action == ActionEnum.VIEW_SCENE
     candidate_permissions.has_action_any_permission.return_value = False
-    candidate_permissions.get_authorized_resource_ids.return_value = [str(scene.scene_id)]
+    candidate_permissions.get_authorized_resource_ids.return_value = [str(item.scene_id) for item in scenes]
     business, _ = _source(
         "Business",
-        scene,
+        *scenes[:2],
         sql_template="SELECT id AS value, name AS label FROM business WHERE owner = {{ bind('rtx') }}",
         schema=[
             {"name": "rtx", "required": True, "source": {"kind": "builtin", "field_category": "single_person_select"}}
@@ -1232,40 +1236,47 @@ def test_child_candidates_revalidate_parent_with_its_own_dependencies(candidate_
     )
     account, _ = _source(
         "Account",
-        scene,
+        *scenes,
         sql_template="SELECT id AS value, name AS label FROM account WHERE biz = {{ bind('cc_id') }}",
         schema=[{"name": "cc_id", "required": True, "source": {"kind": "platform", "uid": str(business.uid)}}],
     )
     tool = _tool(
         "Business accounts",
-        scene,
+        *scenes,
         fields=[
             _field("employee", "single_person_select", is_show=not hidden, default_value="original"),
             _dynamic_field("business", business, {"rtx": "employee"}),
             _dynamic_field("account", account, {"cc_id": "business"}),
         ],
     )
-    tool.config["default_value_overrides"] = {"scenes": {str(scene.scene_id): {"employee": "alice"}}}
+    overrides = {str(item.scene_id): {"employee": "alice"} for item in scenes[:2]}
+    if cross_scene:
+        # 第三个场景能看工具和账号源，却看不到业务源，不能参与隐藏条件取值。
+        overrides[str(scenes[2].scene_id)] = {"employee": "other"}
+    tool.config["default_value_overrides"] = {"scenes": overrides}
     tool.save()
     context = {} if hidden else {"parent_values": {"employee": "alice"}}
     parent = {"list": [{"value": 1, "label": "Business"}]}
     child = {"list": [{"value": "a", "label": "Account"}]}
     with patch("services.web.bkbase.query.query_sync", side_effect=[parent, parent, child]) as query:
         with pytest.raises(ValidationError, match="business"):
-            _query(tool, "account", scope_id=scene.scene_id, params={"cc_id": 2}, **context)
+            _query(tool, "account", **scope, params={"cc_id": 2}, **context)
         query.assert_called_once()
         assert "FROM business WHERE owner = 'alice'" in query.call_args.args[0]
-        assert _query(tool, "account", scope_id=scene.scene_id, params={"cc_id": 1}, **context) == {
-            "items": child["list"]
-        }
+        assert _query(tool, "account", **scope, params={"cc_id": 1}, **context) == {"items": child["list"]}
         assert "FROM account WHERE biz = 1" in query.call_args.args[0]
 
     with patch("services.web.bkbase.query.query_sync") as query:
         invalid = {"parent_values": {"employee": "other"}} if hidden else {}
         with pytest.raises(ValidationError, match="employee" if hidden else "rtx"):
-            _query(tool, "account", scope_id=scene.scene_id, params={"cc_id": 1}, **invalid)
+            _query(tool, "account", **scope, params={"cc_id": 1}, **invalid)
         with pytest.raises(ValidationError, match="business"):
-            _query(tool, "account", scope_id=scene.scene_id, params={"cc_id": 2}, parent_values={"business": 1})
+            _query(tool, "account", **scope, params={"cc_id": 2}, parent_values={"business": 1})
+        if cross_scene:
+            overrides[str(scenes[1].scene_id)] = {"employee": "bob"}
+            tool.save()
+            with pytest.raises(ValidationError, match="employee"):
+                _query(tool, "account", **scope, params={"cc_id": 1})
         query.assert_not_called()
 
 
