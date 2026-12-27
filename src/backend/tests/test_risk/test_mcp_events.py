@@ -22,8 +22,10 @@ from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from django.db import connection
 from django.db.models import Q
 from django.test import override_settings
+from django.test.utils import CaptureQueriesContext
 from django.urls import resolve
 from django.utils import timezone
 from rest_framework.test import APIRequestFactory, force_authenticate
@@ -170,9 +172,17 @@ class TestMCPRiskEvents(TestCase):
                 "1": bucket(self.hit(self.iam, "b"), total=7),
             }
         )
-        data = self.tool.request(
-            risk_ids=["local", "blocked", "iam", "missing", "local"], page_size=5, per_risk_limit=1, max_field_length=2
-        )
+        with CaptureQueriesContext(connection) as queries:
+            data = self.tool.request(
+                risk_ids=["local", "blocked", "iam", "missing", "local"],
+                page_size=5,
+                per_risk_limit=1,
+                max_field_length=2,
+            )
+        quote = connection.ops.quote_name
+        for field in ("event_content", "event_data", "event_evidence"):
+            column = f"{quote(Risk._meta.db_table)}.{quote(field)}"
+            self.assertFalse(any(column in query["sql"] for query in queries), field)
         self.iam_filter.assert_called_once_with(ActionEnum.LIST_RISK, username="reader")
         self.assertEqual(data["requested_count"], 4)
         self.assertEqual(data["returned_count"], 2)

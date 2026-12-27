@@ -37,6 +37,7 @@ class RiskRequestSerializer(MCPRequestSerializer):
 
 class RiskTool(RiskMeta):
     audit_action = ActionEnum.LIST_RISK
+    load_snapshots = False
 
     def perform_request(self, validated_request_data):
         params = validated_request_data["params"]
@@ -45,7 +46,7 @@ class RiskTool(RiskMeta):
             raise RiskNotAccessible()
         try:
             if isinstance(params, RiskBatchRequest):
-                risks, missing = authorized_risks(params.risk_ids, username)
+                risks, missing = authorized_risks(params.risk_ids, username, load_snapshots=self.load_snapshots)
                 if not risks and len(params.risk_ids) == 1:
                     raise RiskNotAccessible()
                 data = self.query(params, risks)
@@ -107,6 +108,7 @@ class MCPGetRiskDetails(RiskTool):
     """批量获取可查看风险的事实、策略展示数据、流转时间线、经验和报告大纲。单查不可访问的风险返回 404，批量汇总缺失或无权访问的 ID。"""
 
     name = "MCP 风险详情"
+    load_snapshots = True
     query = staticmethod(details.get_risk_details)
 
     class RequestSerializer(RiskRequestSerializer):
