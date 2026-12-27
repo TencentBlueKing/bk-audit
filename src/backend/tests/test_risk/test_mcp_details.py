@@ -18,7 +18,9 @@ to the current version of the project delivered to anyone in the future.
 
 from unittest.mock import patch
 
+from django.db import connection
 from django.db.models import Q
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from pydantic import ValidationError
 
@@ -89,6 +91,20 @@ class TestMCPRiskDetails(TestCase):
             event_evidence='[{"legacy":"一二三","hidden":"隐藏"}]',
             **kwargs,
         )
+
+    def test_only_details_load_risk_snapshots(self):
+        self.create_risk("second")
+        quote = connection.ops.quote_name
+        for tool in (MCPGetRiskReports, MCPGetRiskStrategyContexts, MCPGetRiskDetails):
+            with self.subTest(tool=tool.__name__):
+                with CaptureQueriesContext(connection) as queries:
+                    result = tool().request(risk_ids=["first", "second"])
+                self.assertEqual(result["returned_count"], 2)
+                # 检查整次请求，避免延迟字段在序列化时逐条回查。
+                for field in ("event_content", "event_data", "event_evidence"):
+                    column = f"{quote(Risk._meta.db_table)}.{quote(field)}"
+                    reads = sum(column in query["sql"] for query in queries)
+                    self.assertEqual(reads, 1 if tool is MCPGetRiskDetails else 0, field)
 
     def test_legacy_level_does_not_break_batch_details(self):
         self.create_risk("legacy", risk_level="high")

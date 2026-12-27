@@ -29,12 +29,15 @@ class RiskBatchResponse(BaseModel):
     returned_count: int = Field(description="实际返回的可见风险数。")
 
 
-def authorized_risks(ids, username):
+def authorized_risks(ids, username, *, load_snapshots):
     queryset = Risk.load_authed_risks(
         ActionEnum.LIST_RISK,
         username,
         local_user_types=[UserType.NOTICE_USER, UserType.OPERATOR, UserType.CONFIRMER],
     )
+    # 只有详情读取风险快照，关联事件直接从事件源查询。
+    if not load_snapshots:
+        queryset = queryset.defer("event_content", "event_data", "event_evidence")
     visible = {risk.risk_id: risk for risk in queryset.filter(risk_id__in=ids)}
     return [visible[key] for key in ids if key in visible], [key for key in ids if key not in visible]
 
