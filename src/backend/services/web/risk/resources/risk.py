@@ -76,6 +76,7 @@ from services.web.common.monitor import NL2RiskFilterFailedEvent
 from services.web.common.scope_permission import ScopeContext, ScopePermission
 from services.web.databus.constants import (
     ASSET_RISK_BKBASE_RT_ID_KEY,
+    ASSET_RISK_RULE_READY_RT_ID_KEY,
     ASSET_STRATEGY_BKBASE_RT_ID_KEY,
     ASSET_STRATEGY_TAG_BKBASE_RT_ID_KEY,
     ASSET_TICKET_NODE_BKBASE_RT_ID_KEY,
@@ -677,7 +678,13 @@ class ListRisk(RiskMeta):
             thedate_range=thedate_range,
             table_name=self._get_risk_event_table_reference(expression_builder, table_map),
         )
-        assembler = FinalSelectAssembler(resolver)
+        # 补列与历史回填分阶段进行。只对确认就绪的风险表启用规则，计数和分页共用一次判断。
+        use_asset_rule = False
+        if resolver.requires_event_join():
+            ready_rt = self._get_configured_table_name(config_key=ASSET_RISK_RULE_READY_RT_ID_KEY, fallback="")
+            if isinstance(ready_rt, str) and ready_rt:
+                use_asset_rule = self._apply_storage_suffix(ready_rt) == table_map[Risk._meta.db_table]
+        assembler = FinalSelectAssembler(resolver, use_asset_rule=use_asset_rule)
         count_query_builder = BkBaseCountQueryBuilder(assembler)
         data_query_builder = BkBaseDataQueryBuilder(assembler)
         sql_runner = BkBaseSQLRunner(bkbase_query.query_sync)

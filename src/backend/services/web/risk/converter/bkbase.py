@@ -700,8 +700,9 @@ class FinalSelectAssembler(SQLHelper):
 
     RISK_DEDUP_ALIAS = "ranked_risk"
 
-    def __init__(self, resolver: BkBaseFieldResolver) -> None:
+    def __init__(self, resolver: BkBaseFieldResolver, *, use_asset_rule: bool = False) -> None:
         self.resolver = resolver
+        self.use_asset_rule = use_asset_rule
 
     def assemble_count_query(self, base_query: exp.Select, matched_event: Optional[exp.Subquery]) -> exp.Select:
         joined = self._join_events(base_query, matched_event)
@@ -750,6 +751,9 @@ class FinalSelectAssembler(SQLHelper):
                 table_alias=self.RISK_DEDUP_ALIAS,
                 event_ts_alias=self.RISK_DEDUP_ALIAS,
             )
+            if self.resolver.event_order_field():
+                # 事件字段与命中毫秒均相同时，分页仍需稳定的风险顺序。
+                order_expressions.append(exp.Ordered(this=self.column(self.RISK_DEDUP_ALIAS, "risk_id"), desc=True))
         else:
             order_expressions = self._build_order_expressions(order_fields, has_event_join=False)
 
@@ -833,26 +837,25 @@ class FinalSelectAssembler(SQLHelper):
         joined = base_query.copy()
         source = joined.find(exp.Subquery).this
         risk_table = source.find(exp.From).this
+        fields = ["event_time_timestamp", "event_end_time_timestamp", "status"]
+        if self.use_asset_rule:
+            fields.append("strategy_rule")
         source.select(
-            *(
-                self.column(risk_table.alias_or_name, name)
-                for name in ("event_time_timestamp", "event_end_time_timestamp", "status")
-                if name not in source.named_selects
-            ),
+            *(self.column(risk_table.alias_or_name, name) for name in fields if name not in source.named_selects),
             copy=False,
         )
         joined = joined.join(matched_event, join_type="inner", on=self._event_belongs_to("base_query"))
-        # 存量资产表没有策略规则列。计数和分页都只认唯一时间窗，权限过滤和软删不能隐藏冲突。
+        # 直接查完整资产表，权限过滤和软删不能隐藏归属冲突。
         other = risk_table.copy().as_("other_risk")
         conflict = exp.and_(
             self.column("other_risk", "risk_id").neq(self.column("base_query", "risk_id")),
-            self._event_belongs_to("other_risk"),
+            self._event_belongs_to("other_risk", competitor=True),
         )
         return joined.join(other, join_type="left", on=conflict).where(
             self.column("other_risk", "risk_id").is_(exp.Null())
         )
 
-    def _event_belongs_to(self, risk_alias: str) -> exp.Expression:
+    def _event_belongs_to(self, risk_alias: str, *, competitor: bool = False) -> exp.Expression:
         event = "matched_event"
         timestamp = self.column(event, "dteventtimestamp")
         # 优先使用同步的毫秒边界。只有秒级结束时间的旧快照覆盖整个末秒。
@@ -869,12 +872,25 @@ class FinalSelectAssembler(SQLHelper):
             self.to_milliseconds(end_time) + 999,
             exp.Case().when(closed, first_end).else_(self.to_milliseconds(exp.CurrentTimestamp()) + 999),
         )
-        return exp.and_(
+        conditions = [
             self.column(event, "strategy_id").eq(self.column(risk_alias, "strategy_id")),
             self.column(event, "raw_event_id").eq(self.column(risk_alias, "raw_event_id")),
             timestamp >= start,
             timestamp <= end,
-        )
+        ]
+        if self.use_asset_rule:
+            conditions.append(self._rule_matches(risk_alias, competitor=competitor))
+        return exp.and_(*conditions)
+
+    def _rule_matches(self, risk_alias: str, *, competitor: bool) -> exp.Expression:
+        event_rule = self.column("matched_event", "strategy_rule_id")
+        risk_rule = self.column(risk_alias, "strategy_rule")
+        # 按字符串比较完整外键，避免长整数隐式转浮点。无规则事件只能靠唯一时间窗归属。
+        rules = [event_rule.is_(exp.Null()), risk_rule.eq(exp.cast(event_rule, "CHAR"))]
+        if competitor:
+            # 缺规则的风险不能认领有规则的事件，但也不能排除它与当前风险冲突。
+            rules.append(exp.func("NULLIF", risk_rule, exp.Literal.string("")).is_(exp.Null()))
+        return exp.or_(*rules)
 
     def _build_order_expressions(
         self,
@@ -1130,7 +1146,7 @@ class BkBaseEventJoiner:
             row = matched_event_map.get(risk.risk_id)
             if row is None:
                 continue
-            # 资产表无法校验策略规则，用本页已加载的真实外键复核，错配时不返回事件内容。
+            # 资产快照可能滞后，用本页主库外键复核，错配时不返回事件内容。
             rule_id = row.get("__matched_rule_id")
             if rule_id is not None and str(rule_id) != str(risk.strategy_rule_id):
                 raise RiskEventRuleMismatch()

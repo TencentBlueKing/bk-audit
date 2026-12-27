@@ -129,6 +129,8 @@ DORIS_EVENT_PHYSICAL_TABLE_NAME_KEY = "doris_event_physical_table_name"
 
 # Asset BKBase 结果表配置
 ASSET_RISK_BKBASE_RT_ID_KEY = "asset_risk_bkbase_rt_id"
+# 仅在风险资产补齐 strategy_rule 列并完成历史回填后配置对应 RT。
+ASSET_RISK_RULE_READY_RT_ID_KEY = "asset_risk_rule_ready_rt_id"
 ASSET_STRATEGY_BKBASE_RT_ID_KEY = "asset_strategy_bkbase_rt_id"
 ASSET_STRATEGY_TAG_BKBASE_RT_ID_KEY = "asset_strategy_tag_bkbase_rt_id"
 ASSET_TICKET_PERMISSION_BKBASE_RT_ID_KEY = "asset_ticket_permission_bkbase_rt_id"
