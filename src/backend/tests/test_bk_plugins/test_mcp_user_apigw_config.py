@@ -232,6 +232,27 @@ class TestMCPUserAPIGWConfig(SimpleTestCase):
                     self.assertFalse(body["schema"]["additionalProperties"])
                     self.assertNotIn("namespace", body["schema"]["properties"])
 
+    def test_risk_strategy_summary_and_field_bindings(self):
+        operations = self._get_operations()
+        details = operations["mcp_get_risk_details"]["responses"]["200"]["schema"]["properties"]["data"]
+        self.assertNotIn("strategy_rule_name", details["properties"]["items"]["items"]["properties"])
+
+        contexts = operations["mcp_get_risk_strategy_contexts"]["responses"]["200"]["schema"]["properties"]["data"]
+        strategy = contexts["properties"]["strategies"]["items"]["properties"]
+        self.assertNotIn("description", strategy)
+        for group in (
+            "risk_meta_field_config",
+            "event_basic_field_configs",
+            "event_data_field_configs",
+            "event_evidence_field_configs",
+        ):
+            with self.subTest(group=group):
+                field = strategy[group]["items"]["properties"]
+                self.assertIn("description", field)
+                binding = field["drill_config"]["items"]["properties"]
+                self.assertEqual(set(binding), {"drill_name", "tool_name", "tool_type", "tool", "config"})
+                self.assertEqual(set(binding["tool"]["properties"]), {"uid", "version"})
+
     def test_audit_meta_resources_use_user_gateway_backend(self):
         """audit-meta 既有系统元数据工具均为 POST、用户态校验并指向默认命名空间后端。"""
         for operation_id, path in AUDIT_META_MCP_RESOURCES.items():
@@ -305,7 +326,7 @@ class TestMCPUserAPIGWConfig(SimpleTestCase):
     def test_resource_change_advances_release_version(self):
         definition = self._load_definition()
 
-        self.assertEqual(definition["release"]["version"], "0.0.30")
+        self.assertEqual(definition["release"]["version"], "0.0.31")
         self.assertEqual(definition["release"]["title"], definition["release"]["version"])
         self.assertIn("风险只读分析", definition["release"]["comment"])
 

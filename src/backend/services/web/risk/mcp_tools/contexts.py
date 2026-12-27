@@ -22,14 +22,19 @@ from typing import Any
 from django.utils.translation import gettext
 from pydantic import BaseModel, Field, StrictBool
 
-from services.web.risk.constants import RAW_EVENT_ID_REMARK, EventMappingFields
+from services.web.risk.constants import (
+    RAW_EVENT_ID_REMARK,
+    RISK_STRATEGY_FIELD_GROUPS,
+    RISK_STRATEGY_SUMMARY_FIELDS,
+    EventMappingFields,
+)
 from services.web.risk.mcp_tools.base import (
     RiskBatchRequest,
     RiskBatchResponse,
     load_strategies,
 )
 from services.web.risk.models import Risk
-from services.web.scene.filters import filter_drill_tools_by_scene
+from services.web.scene.filters import annotate_drill_tools_visibility_by_scene
 from services.web.strategy_v2.serializers import merge_select_field_type
 
 
@@ -57,6 +62,8 @@ class DrillTool(BaseModel):
 
 class FieldDrill(BaseModel):
     drill_name: str | None
+    tool_name: str | None
+    tool_type: str | None
     tool: DrillTool
     config: list[dict[str, Any]]
 
@@ -72,25 +79,22 @@ class StrategyField(BaseModel):
 
 
 class StrategyContext(StrategyRef):
-    strategy_available: bool = Field(description="是否仍可读取策略，包含已软删除的策略")
+    strategy_available: bool = Field(description="是否有可展示的风险策略摘要")
     strategy_deleted: bool
     strategy_name: str | None
     strategy_type: str | None
-    description: str | None
     risk_level: str | None
     risk_hazard: str | None
     risk_guidance: str | None
     event_basic_field_configs: list[StrategyField]
     event_data_field_configs: list[StrategyField]
     event_evidence_field_configs: list[StrategyField]
+    risk_meta_field_config: list[StrategyField] = Field(description="风险基本信息字段及其工具绑定")
 
 
 class GetRiskStrategyContextsResponse(RiskBatchResponse):
     risk_strategy_map: dict[str, StrategyRef] = Field(description="风险 ID 对应的策略和场景")
     strategies: list[StrategyContext] = Field(description="按策略与风险归属场景组合去重的策略口径")
-
-
-_FIELD_GROUPS = ("event_basic_field_configs", "event_data_field_configs", "event_evidence_field_configs")
 
 
 def _project_field(field: dict, params: GetRiskStrategyContextsRequest) -> dict:
@@ -103,11 +107,13 @@ def _project_field(field: dict, params: GetRiskStrategyContextsRequest) -> dict:
         "drill_config": [
             {
                 "drill_name": drill.get("drill_name"),
+                "tool_name": drill["tool_name"],
+                "tool_type": drill["tool_type"],
                 "tool": {"uid": drill["tool"]["uid"], "version": drill["tool"].get("version")},
                 "config": drill.get("config") or [],
             }
             for drill in field.get("drill_config") or []
-            if (drill.get("tool") or {}).get("uid")
+            if drill.get("is_visible")
         ],
     }
     enum = field.get("enum_mappings")
@@ -133,25 +139,18 @@ def get_risk_strategy_contexts(params: GetRiskStrategyContextsRequest, risks: li
         if key in contexts:
             continue
         strategy = strategies.get(risk.strategy_id)
+        deleted = bool(strategy and strategy.is_deleted)
+        if deleted:
+            strategy = None
         context = {
             **refs[risk.risk_id],
             "strategy_available": strategy is not None,
-            "strategy_deleted": bool(strategy and strategy.is_deleted),
-            **{
-                name: getattr(strategy, name, None)
-                for name in (
-                    "strategy_name",
-                    "strategy_type",
-                    "description",
-                    "risk_level",
-                    "risk_hazard",
-                    "risk_guidance",
-                )
-            },
-            **{group: [] for group in _FIELD_GROUPS},
+            "strategy_deleted": deleted,
+            **{name: getattr(strategy, name, None) for name in RISK_STRATEGY_SUMMARY_FIELDS},
+            **{group: [] for group in RISK_STRATEGY_FIELD_GROUPS},
         }
         contexts[key] = context
-        for group in _FIELD_GROUPS:
+        for group in RISK_STRATEGY_FIELD_GROUPS:
             fields = [
                 dict(field)
                 for field in getattr(strategy, group, None) or []
@@ -169,9 +168,9 @@ def get_risk_strategy_contexts(params: GetRiskStrategyContextsRequest, risks: li
                     field["field_type"] = merged.get("field_type") or field.get("field_type")
             scene_fields[risk.scene_id].extend((context[group], field) for field in fields)
 
-    # 同场景合并一次可见性过滤；该 helper 保留字段及顺序，只裁剪每个字段内的下钻工具。
+    # 同场景合并查询，复用风险页的工具名称和可见性。MCP 仅投影场景可见的绑定。
     for scene_id, entries in scene_fields.items():
-        filtered = filter_drill_tools_by_scene([field for _, field in entries], scene_id)
-        for (target, _), field in zip(entries, filtered, strict=True):
+        annotated = annotate_drill_tools_visibility_by_scene([field for _, field in entries], scene_id)
+        for (target, _), field in zip(entries, annotated, strict=True):
             target.append(_project_field(field, params))
     return {"risk_strategy_map": refs, "strategies": list(contexts.values())}

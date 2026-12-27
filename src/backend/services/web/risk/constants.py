@@ -127,6 +127,15 @@ class EventSourceTypeChoices(TextChoices):
 # 原始事件ID 备注
 RAW_EVENT_ID_REMARK = gettext_lazy("系统会将原始事件ID相同的事件，关联至同一个未关闭的风险单据")
 
+# 风险查看权只覆盖风险页的策略摘要与字段配置，不包含策略管理侧的说明和发现规则。
+RISK_STRATEGY_SUMMARY_FIELDS = ("strategy_name", "strategy_type", "risk_level", "risk_hazard", "risk_guidance")
+RISK_STRATEGY_FIELD_GROUPS = (
+    "event_basic_field_configs",
+    "event_data_field_configs",
+    "event_evidence_field_configs",
+    "risk_meta_field_config",
+)
+
 
 class EventMappingFields:
     """

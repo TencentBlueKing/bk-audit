@@ -70,6 +70,14 @@ class TestRiskSearch(TestCase):
         values.update(overrides)
         return Risk.objects.create(risk_id=pk, raw_event_id=pk, **values)
 
+    def test_deleted_strategy_keeps_risk_but_not_strategy_name(self):
+        self.risk("history")
+        Strategy._objects.filter(pk=self.strategy.pk).update(is_deleted=True)
+        result = MCPListRisks().request(fields=["strategy_name"])
+        self.assertEqual(result["items"], [{"risk_id": "history", "strategy_name": None}])
+        groups = MCPGetRiskOverview().request()["distributions"]["strategies"]
+        self.assertEqual(groups["items"], [{"id": self.strategy.pk, "name": None, "count": 1}])
+
     def test_view_permissions_and_counts(self):
         self.iam.return_value = Q(pk__in=["visible", "confirm", "outside"])
         self.risk("visible")

@@ -40,6 +40,7 @@ def authorized_risks(ids, username):
 
 
 def load_strategies(risks):
+    # 已删除策略仍用于裁剪历史快照的隐藏字段和定位事件源，不对外展示其配置。
     return {s.pk: s for s in Strategy._objects.filter(pk__in={r.strategy_id for r in risks})}
 
 
