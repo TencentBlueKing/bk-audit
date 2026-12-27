@@ -24,11 +24,13 @@ def inline_schema(schema, definitions=None):
             if len(branches) != len(value):
                 result["nullable"] = True
                 # OpenAPI 3.0 仅在声明 type 的同层识别 nullable。联合类型只放开一个分支，避免 oneOf 重复匹配。
-                if len(branches) > 1:
-                    for branch in branches:
-                        if "type" in branch and "enum" not in branch:
-                            branch["nullable"] = True
-                            break
+                for branch in branches:
+                    if "type" in branch:
+                        branch["nullable"] = True
+                        # nullable 只放宽类型，枚举约束仍需显式允许 null。
+                        if "enum" in branch and None not in branch["enum"]:
+                            branch["enum"].append(None)
+                        break
             if len(branches) == 1:
                 result.update(branches[0])
             else:
@@ -65,6 +67,9 @@ def swagger_schema(schema):
             result[key] = {name: swagger_schema(field) for name, field in value.items()}
         elif key == "nullable":
             result["x-nullable"] = value
+        elif key == "enum" and schema.get("nullable"):
+            # 网关沿用 x-nullable 表达可空性，枚举只列业务值。
+            result[key] = [item for item in value if item is not None]
         elif key not in ("anyOf", "oneOf"):
             result[key] = swagger_schema(value) if isinstance(value, dict) else deepcopy(value)
     union = schema.get("anyOf") or schema.get("oneOf")

@@ -15,6 +15,7 @@ from apps.audit.management.commands.generate_mcp_resources import (
 )
 from core.mcp.schema_adapter import inline_schema, swagger_schema
 from services.web.risk.mcp_tools.details import RiskDetail
+from services.web.risk.mcp_tools.search import ListRisksRequest, RiskListItem
 
 
 class TestMCPAdapter(SimpleTestCase):
@@ -47,6 +48,22 @@ class TestMCPAdapter(SimpleTestCase):
             with self.assertRaises(CommandError):
                 call_command("generate_mcp_resources", check=True)
             path.write_text.assert_not_called()
+
+    def test_nullable_risk_level_in_openapi_and_swagger(self):
+        levels = ["HIGH", "MIDDLE", "LOW"]
+        for model in (RiskListItem, RiskDetail):
+            with self.subTest(model=model):
+                field = inline_schema(model.model_json_schema(mode="serialization"))["properties"]["risk_level"]
+                self.assertEqual(field["type"], "string")
+                self.assertTrue(field["nullable"])
+                self.assertCountEqual(field["enum"], [*levels, None])
+                converted = swagger_schema(field)
+                self.assertTrue(converted["x-nullable"])
+                self.assertCountEqual(converted["enum"], levels)
+
+        items = inline_schema(ListRisksRequest.model_json_schema())["properties"]["risk_levels"]["items"]
+        self.assertNotIn("nullable", items)
+        self.assertCountEqual(items["enum"], levels)
 
     def test_risk_evidence_allows_null_on_a_typed_openapi_branch(self):
         schema = inline_schema(RiskDetail.model_json_schema(mode="serialization"))
