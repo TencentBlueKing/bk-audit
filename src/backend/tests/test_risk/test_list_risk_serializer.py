@@ -473,8 +473,7 @@ class TestBkBaseEventOrdering(SimpleTestCase):
     @classmethod
     def _matched_risks_sql(cls, where_sql):
         # 从未裁剪的资产表排除归属冲突，不能只在当前用户能看到的风险中查找。
-        def match(risk, other=False):
-            missing_rule = " OR NULLIF(base_query.strategy_rule, '') IS NULL" if other else ""
+        def match(risk):
             return f"""
               matched_event.strategy_id = {risk}.strategy_id
               AND matched_event.raw_event_id = {risk}.raw_event_id
@@ -486,15 +485,12 @@ class TestBkBaseEventOrdering(SimpleTestCase):
                 CASE WHEN {risk}.status = 'closed'
                      THEN COALESCE({risk}.event_time_timestamp, (UNIX_TIMESTAMP({risk}.event_time) * 1000) + 999)
                      ELSE (UNIX_TIMESTAMP(CURRENT_TIMESTAMP()) * 1000) + 999 END)
-              AND (matched_event.strategy_rule_id IS NULL OR NULLIF({risk}.strategy_rule, '') IS NULL
-                   OR NULLIF({risk}.strategy_rule, '') = CAST(matched_event.strategy_rule_id AS CHAR){missing_rule})
             """
 
         return f"""
         FROM (
           SELECT risk.risk_id, risk.strategy_id, risk.raw_event_id, risk.event_time, risk.event_end_time,
-                 risk.last_operate_time, risk.event_time_timestamp, risk.event_end_time_timestamp, risk.strategy_rule,
-                 risk.status
+                 risk.last_operate_time, risk.event_time_timestamp, risk.event_end_time_timestamp, risk.status
           FROM risk
         ) AS base_query
         INNER JOIN (
@@ -503,7 +499,7 @@ class TestBkBaseEventOrdering(SimpleTestCase):
           FROM risk_event AS matched_event_src
           WHERE {where_sql}
         ) AS matched_event ON {match('base_query')}
-        LEFT JOIN risk AS other_risk ON other_risk.risk_id <> base_query.risk_id AND ({match('other_risk', True)})
+        LEFT JOIN risk AS other_risk ON other_risk.risk_id <> base_query.risk_id AND ({match('other_risk')})
         WHERE other_risk.risk_id IS NULL
         """
 

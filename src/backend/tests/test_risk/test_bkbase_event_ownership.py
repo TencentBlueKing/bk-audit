@@ -30,7 +30,7 @@ class TestBkBaseEventOwnership(SimpleTestCase):
             """
             CREATE TABLE risk (
                 risk_id TEXT, strategy_id INTEGER, raw_event_id TEXT, event_time INTEGER, event_end_time INTEGER,
-                event_time_timestamp INTEGER, event_end_time_timestamp INTEGER, strategy_rule TEXT,
+                event_time_timestamp INTEGER, event_end_time_timestamp INTEGER,
                 scene_id INTEGER, visible INTEGER, is_deleted INTEGER, status TEXT
             );
             CREATE TABLE risk_event (
@@ -39,12 +39,15 @@ class TestBkBaseEventOwnership(SimpleTestCase):
             );
             """
         )
+        # 与存量资产表一致，策略规则只能从本页 ORM 风险对象取得。
+        self.rules = {}
         self.add_risk("A", 10, 20, rule=1, scene=1, visible=True)
 
     def add_risk(self, key, start, end, *, rule, scene=2, visible=False, deleted=False):
+        self.rules[key] = rule
         self.db.execute(
-            "INSERT INTO risk VALUES (?, 7, 'raw', ?, ?, ?, ?, ?, ?, ?, ?, 'new')",
-            (key, start, end, start * 1000, end * 1000, rule, scene, visible, deleted),
+            "INSERT INTO risk VALUES (?, 7, 'raw', ?, ?, ?, ?, ?, ?, ?, 'new')",
+            (key, start, end, start * 1000, end * 1000, scene, visible, deleted),
         )
 
     def add_event(self, key, time, rule, *, raw="raw", strategy=7, flag="hit", ms=0, **data):
@@ -56,7 +59,7 @@ class TestBkBaseEventOwnership(SimpleTestCase):
     def execute_query(self, query):
         return self.db.execute(query.sql(dialect="mysql").replace("CURRENT_TIMESTAMP()", "99"))
 
-    def assert_page(self, total, expected, offset=0, *, order="risk_id", groups=None):
+    def read_page(self, offset=0, *, order="risk_id", groups=None):
         order_fields = [order]
         groups = groups or {}
         resolver = BkBaseFieldResolver(
@@ -75,10 +78,13 @@ class TestBkBaseEventOwnership(SimpleTestCase):
         )
         actual_total = self.execute_query(count).fetchone()[0]
         rows = [dict(row) for row in self.execute_query(data)]
-        risks = [SimpleNamespace(risk_id=row["risk_id"], strategy_rule_id=row["strategy_rule"]) for row in rows]
+        risks = [SimpleNamespace(risk_id=row["risk_id"], strategy_rule_id=self.rules[row["risk_id"]]) for row in rows]
         BkBaseEventJoiner(None).attach_events(risks, rows)
         page = [(risk.risk_id, risk.filtered_event_data["source"]) for risk in risks]
-        self.assertEqual((actual_total, page), (total, expected))
+        return actual_total, page
+
+    def assert_page(self, total, expected, offset=0, *, order="risk_id", groups=None):
+        self.assertEqual(self.read_page(offset, order=order, groups=groups), (total, expected))
 
     def test_same_rule_across_scenes_is_ambiguous_only_during_overlap(self):
         self.add_risk("B", 15, 25, rule=1)
@@ -92,13 +98,15 @@ class TestBkBaseEventOwnership(SimpleTestCase):
         self.add_event("ambiguous", 17, 1)
         self.assert_page(0, [])
 
-    def test_distinct_rules_disambiguate_only_events_with_explicit_rule(self):
+    def test_overlapping_windows_are_excluded_even_with_explicit_event_rule(self):
         self.add_risk("B", 15, 25, rule=2, scene=1)
         self.add_event("other", 19, 2)
         self.assert_page(0, [])
         self.add_event("unknown", 18, None)
         self.assert_page(0, [])
-        self.add_event("own", 17, 1)
+        self.add_event("overlap", 17, 1)
+        self.assert_page(0, [])
+        self.add_event("own", 12, 1)
         self.assert_page(1, [("A", "own")])
 
     def test_missing_rule_outside_overlap_and_unrelated_keys(self):
@@ -168,7 +176,7 @@ class TestBkBaseEventOwnership(SimpleTestCase):
         self.assert_page(1, [("A", "first")])
 
     def test_missing_snapshot_rule_is_checked_against_current_risk(self):
-        row = {"risk_id": "A", "strategy_rule": None, "__matched_rule_id": "123", "__matched_event_data": {"v": 1}}
+        row = {"risk_id": "A", "__matched_rule_id": "123", "__matched_event_data": {"v": 1}}
         joiner = BkBaseEventJoiner(None)
         for rule in (None, 124):
             risk = SimpleNamespace(risk_id="A", strategy_rule_id=rule)
@@ -180,11 +188,21 @@ class TestBkBaseEventOwnership(SimpleTestCase):
         self.assertEqual(risk.filtered_event_data, {"v": 1})
 
     def test_rule_id_matches_the_full_foreign_key(self):
-        self.db.execute("UPDATE risk SET strategy_rule = '123456789012345678'")
+        self.rules["A"] = 123456789012345678
         self.add_event("wrong", 11, 123456789012345679)
-        self.assert_page(0, [])
-        self.add_event("own", 10, 123456789012345678)
+        with self.assertRaises(RiskEventRuleMismatch):
+            self.read_page()
+        self.add_event("own", 12, 123456789012345678)
         self.assert_page(1, [("A", "own")])
+
+    def test_rule_mismatch_rejects_the_affected_page(self):
+        self.add_risk("B", 30, 40, rule=2, visible=True)
+        self.add_event("own", 12, 1)
+        self.add_event("wrong", 32, 3)
+        # 计数按唯一时间窗，只有翻到对应页才有该风险的真实外键可供复核。
+        self.assert_page(2, [("A", "own")])
+        with self.assertRaises(RiskEventRuleMismatch):
+            self.read_page(offset=1)
 
     def test_missing_and_blank_risk_rules_cannot_disambiguate_overlaps(self):
         self.add_risk("B", 15, 25, rule=2)
@@ -192,7 +210,7 @@ class TestBkBaseEventOwnership(SimpleTestCase):
         self.add_event("ambiguous", 17, 1)
         for rule in (None, ""):
             with self.subTest(rule=rule):
-                self.db.execute("UPDATE risk SET strategy_rule = ? WHERE risk_id = 'A'", (rule,))
+                self.rules["A"] = rule
                 self.assert_page(1, [("A", "unique")])
 
     def test_event_order_uses_latest_match_per_group_per_risk(self):
