@@ -441,7 +441,11 @@ class TestListRiskResource(TestCase):
         self.assertTrue(any("matched_event.strategy_id = base_query.strategy_id" in sql for sql in normalized_sql))
         self.assertTrue(any("matched_event.raw_event_id = base_query.raw_event_id" in sql for sql in normalized_sql))
         self.assertTrue(any("matched_event.dteventtimestamp >=" in sql for sql in normalized_sql))
-        self.assertTrue(any("base_query.event_end_time + INTERVAL 1 SECOND" in sql for sql in normalized_sql))
+        for sql in normalized_sql:
+            self.assertIn("matched_event.dteventtimestamp <= COALESCE(base_query.event_end_time_timestamp", sql)
+            self.assertIn("CASE WHEN base_query.status = 'closed'", sql)
+            self.assertIn("UNIX_TIMESTAMP(CURRENT_TIMESTAMP())", sql)
+            self.assertIn("other_risk.risk_id IS NULL", sql)
         self.assertTrue(any("matched_event_src_base.thedate >=" in sql for sql in normalized_sql))
         self.assertFalse(any("base_query.thedate" in sql for sql in normalized_sql))
 
@@ -634,6 +638,7 @@ class TestListRiskResource(TestCase):
 
         payload = {
             "title": "bkbase-title",
+            "sort": ["-event_data.user"],
             # 期望：thedate 应加在 base 层（risk_event_0_base）
             "start_time": datetime.datetime(2024, 1, 1, tzinfo=datetime.timezone.utc).isoformat(),
             "end_time": datetime.datetime(2024, 1, 2, tzinfo=datetime.timezone.utc).isoformat(),
@@ -661,16 +666,17 @@ class TestListRiskResource(TestCase):
         self.assertEqual(results[0]["risk_id"], self.risk.risk_id)
 
         count_sql, data_sql = data["sql"]
-        window_fragment = "ROW_NUMBER() OVER (PARTITION BY matched_event_src_filtered.strategy_id"
-        self.assertIn(window_fragment, count_sql)
-        self.assertIn("JSON_EXTRACT_STRING(matched_event_src_filtered.event_data, '$.user')", count_sql)
+        window_fragment = "ROW_NUMBER() OVER (PARTITION BY base_query.risk_id, matched_event.__event_group"
+        self.assertNotIn("ROW_NUMBER()", count_sql)
+        self.assertIn("SELECT DISTINCT base_query.risk_id", count_sql)
+        self.assertIn("JSON_EXTRACT_STRING(matched_event_src.event_data, '$.user')", count_sql)
         self.assertIn("JSON_EXTRACT_STRING(matched_event_src.event_data, '$.ip')", count_sql)
         # thedate 应在 base 层过滤
         normalized_count_sql = count_sql.replace("`", "")
         self.assertIn("matched_event_src_base.thedate >=", normalized_count_sql)
         self.assertIn("matched_event_src_base.thedate <=", normalized_count_sql)
         self.assertIn(window_fragment, data_sql)
-        self.assertIn("JSON_EXTRACT_STRING(matched_event_src_filtered.event_data, '$.user')", data_sql)
+        self.assertIn("JSON_EXTRACT_STRING(matched_event_src.event_data, '$.user')", data_sql)
         normalized_data_sql = data_sql.replace("`", "")
         self.assertIn("matched_event_src_base.thedate >=", normalized_data_sql)
         self.assertIn("matched_event_src_base.thedate <=", normalized_data_sql)
@@ -697,6 +703,7 @@ class TestListRiskResource(TestCase):
 
         payload = {
             "title": "bkbase-title",
+            "sort": ["-event_data.user"],
             # 期望：thedate 应加在 base 层（risk_event_0_base）
             "start_time": datetime.datetime(2024, 1, 1, tzinfo=datetime.timezone.utc).isoformat(),
             "end_time": datetime.datetime(2024, 1, 2, tzinfo=datetime.timezone.utc).isoformat(),
@@ -719,7 +726,7 @@ class TestListRiskResource(TestCase):
 
         combined_sql = " ".join(sql_log)
         self.assertIn("ROW_NUMBER() OVER", combined_sql)
-        self.assertIn("matched_event_src_filtered.raw_event_id", combined_sql)
+        self.assertIn("matched_event_src.raw_event_id", combined_sql)
         normalized_sql = combined_sql.replace("`", "")
         self.assertIn("matched_event_src_base.thedate >=", normalized_sql)
         self.assertIn("matched_event_src_base.thedate <=", normalized_sql)
@@ -769,7 +776,8 @@ class TestListRiskResource(TestCase):
 
         combined_sql = " ".join(sql_log)
         self.assertIn("ROW_NUMBER() OVER", combined_sql)
-        self.assertIn("COALESCE(matched_event_src_filtered.raw_event_id", combined_sql)
+        self.assertIn("PARTITION BY base_query.risk_id ORDER BY matched_event.dteventtimestamp DESC", combined_sql)
+        self.assertNotIn("__event_group", combined_sql)
         normalized_sql = combined_sql.replace("`", "")
         self.assertIn("matched_event_src_base.thedate >=", normalized_sql)
         self.assertIn("matched_event_src_base.thedate <=", normalized_sql)
@@ -804,7 +812,7 @@ class TestListRiskResource(TestCase):
 
         data_sql = sql_log[1]
         data_sql_normalized = data_sql.replace("`", "")
-        self.assertIn("CASE WHEN base_query.risk_level", data_sql_normalized)
+        self.assertIn("ORDER BY CASE WHEN ranked_risk.risk_level", data_sql_normalized)
         self.assertIn("ELSE -1 END DESC", data_sql_normalized)
         self.assertEqual(data["sql"], sql_log)
         assert_hive_sql(self, sql_log)
