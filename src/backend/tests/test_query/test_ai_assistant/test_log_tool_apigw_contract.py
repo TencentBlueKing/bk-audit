@@ -481,6 +481,10 @@ class TestMCPUserLogAPIGWContract(SimpleTestCase):
                 return [normalize(item, gateway_compatible=gateway_compatible) for item in value]
             if not isinstance(value, dict):
                 return value
+            # OpenAPI 的可空枚举必须显式包含 null，Swagger 2 用 x-nullable 和业务枚举表示。
+            if gateway_compatible and value.get("nullable") and "enum" in value:
+                self.assertIn(None, value["enum"])
+                value = {**value, "enum": [item for item in value["enum"] if item is not None]}
             return {
                 ("nullable" if key == "x-nullable" else key): normalize(item, gateway_compatible=gateway_compatible)
                 for key, item in value.items()
