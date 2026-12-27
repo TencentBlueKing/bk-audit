@@ -41,9 +41,13 @@
 | `mcp_get_risk_details` | 查看命中事实、展示字段、流转摘要、经验与报告大纲 |
 | `mcp_get_risk_reports` | 按大纲序号或字符偏移读取已有报告，二者互斥 |
 | `mcp_list_risk_events` | 在每条风险自身时间窗内独立分页，排除无法唯一归属的重叠事件 |
-| `mcp_get_risk_strategy_contexts` | 读取字段含义和风险所属场景可见的下钻工具，按策略和场景去重 |
+| `mcp_get_risk_strategy_contexts` | 读取策略摘要、字段释义和工具绑定，按策略和场景去重 |
 
 例如用 `{"view_type":"scene","scene_ids":[1],"fields":["status","risk_level"]}` 调用列表，再把选中的 ID 传给详情工具。默认 `all` 只含 IAM 授权风险，`scene` 另需场景查看权限并排除待确认。个人分派请分别查询 `todo`、`confirm`、`watch`、`processed`，视图可能重叠。按 ID 读取时同时校验 IAM 和本地票据。单查无法访问的对象返回 404，批量响应统一列出缺失或无权访问的 ID。
+
+策略信息沿用风险详情页的权限口径。已删除的策略保留关联标识和删除状态，不返回策略内容。风险详情不再返回 `strategy_rule_name`，策略摘要不再返回顶层 `description`，各字段仍保留说明。
+
+风险基本信息（`risk_meta_field_config`）、事件基础信息、事件数据和事件证据四类字段的 `drill_config` 仅列出风险所属场景可见的绑定，包含下钻名称、工具名称（`tool_name`）、类型（`tool_type`）、工具标识与版本及参数映射。查看绑定不代表拥有执行权限，`audit-risk` 不提供工具执行能力。
 
 风险等级取自风险快照。列表与详情将历史小写等级统一为大写，缺失或无法识别的等级返回 `null`。概览中 `summary.by_risk_level` 各档数量与 `summary.unclassified_risk_level_count`（未定级）之和等于 `summary.total_risks`。
 

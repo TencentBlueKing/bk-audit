@@ -143,7 +143,7 @@ class MCPListRiskEvents(RiskTool):
 
 
 class MCPGetRiskStrategyContexts(RiskTool):
-    """按风险 ID 查询命中策略、字段释义和场景可见的下钻工具。按策略与场景去重，使用 risk_strategy_map 对照风险，不执行下钻。"""
+    """按风险 ID 查询风险页的策略摘要、字段释义和工具绑定。通过 risk_strategy_map 对照策略与场景。场景可见的工具可在风险详情页按权限查询，本工具不执行下钻。"""
 
     name = "MCP 风险策略上下文"
     query = staticmethod(details.get_risk_strategy_contexts)

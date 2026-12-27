@@ -43,7 +43,7 @@ def risk_facts(risk, strategy, scene_name) -> dict:
         "bksec_ticket_status": ticket.value,
         "bksec_ticket_status_label": str(ticket.label),
         "strategy_id": risk.strategy_id,
-        "strategy_name": strategy.strategy_name if strategy else None,
+        "strategy_name": strategy.strategy_name if strategy and not strategy.is_deleted else None,
         "scene_id": risk.scene_id,
         "scene_name": scene_name,
         "event_time": risk.event_time.isoformat(),

@@ -179,7 +179,7 @@ def get_risk_overview(params: GetRiskOverviewRequest, username: str, namespace: 
         "summary": _summary(queryset, params, username),
         "distributions": {
             "scenes": _distribution(queryset, "scene_id", Scene.objects, "name", params.top_n),
-            "strategies": _distribution(queryset, "strategy_id", Strategy._objects, "strategy_name", params.top_n),
+            "strategies": _distribution(queryset, "strategy_id", Strategy.objects, "strategy_name", params.top_n),
             "tags": _distribution(queryset, "strategy__tags__tag_id", Tag.objects, "tag_name", params.top_n),
             "scene_note": "仅含当前范围有风险的场景。查询零风险场景请使用 mcp_list_audit_scenes。",
         },

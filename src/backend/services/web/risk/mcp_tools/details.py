@@ -54,7 +54,7 @@ from services.web.risk.mcp_tools.search_common import risk_facts
 from services.web.risk.models import Risk, RiskExperience, TicketNode
 from services.web.scene.models import Scene
 from services.web.strategy_v2.constants import RiskLevel
-from services.web.strategy_v2.models import StrategyRule, StrategyTag
+from services.web.strategy_v2.models import StrategyTag
 
 __all__ = [
     "GetRiskDetailsRequest",
@@ -115,10 +115,9 @@ class RiskDetail(BaseModel):
     bksec_ticket_status_label: str
     strategy_id: int
     strategy_name: str | None
-    strategy_available: bool = Field(description="策略是否可读取，含软删除记录")
+    strategy_available: bool = Field(description="是否有可展示的风险策略摘要")
     strategy_deleted: bool
     strategy_rule_id: int | None
-    strategy_rule_name: str | None
     scene_id: int | None
     scene_name: str | None
     tags: list[RiskTag]
@@ -213,9 +212,6 @@ def get_risk_details(params: GetRiskDetailsRequest, risks: list[Risk]) -> dict:
     ids = [risk.risk_id for risk in risks]
     strategies = load_strategies(risks)
     scenes = dict(Scene.objects.filter(pk__in={r.scene_id for r in risks}).values_list("pk", "name"))
-    rules = dict(
-        StrategyRule._objects.filter(pk__in={r.strategy_rule_id for r in risks}).values_list("pk", "rule_name")
-    )
     tags = defaultdict(list)
     for row in StrategyTag.objects.filter(strategy_id__in=strategies).select_related("tag").order_by("tag_id"):
         tags[row.strategy_id].append({"tag_id": row.tag_id, "tag_name": row.tag.tag_name})
@@ -231,10 +227,9 @@ def get_risk_details(params: GetRiskDetailsRequest, risks: list[Risk]) -> dict:
         items.append(
             {
                 **risk_facts(risk, strategy, scenes.get(risk.scene_id)),
-                "strategy_available": strategy is not None,
+                "strategy_available": bool(strategy and not strategy.is_deleted),
                 "strategy_deleted": bool(strategy and strategy.is_deleted),
                 "strategy_rule_id": risk.strategy_rule_id,
-                "strategy_rule_name": rules.get(risk.strategy_rule_id),
                 "tags": tags.get(risk.strategy_id, []),
                 "confirmer": risk.confirmer or [],
                 "raw_event_id": risk.raw_event_id,

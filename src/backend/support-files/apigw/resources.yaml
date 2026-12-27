@@ -1641,16 +1641,13 @@ paths:
                           x-nullable: true
                           type: string
                         strategy_available:
-                          description: 策略是否可读取，含软删除记录
+                          description: 是否有可展示的风险策略摘要
                           type: boolean
                         strategy_deleted:
                           type: boolean
                         strategy_rule_id:
                           x-nullable: true
                           type: integer
-                        strategy_rule_name:
-                          x-nullable: true
-                          type: string
                         scene_id:
                           x-nullable: true
                           type: integer
@@ -1838,7 +1835,6 @@ paths:
                       - strategy_available
                       - strategy_deleted
                       - strategy_rule_id
-                      - strategy_rule_name
                       - scene_id
                       - scene_name
                       - tags
@@ -2337,7 +2333,7 @@ paths:
   /mcp/risk/strategy_contexts/:
     post:
       operationId: mcp_get_risk_strategy_contexts
-      description: 按风险 ID 查询命中策略、字段释义和场景可见的下钻工具。按策略与场景去重，使用 risk_strategy_map 对照风险，不执行下钻。
+      description: 按风险 ID 查询风险页的策略摘要、字段释义和工具绑定。通过 risk_strategy_map 对照策略与场景。场景可见的工具可在风险详情页按权限查询，本工具不执行下钻。
       tags: []
       parameters:
       - in: body
@@ -2434,7 +2430,7 @@ paths:
                           type: integer
                           description: 风险快照中的归属场景，历史风险可为空
                         strategy_available:
-                          description: 是否仍可读取策略，包含已软删除的策略
+                          description: 是否有可展示的风险策略摘要
                           type: boolean
                         strategy_deleted:
                           type: boolean
@@ -2442,9 +2438,6 @@ paths:
                           x-nullable: true
                           type: string
                         strategy_type:
-                          x-nullable: true
-                          type: string
-                        description:
                           x-nullable: true
                           type: string
                         risk_level:
@@ -2477,6 +2470,12 @@ paths:
                                     drill_name:
                                       x-nullable: true
                                       type: string
+                                    tool_name:
+                                      x-nullable: true
+                                      type: string
+                                    tool_type:
+                                      x-nullable: true
+                                      type: string
                                     tool:
                                       properties:
                                         uid:
@@ -2494,6 +2493,8 @@ paths:
                                       type: array
                                   required:
                                   - drill_name
+                                  - tool_name
+                                  - tool_type
                                   - tool
                                   - config
                                   type: object
@@ -2545,6 +2546,12 @@ paths:
                                     drill_name:
                                       x-nullable: true
                                       type: string
+                                    tool_name:
+                                      x-nullable: true
+                                      type: string
+                                    tool_type:
+                                      x-nullable: true
+                                      type: string
                                     tool:
                                       properties:
                                         uid:
@@ -2562,6 +2569,8 @@ paths:
                                       type: array
                                   required:
                                   - drill_name
+                                  - tool_name
+                                  - tool_type
                                   - tool
                                   - config
                                   type: object
@@ -2613,6 +2622,12 @@ paths:
                                     drill_name:
                                       x-nullable: true
                                       type: string
+                                    tool_name:
+                                      x-nullable: true
+                                      type: string
+                                    tool_type:
+                                      x-nullable: true
+                                      type: string
                                     tool:
                                       properties:
                                         uid:
@@ -2630,6 +2645,85 @@ paths:
                                       type: array
                                   required:
                                   - drill_name
+                                  - tool_name
+                                  - tool_type
+                                  - tool
+                                  - config
+                                  type: object
+                                type: array
+                              enum_mappings:
+                                x-nullable: true
+                                properties:
+                                  collection_id:
+                                    x-nullable: true
+                                    type: string
+                                  mappings:
+                                    items:
+                                      type: object
+                                    type: array
+                                  truncated:
+                                    type: boolean
+                                required:
+                                - collection_id
+                                - mappings
+                                - truncated
+                                type: object
+                            required:
+                            - field_name
+                            - display_name
+                            - description
+                            - field_type
+                            - is_show
+                            - drill_config
+                            type: object
+                          type: array
+                        risk_meta_field_config:
+                          description: 风险基本信息字段及其工具绑定
+                          items:
+                            properties:
+                              field_name:
+                                type: string
+                              display_name:
+                                type: string
+                              description:
+                                type: string
+                              field_type:
+                                x-nullable: true
+                                type: string
+                              is_show:
+                                type: boolean
+                              drill_config:
+                                description: 风险归属场景可见的下钻工具及参数绑定
+                                items:
+                                  properties:
+                                    drill_name:
+                                      x-nullable: true
+                                      type: string
+                                    tool_name:
+                                      x-nullable: true
+                                      type: string
+                                    tool_type:
+                                      x-nullable: true
+                                      type: string
+                                    tool:
+                                      properties:
+                                        uid:
+                                          type: string
+                                        version:
+                                          x-nullable: true
+                                          type: integer
+                                      required:
+                                      - uid
+                                      - version
+                                      type: object
+                                    config:
+                                      items:
+                                        type: object
+                                      type: array
+                                  required:
+                                  - drill_name
+                                  - tool_name
+                                  - tool_type
                                   - tool
                                   - config
                                   type: object
@@ -2667,13 +2761,13 @@ paths:
                       - strategy_deleted
                       - strategy_name
                       - strategy_type
-                      - description
                       - risk_level
                       - risk_hazard
                       - risk_guidance
                       - event_basic_field_configs
                       - event_data_field_configs
                       - event_evidence_field_configs
+                      - risk_meta_field_config
                       type: object
                     type: array
                 required:
