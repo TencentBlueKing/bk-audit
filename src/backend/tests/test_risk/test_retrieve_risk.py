@@ -22,6 +22,7 @@ from apps.permission.handlers.actions import ActionEnum
 from services.web.common.constants import ScopeType
 from services.web.databus.constants import (
     ASSET_RISK_BKBASE_RT_ID_KEY,
+    ASSET_RISK_RULE_READY_RT_ID_KEY,
     ASSET_STRATEGY_BKBASE_RT_ID_KEY,
     ASSET_STRATEGY_TAG_BKBASE_RT_ID_KEY,
     ASSET_TICKET_NODE_BKBASE_RT_ID_KEY,
@@ -403,6 +404,45 @@ class TestListRiskResource(TestCase):
         self.assertTrue(any(event_table in sql for sql in sql_log))
         self.assertEqual(data["sql"], sql_log)
         assert_hive_sql(self, sql_log)
+
+    def test_asset_rule_readiness_applies_to_both_queries_only_for_current_table(self):
+        resource = ListRisk()
+        resource._duplicate_event_field_map = {}
+        resource._get_bkbase_table_map()
+        filters = [{"field": "ip", "operator": "=", "value": "127.0.0.1"}]
+        risk_rt = self.bkbase_table_config[ASSET_RISK_BKBASE_RT_ID_KEY]
+        for ready_rt, event_filters, enabled in (
+            ("", filters, False),
+            (True, filters, False),
+            (f"{risk_rt}_other", filters, False),
+            (risk_rt, filters, True),
+            (f"{risk_rt}.doris", filters, True),
+            (risk_rt, [], False),
+        ):
+            with (
+                self.subTest(ready_rt=ready_rt, event_filters=event_filters),
+                mock.patch.object(resource, "_get_configured_table_name", return_value=ready_rt) as get_table,
+                mock.patch(
+                    "bk_resource.api.bk_base.query_sync",
+                    side_effect=[{"list": [{"count": 1}]}, {"list": [{"risk_id": self.risk.risk_id}]}],
+                ),
+            ):
+                _, _, statements = resource.retrieve_via_bkbase(
+                    base_queryset=Risk.objects.filter(pk=self.risk.pk),
+                    request=self._make_request(),
+                    order_fields=["risk_id"],
+                    event_filters=event_filters,
+                    prepend_unsynced=False,
+                )
+                if event_filters:
+                    get_table.assert_called_once_with(config_key=ASSET_RISK_RULE_READY_RT_ID_KEY, fallback="")
+                else:
+                    get_table.assert_not_called()
+                self.assertEqual(len(statements), 2)
+                for sql in statements:
+                    self.assertEqual("base_query.strategy_rule" in sql.replace("`", ""), enabled)
+                    self.assertEqual("other_risk.strategy_rule" in sql.replace("`", ""), enabled)
+                assert_hive_sql(self, statements)
 
     def test_list_risk_via_bkbase_with_event_filters(self):
         sql_log = []
