@@ -139,16 +139,22 @@ class SendRtx(CMSIResource):
         data = super().build_request_data(validated_request_data)
         title = data.get("title")
         if not isinstance(title, str) or not title.strip():
-            data["title"] = self._fallback_title(data.get("content"))
+            title, content = self._extract_fallback_title(data.get("content"))
+            data["title"] = title
+            data["content"] = content
         return data
 
     @staticmethod
-    def _fallback_title(content):
-        for raw_line in str(content or "").splitlines():
+    def _extract_fallback_title(content):
+        raw_content = str(content or "")
+        lines = raw_content.splitlines()
+        for index, raw_line in enumerate(lines):
             line = raw_line.strip().strip("*").strip()
-            if line:
-                return line[:200]
-        return "蓝鲸审计中心"
+            if not line:
+                continue
+            remaining = "\n".join(lines[index + 1 :]).strip()
+            return line[:200], remaining or raw_content
+        return "蓝鲸审计中心", raw_content
 
 
 class SendVoice(CMSIResource):
