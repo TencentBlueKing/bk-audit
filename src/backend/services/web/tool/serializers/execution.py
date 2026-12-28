@@ -31,12 +31,12 @@ from services.web.tool.executor.model import (
     SmartPageExecuteResult,
     ToolVariable,
 )
-from services.web.tool.serializer_fields import (
+from services.web.tool.serializers.fields import (
     ToolContractVariants,
     ToolManagementRequestSerializer,
     parse_api_tool_config,
 )
-from services.web.tool.serializer_history import (
+from services.web.tool.serializers.history import (
     ToolAttachmentMetadataSerializer,
     ToolFileMetadataSerializer,
 )

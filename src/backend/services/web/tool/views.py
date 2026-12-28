@@ -24,9 +24,9 @@ from core.utils.data import (
 from core.view_sets import APIGWViewSet, UserAPIGWViewSet
 from services.web.common.caller_permission import CurrentType
 from services.web.common.constants import ScopeQueryField
+from services.web.tool import openapi  # noqa: F401  注册 Pydantic 配置的 OpenAPI 扩展
 from services.web.tool.exceptions import ToolDoesNotExist
 from services.web.tool.models import Tool
-from services.web.tool.openapi import ToolExecutionAutoSchema
 from services.web.tool.permissions import CallerContextPermission, UseToolPermission
 from services.web.tool.protocol import ExecutionProtocol
 from services.web.tool.resources import ListToolExecutions
@@ -91,8 +91,6 @@ class ToolExecuteContactMixin:
 
 class ToolViewSet(ToolExecuteContactMixin, ResourceViewSet):
     lookup_field = "uid"
-    schema = ToolExecutionAutoSchema()
-    execution_contract_actions = _EXECUTE_ACTIONS
 
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
@@ -199,9 +197,6 @@ class ToolViewSet(ToolExecuteContactMixin, ResourceViewSet):
 
 class ToolExecutionContractViewSet(ResourceViewSet):
     """新入口沿用登录态，并通过同步 HTTP 请求返回领域状态。"""
-
-    schema = ToolExecutionAutoSchema()
-    execution_contract_actions = {"list", "retrieve", "query"}
 
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)

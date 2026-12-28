@@ -65,7 +65,7 @@ def _get(path, query=None, namespace=NAMESPACE):
 def history_scope():
     with (
         patch("services.web.common.scope_permission.Permission") as permission,
-        patch("services.web.tool.resource_history.get_request_username", return_value=OPERATOR),
+        patch("services.web.tool.resources.history.get_request_username", return_value=OPERATOR),
     ):
         first = Scene.objects.create(name="visible execution history")
         second = Scene.objects.create(name="unavailable execution history")

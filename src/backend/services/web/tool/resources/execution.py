@@ -37,7 +37,7 @@ from services.web.tool.permissions import (
     require_tool_management_scope,
 )
 from services.web.tool.protocol import ExecutionProtocol
-from services.web.tool.serializer_execution import (
+from services.web.tool.serializers.execution import (
     ExecuteToolReqSerializer,
     ExecuteToolRespSerializer,
     ToolExecuteDebugResponseSerializer,
@@ -47,7 +47,13 @@ from services.web.tool.serializer_execution import (
 )
 from services.web.tool.tool import recent_tool_usage_manager
 
-from .resource_base import ToolBase
+from .base import (
+    EXECUTION_ERRORS,
+    FORM_INPUT_GUIDE,
+    SINGLE_PERSON_GUIDE,
+    UPSTREAM_GUIDE,
+    ToolBase,
+)
 
 
 def _api_params(params):
@@ -417,6 +423,16 @@ class ExecuteTool(ToolInputPermissionMixin, ToolBase):
 class WebExecuteTool(ExecuteTool):
     """保留同步调用，同时声明 Web 执行扩展协议。"""
 
+    openapi_summary = "执行工具（同步或异步）"
+    openapi_description = (
+        "广场扩展执行在请求体顶层传 scope_type，具体场景或系统还须传 scope_id。仅在页面 URL 携带范围无效。"
+        "同步保留原结果。异步返回审计侧 execution_id、业务状态和即时失败说明 message。"
+        "HTTP 200 不表示任务完成。用原 ID 查询执行详情，不因提交结果未知而自动重发。"
+        f"成功后按 attachments 逐个预览或下载文件。{FORM_INPUT_GUIDE}{SINGLE_PERSON_GUIDE}"
+        f"{UPSTREAM_GUIDE}"
+    )
+    openapi_errors = EXECUTION_ERRORS
+
     RequestSerializer = WebExecuteToolRequestSerializer
     support_data_collect = False
     ResponseSerializer = WebExecuteToolResponseSerializer
@@ -524,6 +540,17 @@ class ToolExecuteDebug(ToolBase):
     - params：与正式执行时一致的入参
     submit 和 poll 返回一次试调样例，full 通过正式执行链路保存结果。
     """
+
+    openapi_summary = "调试 API 工具"
+    openapi_description = (
+        "管理页显式传 params.debug_stage，编辑时传 uid。场景管理传顶层 scene_id，平台管理省略，不使用浏览范围。"
+        "提交试调、轮询试调各发一次请求且不记历史。轮询试调用 poll_params 数组按 position 和 name 各填写一次。"
+        "IEOP 认证的 GET 提交和轮询地址不能自带 app_code、app_secret 或 operator 查询参数。"
+        "完整调试复用执行协议并记录结果。同步完整调试返回 execution_id 时，通过执行详情的 status 和 message 判断最终结果。"
+        f"{FORM_INPUT_GUIDE}{SINGLE_PERSON_GUIDE}"
+        f"{UPSTREAM_GUIDE}"
+    )
+    openapi_errors = EXECUTION_ERRORS
 
     name = gettext_lazy("工具执行调试")
     support_data_collect = False

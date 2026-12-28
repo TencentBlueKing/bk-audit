@@ -176,8 +176,8 @@ class ToolFavoriteTestCase(TestCase):
             request_data.setdefault("scope_type", "scene")
             request_data.setdefault("scope_id", str(self.scene_id))
             with (
-                patch("services.web.tool.resources.ScopePermission.get_scene_ids", return_value=[self.scene_id]),
-                patch("services.web.tool.resources.ScopePermission.get_system_ids", return_value=[]),
+                patch("services.web.tool.resources.tool.ScopePermission.get_scene_ids", return_value=[self.scene_id]),
+                patch("services.web.tool.resources.tool.ScopePermission.get_system_ids", return_value=[]),
             ):
                 response = resource.request(request_data, _request=drf_request)
         else:
@@ -195,7 +195,7 @@ class ToolFavoriteTestCase(TestCase):
 
     def test_favorite_tool_add(self):
         """测试收藏工具"""
-        with patch("services.web.tool.resources.get_request_username", return_value=self.test_user):
+        with patch("services.web.tool.resources.tool.get_request_username", return_value=self.test_user):
             result = FavoriteTool()({"uid": self.tool_1.uid, "favorite": True})
 
         self.assertEqual(result["favorite"], True)
@@ -206,7 +206,7 @@ class ToolFavoriteTestCase(TestCase):
         # 先创建收藏记录
         ToolFavorite.objects.create(tool_uid=self.tool_1.uid, username=self.test_user)
 
-        with patch("services.web.tool.resources.get_request_username", return_value=self.test_user):
+        with patch("services.web.tool.resources.tool.get_request_username", return_value=self.test_user):
             result = FavoriteTool()({"uid": self.tool_1.uid, "favorite": False})
 
         self.assertEqual(result["favorite"], False)
@@ -217,7 +217,7 @@ class ToolFavoriteTestCase(TestCase):
         # 先创建收藏记录
         ToolFavorite.objects.create(tool_uid=self.tool_1.uid, username=self.test_user)
 
-        with patch("services.web.tool.resources.get_request_username", return_value=self.test_user):
+        with patch("services.web.tool.resources.tool.get_request_username", return_value=self.test_user):
             result = FavoriteTool()({"uid": self.tool_1.uid, "favorite": True})
 
         self.assertEqual(result["favorite"], True)
@@ -227,7 +227,7 @@ class ToolFavoriteTestCase(TestCase):
     def test_favorite_tool_idempotent_remove(self):
         """测试重复取消收藏工具（幂等性）"""
         # 不创建收藏记录，直接取消收藏
-        with patch("services.web.tool.resources.get_request_username", return_value=self.test_user):
+        with patch("services.web.tool.resources.tool.get_request_username", return_value=self.test_user):
             result = FavoriteTool()({"uid": self.tool_1.uid, "favorite": False})
 
         self.assertEqual(result["favorite"], False)
@@ -235,18 +235,18 @@ class ToolFavoriteTestCase(TestCase):
 
     def test_favorite_tool_not_exist(self):
         """测试收藏不存在的工具"""
-        with patch("services.web.tool.resources.get_request_username", return_value=self.test_user):
+        with patch("services.web.tool.resources.tool.get_request_username", return_value=self.test_user):
             with self.assertRaises(ToolDoesNotExist):
                 FavoriteTool()({"uid": "non_existent_uid", "favorite": True})
 
     def test_favorite_tool_user_isolation(self):
         """测试不同用户的收藏隔离"""
         # 用户1收藏
-        with patch("services.web.tool.resources.get_request_username", return_value=self.test_user):
+        with patch("services.web.tool.resources.tool.get_request_username", return_value=self.test_user):
             FavoriteTool()({"uid": self.tool_1.uid, "favorite": True})
 
         # 用户2收藏同一工具
-        with patch("services.web.tool.resources.get_request_username", return_value=self.other_user):
+        with patch("services.web.tool.resources.tool.get_request_username", return_value=self.other_user):
             FavoriteTool()({"uid": self.tool_1.uid, "favorite": True})
 
         # 验证两个用户都有收藏记录
@@ -254,7 +254,7 @@ class ToolFavoriteTestCase(TestCase):
         self.assertTrue(ToolFavorite.objects.filter(tool_uid=self.tool_1.uid, username=self.other_user).exists())
 
         # 用户1取消收藏
-        with patch("services.web.tool.resources.get_request_username", return_value=self.test_user):
+        with patch("services.web.tool.resources.tool.get_request_username", return_value=self.test_user):
             FavoriteTool()({"uid": self.tool_1.uid, "favorite": False})
 
         # 验证用户1的收藏被删除，用户2的收藏仍在
@@ -269,7 +269,7 @@ class ToolFavoriteTestCase(TestCase):
         # 收藏 tool_1
         ToolFavorite.objects.create(tool_uid=self.tool_1.uid, username=self.test_user)
 
-        with patch("services.web.tool.resources.get_request_username", return_value=self.test_user):
+        with patch("services.web.tool.resources.tool.get_request_username", return_value=self.test_user):
             data = {"keyword": "", "page": 1, "page_size": 10}
             result = self._call_resource_with_request(ListTool, data)
 
@@ -287,7 +287,7 @@ class ToolFavoriteTestCase(TestCase):
     def test_list_tool_returns_visibility_snapshot(self):
         """测试工具列表返回绑定可见范围快照"""
 
-        with patch("services.web.tool.resources.get_request_username", return_value=self.test_user):
+        with patch("services.web.tool.resources.tool.get_request_username", return_value=self.test_user):
             data = {"keyword": "", "page": 1, "page_size": 10}
             result = self._call_resource_with_request(ListTool, data)
 
@@ -326,7 +326,7 @@ class ToolFavoriteTestCase(TestCase):
         django_request = factory.post('/fake-url/', {"keyword": ""}, format='json')
         drf_request = Request(django_request)
 
-        with patch("services.web.tool.resources.get_request_username", return_value=self.test_user):
+        with patch("services.web.tool.resources.tool.get_request_username", return_value=self.test_user):
             response = ListTool().request({"keyword": ""}, _request=drf_request)
 
         result = response.data if hasattr(response, "data") else response
@@ -356,7 +356,7 @@ class ToolFavoriteTestCase(TestCase):
         # 收藏 tool_2（名称为 Beta，按名称排序应该在后面）
         ToolFavorite.objects.create(tool_uid=self.tool_2.uid, username=self.test_user)
 
-        with patch("services.web.tool.resources.get_request_username", return_value=self.test_user):
+        with patch("services.web.tool.resources.tool.get_request_username", return_value=self.test_user):
             data = {"keyword": "", "page": 1, "page_size": 10}
             result = self._call_resource_with_request(ListTool, data)
 
@@ -372,7 +372,7 @@ class ToolFavoriteTestCase(TestCase):
         # 收藏 tool_1
         ToolFavorite.objects.create(tool_uid=self.tool_1.uid, username=self.test_user)
 
-        with patch("services.web.tool.resources.get_request_username", return_value=self.test_user):
+        with patch("services.web.tool.resources.tool.get_request_username", return_value=self.test_user):
             data = {"keyword": "", "tags": [int(ToolTagsEnum.FAVORITE_TOOLS.value)], "page": 1, "page_size": 10}
             result = self._call_resource_with_request(ListTool, data)
 
@@ -383,7 +383,7 @@ class ToolFavoriteTestCase(TestCase):
     def test_list_tool_filter_by_favorite_tag_empty(self):
         """测试没有收藏时通过收藏虚拟标签筛选返回空"""
 
-        with patch("services.web.tool.resources.get_request_username", return_value=self.test_user):
+        with patch("services.web.tool.resources.tool.get_request_username", return_value=self.test_user):
             data = {"keyword": "", "tags": [int(ToolTagsEnum.FAVORITE_TOOLS.value)], "page": 1, "page_size": 10}
             result = self._call_resource_with_request(ListTool, data)
 
@@ -396,7 +396,7 @@ class ToolFavoriteTestCase(TestCase):
         ToolFavorite.objects.create(tool_uid=self.tool_1.uid, username=self.test_user)
         ToolFavorite.objects.create(tool_uid=self.tool_2.uid, username=self.other_user)
 
-        with patch("services.web.tool.resources.get_request_username", return_value=self.test_user):
+        with patch("services.web.tool.resources.tool.get_request_username", return_value=self.test_user):
             result = self._call_resource_with_request(ListToolTags, {"status": None})
 
         tag_counts = {item["tag_id"]: item["tool_count"] for item in result}
@@ -437,7 +437,7 @@ class ToolFavoriteTestCase(TestCase):
         ToolFavorite.objects.create(tool_uid=self.tool_2.uid, username=self.test_user)
         ToolFavorite.objects.create(tool_uid=other_tool.uid, username=self.test_user)
 
-        with patch("services.web.tool.resources.get_request_username", return_value=self.test_user):
+        with patch("services.web.tool.resources.tool.get_request_username", return_value=self.test_user):
             scope_result = self._call_resource_with_request(ListToolTags, {"status": None})
             status_result = self._call_resource_with_request(ListToolTags, {"status": PanelStatus.PUBLISHED})
 
@@ -454,7 +454,7 @@ class ToolFavoriteTestCase(TestCase):
         # 收藏 tool_1
         ToolFavorite.objects.create(tool_uid=self.tool_1.uid, username=self.test_user)
 
-        with patch("services.web.tool.resources.get_request_username", return_value=self.test_user):
+        with patch("services.web.tool.resources.tool.get_request_username", return_value=self.test_user):
             result = self._call_resource_with_request(GetToolDetail, {"uid": self.tool_1.uid})
 
         self.assertTrue(result["favorite"])
@@ -463,7 +463,7 @@ class ToolFavoriteTestCase(TestCase):
     def test_get_tool_detail_without_favorite(self, _mock_has_action_any_permission):
         """测试工具详情未收藏状态"""
 
-        with patch("services.web.tool.resources.get_request_username", return_value=self.test_user):
+        with patch("services.web.tool.resources.tool.get_request_username", return_value=self.test_user):
             result = self._call_resource_with_request(GetToolDetail, {"uid": self.tool_1.uid})
 
         self.assertFalse(result["favorite"])
@@ -513,7 +513,7 @@ class ToolFavoriteTestCase(TestCase):
         )
 
         # 验证新版本在列表中仍然显示为已收藏
-        with patch("services.web.tool.resources.get_request_username", return_value=self.test_user):
+        with patch("services.web.tool.resources.tool.get_request_username", return_value=self.test_user):
             data = {"keyword": "", "page": 1, "page_size": 10}
             result = self._call_resource_with_request(ListTool, data)
 
@@ -524,14 +524,14 @@ class ToolFavoriteTestCase(TestCase):
         self.assertTrue(tool_1_data["favorite"])  # 收藏状态仍然保留
 
         # 验证详情也返回正确的收藏状态
-        with patch("services.web.tool.resources.get_request_username", return_value=self.test_user):
+        with patch("services.web.tool.resources.tool.get_request_username", return_value=self.test_user):
             detail_result = self._call_resource_with_request(GetToolDetail, {"uid": self.tool_1.uid})
 
         self.assertEqual(detail_result["version"], 2)  # 确认是最新版本
         self.assertTrue(detail_result["favorite"])  # 收藏状态仍然保留
 
         # 验证通过收藏标签筛选也能找到新版本
-        with patch("services.web.tool.resources.get_request_username", return_value=self.test_user):
+        with patch("services.web.tool.resources.tool.get_request_username", return_value=self.test_user):
             data = {"keyword": "", "tags": [int(ToolTagsEnum.FAVORITE_TOOLS.value)], "page": 1, "page_size": 10}
             favorite_result = self._call_resource_with_request(ListTool, data)
 
@@ -547,7 +547,7 @@ class ToolFavoriteTestCase(TestCase):
         # 收藏 tool_1
         ToolFavorite.objects.create(tool_uid=self.tool_1.uid, username=self.test_user)
 
-        with patch("services.web.tool.resources.get_request_username", return_value=self.test_user):
+        with patch("services.web.tool.resources.tool.get_request_username", return_value=self.test_user):
             result = self._call_resource_with_request(ListToolAll, {})
 
         # 验证收藏状态
@@ -567,7 +567,7 @@ class ToolFavoriteTestCase(TestCase):
         self.tool_1.status = PanelStatus.PUBLISHED
         self.tool_1.save(update_fields=["status"])
 
-        with patch("services.web.tool.resources.get_request_username", return_value=self.test_user):
+        with patch("services.web.tool.resources.tool.get_request_username", return_value=self.test_user):
             result = self._call_resource_with_request(ListToolAll, {"status": PanelStatus.PUBLISHED})
 
         self.assertEqual([tool["uid"] for tool in result], [self.tool_1.uid])
@@ -611,13 +611,13 @@ class ToolFavoriteTestCase(TestCase):
         drf_request = Request(django_request)
 
         with (
-            patch("services.web.tool.resources.get_request_username", return_value=self.test_user),
+            patch("services.web.tool.resources.tool.get_request_username", return_value=self.test_user),
             patch(
-                "services.web.tool.resources.ScopePermission.get_scene_ids",
+                "services.web.tool.resources.tool.ScopePermission.get_scene_ids",
                 side_effect=AssertionError("ListToolAll should not check scene permission"),
             ),
             patch(
-                "services.web.tool.resources.ScopePermission.get_system_ids",
+                "services.web.tool.resources.tool.ScopePermission.get_system_ids",
                 side_effect=AssertionError("ListToolAll should not check system permission"),
             ),
         ):
@@ -634,7 +634,7 @@ class ToolFavoriteTestCase(TestCase):
     def test_list_tool_tags_filter_by_status(self):
         """测试工具标签统计支持按上架状态过滤"""
 
-        with patch("services.web.tool.resources.get_request_username", return_value=self.test_user):
+        with patch("services.web.tool.resources.tool.get_request_username", return_value=self.test_user):
             result = self._call_resource_with_request(ListToolTags, {"status": PanelStatus.PUBLISHED})
 
         tag_counts = {item["tag_id"]: item["tool_count"] for item in result}
