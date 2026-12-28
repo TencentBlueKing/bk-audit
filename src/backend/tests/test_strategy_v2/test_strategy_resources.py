@@ -7,8 +7,9 @@ import datetime
 from types import SimpleNamespace
 from unittest import mock
 
+from bk_resource.exceptions import ValidateException
 from django.core.cache import cache, caches
-from django.test import override_settings
+from django.test import SimpleTestCase, override_settings
 from iam.eval.constants import KEYWORD_BK_IAM_PATH
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
@@ -17,6 +18,7 @@ from apps.meta.constants import ConfigLevelChoices
 from apps.meta.models import GlobalMetaConfig, Tag
 from apps.meta.utils.fields import EXTEND_DATA, SNAPSHOT_USER_INFO
 from apps.permission.handlers.resource_types import ResourceEnum
+from core.exception_handler import exception_handler
 from core.observability import start_observation_span
 from services.web.databus.constants import COLLECTOR_PLUGIN_ID
 from services.web.databus.models import CollectorPlugin
@@ -35,6 +37,8 @@ from services.web.strategy_v2.constants import (
 )
 from services.web.strategy_v2.models import LinkTable, Strategy, StrategyTag
 from services.web.strategy_v2.resources import (
+    BulkGetRTFields,
+    GetRTFields,
     GetRTLastData,
     GetRTMeta,
     ListStrategyFields,
@@ -42,6 +46,46 @@ from services.web.strategy_v2.resources import (
 )
 from services.web.strategy_v2.serializers import ListStrategyAllRequestSerializer
 from tests.base import TestCase
+
+
+@override_settings(BKBASE_API_VERSION="v4")
+class RTFieldsRequestTest(SimpleTestCase):
+    @mock.patch("services.web.strategy_v2.resources.enhance_rt_fields", return_value=[])
+    @mock.patch("services.web.strategy_v2.resources.bkbase_metadata.get_rt_fields", return_value=[])
+    def test_invalid_table_id_rejected_before_metadata_lookup(self, get_fields, enhance):
+        for table_id in ("BizRt__11_event", "11_event、11_other", "11_", "event"):
+            with self.subTest(table_id=table_id), self.assertRaises(ValidateException) as error:
+                GetRTFields().request({"table_id": table_id})
+            response = exception_handler(error.exception, {})
+            self.assertEqual(response.status_code, 400)
+            self.assertIn("业务ID_表名", response.data["message"])
+            self.assertNotIn(table_id, response.data["message"])
+        get_fields.assert_not_called()
+        enhance.assert_not_called()
+
+    @mock.patch("services.web.strategy_v2.resources.resource.strategy_v2.get_rt_fields.bulk_request", return_value=[])
+    def test_bulk_rejects_invalid_member_before_dispatch(self, bulk_request):
+        for table_ids in ("11_event,BizRt__11_other", "11_event,,11_other"):
+            with self.subTest(table_ids=table_ids), self.assertRaises(ValidateException):
+                BulkGetRTFields().request({"table_ids": table_ids})
+        bulk_request.assert_not_called()
+
+    @mock.patch(
+        "services.web.strategy_v2.resources.resource.strategy_v2.get_rt_fields.bulk_request", return_value=[[], []]
+    )
+    def test_bulk_keeps_first_occurrence_order(self, bulk_request):
+        result = BulkGetRTFields().request({"table_ids": "11_B,11_a_2,11_B"})
+        bulk_request.assert_called_once_with([{"table_id": "11_B"}, {"table_id": "11_a_2"}])
+        self.assertEqual(result, [{"table_id": "11_B", "fields": []}, {"table_id": "11_a_2", "fields": []}])
+
+    @mock.patch("services.web.strategy_v2.resources.enhance_rt_fields", return_value=[])
+    @mock.patch("services.web.strategy_v2.resources.bkbase_metadata.get_rt_fields", return_value=[])
+    def test_valid_ids_pass_through_unchanged(self, get_fields, enhance):
+        for version, table_id in (("v4", "11_event_2"), ("v3", "legacy_rt")):
+            with self.subTest(version=version), override_settings(BKBASE_API_VERSION=version):
+                self.assertEqual(GetRTFields().request({"table_id": table_id}), [])
+                get_fields.assert_called_with(result_table_id=table_id)
+                enhance.assert_called_with([], table_id)
 
 
 class StrategyResourcesTest(TestCase):
@@ -401,6 +445,7 @@ class StrategyResourcesTest(TestCase):
         mock_get_sensitivity_info.assert_called_once()
         mock_enhance_fields.assert_called_once()
 
+    @override_settings(BKBASE_API_VERSION="v3")
     @mock.patch("strategy_v2.resources.resource.strategy_v2.get_rt_fields.bulk_request")
     def test_bulk_get_rt_fields_aligns_results(self, mock_bulk_request):
         mock_bulk_request.return_value = [
