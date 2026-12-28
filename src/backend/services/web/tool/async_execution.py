@@ -4,11 +4,13 @@ import hmac
 import json
 import time
 from datetime import timedelta
+from typing import Any
 
 import requests
 from billiard.exceptions import SoftTimeLimitExceeded
 from bkcrypto.constants import SymmetricCipherType, SymmetricMode
 from bkcrypto.contrib.django.ciphers import get_symmetric_cipher
+from bkcrypto.symmetric.ciphers import SymmetricCipher
 from blueapps.utils.logger import logger
 from django.conf import settings
 from django.utils import timezone
@@ -16,13 +18,16 @@ from django.utils.translation import gettext
 
 from core.exceptions import ApiResultError
 from core.utils.tool_errors import upstream_error, upstream_failed
+from services.web.common.scope_permission import ScopeContext
 from services.web.tool.constants import (
     INVALID_POLL_PATH_MESSAGE,
     ApiConfig,
     ApiDebugStage,
     ApiPollingParameterSource,
+    ApiPollRequest,
     ApiPollResponse,
     ApiResultKind,
+    ApiToolConfig,
     ApiToolTrialConfig,
     ApiVariablePosition,
     IEOPAuthItem,
@@ -47,16 +52,18 @@ from services.web.tool.executions import (
 )
 from services.web.tool.executor.auth import AuthHandlerFactory
 from services.web.tool.executor.http_response import (
+    ApiHttpPayload,
     ApiHttpPayloadError,
     parse_http_payload,
 )
+from services.web.tool.executor.model import APIToolExecuteParams
 from services.web.tool.executor.tool import ApiToolExecutor
 from services.web.tool.models import ToolExecution
 from services.web.tool.observability import report_execution_stage
 from services.web.tool.protocol import ExecutionProtocol
 
 
-def _poll_cipher():
+def _poll_cipher() -> SymmetricCipher:
     """复用应用密钥，使用用途标签派生快照专用密钥。"""
     if not settings.SECRET_KEY:
         raise ValueError("Missing application key")
@@ -71,7 +78,8 @@ def _poll_cipher():
 _MISSING = object()
 
 
-def _path_value(value, path):
+def _path_value(value: Any, path: str) -> Any:
+    """按点分路径读取上游 JSON。字段缺失与字段值为 null 的业务含义不同。"""
     for part in path.split("."):
         if isinstance(value, dict):
             value = value.get(part, _MISSING)
@@ -82,7 +90,7 @@ def _path_value(value, path):
     return value
 
 
-def _request_parameter(values, position, name, value):
+def _request_parameter(values: dict, position: ApiVariablePosition, name: str, value: Any) -> None:
     if position == ApiVariablePosition.PATH:
         if not is_valid_poll_path_value(value):
             raise ValueError(str(INVALID_POLL_PATH_MESSAGE))
@@ -93,7 +101,7 @@ def _request_parameter(values, position, name, value):
         values["params" if position == ApiVariablePosition.QUERY else "json"][name] = value
 
 
-def _poll_request_parameters(poll_request, parameters, origin):
+def _poll_request_parameters(poll_request: ApiPollRequest, parameters: dict, origin: tuple) -> dict:
     """试调和正式轮询从同一组位置与名称构造请求，认证只发往提交接口的来源。"""
     if api_request_origin(poll_request.url) != tuple(origin):
         raise ValueError("Invalid polling origin")
@@ -108,12 +116,15 @@ def _poll_request_parameters(poll_request, parameters, origin):
     return outputs
 
 
-def build_poll_request(api_config, poll_request, parameters, *, origin, operator):
+def build_poll_request(
+    api_config: ApiConfig, poll_request: ApiPollRequest, parameters: dict, *, origin: tuple, operator: str
+) -> dict:
     outputs = _poll_request_parameters(poll_request, parameters, origin)
     return _authenticate_poll(api_config, poll_request.method, outputs, operator)
 
 
-def _authenticate_poll(api_config, method, outputs, operator):
+def _authenticate_poll(api_config: ApiConfig, method: str, outputs: dict, operator: str) -> dict:
+    """每次发送前重新生成认证头，避免在长任务中复用已过期的签名。"""
     auth_config = api_config.auth_config
     if isinstance(auth_config, IEOPAuthItem) and not auth_config.config.operator:
         # Worker 无 Web 请求上下文，未显式配置 operator 时用提交人的身份重新签名。
@@ -130,8 +141,11 @@ def _authenticate_poll(api_config, method, outputs, operator):
     }
 
 
-def _poll_snapshot(config, payload, request, username):
-    """受理时提取轮询所需字段，后续按本次快照查询原任务。"""
+def _poll_snapshot(config: ApiToolConfig, payload: Any, request: dict, username: str) -> dict:
+    """提交时固定任务标识、映射结果和认证配置，编辑工具不会改变在途任务。
+
+    payload 是上游提交回包的 JSON 值。快照包含认证信息，由调用方加密后写入执行记录。
+    """
     polling = config.output_config.polling
     upstream_id = _path_value(payload, polling.task_id_path) if polling else None
     if type(upstream_id) not in (str, int) or not str(upstream_id).strip():
@@ -160,7 +174,7 @@ def _poll_snapshot(config, payload, request, username):
     }
 
 
-def _async_response(execution, fallback):
+def _async_response(execution: ToolExecution, fallback: ToolExecutionStatus) -> dict:
     # 提交线程与到期扫描可能同时写入，回包读数据库已经确认的状态。
     status, message = ToolExecution.objects.filter(pk=execution.pk).values_list("status", "message").first() or (
         fallback,
@@ -176,7 +190,18 @@ def _async_response(execution, fallback):
     }
 
 
-def execute_api_tool(executor, params, *, namespace, tool_uid, username, scope, source, record_history, protocol=None):
+def execute_api_tool(
+    executor: ApiToolExecutor,
+    params: dict | APIToolExecuteParams,
+    *,
+    namespace: str,
+    tool_uid: str,
+    username: str,
+    scope: ScopeContext | None,
+    source: str,
+    record_history: bool,
+    protocol: ExecutionProtocol | None = None
+) -> dict:
     """根据调用方已校验的配置和范围执行 API 工具。"""
     options = dict(namespace=namespace, tool_uid=tool_uid, username=username, scope=scope, source=source)
     if protocol is None:
@@ -187,7 +212,16 @@ def execute_api_tool(executor, params, *, namespace, tool_uid, username, scope, 
     return execute_sync(executor, params, record_history=record_history, **options)
 
 
-def submit_async(executor, params, *, namespace, tool_uid, username, scope, source):
+def submit_async(
+    executor: ApiToolExecutor,
+    params: dict | APIToolExecuteParams,
+    *,
+    namespace: str,
+    tool_uid: str,
+    username: str,
+    scope: ScopeContext | None,
+    source: str
+) -> dict:
     """先持久化本地尝试，受理请求只发送一次。"""
     request = executor.prepare_request(params)
     try:
@@ -258,7 +292,16 @@ def submit_async(executor, params, *, namespace, tool_uid, username, scope, sour
     return _async_response(execution, ToolExecutionStatus.SUBMIT_UNKNOWN)
 
 
-def _finish_poll_failure(execution, message, *, stage="poll_outcome", outcome="failed", error=None, http_status=None):
+def _finish_poll_failure(
+    execution: ToolExecution,
+    message: str,
+    *,
+    stage: str = "poll_outcome",
+    outcome: str = "failed",
+    error: Exception | None = None,
+    http_status: int | None = None
+) -> None:
+    """只有成功写入终态的 Worker 才上报，避免重复投递导致重复计数。"""
     if not finish_execution(execution, ToolExecutionStatus.FAILED, message=message):
         return
     report_execution_stage(stage, outcome, using=execution._state.db)
@@ -275,7 +318,7 @@ def _finish_poll_failure(execution, message, *, stage="poll_outcome", outcome="f
     )
 
 
-def _finish_poll_timeout(execution, *, requested=True):
+def _finish_poll_timeout(execution: ToolExecution, *, requested: bool = True) -> None:
     if finish_execution(execution, ToolExecutionStatus.TIMED_OUT, message=gettext("等待上游任务超时")):
         # 请求前已到期的任务只统计执行终态，与扫描收敛的口径一致。
         if requested:
@@ -286,7 +329,7 @@ def _finish_poll_timeout(execution, *, requested=True):
         )
 
 
-def _retry_poll(execution, snapshot, stage):
+def _retry_poll(execution: ToolExecution, snapshot: dict, stage: str) -> None:
     """暂时不可用时只更新下次到期时间，由下一轮扫描查询同一个任务。"""
     now = timezone.now()
     if now >= execution.deadline_at:
@@ -305,7 +348,7 @@ def _retry_poll(execution, snapshot, stage):
         )
 
 
-def _poll_result(payload, rules):
+def _poll_result(payload: Any, rules: ApiPollResponse) -> Any:
     """默认保留完整 JSON。已有工具显式选择了结果路径时才取子树。"""
     if not rules.result_path:
         return payload
@@ -315,8 +358,12 @@ def _poll_result(payload, rules):
     return result
 
 
-def poll_execution(execution_id):
-    """单条执行锁减少重复请求，数据库决定此轮是否到期及可发布。"""
+def poll_execution(execution_id: int) -> None:
+    """每次只查询一次已受理的任务，调度器负责后续派发。
+
+    截止时间优先。明确的业务失败可以来自非 2xx 回包，查询中断则按原间隔继续。
+    只有本轮成功写入终态才能发布附件，其他路径均需清理临时产物。
+    """
     now = timezone.now()
     execution = dispatched_poll(execution_id, now)
     if execution is None:
@@ -350,7 +397,7 @@ def poll_execution(execution_id):
     # 在本轮收到响应前发生异常时，不沿用上一次轮询的正文。
     execution.context_data.pop("poll", None)
 
-    def save_poll(payload=None, error=None):
+    def save_poll(payload: ApiHttpPayload | None = None, error: Exception | None = None) -> None:
         record_exchange(
             execution,
             "poll",
@@ -420,7 +467,7 @@ def poll_execution(execution_id):
             pending.discard()
 
 
-def execute_debug_trial(config, params, stage, username):
+def execute_debug_trial(config: dict, params: dict | APIToolExecuteParams, stage: ApiDebugStage, username: str) -> dict:
     """单步试调只采样响应字段和文件元数据，完整调试负责持久化产物。"""
     if stage == ApiDebugStage.SUBMIT:
         # 此时编辑器正在采样提交回包，尚未生成完整的输出及分页配置。

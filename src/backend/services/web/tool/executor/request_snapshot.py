@@ -1,4 +1,6 @@
 """只保护后台排查用的请求副本，不改写上游响应。"""
+from typing import Any
+
 from werkzeug.http import parse_dict_header
 
 from core.sensitive import REDACTED, scrub
@@ -39,12 +41,12 @@ _CREDENTIAL_HEADER_SUFFIXES = (
 )
 
 
-def _configured_credentials(auth_config):
+def _configured_credentials(auth_config: dict) -> set[str]:
     config = auth_config.get("config") or {}
     return {config[key] for key in ("bk_app_secret", "app_secret", "secret_id", "secret_key") if config.get(key)}
 
 
-def _request_credentials(request, auth_config):
+def _request_credentials(request: dict, auth_config: dict) -> tuple[set[str], list[str]]:
     """收集请求中实际使用的凭据，防止其他参数重复携带认证值。"""
     fields = set(_CREDENTIAL_FIELDS)
     configured = _configured_credentials(auth_config)
@@ -73,10 +75,15 @@ def _request_credentials(request, auth_config):
     return fields, sorted(credentials, key=len, reverse=True)
 
 
-def protect_request(params, request, auth_config):
+def protect_request(params: dict, request: dict, auth_config: dict) -> dict:
+    """从认证后的请求识别凭据，只复制需要留存的参数。
+
+    params 已排除请求头等内部信息。仍需按值检查嵌套参数，避免同一凭据以其他键名重复出现。
+    不修改用于实际调用的 request，也不处理三方响应。
+    """
     fields, credentials = _request_credentials(request, auth_config)
 
-    def protect(value):
+    def protect(value: Any) -> Any:
         if isinstance(value, dict):
             return {key: REDACTED if key.lower() in fields else protect(item) for key, item in value.items()}
         if isinstance(value, list):

@@ -104,8 +104,12 @@ def _cast_bind_scalar_value(value: Any, bind_output_type: SmartPageBindOutputTyp
     raise SmartPageSqlTemplateRenderError(detail=f"output_type {bind_output_type} 不支持")
 
 
-def _render_bind_value(value: Any, output_type: Optional[str] = None, *, quote_scalar_strings=False) -> str:
-    """将模板参数渲染为 SQL 片段，列表场景按项拼接。"""
+def _render_bind_value(value: Any, output_type: Optional[str] = None, *, quote_scalar_strings: bool = False) -> str:
+    """智能页面由模板写引号，平台数据源由 bind 按标量类型补引号。
+
+    例如字符串条件在智能页面写作 '{{ bind("name") }}'，平台数据源写作 {{ bind("name") }}。
+    列表仍逐项判断类型，避免改变已有 IN 子句的渲染结果。
+    """
     bind_output_type = _normalize_bind_output_type(output_type)
 
     if isinstance(value, (list, tuple, set)):
@@ -156,7 +160,7 @@ def _date_format_for_render():
 
 
 def render_sql_template(
-    sql_template: str, params: dict, *, quote_scalar_strings=False, enable_date_format=False
+    sql_template: str, params: dict, *, quote_scalar_strings: bool = False, enable_date_format: bool = False
 ) -> str:
     """
     使用 Jinja2 SandboxedEnvironment 渲染 SQL 模板。

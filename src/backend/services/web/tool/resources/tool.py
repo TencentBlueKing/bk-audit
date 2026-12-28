@@ -22,22 +22,18 @@ import traceback
 from collections import defaultdict
 
 # bk_resource 同时发现本模块中的公共函数，保留原注册项目。
-from copy import deepcopy  # noqa: F401
 from typing import List
 
 from bk_resource import Resource, resource
-from bk_resource.utils.common_utils import get_md5  # noqa: F401
 from blueapps.utils.logger import logger
 from django.db import transaction
 from django.db.models import Count, Exists, OuterRef, Q
-from django.utils.translation import gettext  # noqa: F401
 from django.utils.translation import gettext_lazy
 from pydantic import ValidationError
 from pypinyin import lazy_pinyin
 
 from api.bk_base.constants import UserAuthActionEnum
 from api.bk_base.serializers import UserAuthCheckRespSerializer
-from apps.audit.resources import AuditMixinResource  # noqa: F401
 from apps.meta.constants import NO_TAG_ID, NO_TAG_NAME
 from apps.meta.handlers.tag_binding import sync_resource_tags
 from apps.meta.models import EnumMappingRelatedType, System, Tag
@@ -56,9 +52,6 @@ from services.web.common.caller_permission import (
 )
 from services.web.common.constants import BindingResourceType, ScopeType
 from services.web.common.scope_permission import ScopeContext, ScopePermission
-from services.web.scene.binding_validation import (  # noqa: F401
-    assert_binding_relation_integrity,
-)
 from services.web.scene.constants import (
     BindingType,
     PanelStatus,
@@ -79,9 +72,7 @@ from services.web.strategy_v2.serializers import (
     EnumMappingByCollectionKeysWithCallerSerializer,
     EnumMappingByCollectionWithCallerSerializer,
 )
-from services.web.tool.async_execution import execute_api_tool  # noqa: F401
-from services.web.tool.async_execution import execute_debug_trial  # noqa: F401
-from services.web.tool.constants import (  # noqa: F401
+from services.web.tool.constants import (
     ApiToolConfig,
     DataSearchConfigTypeEnum,
     SQLDataSearchConfig,
@@ -89,17 +80,13 @@ from services.web.tool.constants import (  # noqa: F401
     ToolTagsEnum,
     ToolTypeEnum,
     api_tool_has_dynamic_fields,
-    api_tool_requires_extended_execution,
 )
 from services.web.tool.data_sources import ToolDataSources
-from services.web.tool.exceptions import ToolExecutionUnavailable  # noqa: F401
 from services.web.tool.exceptions import DataSearchTablePermission
 from services.web.tool.exceptions import (
     ToolDataSourceDoesNotExist as _ToolDataSourceDoesNotExist,
 )
 from services.web.tool.exceptions import ToolDoesNotExist, ToolTypeNotSupport
-from services.web.tool.executions import attachment_response  # noqa: F401
-from services.web.tool.executions import execution_detail  # noqa: F401
 from services.web.tool.executions import adopted_debug_execution
 from services.web.tool.models import Tool, ToolFavorite, ToolTag
 from services.web.tool.serializers import (
@@ -133,31 +120,13 @@ from services.web.tool.serializers import (
     UserQueryTableAuthCheckReqSerializer,
 )
 from services.web.tool.tasks import update_bkvision_config
-from services.web.tool.tool import get_blocking_strategy_names  # noqa: F401
 from services.web.tool.tool import (
     attach_strategy_refs,
     create_tool_with_config,
     recent_tool_usage_manager,
 )
 
-from .resource_base import ToolBase
-from .resource_data_sources import (
-    GetToolInputVariableCandidates,
-    ListToolDataSources,
-    QueryToolDataSource,
-)
-from .resource_execution import (
-    ExecuteTool,
-    ExecuteToolAPIGW,
-    MCPExecuteTool,
-    ToolExecuteDebug,
-    WebExecuteTool,
-)
-from .resource_history import (
-    DownloadToolExecutionAttachment,
-    GetToolExecution,
-    ListToolExecutions,
-)
+from .base import ToolBase
 
 # Keep the prior resource-level exception import available to callers.
 ToolDataSourceDoesNotExist = _ToolDataSourceDoesNotExist
@@ -1807,20 +1776,3 @@ class PublishSceneScopeTool(ToolBase):
         tool.status = new_status
         tool.save(update_fields=["status"])
         return tool
-
-
-# bk_resource 以类的模块路径分派旧异步任务并记录审计标识。
-for _resource in (
-    ExecuteTool,
-    WebExecuteTool,
-    MCPExecuteTool,
-    ExecuteToolAPIGW,
-    ToolExecuteDebug,
-    ListToolExecutions,
-    GetToolExecution,
-    DownloadToolExecutionAttachment,
-    GetToolInputVariableCandidates,
-    ListToolDataSources,
-    QueryToolDataSource,
-):
-    _resource.__module__ = __name__

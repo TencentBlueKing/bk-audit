@@ -3,6 +3,7 @@ import json
 import math
 import re
 import time
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from io import BytesIO
@@ -10,6 +11,7 @@ from itertools import chain
 from pathlib import PurePosixPath
 from tempfile import SpooledTemporaryFile
 from threading import BoundedSemaphore
+from typing import Any, BinaryIO
 
 import requests
 from django.conf import settings
@@ -20,6 +22,7 @@ from werkzeug.http import parse_options_header
 from werkzeug.sansio.multipart import (
     Data,
     Epilogue,
+    Event,
     Field,
     File,
     MultipartDecoder,
@@ -56,8 +59,11 @@ _FILE_SLOTS = BoundedSemaphore(settings.API_TOOL_ATTACHMENT_CONCURRENCY)
 _DEFAULT_FILENAMES = {**_STANDALONE_FILES, "application/json": "result.json", "text/html": "report.html"}
 
 
+FileHandler = Callable[[BinaryIO, dict], None]
+
+
 class ApiHttpPayloadError(Exception):
-    """A safe, user-facing payload failure with a transient retry hint."""
+    """可返回给用户的解析错误。retryable 只用于已受理任务的下次查询。"""
 
     def __init__(self, message, *, retryable=False):
         super().__init__(message)
@@ -66,6 +72,8 @@ class ApiHttpPayloadError(Exception):
 
 @dataclass
 class ApiHttpPayload:
+    """解析结果只持有 JSON 和文件元数据，文件正文通过回调转存。"""
+
     kind: ApiResultKind | None
     result: object = None
     attachments: list[dict] = field(default_factory=list)
@@ -73,7 +81,7 @@ class ApiHttpPayload:
     json_bytes: int | None = None
 
 
-def read_legacy_sync_json(response):
+def read_legacy_sync_json(response: requests.Response) -> ApiHttpPayload:
     """旧执行按 Requests 的字符集和 JSON 语义处理响应。"""
     try:
         return ApiHttpPayload(ApiResultKind.JSON, response.json())
@@ -81,13 +89,14 @@ def read_legacy_sync_json(response):
         return _non_json_payload(response)
 
 
-def _non_json_payload(response):
+def _non_json_payload(response: requests.Response) -> ApiHttpPayload:
     return ApiHttpPayload(
         None, non_json_excerpt=(response.text or "")[: settings.API_TOOL_EXECUTE_DEFAULT_MAX_RETURN_CHAR]
     )
 
 
-def legacy_sync_result(status_code, payload):
+def legacy_sync_result(status_code: int, payload: ApiHttpPayload) -> ApiToolExecuteResult:
+    """保留旧同步工具对非 JSON 响应的错误类型和正文摘要。"""
     return ApiToolExecuteResult(
         status_code=status_code,
         result=payload.result,
@@ -96,11 +105,11 @@ def legacy_sync_result(status_code, payload):
     )
 
 
-def _file_limits(scope):
+def _file_limits(scope: str) -> int:
     return settings.API_TOOL_ATTACHMENT_MAX_FILE_BYTES if scope == "file" else settings.API_TOOL_HTTP_MAX_JSON_BYTES
 
 
-def iter_http_body(response, *, deadline, timeout_error):
+def iter_http_body(response: requests.Response, *, deadline: float | None, timeout_error: Exception) -> Iterator[bytes]:
     """在读体前、读体后及 EOF 校验绝对时限，协作式网络读取还可被截止时间打断。"""
     chunks = iter(response.iter_content(chunk_size=_READ_SIZE))
     cooperative_socket = deadline is not None and monkey.is_module_patched("socket")
@@ -118,7 +127,8 @@ def iter_http_body(response, *, deadline, timeout_error):
             yield chunk
 
 
-def _chunks(response, deadline):
+def _chunks(response: requests.Response, deadline: float | None) -> Iterator[bytes]:
+    """解压后的字节数才是本次实际消耗，不能只依赖 Content-Length。"""
     total = 0
     try:
         timeout_error = ApiHttpPayloadError(gettext("读取上游结果超时"), retryable=True)
@@ -131,7 +141,7 @@ def _chunks(response, deadline):
         raise ApiHttpPayloadError(gettext("读取上游结果中断"), retryable=True) from None
 
 
-def _read_spool(spool, limit, chunk, length):
+def _read_spool(spool: BinaryIO, limit: int, chunk: bytes, length: int) -> int:
     length += len(chunk)
     if length > limit:
         raise ApiHttpPayloadError(gettext("上游文件或 JSON 结果大小超出限制"))
@@ -139,7 +149,7 @@ def _read_spool(spool, limit, chunk, length):
     return length
 
 
-def normalize_filename(original, media_type):
+def normalize_filename(original: str | None, media_type: str) -> str:
     if original:
         filename = PurePosixPath(original.replace("\\", "/")).name
         filename = "".join(char for char in filename if char.isprintable()).strip()[:255]
@@ -148,14 +158,14 @@ def normalize_filename(original, media_type):
     return _DEFAULT_FILENAMES.get(media_type, "report.bin")
 
 
-def _content_type(value):
+def _content_type(value: str) -> tuple[str, str]:
     media_type, _ = parse_options_header(value)
     if not _MEDIA_TYPE.fullmatch(media_type) or len(value) > 255 or any(ord(char) < 32 for char in value):
         return "application/octet-stream", "application/octet-stream"
     return media_type.lower(), value
 
 
-def _file_metadata(headers, size):
+def _file_metadata(headers: Mapping[str, str], size: int) -> dict:
     media_type, content_type = _content_type(headers.get("Content-Type", "application/octet-stream"))
     _, options = parse_options_header(headers.get("Content-Disposition", ""))
     return {
@@ -165,7 +175,8 @@ def _file_metadata(headers, size):
     }
 
 
-def _read_attachment(spool, headers, size, on_file):
+def _read_attachment(spool: BinaryIO, headers: Mapping[str, str], size: int, on_file: FileHandler | None) -> dict:
+    """试调只取元数据。完整执行必须在回调返回前读完文件，随后临时文件会关闭。"""
     metadata = _file_metadata(headers, size)
     if on_file is not None:
         spool.seek(0)
@@ -173,7 +184,7 @@ def _read_attachment(spool, headers, size, on_file):
     return metadata
 
 
-def _read_json(raw):
+def _read_json(raw: bytes | bytearray) -> Any:
     try:
         return json.loads(raw, parse_constant=_finite_float, parse_float=_finite_float)
     except (UnicodeDecodeError, ValueError, RecursionError):
@@ -188,7 +199,7 @@ def _finite_float(value: str) -> float:
     return number
 
 
-def _read_sync_json(raw, encoding):
+def _read_sync_json(raw: bytes | bytearray, encoding: str | None) -> ApiHttpPayload:
     # 只把已限量读取的响应体交给 Requests，复用旧同步执行的字符集检测和 JSON 解码。
     buffered = requests.Response()
     buffered.encoding = encoding
@@ -206,7 +217,8 @@ def _read_sync_json(raw, encoding):
             raise ApiHttpPayloadError(gettext("上游返回无效的 JSON")) from None
 
 
-def _decode_events(chunks, boundary):
+def _decode_events(chunks: Iterable[bytes], boundary: bytes) -> Iterator[Event]:
+    """最后向解码器发送 EOF，区分连接提前断开与已经读到的非法分段。"""
     # 各个分片的文件内容写入临时文件，内存只缓存解码器正在处理的边界与头部。
     decoder = MultipartDecoder(
         boundary, max_form_memory_size=_READ_SIZE * 2, max_parts=settings.API_TOOL_ATTACHMENT_MAX_FILES + 1
@@ -228,7 +240,8 @@ def _decode_events(chunks, boundary):
     raise ApiHttpPayloadError(gettext("上游 Multipart 缺少结束边界"))
 
 
-def _parse_multipart(chunks, boundary, on_file):
+def _parse_multipart(chunks: Iterable[bytes], boundary: str | None, on_file: FileHandler | None) -> ApiHttpPayload:
+    """按分段顺序消费，任一时刻只缓冲一个文件。JSON 结果允许为 null，故用字节数判断是否已有结果。"""
     if not boundary or not _MIME_BOUNDARY.fullmatch(boundary) or boundary.endswith(" "):
         raise ApiHttpPayloadError(gettext("上游 Multipart 缺少有效边界"))
     attachments = []
@@ -277,7 +290,13 @@ def _parse_multipart(chunks, boundary, on_file):
     return ApiHttpPayload(kind, result, attachments, json_bytes=json_bytes)
 
 
-def parse_http_payload(response, *, on_file=None, deadline=None, legacy_sync_json=False):
+def parse_http_payload(
+    response: requests.Response,
+    *,
+    on_file: FileHandler | None = None,
+    deadline: float | None = None,
+    legacy_sync_json: bool = False
+) -> ApiHttpPayload:
     """根据 HTTP 状态和头部识别结果类型，逐个文件交给回调并释放临时文件。"""
     content_type = response.headers.get("Content-Type", "")
     media_type, options = parse_options_header(content_type)
@@ -289,6 +308,7 @@ def parse_http_payload(response, *, on_file=None, deadline=None, legacy_sync_jso
     # 有些旧接口将 JSON 标为 text/plain，显式附件仍按文件处理。
     try_plain_json = legacy_sync_json and media_type == "text/plain" and disposition.lower() != "attachment"
     chunks = _chunks(response, deadline)
+    # 仅附件占用并发槽，避免大文件并行转存耗尽临时磁盘，普通 JSON 不受此限制。
     slot = _FILE_SLOTS if multipart or file_response else nullcontext()
     if slot is _FILE_SLOTS and not slot.acquire(blocking=False):
         raise ApiHttpPayloadError(gettext("附件处理繁忙，请稍后重试"), retryable=True)

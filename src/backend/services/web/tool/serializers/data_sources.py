@@ -5,7 +5,7 @@ from rest_framework import serializers
 
 from services.web.common.serializers import OptionalScopeQuerySerializer
 from services.web.tool.constants import FieldCategory
-from services.web.tool.serializer_fields import ToolManagementRequestSerializer
+from services.web.tool.serializers.fields import ToolManagementRequestSerializer
 
 
 class ToolDataSourceListRequestSerializer(ToolManagementRequestSerializer):

@@ -10,7 +10,7 @@ from services.web.tool.execution_history import (
     attachment_response,
     execution_detail,
 )
-from services.web.tool.serializer_history import (
+from services.web.tool.serializers.history import (
     ToolExecutionAttachmentRequestSerializer,
     ToolExecutionDetailRequestSerializer,
     ToolExecutionDetailResponseSerializer,
@@ -18,7 +18,7 @@ from services.web.tool.serializer_history import (
     ToolExecutionListRequestSerializer,
 )
 
-from .resource_base import _ToolExecutionContractResource
+from .base import EXECUTION_ERRORS, _ToolExecutionContractResource
 
 
 class _ToolExecutionReadResource(_ToolExecutionContractResource):
@@ -30,6 +30,9 @@ class _ToolExecutionReadResource(_ToolExecutionContractResource):
 
 class ListToolExecutions(_ToolExecutionReadResource):
     """List the current user's visible API-tool history."""
+
+    openapi_summary = "查询执行历史"
+    openapi_description = "仅返回当前登录人的可访问记录。按 source、工具和范围筛选。默认按提交时间倒序。用 sort=-duration_ms,-submitted_at 按耗时倒序，再按提交时间倒序。"
 
     name = gettext_lazy("查询工具执行历史")
     RequestSerializer = ToolExecutionListRequestSerializer
@@ -56,6 +59,13 @@ class ListToolExecutions(_ToolExecutionReadResource):
 class GetToolExecution(_ToolExecutionReadResource):
     """Get a visible execution by its public UUID."""
 
+    openapi_summary = "查看或恢复一次执行"
+    openapi_description = (
+        "切页或刷新后读同一个 execution_id。提交中或处理中继续读取；成功展示结果和附件；"
+        "失败、超时或提交结果未知不自动重发。"
+        "异步成功默认保留完整 JSON，显式配置 result_path 时仅提取展示结果。upstream_response 保留预算内的提交及最近轮询原文。"
+    )
+
     name = gettext_lazy("查询工具执行详情")
     RequestSerializer = ToolExecutionDetailRequestSerializer
     ResponseSerializer = ToolExecutionDetailResponseSerializer
@@ -68,6 +78,11 @@ class GetToolExecution(_ToolExecutionReadResource):
 
 class DownloadToolExecutionAttachment(_ToolExecutionReadResource):
     """Download an attachment after checking its parent execution."""
+
+    openapi_summary = "下载或预览执行附件"
+    openapi_description = "按执行归属和当前权限校验。成功返回文件字节，缺省为下载，错误仍为 JSON。export_formats 包含 pdf 时可传 export_format=pdf 下载 PDF。"
+    openapi_errors = {**EXECUTION_ERRORS, "500": "读取或校验已授权的附件失败"}
+    openapi_binary_media_types = ("application/octet-stream", "application/pdf")
 
     name = gettext_lazy("读取工具执行附件")
     RequestSerializer = ToolExecutionAttachmentRequestSerializer

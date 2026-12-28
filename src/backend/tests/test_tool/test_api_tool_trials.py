@@ -283,7 +283,7 @@ def test_editing_display_purpose_preserves_an_adopted_sample_for_another_editor(
 
     updated = deepcopy(stored.config)
     with (
-        patch("services.web.tool.resources.get_request_username", return_value=editor.username),
+        patch("services.web.tool.resources.tool.get_request_username", return_value=editor.username),
         patch("apps.permission.handlers.service.PermissionService.is_allowed", return_value=True),
     ):
         response = edit(updated, display_purpose="analysis", description="Renamed metadata")
@@ -309,7 +309,7 @@ def test_editing_display_purpose_preserves_an_adopted_sample_for_another_editor(
     assert current.config == stored.config
     assert current.config["output_config"]["last_debug_execution_id"] == str(record_id)
     updated["output_config"].update(enable_grouping=True, groups=[{"name": "New group"}])
-    with patch("services.web.tool.resources.get_request_username", return_value=editor.username):
+    with patch("services.web.tool.resources.tool.get_request_username", return_value=editor.username):
         changed = resources.UpdatePlatformSceneTool().request({"uid": uid, "namespace": NAMESPACE, "config": updated})
     assert changed["version"] == original_version + 1
     assert Tool.last_version_tool(uid).config["output_config"]["last_debug_execution_id"] == str(record_id)
