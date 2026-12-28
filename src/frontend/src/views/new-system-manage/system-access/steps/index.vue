@@ -57,6 +57,7 @@
         v-if="Number(curStep) === 1"
         class="footer-btn">
         <bk-button
+          :loading="creatingSystem"
           theme="primary"
           @click="handlerStep1Submit">
           {{ t("提交并下一步") }}
@@ -139,6 +140,7 @@
   import { useRoute, useRouter } from 'vue-router';
 
   import MetaManageService from '@service/meta-manage';
+  import RootManageService from '@service/root-manage';
 
   import SystemModel from '@model/meta/system';
 
@@ -201,7 +203,20 @@
   // 创建系统
   const {
     run: fetchSystemCreated,
-  } = useRequest(MetaManageService.fetchSystemCreated, {
+    loading: creatingSystem,
+  } = useRequest(async (params) => {
+    const system = await MetaManageService.fetchSystemCreated(params);
+    // 首次自助注册后，路由守卫需要读取创建者新获得的系统管理员角色。
+    if (route.query.fromLanding === 'true') {
+      try {
+        await RootManageService.getUserPermission();
+      } catch (error) {
+        // 注册已成功，角色刷新失败不能触发重复创建。
+        console.error(error);
+      }
+    }
+    return system;
+  }, {
     defaultValue: [],
     onSuccess: (data) => {
       messageSuccess(t('系统新建成功'));

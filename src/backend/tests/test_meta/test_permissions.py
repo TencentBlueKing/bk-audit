@@ -20,14 +20,17 @@ import json
 from types import SimpleNamespace
 from unittest import mock
 
-from rest_framework.test import APIRequestFactory
+from django.contrib.auth.models import AnonymousUser
+from rest_framework.exceptions import NotAuthenticated, PermissionDenied
+from rest_framework.request import Request
+from rest_framework.test import APIRequestFactory, force_authenticate
 
 from apps.meta.constants import SystemAuditStatusEnum
 from apps.meta.models import System
 from apps.meta.permissions import SearchLogPermission, SearchLogSystemSearchPermission
 from apps.meta.views.system_views import SystemsViewSet
 from apps.permission.handlers.actions import ActionEnum
-from apps.permission.handlers.drf import AnyOfPermissions, IAMPermission
+from apps.permission.handlers.drf import AnyOfPermissions
 from core.exceptions import PermissionException
 from services.web.common.constants import ScopeType
 from services.web.scene.models import Scene, SceneSystem
@@ -185,13 +188,27 @@ class TestSearchLogPermission(TestCase):
 
 
 class TestSystemsViewSetPermissions(TestCase):
-    def test_create_system_requires_platform_permission(self):
+    @mock.patch("apps.meta.serializers.get_request_username", return_value="registrant")
+    def test_create_system_only_requires_login(self, mock_username):
+        request = APIRequestFactory().post(
+            "/api/v1/meta/namespaces/default/systems/",
+            {"instance_id": "self_service", "name": "Self service", "managers": []},
+            format="json",
+        )
+        force_authenticate(request, user=SimpleNamespace(username="registrant", is_authenticated=True, is_active=True))
+        response = SystemsViewSet.as_view({"post": "create"})(request, namespace="default")
+        self.assertEqual(response.status_code, 200)
+        system = System.objects.get(namespace="default", system_id="bk_audit_self_service")
+        self.assertEqual(system.managers, ["registrant"])
+        self.assertEqual(system.audit_status, SystemAuditStatusEnum.ACCESSED)
+
+    def test_create_system_rejects_anonymous_user(self):
         view = SystemsViewSet()
         view.action = "create"
-
-        permission = view.get_permissions()[0]
-        self.assertIsInstance(permission, IAMPermission)
-        self.assertEqual(permission.actions, [ActionEnum.MANAGE_PLATFORM])
+        request = Request(APIRequestFactory().post("/meta/systems/"))
+        request.user = AnonymousUser()
+        with self.assertRaises((NotAuthenticated, PermissionDenied)):
+            view.check_permissions(request)
 
     def test_update_audit_status_requires_system_admin_permission_without_source_check(self):
         view = SystemsViewSet()

@@ -19,6 +19,7 @@ to the current version of the project delivered to anyone in the future.
 from bk_resource import resource
 from bk_resource.viewsets import ResourceRoute, ResourceViewSet
 from django.shortcuts import get_object_or_404
+from rest_framework.permissions import IsAuthenticated
 
 from apps.meta.constants import SYSTEM_INSTANCE_SEPARATOR
 from apps.meta.models import ResourceType
@@ -27,7 +28,7 @@ from apps.meta.permissions import (
     SystemPermissionHandler,
 )
 from apps.permission.handlers.actions import ActionEnum
-from apps.permission.handlers.drf import IAMPermission, insert_action_permission_field
+from apps.permission.handlers.drf import insert_action_permission_field
 from core.utils.data import (
     get_request_permission_value,
     validate_request_permission_targets,
@@ -41,7 +42,7 @@ class SystemsViewSet(ResourceViewSet):
         if self.action in ["retrieve", "resource_types", "resource_type_schema", "actions"]:
             return SystemPermissionHandler.system_view_permissions()
         if self.action == "create":
-            return [IAMPermission(actions=[ActionEnum.MANAGE_PLATFORM])]
+            return [IsAuthenticated()]
         if self.action in {"update", "audit_status", "favorite"} and not getattr(self, "swagger_fake_view", False):
             validate_request_permission_targets(self.request, system_id=self.kwargs["system_id"])
         if self.action == "update":
