@@ -240,6 +240,7 @@ BK_ITSM_V4_SYSTEM_ID = os.getenv("BKAPP_BK_ITSM_V4_SYSTEM_ID", "")
 BK_ITSM_V4_SYSTEM_TOKEN = os.getenv("BKAPP_BK_ITSM_V4_SYSTEM_TOKEN", os.getenv("SYSTEM_TOKEN", ""))
 
 # 通知外部渠道配置（凭证走环境变量/密钥，不写死）
+OFFICIAL_WECOM_BOT_KEY = get_secret("BKAPP_OFFICIAL_WECOM_BOT_KEY", "")
 TOF4_PAASID = os.getenv("BKAPP_TOF4_PAASID", "bk_audit")
 TOF4_TOKEN = get_secret("BKAPP_TOF4_TOKEN", "")
 TOF_MAIL_SENDER = os.getenv("BKAPP_TOF_MAIL_SENDER", "blueking@tencent.com")

@@ -24,6 +24,7 @@ from blueapps.utils.request_provider import get_request_username
 from django.db import transaction
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from django.utils.translation import gettext, gettext_lazy
 from rest_framework import serializers
 from rest_framework.exceptions import ValidationError
@@ -36,6 +37,7 @@ from apps.notice.constants import (
     MemberVariable,
     MsgType,
     RelateType,
+    TemplateChannel,
     TemplateType,
     get_supported_msg_types,
 )
@@ -87,6 +89,7 @@ from apps.notice.utils import (
     get_group_references,
     is_email_only_group,
     mask_sensitive_data,
+    resolve_wecom_bot_key,
     validate_wecom_group_unique,
 )
 from apps.permission.handlers.actions import ActionEnum
@@ -523,6 +526,12 @@ class PreviewPlatformTemplate(NoticeMeta):
 def _serialize_notification_settings():
     rules = list(NoticeConvergenceRule.objects.all().order_by("id"))
     latest = max(rules, key=lambda item: item.updated_at or item.created_at) if rules else None
+    updated_at = None
+    if latest and latest.updated_at:
+        value = latest.updated_at
+        if timezone.is_naive(value):
+            value = timezone.make_aware(value)
+        updated_at = timezone.localtime(value).strftime("%Y-%m-%d %H:%M:%S")
     return {
         "convergence_rules": [
             {
@@ -535,7 +544,7 @@ def _serialize_notification_settings():
             for item in rules
         ],
         "updated_by": latest.updated_by if latest else "",
-        "updated_at": latest.updated_at.strftime("%Y-%m-%d %H:%M:%S") if latest and latest.updated_at else None,
+        "updated_at": updated_at,
     }
 
 
@@ -593,13 +602,28 @@ class SendTestPlatformTemplate(NoticeMeta):
     def perform_request(self, validated_request_data):
         template_type = validated_request_data["template_type"]
         channel = validated_request_data["channel"]
-        receivers = validated_request_data["receivers"]
-        receivers_values = [str(item["value"]) for item in receivers]
-        if channel == MsgType.MAIL.value and any("@" in value for value in receivers_values):
-            if not is_external_email_enabled():
-                raise ValidationError({"receivers": "外部邮箱通知未启用"})
-        if channel != MsgType.MAIL.value and any(item.get("type") == "email" for item in receivers):
-            raise ValidationError({"receivers": "外部邮箱仅支持邮件渠道"})
+        if channel == MsgType.WECOM_GROUP.value:
+            if not is_wecom_group_enabled():
+                raise ValidationError({"wecom_groups": "企业微信群通知未启用"})
+            wecom_groups = validated_request_data.get("wecom_groups") or []
+            receivers = []
+            for item in wecom_groups:
+                bot_key = resolve_wecom_bot_key(item.get("bot_key"))
+                if not bot_key:
+                    raise ValidationError({"wecom_groups": "企业微信群机器人 Key 不能为空"})
+                receivers.append({"chat_id": str(item["chat_id"]), "bot_key": encrypt_bot_key(bot_key)})
+            receivers_values = [item["chat_id"] for item in receivers]
+            preview_channel = TemplateChannel.RTX.value
+        else:
+            raw_receivers = validated_request_data["receivers"]
+            receivers = [str(item["value"]) for item in raw_receivers]
+            receivers_values = receivers
+            if channel == MsgType.MAIL.value and any("@" in value for value in receivers_values):
+                if not is_external_email_enabled():
+                    raise ValidationError({"receivers": "外部邮箱通知未启用"})
+            if channel != MsgType.MAIL.value and any(item.get("type") == "email" for item in raw_receivers):
+                raise ValidationError({"receivers": "外部邮箱仅支持邮件渠道"})
+            preview_channel = channel
         risk_id = validated_request_data.get("risk_id") or ""
         sample_type = validated_request_data.get("sample_type") or "default"
         if sample_type == "risk" and not risk_id:
@@ -608,7 +632,7 @@ class SendTestPlatformTemplate(NoticeMeta):
         try:
             rendered = preview_platform_template(
                 template_type=template_type,
-                channel=channel,
+                channel=preview_channel,
                 title=validated_request_data.get("title"),
                 body=validated_request_data.get("body"),
                 sample_type=sample_type,
@@ -624,8 +648,8 @@ class SendTestPlatformTemplate(NoticeMeta):
             relate_id=risk_id,
             agg_key=None,
             msg_type=[channel],
-            receivers=receivers_values,
-            original_receivers=receivers,
+            receivers=receivers if channel == MsgType.WECOM_GROUP.value else receivers_values,
+            original_receivers=receivers if channel == MsgType.WECOM_GROUP.value else raw_receivers,
             title=rendered["title"],
             content=rendered["body"],
             event_type=event_type,

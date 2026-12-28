@@ -155,17 +155,21 @@ class NoticeGroupCompatibilityTests(SimpleTestCase):
                 }
             )
             self.assertTrue(group_only.is_valid(), group_only.errors)
-            for bad_config, bad_wecom in (
-                ([{"msg_type": "wecom_group"}], None),
-                ([{"msg_type": "wecom_group"}, {"msg_type": "mail"}], [{"chat_id": "chat-1", "bot_key": "secret"}]),
-                ([], None),
+            for bad_config, bad_wecom, error_field in (
+                ([{"msg_type": "wecom_group"}], None, "wecom_groups"),
+                (
+                    [{"msg_type": "wecom_group"}, {"msg_type": "mail"}],
+                    [{"chat_id": "chat-1", "bot_key": "secret"}],
+                    "notice_config",
+                ),
+                ([], None, "notice_config"),
             ):
                 payload = {**base, "group_member": [], "notice_config": bad_config}
                 if bad_wecom:
                     payload["wecom_groups"] = bad_wecom
                 serializer = EditNoticeGroupSerializer(data=payload)
                 self.assertFalse(serializer.is_valid())
-                self.assertIn("notice_config", serializer.errors)
+                self.assertIn(error_field, serializer.errors)
 
     def test_bot_key_display_permission_and_audit_sanitization(self):
         group = NoticeGroup(
