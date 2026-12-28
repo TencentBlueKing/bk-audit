@@ -66,7 +66,7 @@ class EsQueryResource(QueryBaseResource):
             index_set_id=es_config_id(GlobalMetaConfig.get(INDEX_SET_ID, default=None, **config_scope)),
             use_time_range=True,
         )
-        return api.bk_log.es_query_search(**validated_request_data)
+        return api.bk_log.es_query_search(**validated_request_data)  # scene=log_es_search
 
 
 class SearchAllResource(QueryBaseResource, SearchDataParser):

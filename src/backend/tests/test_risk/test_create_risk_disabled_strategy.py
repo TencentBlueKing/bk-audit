@@ -147,3 +147,33 @@ class TestCreateRiskWithStrategyStatus(TestCase):
         existing.refresh_from_db()
         self.assertEqual(int(existing.event_end_time.timestamp()), int(later_ms / 1000))
         self.assertEqual(existing.event_data, {"result": "new"})
+
+    def test_open_risk_without_end_accepts_later_event(self):
+        strategy = Strategy.objects.create(strategy_id=105, status=StrategyStatusChoices.RUNNING.value)
+        existing = Risk.objects.create(
+            strategy=strategy,
+            raw_event_id="raw-005",
+            event_time=datetime.datetime.fromtimestamp(self.now_ms / 1000),
+            event_end_time=None,
+            event_type=[],
+        )
+        event = {
+            "strategy_id": strategy.pk,
+            "raw_event_id": existing.raw_event_id,
+            "event_time": self.now_ms + 60000,
+            "event_data": {"result": "new"},
+            "event_evidence": "[]",
+        }
+        eligible = RiskHandler.fetch_eligible_strategy_ids()
+        handler = RiskHandler()
+        handler.create_risk(dict(event, event_time=self.now_ms - 60000), eligible)
+        existing.refresh_from_db()
+        self.assertIsNone(existing.event_end_time)
+        self.assertIsNone(existing.event_data)
+
+        created, risk = handler.create_risk(event, eligible)
+        self.assertFalse(created)
+        self.assertEqual(risk.pk, existing.pk)
+        existing.refresh_from_db()
+        self.assertEqual(round(existing.event_end_time.timestamp() * 1000), event["event_time"])
+        self.assertEqual(existing.event_data, event["event_data"])

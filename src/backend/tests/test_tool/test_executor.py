@@ -11,6 +11,7 @@ from django.test import TestCase as DjangoTestCase
 
 from api.bk_base.default import QuerySyncResource, UserAuthBatchCheck
 from core.sql.parser.praser import SqlQueryAnalysis
+from services.web.bkbase import query as bkbase_query
 from services.web.tool.constants import (
     ApiAuthMethod,
     ApiToolConfig,
@@ -122,7 +123,11 @@ class TestSqlDataSearchExecutor(DjangoTestCase):
     def test_execute_with_tool_object(self):
         """测试通过Tool对象初始化执行SQL查询"""
         executor = SqlDataSearchExecutor(source=self.sql_tool, analyzer_cls=self.analyzer_cls)
-        result = executor.execute(self.sql_params).model_dump()
+        with patch.object(bkbase_query, "query_sync_bulk", wraps=bkbase_query.query_sync_bulk) as bulk:
+            result = executor.execute(self.sql_params).model_dump()
+        bulk.assert_called_once_with(
+            [{"sql": result["query_sql"]}, {"sql": result["count_sql"]}], scene="sql_data_search"
+        )
         self.assertDictEqual(
             result,
             {
@@ -720,6 +725,14 @@ class TestSmartPageExecutor(SimpleTestCase):
         self.assertNotIn("\n", str(ctx.exception))
         self.assertIn("SELECT id FROM risk_event WHERE 1=1", str(ctx.exception))
         self.assertIn("AND name = 'risk'", str(ctx.exception))
+
+    def test_sql_template_keeps_explicit_storage_suffix(self):
+        sql = "SELECT id FROM risk_event.doris"
+        self.config_dict["data_sources"][0]["config"]["sql_template"] = sql
+        executor = SmartPageExecutor(self.config_dict)
+        with patch.object(bkbase_query, "query_sync_bulk", return_value=[{"list": []}]) as bulk:
+            executor.execute({"data_source_name": "risk_event_source", "params": {}})
+        bulk.assert_called_once_with([{"sql": sql}], debug=True, scene="smart_page_sql")
 
     def test_execute_should_use_debug_query_sync(self):
         executor = SmartPageExecutor(self.config_dict)

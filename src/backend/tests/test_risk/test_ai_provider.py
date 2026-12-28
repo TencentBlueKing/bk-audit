@@ -259,7 +259,7 @@ class TestAIProviderCache(TestCase):
         self.assertTrue(len(cache_key) > 20)
 
     @mock.patch("services.web.risk.handlers.event_provider_sql.GlobalMetaConfig.get")
-    @mock.patch("services.web.risk.report.providers.api.bk_base.query_sync")
+    @mock.patch("services.web.risk.report.providers.bkbase_query.query_sync")
     def test_get_event_count(self, mock_query, mock_config_get):
         """测试获取事件数量"""
         mock_query.return_value = {"list": [{"count": 100}]}
@@ -276,6 +276,7 @@ class TestAIProviderCache(TestCase):
         count = provider._get_event_count(self.risk)
 
         self.assertEqual(count, 100)
+        self.assertEqual(mock_query.call_args.kwargs["scene"], "risk_report_event_count")
 
     @mock.patch("services.web.risk.report.providers.api.bk_base.query_sync")
     def test_get_event_count_error_returns_zero(self, mock_query):

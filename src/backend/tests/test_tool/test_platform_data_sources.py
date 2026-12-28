@@ -890,7 +890,9 @@ def test_candidate_returns_all_rows_and_keeps_debug_query_timeout(candidate_perm
 
     with patch("services.web.bkbase.query.query_sync", return_value={"list": rows}) as query:
         assert _query(tool, "business", scope_id=scene.scene_id) == {"items": rows}
-    query.assert_called_once_with(source.sql_template, debug=True, collect_data=False, request_timeout=4)
+    query.assert_called_once_with(
+        source.sql_template, debug=True, collect_data=False, scene="api_tool_candidate", request_timeout=4
+    )
 
 
 @pytest.mark.django_db

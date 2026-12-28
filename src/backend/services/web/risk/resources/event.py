@@ -216,9 +216,12 @@ class ListEvent(EventMeta):
     ResponseSerializer = ListEventResponseSerializer
 
     def perform_request(self, validated_request_data):
-        risk = get_object_or_404(Risk, risk_id=validated_request_data.pop("risk_id"))
+        risk = get_object_or_404(Risk.objects.select_related("strategy"), risk_id=validated_request_data.pop("risk_id"))
         _ = validated_request_data.pop("_request", None)
-        validated_request_data.update({"raw_event_id": risk.raw_event_id, "strategy_id": str(risk.strategy_id)})
+        # 表归属、业务键和允许查询的最大时间范围只取自已授权的风险。
+        validated_request_data.update(
+            risk=risk, namespace=risk.strategy.namespace, raw_event_id=risk.raw_event_id, strategy_id=risk.strategy_id
+        )
         response_data = EventHandler.search_event(**validated_request_data)
         response_data["event_end_time"] = ListEventResponseSerializer().get_event_end_time(risk)
         return response_data

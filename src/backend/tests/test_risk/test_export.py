@@ -22,12 +22,15 @@ from unittest import mock
 from urllib.parse import unquote
 
 import openpyxl
-from bk_resource import resource
+from bk_resource import api, resource
 from django.conf import settings
 from django.test import override_settings
 from rest_framework.response import Response
 
+from apps.meta.constants import ConfigLevelChoices
+from apps.meta.models import GlobalMetaConfig
 from core.utils.time import mstimestamp_to_date_string
+from services.web.databus.constants import DORIS_EVENT_BKBASE_RT_ID_KEY
 from services.web.risk.constants import (
     RAW_EVENT_ID_REMARK,
     RiskDisplayStatus,
@@ -497,6 +500,35 @@ class TestRiskExport(TestCase):
             )
 
         mock_task.apply_async.assert_not_called()
+
+    def test_export_writes_doris_event_fields_to_workbook(self):
+        GlobalMetaConfig.set(
+            DORIS_EVENT_BKBASE_RT_ID_KEY,
+            "591_events",
+            ConfigLevelChoices.NAMESPACE.value,
+            self.strategy_1.namespace or settings.DEFAULT_NAMESPACE,
+        )
+        self.risk_1.raw_event_id = "old-event"
+        self.risk_1.save(update_fields=["raw_event_id"])
+        # TestCase 的未提交行仅在当前连接可见；串行执行真实 Resource 校验和查询。
+        with (
+            mock.patch.object(
+                ListEvent, "bulk_request", side_effect=lambda batch: [ListEvent().request(p) for p in batch]
+            ),
+            mock.patch.object(
+                api.bk_base.query_sync,
+                "bulk_request",
+                return_value=[
+                    {"list": [{"event_data": '{"user":"user1","action":"read"}'}]},
+                    {"list": [{"count": 1}]},
+                ],
+            ) as query,
+        ):
+            exported = RiskExportService(username="admin", risk_ids=[self.risk_1.pk]).build_export_file()
+        sheet = openpyxl.load_workbook(io.BytesIO(exported.file.read())).active
+        self.assertEqual([cell.value for cell in sheet[2][-2:]], ["user1", "read"])
+        self.assertIn("`raw_event_id`='old-event'", query.call_args.args[0][0]["sql"])
+        self.assertIn("LIMIT " + str(settings.RISK_EXPORT_EVENT_LIMIT_PER_RISK), query.call_args.args[0][0]["sql"])
 
     @mock.patch.object(ListEvent, "bulk_request")
     def test_risk_export_service_builds_file(self, mock_get_event_list):

@@ -89,3 +89,9 @@ class RiskConfirmPermissionDenied(RiskException):
     MESSAGE = gettext_lazy("当前用户不是确认人或平台管理员")
     STATUS_CODE = 400
     ERROR_CODE = "007"
+
+
+class RiskEventRuleMismatch(RiskException):
+    MESSAGE = gettext_lazy("事件与风险的命中规则不一致，请刷新后重试")
+    STATUS_CODE = 409
+    ERROR_CODE = "008"

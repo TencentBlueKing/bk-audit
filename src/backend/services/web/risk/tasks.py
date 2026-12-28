@@ -583,7 +583,7 @@ def _sync_manual_event_status(batch_size: int = 100, window: datetime.timedelta 
 
     try:
         resp = (
-            EventHandler.search_event(
+            EventHandler.search_event_es(
                 namespace=settings.DEFAULT_NAMESPACE,
                 start_time=search_start,
                 end_time=search_end,
@@ -648,7 +648,7 @@ def _sync_manual_risk_status(batch_size: int = 500) -> None:
         id_clause = f"""({','.join(f"'{item}'" for item in chunk)})"""
         sql = f"SELECT risk_id FROM {table_ref}.doris WHERE risk_id IN {id_clause}"
         logger_celery.info("[SyncManualRiskStatus] Executing SQL: %s", sql)
-        resp = bkbase_query.query_sync(sql=sql) or {}
+        resp = bkbase_query.query_sync(sql=sql, scene="risk_manual_status") or {}
         found_ids = {row.get("risk_id") for row in resp.get("list") or [] if row.get("risk_id")}
         if found_ids:
             _ = Risk.objects.filter(risk_id__in=found_ids, manual_synced=False).update(manual_synced=True)

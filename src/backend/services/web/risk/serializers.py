@@ -31,9 +31,9 @@ from apps.meta.models import Tag
 from core.exporter.report import ReportContentFormat, resolve_content_format
 from core.serializers import AnyValueField, FlexibleListField, TimestampIntegerField
 from core.utils.distutils import strtobool
-from core.utils.time import mstimestamp_to_date_string
 from services.web.common.constants import ScopeQueryField
 from services.web.common.serializers import OptionalScopeQuerySerializer
+from services.web.query.constants import SEARCH_MAX_LIMIT
 from services.web.query.utils.es_search import reject_es_target_fields
 from services.web.risk.constants import (
     RAW_EVENT_ID_REMARK,
@@ -66,6 +66,7 @@ from services.web.risk.models import (
 )
 from services.web.risk.placeholder import PersonnelRef
 from services.web.risk.report_config import AIVariableConfig
+from services.web.risk.utils.event_time import format_event_time
 from services.web.scene.constants import ResourceVisibilityType
 from services.web.scene.models import ResourceBindingScene, Scene
 from services.web.strategy_v2.constants import RiskLevel
@@ -202,7 +203,7 @@ class ListEventRequestSerializer(serializers.Serializer):
     start_time = serializers.CharField(label=gettext_lazy("Start Time"))
     end_time = serializers.CharField(label=gettext_lazy("End Time"))
     page = serializers.IntegerField(label=gettext_lazy("Page"), min_value=1)
-    page_size = serializers.IntegerField(label=gettext_lazy("Page Size"), min_value=1)
+    page_size = serializers.IntegerField(label=gettext_lazy("Page Size"), min_value=1, max_value=SEARCH_MAX_LIMIT)
     risk_id = serializers.CharField(label=gettext_lazy("Risk ID"))
 
     def to_internal_value(self, data: dict) -> dict:
@@ -251,17 +252,8 @@ class ListEventResponseSerializer(serializers.Serializer):
         return dt.strftime("%Y-%m-%d %H:%M:%S")
 
     def validate_results(self, results: List[dict]) -> List[dict]:
-        for e in results:
-            if e.get("dtEventTimeStamp"):
-                # 优先使用 dtEventTimeStamp 生成
-                # 避免查询关联事件列表接口
-                # 由于 event_time 与 dtEventTimeStamp 不一致
-                # 导致关联事件为空或者不准确
-                e["event_time"] = e["dtEventTimeStamp"]
-            try:
-                e["event_time"] = mstimestamp_to_date_string(int(e["event_time"]))
-            except (KeyError, TypeError, ValueError):
-                e["event_time"] = ""
+        for event in results:
+            event["event_time"] = format_event_time(event)
         return results
 
 
@@ -407,6 +399,11 @@ class RiskEventSubscriptionQuerySerializer(serializers.Serializer):
 
     def validate(self, attrs):
         attrs = super().validate(attrs)
+        for name in ("start_time", "end_time"):
+            try:
+                datetime.datetime.fromtimestamp(attrs[name] / 1000, timezone.get_default_timezone())
+            except (ValueError, OverflowError, OSError) as exc:
+                raise serializers.ValidationError({name: gettext("时间戳超出有效范围。")}) from exc
         if attrs["start_time"] > attrs["end_time"]:
             raise serializers.ValidationError({"params_error": gettext_lazy("开始时间需小于等于结束时间")})
         return attrs

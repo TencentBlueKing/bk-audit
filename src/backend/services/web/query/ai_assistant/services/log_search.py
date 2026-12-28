@@ -313,7 +313,8 @@ class LogSearchService:
             [
                 {"sql": data_sql, "prefer_storage": StorageType.DORIS.value},
                 {"sql": count_sql, "prefer_storage": StorageType.DORIS.value},
-            ]
+            ],
+            scene="ai_log_search",
         )
         took_ms = int(time.time() * 1000 - started_at)
 

@@ -58,7 +58,8 @@ class QueryRiskEventSubscription(RiskEventSubscriptionMeta):
             [
                 {"sql": query_sql},
                 {"sql": count_sql},
-            ]
+            ],
+            scene="risk_subscription",
         )
         results = data_resp.get("list", [])
         count_list = count_resp.get("list", [])

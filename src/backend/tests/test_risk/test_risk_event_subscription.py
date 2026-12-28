@@ -122,7 +122,8 @@ class RiskEventSubscriptionTestMixin:
             f"JOIN {strategy} `{cls.STRATEGY_ALIAS}` ON `e`.`strategy_id`=`s`.`strategy_id` "
             f"LEFT JOIN {subquery} `{cls.STRATEGY_TAG_ALIAS}` ON `s`.`strategy_id`=`st`.`strategy_id` "
             f"WHERE `e`.`dtEventTimeStamp` BETWEEN {self.TIME_RANGE[0]} AND {self.TIME_RANGE[1]} "
-            f"AND `r`.`is_deleted`='false')"
+            "AND `e`.`thedate`>='19700101' AND `e`.`thedate`<='19700101' "
+            "AND `r`.`is_deleted`='false')"
         )
 
     def _expected_query_sql(self, limit: int = 10, where: str | None = None) -> str:
@@ -141,6 +142,16 @@ class RiskEventSubscriptionTestMixin:
 
 
 class TestRiskEventSubscriptionSQLBuilder(RiskEventSubscriptionTestMixin, TestCase):
+    @override_settings(TIME_ZONE="Asia/Shanghai")
+    def test_inclusive_midnight_includes_both_partitions(self):
+        builder = RiskEventSubscriptionSQLBuilder(
+            namespace=settings.DEFAULT_NAMESPACE,
+            time_range=(1735747199999, 1735747200000),
+        )
+        for sql in (builder.build_query_sql(limit=10, offset=0), builder.build_count_sql()):
+            self.assertIn("`e`.`dtEventTimeStamp` BETWEEN 1735747199999 AND 1735747200000", sql)
+            self.assertIn("`e`.`thedate`>='20250101' AND `e`.`thedate`<='20250102'", sql)
+
     def test_build_sql_matches_expected_snapshot(self):
         """SQL builder 输出需与模板字符串完全一致。"""
         builder = RiskEventSubscriptionSQLBuilder(
@@ -393,7 +404,7 @@ class TestRiskEventSubscriptionResource(RiskEventSubscriptionTestMixin, TestCase
 
         mocked_resp = [{"list": [{"event_id": "e1"}]}, {"list": [{"count": 1}]}]
         with mock.patch(
-            "bk_resource.api.bk_base.query_sync.bulk_request",
+            "services.web.risk.resources.subscription.bkbase_query.query_sync_bulk",
             return_value=mocked_resp,
         ) as bulk:
             data = self.resource.risk.query_risk_event_subscription(payload)
@@ -402,7 +413,7 @@ class TestRiskEventSubscriptionResource(RiskEventSubscriptionTestMixin, TestCase
             {"sql": self._expected_query_sql()},
             {"sql": self._expected_count_sql()},
         ]
-        bulk.assert_called_once_with(expected_request)
+        bulk.assert_called_once_with(expected_request, scene="risk_subscription")
         expected_response = {
             "page": 1,
             "page_size": 10,
@@ -625,6 +636,11 @@ class TestRiskEventSubscriptionModel(TestCase):
 
 
 class TestRiskEventSubscriptionSerializer(TestCase):
+    def test_timestamp_outside_partition_date_range(self):
+        serializer = RiskEventSubscriptionQuerySerializer(data={"token": "demo", "start_time": 0, "end_time": 10**20})
+        self.assertFalse(serializer.is_valid())
+        self.assertIn("end_time", serializer.errors)
+
     def test_time_range_validation(self):
         """Serializer 在开始时间大于结束时间时需报 params_error。"""
         serializer = RiskEventSubscriptionQuerySerializer(

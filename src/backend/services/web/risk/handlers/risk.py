@@ -375,8 +375,8 @@ class RiskHandler:
         if risk:
             last_end_time = event["event_time"] / 1000
             logger.info("[UpdateRisk] Risk exists. risk_id=%s; last_end_time=%s", risk.risk_id, last_end_time)
-            # 只在事件的时间更新的时候存储
-            if risk.event_end_time.timestamp() < last_end_time:
+            # 旧风险可能缺少末次时间，迟到的旧事件不能覆盖首次命中快照。
+            if (risk.event_end_time or risk.event_time).timestamp() < last_end_time:
                 risk.event_end_time = datetime.datetime.fromtimestamp(last_end_time)
                 risk.event_data = event.get("event_data")
                 risk.save(update_fields=["event_end_time", "event_data"])
