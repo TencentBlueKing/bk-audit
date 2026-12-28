@@ -70,7 +70,29 @@
       </div>
       <div class="base-info-row">
         <bk-form-item
+          :label="t('工具说明')"
+          label-width="160"
+          property="description"
+          required
+          style="flex: 1; margin-right: var(--bk-theme-space-16)">
+          <audit-skeleton
+            v-if="detailLoading"
+            custom-class="tool-field-skeleton"
+            height="76"
+            width="100%" />
+          <bk-input
+            v-else
+            v-model.trim="formData.description"
+            :maxlength="formData.tool_type === 'api' ? 100 : 2000"
+            :placeholder="formData.tool_type === 'api' ? t('请输入') : t('请输入说明')"
+            :resize="false"
+            show-word-limit
+            style="width: 100%;"
+            type="textarea" />
+        </bk-form-item>
+        <bk-form-item
           class="square-display-item"
+          label-width="160"
           style="flex: 1;">
           <template #label>
             <span
@@ -89,31 +111,6 @@
             v-model="showInSquare"
             theme="primary" />
         </bk-form-item>
-      </div>
-      <div class="base-info-row">
-        <bk-form-item
-          class="mr16"
-          :label="t('工具说明')"
-          label-width="160"
-          property="description"
-          required
-          style="flex: 1;">
-          <audit-skeleton
-            v-if="detailLoading"
-            custom-class="tool-field-skeleton"
-            height="76"
-            width="100%" />
-          <bk-input
-            v-else
-            v-model.trim="formData.description"
-            :maxlength="formData.tool_type === 'api' ? 100 : 2000"
-            :placeholder="formData.tool_type === 'api' ? t('请输入') : t('请输入说明')"
-            :resize="false"
-            show-word-limit
-            style="width: 100%;"
-            type="textarea" />
-        </bk-form-item>
-        <div style="flex: 1;" />
       </div>
     </template>
   </card-part-vue>

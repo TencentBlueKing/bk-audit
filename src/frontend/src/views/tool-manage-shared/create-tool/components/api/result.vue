@@ -150,13 +150,18 @@
         {{ hiddenDefaultError }}
       </div>
       <div class="debug-actions">
-        <bk-button
-          class="debug-submit"
-          :loading="processing"
-          theme="primary"
-          @click="handleDebug">
-          {{ t('调试') }}
-        </bk-button>
+        <span
+          class="debug-action-wrap"
+          :class="{ 'is-busy': processing }">
+          <bk-button
+            class="debug-submit"
+            :class="{ 'is-busy': processing }"
+            :loading="processing"
+            theme="primary"
+            @click="handleDebug">
+            {{ t('调试') }}
+          </bk-button>
+        </span>
         <bk-button
           class="w88"
           :disabled="processing"
@@ -1080,6 +1085,23 @@
   display: flex;
   gap: var(--bk-theme-space-8);
   align-items: center;
+}
+
+.debug-action-wrap {
+  display: inline-flex;
+}
+
+.debug-action-wrap.is-busy {
+  cursor: not-allowed;
+}
+
+.debug-submit.is-busy {
+  pointer-events: none;
+}
+
+.debug-submit.is-busy:active,
+.debug-submit.is-busy:hover {
+  filter: none;
 }
 
 button.debug-submit {
