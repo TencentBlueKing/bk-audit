@@ -40,6 +40,24 @@ class TestMCPAdapter(SimpleTestCase):
         self.assertNotIn("enum", body["fields"]["items"])
         self.assertIn("服务端严格校验", body["event_filters"]["items"]["properties"]["value"]["description"])
 
+    def test_scene_and_risk_fields_have_descriptions(self):
+        """检查生成结果，避免只给外层参数写说明而遗漏嵌套字段。"""
+
+        def check_fields(schema, path):
+            for name, field in schema.get("properties", {}).items():
+                self.assertTrue(field.get("description", "").strip(), f"{path}.{name}")
+                check_fields(field, f"{path}.{name}")
+            if "items" in schema:
+                check_fields(schema["items"], f"{path}[]")
+            if isinstance(schema.get("additionalProperties"), dict):
+                check_fields(schema["additionalProperties"], f"{path}.*")
+
+        for endpoint, methods in generate_sections()["paths"].items():
+            operation = methods["post"]
+            check_fields(operation["parameters"][0]["schema"], endpoint)
+            data = operation["responses"]["200"]["schema"]["properties"]["data"]
+            check_fields(data, f"{endpoint}.data")
+
     def test_check_fails_without_rewriting_manual_content(self):
         with patch("apps.audit.management.commands.generate_mcp_resources.RESOURCES") as path:
             path.read_text.return_value = RESOURCES.read_text(encoding="utf-8").replace(

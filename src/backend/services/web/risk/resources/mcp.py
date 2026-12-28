@@ -2,7 +2,6 @@
 
 import logging
 
-from django.conf import settings
 from pydantic import ValidationError as ModelError
 from pydantic_core import PydanticSerializationError
 from rest_framework.exceptions import ValidationError
@@ -42,6 +41,7 @@ class RiskRequestSerializer(MCPRequestSerializer):
     invalid_request = InvalidRiskQuery
 
 
+# 按 ID 查询先集中鉴权，只把可见风险传给工具。概览和列表按视图授权，需要保留个人分派的风险。
 class RiskTool(RiskMeta):
     audit_action = ActionEnum.LIST_RISK
     load_snapshots = False
@@ -54,6 +54,7 @@ class RiskTool(RiskMeta):
         try:
             if isinstance(params, RiskBatchRequest):
                 risks, missing = authorized_risks(params.risk_ids, username, load_snapshots=self.load_snapshots)
+                # 单查统一报不可访问，批量保留可见结果，缺失列表不区分不存在和无权访问。
                 if not risks and len(params.risk_ids) == 1:
                     raise RiskNotAccessible()
                 data = self.query(params, risks)
@@ -63,7 +64,7 @@ class RiskTool(RiskMeta):
                     returned_count=len(risks),
                 )
             else:
-                data = self.query(params, username, settings.DEFAULT_NAMESPACE)
+                data = self.query(params, username)
         except (RiskToolError, PermissionException):
             raise
         except (ValueError, ValidationError) as exc:

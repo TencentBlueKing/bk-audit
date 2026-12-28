@@ -19,6 +19,7 @@ class RiskBatchRequest(MCPRequest):
     @field_validator("risk_ids")
     @classmethod
     def unique_ids(cls, ids):
+        # 上限约束原始请求，重复 ID 也消耗解析资源。响应计数按去重后的 ID 计算。
         check_limit(len(ids), "MCP_RISK_MAX_BATCH_SIZE", 1000)
         return list(dict.fromkeys(ids))
 
