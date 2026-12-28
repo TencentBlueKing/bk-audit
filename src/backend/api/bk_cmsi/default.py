@@ -98,6 +98,21 @@ class SendRtx(CMSIResource):
     action = "/send_rtx/"
     use_external_channel = True
 
+    def build_request_data(self, validated_request_data):
+        data = super().build_request_data(validated_request_data)
+        title = data.get("title")
+        if not isinstance(title, str) or not title.strip():
+            data["title"] = self._fallback_title(data.get("content"))
+        return data
+
+    @staticmethod
+    def _fallback_title(content):
+        for raw_line in str(content or "").splitlines():
+            line = raw_line.strip().strip("*").strip()
+            if line:
+                return line[:200]
+        return "蓝鲸审计中心"
+
 
 class SendVoice(CMSIResource):
     name = gettext_lazy("发送语音")
