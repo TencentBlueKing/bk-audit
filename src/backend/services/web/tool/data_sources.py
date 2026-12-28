@@ -460,7 +460,11 @@ class ToolDataSources(ToolInputPermissionMixin):
         try:
             # 沿用用户画像的 Debug Query 地址，候选 SQL 继续跳过请求采集。
             result = bkbase_query.query_sync(
-                sql, debug=True, collect_data=False, request_timeout=settings.API_TOOL_CANDIDATE_QUERY_TIMEOUT
+                sql,
+                debug=True,
+                collect_data=False,
+                scene="api_tool_candidate",
+                request_timeout=settings.API_TOOL_CANDIDATE_QUERY_TIMEOUT,
             )
         except APIRequestError:
             raise _field_error(field, gettext("候选查询失败，请稍后重试")) from None

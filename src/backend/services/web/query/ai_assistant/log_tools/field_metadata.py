@@ -187,6 +187,7 @@ class LogFieldMetadataService:
             sql=sql,
             prefer_storage=StorageType.DORIS.value,
             safe=True,
+            scene="log_tool_field_metadata",
         )
         return records.get("list") or []
 

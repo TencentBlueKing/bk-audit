@@ -531,7 +531,7 @@ def _query_storage_count(count_sql: str, storage_type: str) -> Tuple[Optional[in
     """对单种存储执行 count(*)，返回 (数量, 异常)；查询失败时数量为 None。"""
 
     try:
-        resp = bkbase_query.query_sync(count_sql, prefer_storage=storage_type)
+        resp = bkbase_query.query_sync(count_sql, prefer_storage=storage_type, scene="snapshot_storage_count")
         return (resp or {}).get("list", [{}])[0].get("count", 0), None
     except Exception as e:  # NOCC:broad-except(需要处理所有错误)
         logger.exception("[JoinDataCheckFailed] Error while querying storage(%s): %s", storage_type, e)

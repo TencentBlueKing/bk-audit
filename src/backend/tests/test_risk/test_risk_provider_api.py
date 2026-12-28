@@ -117,7 +117,7 @@ class RiskResourceProviderAPITest(TestCase):
         )
 
         last_operate_time = event_end_time + datetime.timedelta(minutes=10)
-        Risk.objects.filter(pk=risk.pk).update(last_operate_time=last_operate_time)
+        Risk.objects.filter(pk=risk.pk).update(last_operate_time=last_operate_time, strategy_rule_id=123)
         risk.refresh_from_db()
 
         now = timezone.now()
@@ -133,6 +133,11 @@ class RiskResourceProviderAPITest(TestCase):
         self.assertEqual(payload["event_time_timestamp"], _ms(risk.event_time))
         self.assertEqual(payload["event_end_time_timestamp"], _ms(risk.event_end_time))
         self.assertEqual(payload["last_operate_time_timestamp"], _ms(risk.last_operate_time))
+        self.assertEqual(payload["strategy_rule"], 123)
+        self.assertEqual(
+            payload["strategy_rule"], self.provider.resource_provider_serializer(risk).data["strategy_rule"]
+        )
+        self.assertNotIn("strategy_rule_id", payload)
 
         schema = self.provider.fetch_resource_type_schema()
         properties = schema.properties
@@ -140,6 +145,7 @@ class RiskResourceProviderAPITest(TestCase):
         self.assertEqual(properties["event_time_timestamp"]["type"], "integer")
         self.assertEqual(properties["event_end_time_timestamp"]["type"], "integer")
         self.assertEqual(properties["last_operate_time_timestamp"]["type"], "integer")
+        self.assertEqual(properties["strategy_rule"]["type"], "string")
 
     def test_handles_null_event_end_timestamp(self):
         strategy = self._create_strategy("strategy-null")
@@ -163,6 +169,7 @@ class RiskResourceProviderAPITest(TestCase):
         payload = item["data"]
 
         self.assertIsNone(payload["event_end_time_timestamp"])
+        self.assertIsNone(payload["strategy_rule"])
         self.assertEqual(payload["event_time_timestamp"], _ms(risk.event_time))
         self.assertEqual(payload["last_operate_time_timestamp"], _ms(risk.last_operate_time))
 

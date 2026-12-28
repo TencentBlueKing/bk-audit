@@ -280,6 +280,7 @@ class FieldContextService:
             records = bkbase_query.query_sync(
                 sql=sql_builder.build_data_sql(),
                 prefer_storage=StorageType.DORIS.value,
+                scene="ai_field_sample",
             )
             return records.get("list") or []
         except Exception as err:  # noqa: BLE001

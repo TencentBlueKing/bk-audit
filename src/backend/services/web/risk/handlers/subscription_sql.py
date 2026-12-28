@@ -45,6 +45,7 @@ from services.web.databus.constants import (
     DORIS_EVENT_BKBASE_RT_ID_KEY,
 )
 from services.web.risk.constants import RiskEventSubscriptionFieldCategory
+from services.web.risk.utils.event_time import event_partition_dates
 
 
 class SubscriptionFieldConfig(BaseModel):
@@ -203,7 +204,9 @@ class RiskEventSubscriptionSQLBuilder:
         - 软删除过滤：r.is_deleted='false'，确保软删除风险的事件不出现在订阅结果中
           （INNER JOIN 加该过滤后，软删除风险记录被排除，其关联事件也不会返回）
         """
-        # 1. 事件时间范围
+        # 订阅传入毫秒闭区间，结束时间恰为次日零点时仍需包含次日分区。
+        start_date, end_date = event_partition_dates(self._start_time, self._end_time)
+        date_field = self._event_field("thedate", FieldType.STRING)
         time_field = Field(
             table=self.EVENT_ALIAS,
             raw_name="dtEventTimeStamp",
@@ -213,7 +216,7 @@ class RiskEventSubscriptionSQLBuilder:
         time_condition = WhereCondition(
             condition=Condition(field=time_field, operator=Operator.BETWEEN, filters=[self._start_time, self._end_time])
         )
-        # 2. 风险软删除过滤（Doris 中 is_deleted 为 string，值为 "true"/"false"）
+        # 风险软删除过滤（Doris 中 is_deleted 为 string，值为 "true"/"false"）
         risk_deleted_field = Field(
             table=self.RISK_ALIAS,
             raw_name="is_deleted",
@@ -223,10 +226,14 @@ class RiskEventSubscriptionSQLBuilder:
         risk_deleted_condition = WhereCondition(
             condition=Condition(field=risk_deleted_field, operator=Operator.EQ, filter="false")
         )
-        # 3. AND 组合
         return WhereCondition(
             connector=FilterConnector.AND,
-            conditions=[time_condition, risk_deleted_condition],
+            conditions=[
+                time_condition,
+                WhereCondition(condition=Condition(field=date_field, operator=Operator.GTE, filter=start_date)),
+                WhereCondition(condition=Condition(field=date_field, operator=Operator.LTE, filter=end_date)),
+                risk_deleted_condition,
+            ],
         )
 
     #: 固定输出字段配置，便于复用元数据

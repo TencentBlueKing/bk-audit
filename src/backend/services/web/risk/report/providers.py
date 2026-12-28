@@ -384,7 +384,7 @@ class AIProvider(Provider):
             builder = RiskEventAggregateSqlBuilder(risk)
             sql = builder.build_count_sql()
             logger.info("[AIProvider] Event count SQL: %s", sql)
-            result = bkbase_query.query_sync(sql=sql)
+            result = bkbase_query.query_sync(sql=sql, scene="risk_report_event_count")
             return result.get("list", [{}])[0].get("count", 0)
         except Exception as e:
             logger.warning("[AIProvider] Failed to get event count: %s", e)
@@ -471,13 +471,18 @@ class EventProvider(Provider):
         logger.debug("No field type found for field: %s", field_name)
         return DEFAULT_FIELD_TYPE_BY_AGGREGATE.get(aggregate, FieldType.STRING)
 
+    @cached_property
+    def _event_builder(self) -> RiskEventAggregateSqlBuilder:
+        """同一风险的多个模板字段使用同一查询窗口，只回查一次竞争风险。"""
+        return RiskEventAggregateSqlBuilder(self.risk)
+
     def _build_sql(self, key: str, spec: Dict[str, Any]) -> Optional[str]:
         """构建查询 SQL"""
         aggregate = spec.get("aggregate", "")
         field_name = spec.get("field", key)
         field_type = self._get_field_type(field_name, aggregate)
 
-        builder = RiskEventAggregateSqlBuilder(self.risk)
+        builder = self._event_builder
 
         sql_aggregate = AGGREGATION_FUNCTION_TO_SQL_TYPE.get(aggregate) if aggregate else None
         field_config = EventFieldConfig.event_data(
@@ -603,7 +608,7 @@ class EventProvider(Provider):
             if not sql:
                 return EVENT_QUERY_FAILED
 
-            result = _call_with_provider_retry(bkbase_query.query_sync, sql=sql)
+            result = _call_with_provider_retry(bkbase_query.query_sync, sql=sql, scene="risk_report_event_aggregate")
             return self._parse_result(result, field_name, function)
         except Exception as e:  # NOCC:broad-except(需要处理所有错误)
             logger.exception(

@@ -152,6 +152,7 @@ class LogDetailSearchService:
                 {"sql": builder.build_count_sql(), "prefer_storage": StorageType.DORIS.value},
             ],
             safe=True,
+            scene="log_tool_search",
         )
         took_ms = int((time.perf_counter() - started_at) * 1000)
         data_response, count_response = responses

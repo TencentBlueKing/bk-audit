@@ -178,7 +178,9 @@ def sample_storage_watermarks(collector_config_ids: List[int]) -> Dict[str, Any]
             failed_ids.update(batch)
             continue
         try:
-            resp = bkbase_query.query_sync(sql, prefer_storage=StorageType.DORIS.value, request_timeout=query_timeout)
+            resp = bkbase_query.query_sync(
+                sql, prefer_storage=StorageType.DORIS.value, request_timeout=query_timeout, scene="log_flow_watermark"
+            )
         except Exception:  # NOCC:broad-except(整轮聚合异常不能中断采样)
             logger.exception("[LogFlowStorageWatermarksFailed] Stage => query; IDs => %s", len(batch))
             failed_ids.update(batch)

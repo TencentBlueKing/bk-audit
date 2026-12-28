@@ -110,7 +110,7 @@ class SmartPageSqlTemplateExecutor(BaseSmartPageDataSourceExecutor):
 
         logger.info(f"[{cls.__name__}] Execute SQL: {rendered_sql}")
         try:
-            bulk_resp = bkbase_query.query_sync_bulk([{"sql": rendered_sql}], debug=True)
+            bulk_resp = bkbase_query.query_sync_bulk([{"sql": rendered_sql}], debug=True, scene="smart_page_sql")
         except APIRequestError as e:
             logger.error(f"[{cls.__name__}] Request BKBASE Error: {e}")
             raise BkbaseApiRequestError(sql=rendered_sql)
@@ -324,7 +324,7 @@ class SqlDataSearchExecutor(
         ]
         # 请求 BKBASE
         try:
-            bulk_resp = bkbase_query.query_sync_bulk(bulk_req_params)
+            bulk_resp = bkbase_query.query_sync_bulk(bulk_req_params, scene="sql_data_search")
         except APIRequestError as e:
             logger.error(f"{[self.__class__.__name__]} Request BKBASE Error: {e}")
             raise BkbaseApiRequestError(sql=executable_sql)
