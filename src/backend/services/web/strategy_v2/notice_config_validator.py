@@ -17,6 +17,7 @@ to the current version of the project delivered to anyone in the future.
 """
 from typing import Any, Dict, List, Optional
 
+from blueapps.utils.logger import logger
 from django.utils.translation import gettext
 
 VALID_DURATION_UNITS = {"hour", "day"}
@@ -173,7 +174,7 @@ def validate_custom_template(
 ) -> None:
     """复用 A 侧模板引擎校验自定义模板（变量白名单、Jinja 语法、邮件主题必填）。"""
     from apps.notice.constants import TemplateType
-    from apps.notice.template_engine import validate_template
+    from apps.notice.template_engine import TemplateValidationError, validate_template
 
     try:
         validated = validate_template(
@@ -183,8 +184,11 @@ def validate_custom_template(
             body,
             extra_allowed_variables=extra_allowed_variables,
         )
-    except Exception as err:  # NOCC:broad-except(模板引擎异常统一转为配置错误)
-        raise NoticeConfigError(str(err))
+    except TemplateValidationError as error:
+        raise NoticeConfigError("；".join(error.errors)) from None
+    except Exception:  # NOCC:broad-except(模板引擎未知异常只记录日志，对外返回脱敏信息)
+        logger.exception("[NoticeConfig] validate custom template failed channel=%s", channel)
+        raise NoticeConfigError(gettext("模板渠道 %s 校验失败") % channel) from None
     errors = validated.get("errors") or []
     if errors:
         raise NoticeConfigError(gettext("模板渠道 %s 校验失败：%s") % (channel, "；".join(errors)))

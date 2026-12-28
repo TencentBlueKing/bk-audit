@@ -1439,8 +1439,8 @@ class CreateStrategyRequestSerializer(StrategySerializer, MultiRuleValidateMixin
 
         try:
             validate_all_notice_configs(data.get("rules"), data.get("dispatch_rules"), strategy_data=data)
-        except NoticeConfigError as error:
-            raise serializers.ValidationError(str(error)) from error
+        except NoticeConfigError:
+            raise serializers.ValidationError(gettext("通知配置校验失败")) from None
         return data
 
 
@@ -1625,8 +1625,8 @@ class UpdateStrategyRequestSerializer(StrategySerializer, MultiRuleValidateMixin
 
         try:
             validate_all_notice_configs(data.get("rules"), data.get("dispatch_rules"), strategy_data=data)
-        except NoticeConfigError as error:
-            raise serializers.ValidationError(str(error)) from error
+        except NoticeConfigError:
+            raise serializers.ValidationError(gettext("通知配置校验失败")) from None
         return data
 
 
