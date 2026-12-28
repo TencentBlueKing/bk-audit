@@ -349,17 +349,32 @@ def get_groups_by_ids(group_ids: Iterable[int]) -> List[NoticeGroup]:
     return list(NoticeGroup.objects.filter(group_id__in=ids))
 
 
-def _personal_channels(groups_snapshot: List[dict]) -> List[str]:
+def _personal_channels(groups_snapshot: List[dict], risk_id: str = "") -> List[str]:
     """汇总组快照中的个人渠道（rtx/mail/sms/voice），去重保序。
 
     notice_config 允许声明 wecom_group 作为渠道标记，但群接收对象是 {chat_id, bot_key, group_id}，
     由 wecom_groups 单独展开，故此处过滤掉 wecom_group，避免用用户名发群渠道。
+    历史 V3 配置中的 weixin 不属于新链路渠道，跳过并记录日志，不能阻断同批其他合法渠道。
     """
     channels: List[str] = []
+    unsupported_channels = set()
     for snapshot in groups_snapshot or []:
         for item in snapshot.get("channels") or []:
             channel = item.get("msg_type") if isinstance(item, dict) else item
-            if channel and channel != NoticeChannel.WECOM_GROUP.value and channel not in channels:
+            if not channel:
+                continue
+            if channel == NoticeChannel.WECOM_GROUP.value:
+                continue
+            if channel not in NoticeChannel.values:
+                if channel not in unsupported_channels:
+                    unsupported_channels.add(channel)
+                    logger.warning(
+                        "[NoticeTarget] skip unsupported notice channel channel=%s risk_id=%s",
+                        channel,
+                        risk_id,
+                    )
+                continue
+            if channel not in channels:
                 channels.append(channel)
     return channels
 
@@ -393,12 +408,12 @@ def _resolve_role_members_and_channels(
         groups = _recomputed_groups(groups_snapshot, risk, resolved_operators)
         members = resolve_members(groups, risk=risk, operators=resolved_operators)
         if members:
-            return members, _personal_channels(groups_snapshot)
+            return members, _personal_channels(groups_snapshot, risk_id=risk.risk_id)
         # 角色成员展开为空（如处理人尚未产生）时，仍保留显式成员，避免整组被吞；
         # 若显式成员也为空再回退旧字段（邮件渠道）。
         explicit_members = _materialize_members(groups_snapshot)
         if explicit_members:
-            return explicit_members, _personal_channels(groups_snapshot)
+            return explicit_members, _personal_channels(groups_snapshot, risk_id=risk.risk_id)
 
     members = [
         {"type": MemberType.USER.value, "value": recipient}
