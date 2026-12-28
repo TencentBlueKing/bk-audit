@@ -106,17 +106,57 @@ for orphan in reconcile_attachment_orphans(older_than=timezone.now() - timedelta
 
 现有公共 Metric 配置使用 `BKAPP_LOG_EXPORT_STATUS_DATA_ID` 和 `BKAPP_LOG_EXPORT_STATUS_ACCESS_TOKEN`，Event 使用 `BKAPP_ALERT_DATA_ID` 和 `BKAPP_ALERT_ACCESS_TOKEN`。各组 ID 与令牌须属于同一数据源。Metric 上报出口由 `BKAPP_BK_MONITOR_METRIC_PROXY_URL` 配置，联调时确认 Worker 到目标出口的连通性。上报任务沿用公共投递逻辑，监控配置缺失或投递失败不回滚已提交的执行状态。
 
-## 告警初始建议
+## 导入仪表盘和告警策略
 
-下表以默认 10 秒扫描周期为起点，阈值与窗口均为待联调的评估参数。先确认健康流量、采集周期、数据延迟、队列和 Worker 指标，再按实际负载调整。策略配置、通知接收方和通知结果以目标环境的实际回读及送达记录为准。
+[监控模板](monitoring/)包含一张 10 面板仪表盘和 6 条默认停用的告警策略。生成器仅依赖 Python 3 标准库，离线生成文件，不访问监控平台。每次为一个环境生成一套。
 
-| 信号与切分 | 初始触发条件 | 初始恢复条件与排查 |
+### 1. 准备目标环境
+
+从 `src/backend` 执行以下命令。环境配置和生成结果保留在本地，不要提交凭据或实际环境标识。
+
+```bash
+templates=services/web/tool/docs/monitoring
+mkdir -p debug/monitoring
+cp "$templates/example.json" debug/monitoring/target.json
+```
+
+编辑 [示例配置](monitoring/example.json) 的本地副本 `debug/monitoring/target.json`。
+
+| 字段 | 从哪里获取 |
+| --- | --- |
+| `name`、`slug` | 环境显示名和唯一短名。短名使用 1～24 个小写字母、数字或连字符，决定看板 UID 和输出目录。更新时保持不变。 |
+| `biz_id` | 蓝鲸监控目标空间 ID，保留负号。 |
+| `group_id` | 目标空间已有通知组的数字 ID。确认值班成员和通知渠道。 |
+| `datasource_uid` | 目标 Grafana 中蓝鲸监控时序数据源的 UID，可从已有面板 JSON 的 `datasource.uid` 获取。 |
+| `metric_prefix` | 在目标空间查到扫描心跳后，复制 PromQL 中紧挨 `api_tool_scan_heartbeat` 前的完整指标前缀，包含末尾冒号。 |
+
+模板按整张指标表聚合。先确认该表只包含目标环境的 API 工具指标。多个实例共用一张表时，应先在看板和告警查询中统一限定目标实例，避免其他实例心跳掩盖故障。
+
+### 2. 生成与导入
+
+```bash
+.venv/bin/python "$templates/render.py" debug/monitoring/target.json debug/monitoring/output
+```
+
+结果位于 `debug/monitoring/output/<slug>/`。重复生成会覆盖同名文件。导入前按看板 UID 和策略名称查重，已有配置先导出备份，按原 ID 更新并保留目标环境的通知设置、启停状态和版本。
+
+1. 看板可通过 Grafana 导入生成的 `dashboard.json`，或将 `create_dashboard.json` 作为蓝鲸监控 `create_dashboard` 的参数，二选一。
+2. 将 `create_alarm_strategy_1.json` 至 `create_alarm_strategy_6.json` 分别作为蓝鲸监控 `create_alarm_strategy` 的参数。按目标环境接口要求确认写入。文件不含授权信息或写入确认。
+3. 回读确认看板 10 个面板、告警 6 条、目标环境、通知组和停用状态。先看首行心跳、逾期、派发失败，再看广场任务和异常。默认每 10 秒扫描，5 分钟约 30 次心跳。没有业务流量时任务图可以为空。曲线每个点统计过去 5 分钟，相邻点不能相加。
+4. 在测试环境验证告警和恢复通知，恢复原阈值。正式发布后确认心跳和指标采集正常，再按上线计划启用。
+
+### 3. 核对告警口径
+
+[规则清单](monitoring/rules.json)维护 PromQL、阈值和连续周期数，[通用策略](monitoring/strategy.json)维护通知和检测配置。默认每 60 秒检测一次，连续两个检测周期不再满足条件后恢复，心跳缺失需要三个周期。无样本时单独核查采集与平台的无数据判定。
+
+| 策略 | 初始触发条件 | 优先排查 |
 | --- | --- | --- |
-| 心跳缺失，按 `job` 合计两个扫描 `status` | 可从连续 5 分钟无心跳数据起试。实测采集节拍后校准窗口，确保覆盖扫描锁接管和正常采集延迟。 | 连续 3 个采集周期收到心跳。核对 Beat 的调度、常规 Worker 消费、缓存锁与 BKM 投递。 |
-| 扫描异常，按 `job` 且 `status=failed` | 1 分钟内至少 3 个失败样本。`api_tool_scan_failed` 事件按 `job,error_code` 用于定位数据库故障。 | 连续 2 分钟有心跳且无失败样本。核对数据库连通、事务阻塞和扫描日志。 |
-| 最老到期延迟，按 `job` 且 `status=success` | 连续 3 分钟 `api_tool_scan_oldest_due_ms` 高于 60 秒。 | 连续 2 分钟低于 30 秒且心跳存在。核对扫描耗时、满批派发频率、共享队列等待及 Worker 容量。 |
-| 派发失败，按 `job` 合计两个扫描 `status` | 2 分钟内至少 3 次 `api_tool_scan_dispatch_failed_count`。 | 连续 2 分钟有心跳且失败数为 0。核对 RabbitMQ 连接、队列路由及恢复后的到期记录。 |
-| 广场异步长等或提交未知，按 `job`，筛 `source=square,execution_mode=async` | 可从 10 分钟至少 20 条终态，且 `timed_out` 与 `submit_unknown` 合计占比高于 10% 起试。分母为同一范围的全部终态。`failed` 单列观察，`source=debug` 单独看。 | 在样本充足的两个连续 10 分钟窗口内异常占比低于 5%。低样本单独检查真实状态与采集，无样本不判定恢复。 |
+| 扫描心跳缺失 | 过去 5 分钟心跳总数小于 1，另启用断流检测 | Beat、Worker、扫描锁和指标投递 |
+| 扫描持续失败 | 1 分钟内失败至少 3 次 | 结合 `api_tool_scan_failed` 事件排查数据库 |
+| 轮询任务积压 | 1 分钟内最大逾期超过 60 秒，连续 3 个周期 | 队列等待、扫描耗时和 Worker 容量 |
+| 轮询派发失败 | 2 分钟内至少 3 次 | RabbitMQ 连接及队列路由 |
+| 轮询临时异常率过高 | 5 分钟至少 20 次轮询，临时异常占比超过 30% | 上游网关、连接、结果读取和 Worker 软超时 |
+| 广场异步超时或提交未知占比过高 | 10 分钟至少 20 条广场异步终态，两类合计超过 10% | 检查上游受理情况和轮询延迟，避免重复提交 |
 
 同时观察 RabbitMQ 的 ready、unacked 和最老消息等待时间，以及常规 Worker 在线数、重启和任务运行耗时。早 ACK 下 unacked 偏低仍可能出现到期积压。心跳正常且到期延迟上升时，先对照队列等待、派发失败和 Worker 负载。心跳缺失但业务仍收敛时，检查监控投递队列和数据源采集。共享队列的整体积压可能来自其他任务，需与 APITool 的扫描和终态指标交叉核对。
 
