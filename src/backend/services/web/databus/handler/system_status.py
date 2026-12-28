@@ -33,14 +33,7 @@ from services.web.databus.constants import (
 
 
 def fetch_system_status(namespace: str, system_ids: List[str]) -> Dict[str, SystemStatusDict]:
-    """
-    获取系统状态信息
-    1. 系统未接入审计中心: 未接入
-    2.  系统已接入审计状态
-        1. 没有权限模型 or 没有日志上报 or 没有配置资产上报: 待完善
-        2. 资产上报异常 or 日志上报无数据: 数据异常
-        3. 否则：系统接入 & 有权限模型 & 日志上报正常 & 资产上报： 数据正常
-    """
+    """权限模型可选，仅在有资源类型且配置了回调地址时要求资产上报。"""
 
     if not system_ids:
         return {}
@@ -55,7 +48,7 @@ def fetch_system_status(namespace: str, system_ids: List[str]) -> Dict[str, Syst
             namespace=namespace,
             system_id__in=system_ids,
         )
-        .values("system_id", "audit_status", "action_count", "resource_type_count")
+        .values("system_id", "audit_status", "callback_url", "action_count", "resource_type_count")
     )
 
     # 2. 获取日志上报信息
@@ -77,26 +70,21 @@ def fetch_system_status(namespace: str, system_ids: List[str]) -> Dict[str, Syst
         # 系统审计状态为未接入: 未接入
         if system["audit_status"] == SystemAuditStatusEnum.PENDING:
             status_detail = SystemStatusDetailEnum.PENDING
-        # 没有权限模型 or 没有日志上报 or 没有配置资产上报: 待完善
-        elif not has_permission_model:
-            status_detail = SystemStatusDetailEnum.NO_PERMISSION_MODEL
         elif tail_log_status in (LogReportStatus.UNSET, None):
             status_detail = SystemStatusDetailEnum.NO_LOG_REPORT
-        elif snapshot_status == SnapshotReportStatus.UNSET:
-            status_detail = SystemStatusDetailEnum.NO_ASSET_REPORT
         # 资产上报异常 or 日志上报无数据: 数据异常
         elif tail_log_status == LogReportStatus.NODATA:
             status_detail = SystemStatusDetailEnum.LOG_NO_DATA
         elif snapshot_status == SnapshotReportStatus.ABNORMAL:
             status_detail = SystemStatusDetailEnum.ASSET_ABNORMAL
-        # 系统接入 & 有权限模型 & 日志上报正常 & 资产上报： 数据正常
+        elif snapshot_status == SnapshotReportStatus.UNSET and system["resource_type_count"] and system["callback_url"]:
+            status_detail = SystemStatusDetailEnum.NO_ASSET_REPORT
         else:
             status_detail = SystemStatusDetailEnum.NORMAL
         system_status = str(status_detail.system_status().value)
         system_status_msg = str(status_detail.label)
         system_stage = fetch_system_stage(
             system_status=system_status,
-            has_permission_model=has_permission_model,
             has_collector=bool(tail_log_item.get("collector_count", 0)),
         )
         result[system["system_id"]] = SystemStatusDict(
@@ -110,17 +98,13 @@ def fetch_system_status(namespace: str, system_ids: List[str]) -> Dict[str, Syst
     return result
 
 
-def fetch_system_stage(
-    system_status: Union[SystemStatusEnum, str], has_permission_model: bool, has_collector: bool
-) -> SystemStageEnum:
+def fetch_system_stage(system_status: Union[SystemStatusEnum, str], has_collector: bool) -> SystemStageEnum:
     """
     获取系统阶段信息
     """
 
     if system_status == SystemStatusEnum.PENDING.value:
         return SystemStageEnum.PENDING.value
-    elif not has_permission_model:
-        return SystemStageEnum.PERMISSION_MODEL.value
     elif not has_collector:
         return SystemStageEnum.COLLECTOR.value
     else:
