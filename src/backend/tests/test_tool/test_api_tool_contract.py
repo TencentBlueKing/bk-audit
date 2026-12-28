@@ -19,9 +19,11 @@ from urllib3.response import HTTPResponse
 
 from core.exceptions import PermissionException
 from core.exceptions import ValidationError as BusinessValidationError
+from services.web.common.scope_permission import ScopePermission
 from services.web.scene.models import ResourceBinding, ResourceBindingScene, Scene
 from services.web.tool import resources, serializers
 from services.web.tool.constants import ApiToolConfig
+from services.web.tool.exceptions import ToolExecutionUnavailable
 from services.web.tool.models import Tool, ToolExecution
 from services.web.tool.providers import ToolResourceProvider
 from tests.test_tool.test_api_tool_files import NAMESPACE, USER, UpstreamResponse
@@ -154,8 +156,8 @@ def test_api_display_purpose_is_independent_of_execution_mode(request, purpose, 
     assert {item["uid"]: item["display_purpose"] for item in resources.ListToolAll().request(scope)}[
         created["uid"]
     ] == purpose
-    monkeypatch.setattr(resources.ScopePermission, "get_scene_ids", lambda *args: [scene.scene_id])
-    monkeypatch.setattr(resources.ScopePermission, "get_system_ids", lambda *args: [])
+    monkeypatch.setattr(ScopePermission, "get_scene_ids", lambda *args: [scene.scene_id])
+    monkeypatch.setattr(ScopePermission, "get_system_ids", lambda *args: [])
     list_request = Request(APIRequestFactory().get(API_PREFIX, data=scope))
     listing = resources.ListTool().request(scope, _request=list_request)
     assert {item["uid"]: item["display_purpose"] for item in listing}[created["uid"]] == purpose
@@ -222,7 +224,7 @@ def test_api_config_revision_copies_current_or_explicit_display_purpose(api_conf
 def test_non_api_tool_can_edit_display_purpose_and_keeps_it_when_config_is_versioned(
     tool_type, config, new_config, extra, monkeypatch
 ):
-    monkeypatch.setattr(resources, "update_bkvision_config", lambda **kwargs: None)
+    monkeypatch.setattr(resources.tool, "update_bkvision_config", lambda **kwargs: None)
     created = resources.CreatePlatformSceneTool().request(
         {"namespace": "sample", "tool_type": tool_type, "name": "Non-API tool", "config": config, **extra}
     )
@@ -798,7 +800,7 @@ def test_legacy_entrypoints_reject_async_before_upstream(async_config, resource_
         patch("services.web.common.caller_permission.RiskCallerPermission.has_permission", return_value=True),
         patch("services.web.tool.executor.tool.requests.request") as upstream,
     ):
-        with pytest.raises(resources.ToolExecutionUnavailable):
+        with pytest.raises(ToolExecutionUnavailable):
             resource_class().request({"uid": tool.uid, "params": {}, **caller})
 
     upstream.assert_not_called()
@@ -809,7 +811,7 @@ def test_draft_query_does_not_resolve_a_source_in_another_namespace():
     from services.web.tool.models import ToolDataSource
 
     source = ToolDataSource.objects.create(namespace="other", name="fixture", sql_template="SELECT 1")
-    with patch("services.web.tool.resource_data_sources.require_tool_management_scope", return_value=None):
+    with patch("services.web.tool.resources.data_sources.require_tool_management_scope", return_value=None):
         with pytest.raises(resources.ToolDataSourceDoesNotExist):
             resources.QueryToolDataSource().request(
                 {"namespace": "sample", "data_source_uid": source.uid, "params": {}}
@@ -1023,3 +1025,13 @@ def test_extended_execution_reports_variable_location_without_echoing_input(file
     assert "private-test-value" not in str(response.data)
     upstream.assert_not_called()
     assert not ToolExecution.objects.filter(tool_uid=tool.uid).exists()
+
+
+def test_resource_package_preserves_task_import_paths():
+    """旧消息通过包入口定位类，后台管理与执行入口都要保持原任务名。"""
+    from services.web.tool.resources.execution import WebExecuteTool
+    from services.web.tool.resources.tool import CreateTool
+
+    for resource_class in (CreateTool, WebExecuteTool):
+        assert getattr(resources, resource_class.__name__) is resource_class
+        assert resource_class.__module__ == "services.web.tool.resources"

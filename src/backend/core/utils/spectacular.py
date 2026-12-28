@@ -114,9 +114,36 @@ class BKResourceAutoSchema(AutoSchema):
             return None
         return super()._get_paginator()
 
+    def get_operation(self, *args, **kwargs):
+        """Resource 按需声明错误码与下载格式，未声明的接口保持默认契约。"""
+        operation = super().get_operation(*args, **kwargs)
+        route = self._get_matched_route()
+        if not operation or not route:
+            return operation
+        resource = route.resource_class
+        for code, description in getattr(resource, "openapi_errors", {}).items():
+            operation["responses"][str(code)] = {
+                "description": description,
+                "content": {"application/json": {"schema": error_envelope_schema()}},
+            }
+        if getattr(resource, "openapi_binary_media_types", ()):
+            response = operation["responses"]["200"]
+            response["description"] = "鉴权后的文件字节流，Content-Type 根据实际文件设置"
+            response["headers"] = {
+                "Content-Disposition": {
+                    "description": "inline 或 attachment，含安全编码的文件名",
+                    "schema": {"type": "string"},
+                },
+                "Content-Type": {"description": "实际文件媒体类型", "schema": {"type": "string"}},
+            }
+        return operation
+
     def get_response_serializers(self):
         route = self._get_matched_route()
         if route:
+            media_types = getattr(route.resource_class, "openapi_binary_media_types", ())
+            if media_types:
+                return {(200, media_type): OpenApiTypes.BINARY for media_type in media_types}
             serializer = route.resource_class.ResponseSerializer or route.resource_class.serializer_class
             if serializer:
                 if route.resource_class.many_response_data and not route.enable_paginate:
@@ -179,6 +206,10 @@ class BKResourceAutoSchema(AutoSchema):
                             continue
 
                         parameter_options = self._get_parameter_options(field)
+                        if getattr(route.resource_class, "openapi_binary_media_types", ()) and isinstance(
+                            field.default, str
+                        ):
+                            parameter_options["default"] = field.default
                         params.append(
                             OpenApiParameter(
                                 name=field_name,
@@ -243,7 +274,7 @@ class BKResourceAutoSchema(AutoSchema):
         # 尝试从 Resource 类获取 name 作为 summary
         route = self._get_matched_route()
         if route:
-            name = getattr(route.resource_class, 'name', None)
+            name = getattr(route.resource_class, 'openapi_summary', None) or getattr(route.resource_class, 'name', None)
             if name:
                 return str(name)
         return super().get_summary()
@@ -252,7 +283,7 @@ class BKResourceAutoSchema(AutoSchema):
         # 尝试从 Resource 类获取 docstring 作为 description
         route = self._get_matched_route()
         if route:
-            doc = route.resource_class.__doc__
+            doc = getattr(route.resource_class, 'openapi_description', None) or route.resource_class.__doc__
             if doc:
                 return inspect.cleandoc(str(doc))
         return super().get_description()

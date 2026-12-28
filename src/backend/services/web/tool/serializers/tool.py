@@ -43,53 +43,7 @@ from services.web.tool.constants import (
 )
 from services.web.tool.models import Tool
 
-# 兼容旧模块路径下的执行、历史和共享来源序列化器。
-from services.web.tool.serializer_data_sources import (  # noqa: F401
-    ToolDataSourceCandidateSerializer,
-    ToolDataSourceCandidateValueField,
-    ToolDataSourceListItemSerializer,
-    ToolDataSourceListRequestSerializer,
-    ToolDataSourceParameterListSerializer,
-    ToolDataSourceParameterOriginSerializer,
-    ToolDataSourceParameterSerializer,
-    ToolDataSourceQueryRequestSerializer,
-    ToolDataSourceQueryResponseSerializer,
-    ToolDataSourceSplitSerializer,
-)
-from services.web.tool.serializer_execution import (  # noqa: F401
-    ApiToolDebugParamsSerializer,
-    ApiToolPollTrialParamSerializer,
-    ExecuteToolReqSerializer,
-    ExecuteToolRespSerializer,
-    ToolApiTrialResultSerializer,
-    ToolAsyncExecutionResultSerializer,
-    ToolDebugConfigField,
-    ToolDebugParamsField,
-    ToolDebugResultField,
-    ToolExecuteDebugResponseSerializer,
-    ToolExecuteDebugSerializer,
-    ToolParamsField,
-    ToolResultField,
-    ToolSyncExecutionResultSerializer,
-    WebExecuteToolRequestSerializer,
-    WebExecuteToolResponseSerializer,
-    WebToolResultField,
-)
-from services.web.tool.serializer_fields import (  # noqa: F401
-    ToolContractVariants,
-    ToolContractVariantsExtension,
-    validate_api_tool_config,
-)
-from services.web.tool.serializer_history import (  # noqa: F401
-    ToolAttachmentMetadataSerializer,
-    ToolExecutionAttachmentRequestSerializer,
-    ToolExecutionDetailRequestSerializer,
-    ToolExecutionDetailResponseSerializer,
-    ToolExecutionInputSummarySerializer,
-    ToolExecutionListItemSerializer,
-    ToolExecutionListRequestSerializer,
-    ToolFileMetadataSerializer,
-)
+from .fields import ToolContractVariants, validate_api_tool_config
 
 
 class ListToolTagsResponseSerializer(serializers.Serializer):

@@ -39,6 +39,24 @@ from services.web.tool.exceptions import (
 from services.web.tool.models import Tool
 from services.web.tool.tool import get_blocking_strategy_names
 
+SINGLE_PERSON_GUIDE = "单选人员选择器 single_person_select 非空时只传一个 RTX 字符串，不接受非空数组或逗号分隔的多人值。"
+
+
+FORM_INPUT_GUIDE = "表单可直接提交组件原值。缺省、null、空白字符串表示未填，人员、下拉和时间范围还可传空数组。时间范围两端均空表示未填，单端为空报错。必填项在执行时校验，选填空值不回填、不发送。"
+
+
+UPSTREAM_GUIDE = (
+    "三方 JSON 默认原样返回，接入方须避免回显凭据。同步和单步调试的三方失败仍返回 HTTP 200、result=true、code=0，"
+    "外层 message 优先取 error.message，其次取 message。异步任务失败见执行记录 message。"
+)
+
+EXECUTION_ERRORS = {
+    "400": "请求参数无效",
+    "403": "需要登录或当前用户没有访问权限",
+    "404": "工具、执行记录、文件或数据源不存在或不可见",
+    "501": "当前调用入口不支持所请求的扩展执行能力",
+}
+
 
 class ToolBase(AuditMixinResource, abc.ABC):
     tags = ["Tool"]
@@ -213,7 +231,9 @@ class ToolBase(AuditMixinResource, abc.ABC):
 
 
 class _ToolExecutionContractResource(Resource):
-    """Shared resource configuration for the API execution protocol."""
+    """历史与数据源接口共用的文档和采集约定。"""
+
+    openapi_errors = EXECUTION_ERRORS
 
     tags = ["Tool"]
     support_data_collect = False

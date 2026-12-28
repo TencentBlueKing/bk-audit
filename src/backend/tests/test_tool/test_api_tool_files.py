@@ -218,10 +218,10 @@ def file_tool():
     )
     ResourceBindingScene.objects.create(scene=scene, binding=binding)
     with (
-        patch("services.web.tool.resources.get_request_username", return_value=USER),
-        patch("services.web.tool.resource_execution.get_request_username", return_value=USER),
+        patch("services.web.tool.resources.tool.get_request_username", return_value=USER),
+        patch("services.web.tool.resources.execution.get_request_username", return_value=USER),
         patch("services.web.common.scope_permission.Permission") as permission,
-        patch("services.web.tool.resources.recent_tool_usage_manager.record_usage"),
+        patch("services.web.tool.resources.tool.recent_tool_usage_manager.record_usage"),
         patch("services.web.tool.attachments.private_attachment_storage") as verified_storage,
     ):
         verified_storage.return_value._full_path.side_effect = lambda key: f"fixture-root/{key}"

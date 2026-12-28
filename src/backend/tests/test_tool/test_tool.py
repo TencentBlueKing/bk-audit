@@ -8,6 +8,7 @@ from unittest import mock
 from unittest.mock import MagicMock, patch
 
 from bk_resource import Resource
+from bk_resource import resource as bk_resource
 from django.test import TestCase
 from django.utils import timezone
 from rest_framework.request import Request
@@ -215,8 +216,8 @@ class ToolResourceTestCase(TestCase):
             request_data.setdefault("scope_type", "scene")
             request_data.setdefault("scope_id", str(self.scene_id))
             with (
-                patch("services.web.tool.resources.ScopePermission.get_scene_ids", return_value=[self.scene_id]),
-                patch("services.web.tool.resources.ScopePermission.get_system_ids", return_value=[]),
+                patch("services.web.tool.resources.tool.ScopePermission.get_scene_ids", return_value=[self.scene_id]),
+                patch("services.web.tool.resources.tool.ScopePermission.get_system_ids", return_value=[]),
             ):
                 response = resource.request(request_data, _request=drf_request)
         else:
@@ -594,7 +595,7 @@ class ToolResourceTestCase(TestCase):
         }
 
         # 模拟当前操作者与创建人不同
-        with patch("services.web.tool.resources.get_request_username", return_value="another_user"):
+        with patch("services.web.tool.resources.tool.get_request_username", return_value="another_user"):
             UpdateTool().perform_request(data)
 
         # 校验：新版本创建人应与旧版本一致
@@ -643,11 +644,11 @@ class ToolResourceTestCase(TestCase):
     def test_record_recent_usage(self):
         """点击打开工具即记录最近使用（无需执行）；仅可见工具被记录"""
         with (
-            patch("services.web.tool.resources.get_request_username", return_value=self.uid),
+            patch("services.web.tool.resources.tool.get_request_username", return_value=self.uid),
             patch(
-                "services.web.tool.resources.ScopePermission.check_resource_permission", return_value=True
+                "services.web.tool.resources.tool.ScopePermission.check_resource_permission", return_value=True
             ) as mock_visible,
-            patch("services.web.tool.resources.recent_tool_usage_manager.record_usage") as mock_record,
+            patch("services.web.tool.resources.tool.recent_tool_usage_manager.record_usage") as mock_record,
         ):
             resp = RecordToolRecentUsage().request({"uid": self.sql_tool.uid})
 
@@ -658,9 +659,9 @@ class ToolResourceTestCase(TestCase):
     def test_record_recent_usage_invisible_tool_not_recorded(self):
         """不可见工具不记录最近使用（防止对不可见工具刷记录）"""
         with (
-            patch("services.web.tool.resources.get_request_username", return_value=self.uid),
-            patch("services.web.tool.resources.ScopePermission.check_resource_permission", return_value=False),
-            patch("services.web.tool.resources.recent_tool_usage_manager.record_usage") as mock_record,
+            patch("services.web.tool.resources.tool.get_request_username", return_value=self.uid),
+            patch("services.web.tool.resources.tool.ScopePermission.check_resource_permission", return_value=False),
+            patch("services.web.tool.resources.tool.recent_tool_usage_manager.record_usage") as mock_record,
         ):
             resp = RecordToolRecentUsage().request({"uid": self.sql_tool.uid})
 
@@ -674,7 +675,7 @@ class ToolResourceTestCase(TestCase):
             RecordToolRecentUsage().request({"uid": "not-exist-uid"})
 
     def test_list_tool_filter_only_created_by_me(self):
-        with patch("services.web.tool.resources.get_request_username", return_value=self.uid):
+        with patch("services.web.tool.resources.tool.get_request_username", return_value=self.uid):
             data = {
                 "keyword": "",
                 "tags": [],
@@ -691,10 +692,10 @@ class ToolResourceTestCase(TestCase):
 
         with (
             patch(
-                "services.web.tool.resources.recent_tool_usage_manager.get_all_recent_uids",
+                "services.web.tool.resources.tool.recent_tool_usage_manager.get_all_recent_uids",
                 return_value=recent_uids,
             ),
-            patch("services.web.tool.resources.get_request_username", return_value=self.uid),
+            patch("services.web.tool.resources.tool.get_request_username", return_value=self.uid),
         ):
             data = {
                 "keyword": "",
@@ -713,10 +714,10 @@ class ToolResourceTestCase(TestCase):
 
         with (
             patch(
-                "services.web.tool.resources.recent_tool_usage_manager.get_all_recent_uids",
+                "services.web.tool.resources.tool.recent_tool_usage_manager.get_all_recent_uids",
                 return_value=recent_uids,
             ),
-            patch("services.web.tool.resources.get_request_username", return_value=self.uid),
+            patch("services.web.tool.resources.tool.get_request_username", return_value=self.uid),
         ):
             data = {
                 "keyword": "",
@@ -732,7 +733,7 @@ class ToolResourceTestCase(TestCase):
     def test_list_tool_sort_by_name_ignores_default_favorite_first(self):
         ToolFavorite.objects.create(tool_uid=self.sql_tool.uid, username=self.uid)
 
-        with patch("services.web.tool.resources.get_request_username", return_value=self.uid):
+        with patch("services.web.tool.resources.tool.get_request_username", return_value=self.uid):
             result = self._call_resource_with_request(
                 ListTool,
                 {"keyword": "", "sort": ["name"], "page": 1, "page_size": 10},
@@ -758,9 +759,9 @@ class ToolResourceTestCase(TestCase):
     def _list_tools_default_order(self, recent_scores=None):
         """以默认排序调用 ListTool，并 mock 掉按人隔离的 Redis 数据（最近使用时间戳）"""
         with (
-            patch("services.web.tool.resources.get_request_username", return_value=self.uid),
+            patch("services.web.tool.resources.tool.get_request_username", return_value=self.uid),
             patch(
-                "services.web.tool.resources.recent_tool_usage_manager.get_recent_scores",
+                "services.web.tool.resources.tool.recent_tool_usage_manager.get_recent_scores",
                 return_value=recent_scores or {},
             ),
         ):
@@ -802,9 +803,9 @@ class ToolResourceTestCase(TestCase):
         ToolFavorite.objects.create(tool_uid=self.bk_tool.uid, username=self.uid)
 
         with (
-            patch("services.web.tool.resources.get_request_username", return_value=self.uid),
+            patch("services.web.tool.resources.tool.get_request_username", return_value=self.uid),
             patch(
-                "services.web.tool.resources.recent_tool_usage_manager.get_recent_scores",
+                "services.web.tool.resources.tool.recent_tool_usage_manager.get_recent_scores",
                 return_value={self.bk_tool.uid: 200, self.sql_tool.uid: 100},
             ) as mock_scores,
         ):
@@ -821,9 +822,9 @@ class ToolResourceTestCase(TestCase):
     def test_list_tool_default_order_redis_down_degrades(self):
         # Redis 故障时排序降级为 收藏 > 名称，接口不报错
         with (
-            patch("services.web.tool.resources.get_request_username", return_value=self.uid),
+            patch("services.web.tool.resources.tool.get_request_username", return_value=self.uid),
             patch(
-                "services.web.tool.resources.recent_tool_usage_manager.get_recent_scores",
+                "services.web.tool.resources.tool.recent_tool_usage_manager.get_recent_scores",
                 side_effect=Exception("redis down"),
             ),
         ):
@@ -1268,7 +1269,7 @@ class ToolResourceTestCase(TestCase):
         self.assertIn("data_sources", result["config"])
         self.assertEqual(result["config"]["data_sources"][0]["config"]["sql_template"], "SELECT 1")
 
-    @patch("services.web.tool.resource_execution.ToolExecutorFactory")
+    @patch("services.web.tool.resources.execution.ToolExecutorFactory")
     def test_tool_execute_debug_api(self, mock_factory):
         mock_executor = MagicMock()
         mock_result = MagicMock()
@@ -1304,7 +1305,7 @@ class ToolResourceTestCase(TestCase):
         )
         mock_executor.execute.assert_called_once_with(request_data["params"])
 
-    @patch("services.web.tool.resource_execution.ToolExecutorFactory")
+    @patch("services.web.tool.resources.execution.ToolExecutorFactory")
     def test_tool_execute_debug_not_support(self, mock_factory):
         mock_factory.return_value.create_from_config.side_effect = ToolTypeNotSupport()
         request_data = {
@@ -1416,16 +1417,12 @@ class ToolEnumMappingTests(TestCase):
         ]
 
         # 手动替换资源中的meta引用
-        from services.web.tool import resources
-
-        self.original_meta = resources.resource.meta
-        resources.resource.meta = self.mock_meta
+        self.original_meta = bk_resource.meta
+        bk_resource.meta = self.mock_meta
 
     def tearDown(self):
         # 恢复原始meta引用
-        from services.web.tool import resources
-
-        resources.resource.meta = self.original_meta
+        bk_resource.meta = self.original_meta
 
     def test_create_tool_generates_enum_mapping(self):
         """测试创建工具时自动生成枚举映射"""
@@ -1674,20 +1671,16 @@ class ApiToolResourceTestCase(TestCase):
             },
         }
 
-        # Mock resource.meta
+        # Mock bk_resource.meta
         self.mock_meta = MagicMock()
         self.mock_meta.batch_update_enum_mappings.return_value = None
 
         # Manual patch
-        from services.web.tool import resources
-
-        self.original_meta = resources.resource.meta
-        resources.resource.meta = self.mock_meta
+        self.original_meta = bk_resource.meta
+        bk_resource.meta = self.mock_meta
 
     def tearDown(self):
-        from services.web.tool import resources
-
-        resources.resource.meta = self.original_meta
+        bk_resource.meta = self.original_meta
 
     def test_create_api_tool_with_new_fields(self):
         """Test that creating an API tool with split_config and enable_grouping works"""
@@ -1702,7 +1695,7 @@ class ApiToolResourceTestCase(TestCase):
             "version": 1,
         }
 
-        with patch('services.web.tool.resources.get_request_username', return_value="admin"):
+        with patch('services.web.tool.resources.tool.get_request_username', return_value="admin"):
             result = CreateTool()(data)
 
         tool = Tool.objects.get(uid=result['uid'], version=result['version'])
@@ -1762,7 +1755,7 @@ class ApiToolResourceTestCase(TestCase):
         data["config"]["output_config"]["enable_pagination"] = True
         data["config"]["output_config"]["pagination_config"] = []
 
-        with patch('services.web.tool.resources.get_request_username', return_value="admin"):
+        with patch('services.web.tool.resources.tool.get_request_username', return_value="admin"):
             with self.assertRaises(Exception):
                 CreateTool()(data)
 
@@ -1801,7 +1794,7 @@ class ApiToolResourceTestCase(TestCase):
             }
         ]
 
-        with patch('services.web.tool.resources.get_request_username', return_value="admin"):
+        with patch('services.web.tool.resources.tool.get_request_username', return_value="admin"):
             with self.assertRaises(Exception):
                 CreateTool()(data)
 
@@ -1840,7 +1833,7 @@ class ApiToolResourceTestCase(TestCase):
             }
         ]
 
-        with patch('services.web.tool.resources.get_request_username', return_value="admin"):
+        with patch('services.web.tool.resources.tool.get_request_username', return_value="admin"):
             with self.assertRaises(Exception):
                 CreateTool()(data)
 
@@ -1869,7 +1862,7 @@ class ApiToolResourceTestCase(TestCase):
 
         self.mock_meta.reset_mock()
 
-        with patch('services.web.tool.resources.get_request_username', return_value="admin"):
+        with patch('services.web.tool.resources.tool.get_request_username', return_value="admin"):
             result = UpdateTool()(update_data)
 
         self.assertEqual(result['version'], 2)
@@ -1921,7 +1914,7 @@ class ApiToolResourceTestCase(TestCase):
 
         update_data = {"uid": self.uid, "config": new_config_data, "tags": []}
 
-        with patch('services.web.tool.resources.get_request_username', return_value="admin"):
+        with patch('services.web.tool.resources.tool.get_request_username', return_value="admin"):
             result = UpdateTool()(update_data)
 
         self.assertEqual(result["version"], 2)

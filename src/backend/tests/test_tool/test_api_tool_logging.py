@@ -282,7 +282,7 @@ def test_bkbase_candidate_query_preserves_sdk_diagnostics_without_request_captur
     instrumentor.instrument()
     try:
         with (
-            patch("tool.resource_data_sources.get_request_username", return_value=USER),
+            patch("tool.resources.data_sources.get_request_username", return_value=USER),
             patch.object(DebugQuerySyncResource, "base_url", "https://bkbase-debug.example.invalid"),
             patch("requests.Session.request", side_effect=[upstream, ordinary_response]) as query,
             patch("core.observability.trace.get_tracer", return_value=tracer),

@@ -24,17 +24,17 @@ from services.web.tool.executor.model import SmartPageExecuteParams
 from services.web.tool.executor.tool import SmartPageSqlTemplateExecutor
 from services.web.tool.models import Tool
 from services.web.tool.permissions import require_tool_management_scope
-from services.web.tool.serializer_data_sources import (
+from services.web.tool.serializers import (
+    GetToolInputVariableCandidatesRequestSerializer,
+)
+from services.web.tool.serializers.data_sources import (
     ToolDataSourceListItemSerializer,
     ToolDataSourceListRequestSerializer,
     ToolDataSourceQueryRequestSerializer,
     ToolDataSourceQueryResponseSerializer,
 )
-from services.web.tool.serializers import (
-    GetToolInputVariableCandidatesRequestSerializer,
-)
 
-from .resource_base import ToolBase, _ToolExecutionContractResource
+from .base import SINGLE_PERSON_GUIDE, ToolBase, _ToolExecutionContractResource
 
 
 class GetToolInputVariableCandidates(ToolBase):
@@ -108,6 +108,9 @@ class GetToolInputVariableCandidates(ToolBase):
 class ListToolDataSources(_ToolExecutionContractResource):
     """List enabled candidate sources available in the management scope."""
 
+    openapi_summary = "列出可用共享数据源"
+    openapi_description = "场景管理传 scene_id，平台管理省略。返回有权使用的数据源及依赖声明。"
+
     name = gettext_lazy("查询工具候选数据源目录")
     RequestSerializer = ToolDataSourceListRequestSerializer
     ResponseSerializer = ToolDataSourceListItemSerializer
@@ -124,6 +127,15 @@ class ListToolDataSources(_ToolExecutionContractResource):
 
 class QueryToolDataSource(_ToolExecutionContractResource):
     """Resolve a saved tool field or an authorized draft's candidate source."""
+
+    openapi_summary = "按表单依赖查询候选"
+    openapi_description = (
+        "params 仅传 parameter_schema 声明的参数名，无依赖传空对象。依赖类型由 source 声明，value_type 仅作兼容。按依赖的 required 校验，选填空值不绑定 SQL。"
+        "正式查询仅支持可见的动态选择器。先校验父选项，隐藏依赖遵循执行时的默认值权限。若上级候选另需可见字段，按工具 raw_name 通过 parent_values 补充，不能覆盖 params 或隐藏字段。"
+        "传当前表单的依赖值，返回 items 候选列表。后续查询依赖与执行均回传 value 的原始 JSON 标量。"
+        "新建和编辑使用 data_source_uid，场景管理另传 scene_id。正式使用已保存工具时传 uid、raw_name 和当前 scope_type，具体范围还需 scope_id。"
+        f"{SINGLE_PERSON_GUIDE}"
+    )
 
     name = gettext_lazy("查询工具字段候选")
     RequestSerializer = ToolDataSourceQueryRequestSerializer

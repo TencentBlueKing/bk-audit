@@ -493,8 +493,12 @@ class ApiConfig(BaseModel):
     )
     headers: List[ParamField] = PydanticField(title=gettext_lazy("请求头"))
 
-    def validate_auth_targets(self, method, url, targets):
-        """提交与轮询共用认证配置，但 IEOP 写入的位置取决于各自的请求方法。"""
+    def validate_auth_targets(self, method: ApiRequestMethod, url: str, targets: set[tuple[str, str]]) -> None:
+        """避免认证组件覆盖已校验的动态选值、依赖或任务标识。
+
+        提交与轮询共用凭据，但写入位置分别由各自的请求方法决定。
+        GET 地址自带认证参数还会导致重复键，即使没有动态输入也要检查。
+        """
         if not isinstance(self.auth_config, IEOPAuthItem):
             return
         position = ApiVariablePosition.QUERY if method == ApiRequestMethod.GET else ApiVariablePosition.BODY
@@ -866,7 +870,8 @@ def encode_api_path_parameter(value: Any) -> str:
     return quote(str(value), safe="")
 
 
-def api_request_origin(url: str) -> tuple:
+def api_request_origin(url: str) -> tuple[str, str, int]:
+    """轮询会复用提交时的凭据和自定义请求头，只有协议、主机和有效端口相同才能转发。"""
     parsed = urlsplit(url)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username is not None or parsed.fragment:
         raise ValueError(gettext("轮询和提交必须使用有效的 HTTP(S) URL"))
