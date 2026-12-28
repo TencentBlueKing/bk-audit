@@ -1183,7 +1183,7 @@ class BkBaseResponseAssembler:
         self.serializer_cls = serializer_cls
 
     def build_response(self, risks: List[Any], page, sql_statements: List[str]) -> Dict[str, Any]:
-        experiences = self.list_risk_resource._fetch_experiences([risk.risk_id for risk in risks])
+        experiences = self.list_risk_resource.get_experience_counts([risk.risk_id for risk in risks])
         for risk in risks:
             setattr(risk, "experiences", experiences.get(risk.risk_id, 0))
         response = page.get_paginated_response(data=self.serializer_cls(instance=risks, many=True).data).data

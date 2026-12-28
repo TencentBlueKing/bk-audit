@@ -36,7 +36,8 @@ from services.web.risk.constants import (
     bksec_ticket_status_filter,
     resolve_bksec_ticket_status,
 )
-from services.web.risk.mcp_tools.search import GetRiskOverviewRequest, ListRisksRequest
+from services.web.risk.mcp_tools.overview import GetRiskOverviewRequest
+from services.web.risk.mcp_tools.search import ListRisksRequest
 from services.web.risk.models import Risk, TicketNode, TicketPermission, UserType
 from services.web.risk.resources.mcp import MCPGetRiskOverview, MCPListRisks
 from services.web.risk.resources.risk import ListRisk

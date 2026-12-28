@@ -331,14 +331,14 @@ class TestListRiskResource(TestCase):
                 "type": "basic_event_field",
             }
         ]
-        matched = instance._filter_queryset_by_event_data_fields(Risk.objects.all(), filters)
+        matched, _ = instance.prepare_event_query(Risk.objects.all(), filters)
         self.assertEqual(list(matched.values_list("risk_id", flat=True)), [self.risk.risk_id])
 
     def test_gate_rejects_unmatched_display_name(self):
         """gate 按裸名 + display_name 双重匹配；display_name 不符 → 结果为空"""
         instance = ListRisk()
         filters = [{"field": "ip", "display_name": "错误展示名", "operator": "CONTAINS", "value": "1.2.3.4"}]
-        matched = instance._filter_queryset_by_event_data_fields(Risk.objects.all(), filters)
+        matched, _ = instance.prepare_event_query(Risk.objects.all(), filters)
         self.assertEqual(list(matched), [])
 
     def test_gate_basic_field_bypasses_strategy_config(self):
@@ -353,7 +353,7 @@ class TestListRiskResource(TestCase):
                 "type": "basic_event_field",
             }
         ]
-        matched = instance._filter_queryset_by_event_data_fields(Risk.objects.all(), filters)
+        matched, _ = instance.prepare_event_query(Risk.objects.all(), filters)
         self.assertEqual(list(matched.values_list("risk_id", flat=True)), [self.risk.risk_id])
 
     def test_list_risk_via_bkbase(self):
@@ -407,7 +407,6 @@ class TestListRiskResource(TestCase):
 
     def test_asset_rule_readiness_applies_to_both_queries_only_for_current_table(self):
         resource = ListRisk()
-        resource._duplicate_event_field_map = {}
         resource._get_bkbase_table_map()
         filters = [{"field": "ip", "operator": "=", "value": "127.0.0.1"}]
         risk_rt = self.bkbase_table_config[ASSET_RISK_BKBASE_RT_ID_KEY]

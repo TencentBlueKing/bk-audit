@@ -423,9 +423,6 @@ class TestListRiskBkbaseSqlIsDeletedPredicate(TestCase):
         base_queryset = Risk.objects.all()
         request = SimpleNamespace(query_params={"page": "1", "page_size": "10"})
         resource = ListRisk()
-        # _duplicate_event_field_map 在 perform_request 流程里初始化（risk.py:359），
-        # 直接调 retrieve_via_bkbase 需手动设空 dict
-        resource._duplicate_event_field_map = {}
 
         with mock.patch("bk_resource.api.bk_base.query_sync", side_effect=fake_query_sync):
             resource.retrieve_via_bkbase(

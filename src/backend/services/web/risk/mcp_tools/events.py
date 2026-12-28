@@ -14,7 +14,7 @@ from core.mcp.base import check_limit
 from core.utils.time import ceil_to_second
 from services.web.query.search_data import SearchDataParser
 from services.web.query.utils.es_search import reject_es_target_fields
-from services.web.risk.constants import EventMappingFields
+from services.web.risk.constants import EventMappingFields, RiskStatus
 from services.web.risk.handlers.event import EventHandler
 from services.web.risk.mcp_tools.base import (
     RiskBatchRequest,
@@ -114,6 +114,13 @@ def _millis(value):
     return int(value.timestamp()) * 1000 + value.microsecond // 1000
 
 
+def _window_end(first, last, status, upper):
+    """缺末次时间时与列表反查一致，关单不延展到同键新风险。"""
+    if last is not None:
+        return last
+    return first if status == RiskStatus.CLOSED else upper
+
+
 def _overlaps(windows):
     """检查同一二元组下的其他风险。只读取归属边界，不返回其他风险的信息。"""
     pairs = defaultdict(list)
@@ -128,20 +135,24 @@ def _overlaps(windows):
     candidates = (
         Risk._objects.filter(
             predicate,
-            Q(event_end_time__gte=lower) | Q(event_end_time__isnull=True, event_time__gte=lower),
+            Q(event_end_time__gte=lower)
+            | (Q(event_end_time__isnull=True) & (~Q(status=RiskStatus.CLOSED) | Q(event_time__gte=lower))),
             event_time__lte=upper,
         )
         .order_by()
-        .values_list("risk_id", "strategy_id", "raw_event_id", "strategy_rule_id", "event_time", "event_end_time")
+        .values_list(
+            "risk_id", "strategy_id", "raw_event_id", "strategy_rule_id", "event_time", "event_end_time", "status"
+        )
     )
     overlaps = defaultdict(set)
-    for pk, strategy, raw_id, rule, first, last in candidates.iterator():
+    for pk, strategy, raw_id, rule, first, last, status in candidates.iterator():
+        last = _window_end(first, last, status, upper)
         for key, risk, start, end in pairs[strategy, raw_id]:
-            if pk == risk.pk or first > end or (last or first) < start:
+            if pk == risk.pk or first > end or last < start:
                 continue
             # 只有两单有不同的明确规则，才能用事件上的规则 ID 区分。历史无规则事件仍须排除。
             different_rules = bool(rule and risk.strategy_rule_id and rule != risk.strategy_rule_id)
-            overlaps[key].add((_millis(max(start, first)), _millis(min(end, last or first)), different_rules))
+            overlaps[key].add((_millis(max(start, first)), _millis(min(end, last)), different_rules))
     return overlaps
 
 
@@ -293,13 +304,14 @@ def _project_event(hit, strategy, params):
 def list_risk_events(params, risks):
     if not risks:
         return {"results": []}
+    now = timezone.now()
     target = EventHandler._get_search_target()
-    cutoff = ceil_to_second(timezone.now() - timedelta(days=target.retention)) if target.retention != -1 else None
+    cutoff = ceil_to_second(now - timedelta(days=target.retention)) if target.retention != -1 else None
     windows, results = {}, []
     for index, risk in enumerate(risks):
         # 同一策略和原始事件 ID 关单后可再次建单。外层检索按秒取整，桶内严格使用本单毫秒边界。
         start = max(risk.event_time, params.start_time) if params.start_time else risk.event_time
-        end = risk.event_end_time or risk.event_time
+        end = _window_end(risk.event_time, risk.event_end_time, risk.status, now)
         if params.end_time:
             end = min(end, params.end_time)
         if cutoff:
