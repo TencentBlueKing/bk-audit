@@ -20,7 +20,7 @@
     boundary="body"
     :click-content-auto-hide="false"
     disable-outside-click
-    ext-cls="history-condition-pop"
+    :ext-cls="`history-condition-pop ${popUid}`"
     :is-show="popShow && truncated"
     :padding="0"
     placement="bottom"
@@ -101,6 +101,7 @@
   const clippedWidth = ref(0);
   const truncated = ref(false);
   const popShow = ref(false);
+  const popUid = `history-condition-pop-${Math.random().toString(36).slice(2, 10)}`;
   const TAG_GAP = 4;
   const MIN_CLIP = 48;
   let popTimer = 0;
@@ -161,12 +162,18 @@
   };
 
   const popStillHovered = () => Boolean(
-    document.querySelector('.history-condition-pop:hover')
-    || document.querySelector('[data-tippy-root]:hover'),
+    document.querySelector(`.${popUid}:hover`)
+    || (popShow.value && document.querySelector('[data-tippy-root]:hover')),
   );
+  const hidePop = () => {
+    window.clearTimeout(popTimer);
+    popShow.value = false;
+    releaseHistoryConditionPop(hidePop);
+  };
   const openPop = () => {
     window.clearTimeout(popTimer);
     if (!truncated.value) return;
+    claimHistoryConditionPop(hidePop);
     popShow.value = true;
   };
   const closePop = () => {
@@ -176,7 +183,7 @@
         popTimer = window.setTimeout(tryClose, 200);
         return;
       }
-      popShow.value = false;
+      hidePop();
     };
     popTimer = window.setTimeout(tryClose, 200);
   };
@@ -203,11 +210,28 @@
     nextTick(measure);
   });
   onUnmounted(() => {
-    window.clearTimeout(popTimer);
+    hidePop();
     window.removeEventListener('pointerdown', markPointerDown, true);
     window.removeEventListener('pointerup', markPointerUp, true);
     observer?.disconnect();
   });
+</script>
+<script lang="ts">
+  // script setup 里的变量按实例隔离。提示贴边改位置时会进到另一行，必须用模块级关闭函数收掉上一层。
+  let activeHistoryConditionPopCloser: (() => void) | null = null;
+
+  const claimHistoryConditionPop = (closer: () => void) => {
+    if (activeHistoryConditionPopCloser && activeHistoryConditionPopCloser !== closer) {
+      activeHistoryConditionPopCloser();
+    }
+    activeHistoryConditionPopCloser = closer;
+  };
+
+  const releaseHistoryConditionPop = (closer: () => void) => {
+    if (activeHistoryConditionPopCloser === closer) {
+      activeHistoryConditionPopCloser = null;
+    }
+  };
 </script>
 <style lang="postcss" scoped>
   .history-tags-host {
