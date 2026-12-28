@@ -2263,7 +2263,7 @@ paths:
               x-nullable: true
               format: date-time
               type: string
-              description: 事件查询上限（含），与风险窗口取交集。缺少末次时间时，未关单截至当前，已关单截至首次事件。
+              description: 事件查询上限（含），传到秒时包含整个末秒，显式小数（含 .000）按毫秒处理。与风险窗口取交集。缺少末次时间时，未关单截至当前，已关单截至首次事件。
             page:
               default: 1
               description: 各风险独立分页，从 1 开始。

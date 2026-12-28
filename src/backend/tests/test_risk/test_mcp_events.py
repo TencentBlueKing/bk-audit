@@ -287,6 +287,54 @@ class TestMCPRiskEvents(TestCase):
             with self.subTest(extra=extra), self.assertRaises(RiskQueryFailed):
                 self.tool.request(risk_ids=["iam"])
 
+    def test_request_end_precision_intersects_single_event_window(self):
+        at = self.iam.event_time.replace(microsecond=616000)
+        Risk.objects.filter(pk=self.iam.pk).update(event_time=at, event_end_time=at)
+        self.iam.refresh_from_db()
+        self.query.return_value = response(**{"0": bucket(self.hit(self.iam, "single"))})
+        for end, matched in (
+            (at.isoformat(timespec="seconds"), True),
+            (at.replace(microsecond=0).isoformat(timespec="milliseconds"), False),
+            (at.isoformat(timespec="milliseconds"), True),
+            (timezone.localtime(at).isoformat(timespec="seconds"), True),
+            (timezone.localtime(at).replace(tzinfo=None).isoformat(timespec="seconds"), True),
+            ((at - timedelta(milliseconds=1)).isoformat(timespec="milliseconds"), False),
+        ):
+            with self.subTest(end=end):
+                self.query.reset_mock()
+                result = self.post({"risk_ids": ["iam"], "end_time": end})
+                row = result.data["results"][0]
+                if not matched:
+                    self.query.assert_not_called()
+                    self.assertEqual(row["events"], [])
+                    self.assertEqual(row["total"], 0)
+                    continue
+                self.assertEqual([event["event_id"] for event in row["events"]], ["single"])
+                for (sql,) in self.batch_sql():
+                    self.assertIn(f"dteventtimestamp>={millis(at)}", sql)
+                    self.assertIn(f"dteventtimestamp<{millis(at) + 1}", sql)
+
+    def test_fractional_start_within_the_final_second(self):
+        start = self.iam.event_time.replace(microsecond=616000)
+        self.query.return_value = response(**{"0": bucket()})
+        result = self.post(
+            {"risk_ids": ["iam"], "start_time": start.isoformat(), "end_time": start.isoformat(timespec="seconds")}
+        )
+        self.assertEqual(result.status_code, 200)
+        for (sql,) in self.batch_sql():
+            self.assertIn(f"dteventtimestamp>={millis(start)}", sql)
+            self.assertIn(f"dteventtimestamp<{millis(start) + 384}", sql)
+
+    def test_request_end_only_extends_the_specified_second(self):
+        start = self.iam.event_time
+        self.query.return_value = response(**{"0": bucket(self.hit(self.iam, "first"))})
+        for precision, stop in (("seconds", 1000), ("milliseconds", 1)):
+            with self.subTest(precision=precision):
+                self.query.reset_mock()
+                self.post({"risk_ids": ["iam"], "end_time": start.isoformat(timespec=precision)})
+                for (sql,) in self.batch_sql():
+                    self.assertIn(f"dteventtimestamp<{millis(start) + stop}", sql)
+
     def test_historical_window_keeps_original_start(self):
         start = self.now - timedelta(days=365)
         Risk.objects.filter(pk=self.iam.pk).update(event_time=start, event_end_time=start)

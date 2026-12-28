@@ -4,7 +4,13 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 
 from django.utils import timezone
-from pydantic import BaseModel, Field, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 from rest_framework.settings import api_settings
 
 from api.bk_base.constants import StorageType
@@ -29,7 +35,11 @@ from services.web.risk.mcp_tools.base import (
 )
 from services.web.risk.mcp_tools.exceptions import RiskQueryFailed
 from services.web.risk.serializers import ListEventResponseSerializer
-from services.web.risk.utils.event_time import event_millis, window_end
+from services.web.risk.utils.event_time import (
+    event_millis,
+    inclusive_event_end,
+    window_end,
+)
 
 _RISKS_PER_BATCH = 50
 _EVENT_FIELDS = [field.field_name for field in EventMappingFields().fields] + ["dtEventTimeStamp"]
@@ -37,7 +47,9 @@ _EVENT_FIELDS = [field.field_name for field in EventMappingFields().fields] + ["
 
 class ListRiskEventsRequest(RiskBatchRequest):
     start_time: datetime | None = Field(None, description="事件时间起点，不早于各风险首次事件时间。")
-    end_time: datetime | None = Field(None, description="事件查询上限（含），与风险窗口取交集。缺少末次时间时，未关单截至当前，已关单截至首次事件。")
+    end_time: datetime | None = Field(
+        None, description="事件查询上限（含），传到秒时包含整个末秒，显式小数（含 .000）按毫秒处理。与风险窗口取交集。缺少末次时间时，未关单截至当前，已关单截至首次事件。"
+    )
     page: int = Field(1, strict=True, ge=1, description="各风险独立分页，从 1 开始。")
     page_size: int = Field(20, strict=True, ge=1, description="单条风险每页事件数。")
     per_risk_limit: int | None = Field(None, strict=True, ge=0, description="批量时每条风险每页事件数，省略或 0 沿用 page_size。")
@@ -54,6 +66,15 @@ class ListRiskEventsRequest(RiskBatchRequest):
     def reject_target(cls, data):
         reject_es_target_fields(data)
         return data
+
+    @field_validator("end_time", mode="wrap")
+    @classmethod
+    def parse_end_time(cls, value, handler):
+        end = handler(value)
+        # 仅扩展时分秒文本，时间戳和风险自身的末次事件仍表示精确时刻。
+        if isinstance(value, str) and ":" in value:
+            return inclusive_event_end(end, value)
+        return end
 
     @model_validator(mode="after")
     def validate_options(self):

@@ -38,6 +38,7 @@ from services.web.risk.constants import (
     bksec_ticket_status_filter,
     resolve_bksec_ticket_status,
 )
+from services.web.risk.mcp_tools.exceptions import RiskQueryFailed
 from services.web.risk.mcp_tools.overview import GetRiskOverviewRequest
 from services.web.risk.mcp_tools.search import ListRisksRequest
 from services.web.risk.models import Risk, TicketNode, TicketPermission, UserType
@@ -330,6 +331,18 @@ class TestRiskSearch(TestCase):
                 snapshots = [q for q in sql if "`risk_risk`.`event_data`" in q]
                 self.assertEqual(len(snapshots), 1 if expected_port == 80 else 0)
 
+    def test_event_page_rejects_missing_or_inaccessible_risks(self):
+        self.risk("A")
+        self.risk("revoked")
+        self.iam.return_value = Q(risk_id="A")
+        filters = [{"field": "port", "display_name": "端口", "operator": "=", "value": 80}]
+        for ids in (["missing"], ["A", "missing"], ["A", "revoked"]):
+            matches = [{"risk_id": pk} for pk in ids]
+            with self.subTest(ids=ids), mock.patch(
+                "bk_resource.api.bk_base.query_sync", side_effect=[{"list": [{"count": len(ids)}]}, {"list": matches}]
+            ), self.assertRaises(RiskQueryFailed):
+                MCPListRisks().request(fields=["risk_id"], event_filters=filters)
+
     def test_event_fields_and_bkbase(self):
         self.risk("A")
         overview = MCPGetRiskOverview().request(include_event_fields_for_strategy_ids=[self.strategy.pk])
@@ -343,6 +356,7 @@ class TestRiskSearch(TestCase):
         row = Risk.prefetch_strategy_tags(Risk.objects.all()).get(pk="A")
         row.filtered_event_data = {"port": 80, "extra": "ignored"}
         page = mock.Mock()
+        page.page.object_list = ["A"]
         page.page.paginator.count = 1
         filters = [{"field": "port", "display_name": "端口", "operator": "IN", "value": [80, 443]}]
         with mock.patch.object(ListRisk, "retrieve_via_bkbase", return_value=([row], page, ["sql"])) as retrieve:

@@ -255,9 +255,11 @@ def _retrieve(params, resource, queryset, fields):
             thedate_range=resource.event_partition_range(params.filters()),
             **kwargs,
         )
-        # BKBase 资产同步可能滞后，按当前权限一次性复核本页，异常时不返回旧授权数据或计数。
-        ids = {row.pk for row in rows}
-        if ids and set(queryset.filter(pk__in=ids).values_list("pk", flat=True)) != ids:
+        # 资产同步可能滞后。主库回查会跳过缺失行，必须以原始页为准复核，否则仍会返回旧计数。
+        ids = page.page.object_list
+        if [row.pk for row in rows] != ids or (
+            ids and set(queryset.filter(pk__in=ids).values_list("pk", flat=True)) != set(ids)
+        ):
             raise RuntimeError("关联事件与当前风险可见范围不一致")
     else:
         rows, page, _ = resource.retrieve_via_db(base_queryset=queryset, **kwargs)
