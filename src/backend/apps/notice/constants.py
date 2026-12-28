@@ -135,18 +135,22 @@ class TemplateType(TextChoices):
         return list(EventType.values)
 
 
-ROLE_OPERATOR = "责任人"
-ROLE_OPERATOR_LEADER = "责任人上级"
-ROLE_SCENE_ADMIN = "场景管理员"
-ROLE_SCENE_USER = "场景使用者"
-
-
 class MemberType(TextChoices):
     """用户组成员类型（不支持嵌套用户组）。"""
 
     USER = "user", gettext_lazy("内部用户")
     ROLE = "role", gettext_lazy("内置角色")
     EMAIL = "email", gettext_lazy("邮箱")
+
+
+class MemberRole(TextChoices):
+    """内置角色（group_member[].type=role 时的 value 取值，落库为明文）。"""
+
+    OPERATOR = ROLE_OPERATOR, ROLE_OPERATOR
+    OPERATOR_LEADER = ROLE_OPERATOR_LEADER, ROLE_OPERATOR_LEADER
+    SCENE_ADMIN = ROLE_SCENE_ADMIN, ROLE_SCENE_ADMIN
+    SCENE_USER = ROLE_SCENE_USER, ROLE_SCENE_USER
+    SYSTEM_ADMIN = ROLE_SYSTEM_ADMIN, ROLE_SYSTEM_ADMIN
 
 
 class CloseReason(TextChoices):

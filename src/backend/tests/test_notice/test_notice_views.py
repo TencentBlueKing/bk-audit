@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
+from django.test import SimpleTestCase
 from iam.eval.constants import KEYWORD_BK_IAM_PATH
 from rest_framework.request import Request
 from rest_framework.test import APIRequestFactory
 
 from apps.notice.models import NoticeGroup
+from apps.notice.resources import GetNoticeCommon
 from apps.notice.views import NoticeGroupsViewSet
 from apps.permission.handlers.actions import ActionEnum
 from apps.permission.handlers.drf import InstanceActionPermission
@@ -160,3 +162,34 @@ class TestListAllNoticeGroup(TestCase):
         ]
         self.assertIn(normal.group_id, filtered_ids)
         self.assertNotIn(email_only.group_id, filtered_ids)
+
+
+class TestGetNoticeCommon(SimpleTestCase):
+    def test_returns_typed_member_options_and_legacy_variables(self):
+        result = GetNoticeCommon().request()
+
+        self.assertEqual(
+            result["member_type"],
+            [
+                {"value": "user", "label": "内部用户"},
+                {"value": "role", "label": "内置角色"},
+                {"value": "email", "label": "邮箱"},
+            ],
+        )
+        self.assertEqual(
+            result["member_role"],
+            [
+                {"value": "责任人", "label": "责任人"},
+                {"value": "责任人上级", "label": "责任人上级"},
+                {"value": "场景管理员", "label": "场景管理员"},
+                {"value": "场景使用者", "label": "场景使用者"},
+                {"value": "系统管理员", "label": "系统管理员"},
+            ],
+        )
+        self.assertEqual(
+            result["member_variable"],
+            [
+                {"value": "$OPERATOR", "label": "责任人"},
+                {"value": "$OPERATOR_LEADER", "label": "责任人上级"},
+            ],
+        )

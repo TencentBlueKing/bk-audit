@@ -426,7 +426,10 @@ class GetNoticeCommonResponseSerializer(serializers.Serializer):
     Get Notice Common
     """
 
+    # member_variable 为旧版 $ 变量入口，保留兼容；新版用户组使用 member_type / member_role
     member_variable = ChoiceListSerializer(label=gettext_lazy("Member Variable"), many=True)
+    member_type = ChoiceListSerializer(label=gettext_lazy("Member Type"), many=True)
+    member_role = ChoiceListSerializer(label=gettext_lazy("Member Role"), many=True)
 
 
 class ListPlatformTemplatesRequestSerializer(serializers.Serializer):
