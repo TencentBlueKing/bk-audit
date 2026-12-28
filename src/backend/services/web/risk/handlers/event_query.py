@@ -25,6 +25,7 @@ from services.web.risk.constants import (
     IGNORE_SEARCH_ALL_FILTER_FIELDS,
     EventMappingFields,
 )
+from services.web.risk.handlers.event_ownership import single_risk_condition
 from services.web.risk.utils.event_time import event_partition_dates, event_query_bounds
 
 if TYPE_CHECKING:
@@ -101,8 +102,8 @@ class RiskEventDorisQueryService:
         ]
 
     @staticmethod
-    def _parse_event_rows(rows: list[dict]) -> list[dict]:
-        """还原 BKBase 列名与嵌套对象后，再由统一解析器执行脱敏。"""
+    def normalize_rows(rows: list[dict]) -> None:
+        """原地还原列名与嵌套对象，单查和批量查询在各自入口执行脱敏。"""
         for row in rows:
             if "dteventtimestamp" in row:
                 row["dtEventTimeStamp"] = row.pop("dteventtimestamp")
@@ -115,7 +116,14 @@ class RiskEventDorisQueryService:
                     except ValueError:
                         value = None
                 row["event_data"] = value if isinstance(value, dict) else {}
-        return SearchDataParser().parse_data(rows)
+
+    @classmethod
+    def build_query(
+        cls, table: str, start_ms: int, stop_ms: int, page: int, page_size: int, filters: list[dict], order: list[dict]
+    ) -> DorisQuerySQLBuilder:
+        """单风险和 MCP 批量查询按同一半开窗口生成时间和分区条件。"""
+        conditions = cls._build_time_filters(start_ms, stop_ms) + filters
+        return DorisQuerySQLBuilder(table, conditions, order, page, page_size)
 
     @classmethod
     def search(
@@ -131,15 +139,16 @@ class RiskEventDorisQueryService:
         risk: Risk | None = None,
         **fields: Any,
     ) -> dict:
-        """调用方负责风险授权和限定事件标识，传入 risk 时额外收窄查询时间。"""
+        """调用方负责风险授权和限定事件标识，传入 risk 时按时间、发现规则和重叠风险限定归属。"""
         start_ms, stop_ms = event_query_bounds(start_time, end_time, include_end_time, risk)
         filters = cls._build_field_filters(fields)
         order = cls._build_ordering(sort_list)
         if start_ms >= stop_ms:
             return {"page": page, "num_pages": 0, "total": 0, "results": []}
 
-        conditions = cls._build_time_filters(start_ms, stop_ms) + filters
-        builder = DorisQuerySQLBuilder(cls._get_event_table(namespace), conditions, order, page, page_size)
+        builder = cls.build_query(cls._get_event_table(namespace), start_ms, stop_ms, page, page_size, filters, order)
+        if risk is not None:
+            builder.query = builder.query.where(single_risk_condition(risk, start_ms, stop_ms))
         data_response, count_response = bkbase_query.query_sync_bulk(
             [
                 {"sql": sql, "prefer_storage": StorageType.DORIS.value}
@@ -150,5 +159,6 @@ class RiskEventDorisQueryService:
         counts = count_response.get("list") or []
         total = int(counts[0]["count"]) if counts else 0
         rows = data_response.get("list") or []
-        results = cls._parse_event_rows(rows)
+        cls.normalize_rows(rows)
+        results = SearchDataParser().parse_data(rows)
         return {"page": page, "num_pages": (total + page_size - 1) // page_size, "total": total, "results": results}

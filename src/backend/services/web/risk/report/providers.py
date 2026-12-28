@@ -471,13 +471,18 @@ class EventProvider(Provider):
         logger.debug("No field type found for field: %s", field_name)
         return DEFAULT_FIELD_TYPE_BY_AGGREGATE.get(aggregate, FieldType.STRING)
 
+    @cached_property
+    def _event_builder(self) -> RiskEventAggregateSqlBuilder:
+        """同一风险的多个模板字段使用同一查询窗口，只回查一次竞争风险。"""
+        return RiskEventAggregateSqlBuilder(self.risk)
+
     def _build_sql(self, key: str, spec: Dict[str, Any]) -> Optional[str]:
         """构建查询 SQL"""
         aggregate = spec.get("aggregate", "")
         field_name = spec.get("field", key)
         field_type = self._get_field_type(field_name, aggregate)
 
-        builder = RiskEventAggregateSqlBuilder(self.risk)
+        builder = self._event_builder
 
         sql_aggregate = AGGREGATION_FUNCTION_TO_SQL_TYPE.get(aggregate) if aggregate else None
         field_config = EventFieldConfig.event_data(

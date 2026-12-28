@@ -27,6 +27,7 @@ from django.utils import timezone
 from iam import PathEqDjangoQuerySetConverter
 from iam.resource.provider import ListResult
 from iam.resource.utils import Page
+from rest_framework.relations import PKOnlyObject
 
 from apps.permission.handlers.resource_types import ResourceEnum
 from apps.permission.provider.base import (
@@ -88,8 +89,7 @@ class RiskResourceProvider(IAMResourceProvider):
 
         for field in Risk._meta.fields:
             if field.is_relation:
-                # FK 字段（strategy）跳过 annotation，但显式加入 values_fields
-                # values() 会自动取 strategy_id 列，serializer 用 strategy_id 读取
+                # values() 只取外键原值，避免额外关联查询。
                 values_fields.append(field.attname)
                 continue
             if field.name in self._TEXT_FIELDS_TO_TRUNCATE:
@@ -245,6 +245,12 @@ class RiskResourceProvider(IAMResourceProvider):
         # 截断/置 NULL 字段用别名 _truncated_<field>，需映射回原名供 RiskProviderSerializer 读取
         alias_map = {f"_truncated_{f}": f for f in list(self._TEXT_FIELDS_TO_TRUNCATE) + list(self._FIELDS_TO_NULLIFY)}
 
+        def serialize(item):
+            fields = {alias_map.get(k, k): v for k, v in item.items()}
+            # values() 只返回 strategy_rule_id，按 DRF 的外键表示补齐 strategy_rule，保持资产字段契约。
+            fields["strategy_rule"] = PKOnlyObject(pk=item["strategy_rule_id"])
+            return self.resource_provider_serializer(fields).data
+
         results = [
             {
                 "id": item["risk_id"],
@@ -253,7 +259,7 @@ class RiskResourceProvider(IAMResourceProvider):
                 "created_at": None,
                 "updater": None,
                 "updated_at": None,
-                "data": self.resource_provider_serializer({alias_map.get(k, k): v for k, v in item.items()}).data,
+                "data": serialize(item),
                 "is_deleted": item["is_deleted"],
             }
             for item in queryset

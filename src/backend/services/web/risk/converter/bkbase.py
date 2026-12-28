@@ -25,7 +25,9 @@ from services.web.risk.constants import (
     EVENT_BASIC_COLUMN_MAP,
     RISK_LEVEL_ORDER_FIELD,
     EventBasicField,
+    RiskStatus,
 )
+from services.web.risk.exceptions import RiskEventRuleMismatch
 
 logger = logging.getLogger(__name__)
 
@@ -127,11 +129,6 @@ class SQLHelper:
     def to_milliseconds(expression: exp.Expression) -> exp.Expression:
         unix_timestamp = exp.func("UNIX_TIMESTAMP", expression.copy())
         return exp.Mul(this=unix_timestamp, expression=exp.Literal.number("1000"))
-
-    @staticmethod
-    def add_seconds(expression: exp.Expression, seconds: int) -> exp.Expression:
-        interval = exp.Interval(this=exp.Literal.number(str(seconds)), unit="SECOND")
-        return exp.Add(this=expression.copy(), expression=interval)
 
 
 class BkBaseQueryExpressionBuilder:
@@ -387,7 +384,7 @@ class BkBaseFieldResolver:
         return None
 
     def needs_deduplicate(self) -> bool:
-        """同一策略下存在多个事件字段映射到同一 display_name 时，需要去重。"""
+        """策略配置了用于合并重复事件的字段。"""
         return bool(self.duplicate_field_map)
 
     def requires_event_join(self) -> bool:
@@ -486,7 +483,7 @@ class BkBaseQueryComponentsBuilder:
 
 
 class MatchedEventSubqueryBuilder(SQLHelper):
-    """构建匹配事件的子查询，包含去重与过滤逻辑。"""
+    """过滤事件，保留归属判定与单内去重需要的字段。"""
 
     STORAGE_ALIAS = "matched_event_src_base"
 
@@ -503,35 +500,17 @@ class MatchedEventSubqueryBuilder(SQLHelper):
         self.table_name = table_name
 
     def build(self) -> exp.Subquery:
-        final_alias = "matched_event_src"
-        base_alias = self.STORAGE_ALIAS
-        base_table = self._with_thedate(exp.to_table(self.table_name).copy(), base_alias)
-        select_expressions = [
-            self.column(final_alias, "strategy_id"),
-            self.column(final_alias, "raw_event_id"),
-            self.column(final_alias, "event_data"),
-            self.column(final_alias, "dteventtimestamp"),
-        ]
-        select_query = exp.select(*select_expressions).from_(base_table.as_(final_alias))
-
-        filter_conditions = self._build_event_filter_conditions(final_alias)
-        if filter_conditions is not None:
-            select_query = select_query.where(filter_conditions)
-
-        filtered_alias = f"{final_alias}_filtered"
-        filtered_subquery = exp.Subquery(
-            this=select_query,
-            alias=exp.TableAlias(this=exp.to_identifier(filtered_alias)),
-        )
-
-        deduplicated_subquery = self._apply_deduplicate(
-            filtered_subquery,
-            final_alias=final_alias,
-            base_alias=filtered_alias,
-        )
-
-        deduplicated_subquery.set("alias", exp.TableAlias(this=exp.to_identifier("matched_event")))
-        return deduplicated_subquery
+        alias = "matched_event_src"
+        table = self._with_thedate(exp.to_table(self.table_name), self.STORAGE_ALIAS)
+        fields = ("strategy_id", "raw_event_id", "strategy_rule_id", "event_data", "dteventtimestamp")
+        query = exp.select(*(self.column(alias, name) for name in fields)).from_(table.as_(alias))
+        condition = self._build_event_filter_conditions(alias)
+        if condition is not None:
+            query = query.where(condition)
+        if self.resolver.event_order_field() and self.duplicate_field_map:
+            key = self._build_duplicate_partition_key_expression(alias)
+            query = query.select(exp.alias_(key, "__event_group"))
+        return query.subquery("matched_event")
 
     def _with_thedate(self, base_table: exp.Expression, alias: str) -> exp.Expression:
         table_as = base_table.as_(alias)
@@ -561,75 +540,7 @@ class MatchedEventSubqueryBuilder(SQLHelper):
             alias=exp.TableAlias(this=exp.to_identifier(alias)),
         )
 
-    def _apply_deduplicate(
-        self,
-        table_expr: exp.Expression,
-        *,
-        final_alias: str,
-        base_alias: str,
-    ) -> exp.Subquery:
-        partition_key = self._build_duplicate_partition_key_expression(base_alias)
-        if partition_key is None:
-            partition_key = self._default_partition_key_expression(base_alias)
-
-        partition_expressions = [
-            self.column(base_alias, "strategy_id"),
-            partition_key,
-        ]
-        order_expressions = [
-            exp.Ordered(
-                this=self.column(base_alias, "dteventtimestamp"),
-                desc=True,
-            ),
-            exp.Ordered(
-                this=self.column(base_alias, "raw_event_id"),
-                desc=True,
-            ),
-        ]
-        window = exp.Window(
-            this=exp.func("ROW_NUMBER"),
-            partition_by=partition_expressions,
-            order=exp.Order(expressions=order_expressions),
-        )
-
-        ranked_select = exp.select(
-            self.column(base_alias, "strategy_id"),
-            self.column(base_alias, "raw_event_id"),
-            self.column(base_alias, "event_data"),
-            self.column(base_alias, "dteventtimestamp"),
-            exp.alias_(window, "_row_number"),
-        ).from_(table_expr)
-
-        ranked_alias = f"{final_alias}_ranked"
-        ranked_subquery = exp.Subquery(
-            this=ranked_select,
-            alias=exp.TableAlias(this=exp.to_identifier(ranked_alias)),
-        )
-
-        filtered_select = (
-            exp.select(
-                self.column(ranked_alias, "strategy_id"),
-                self.column(ranked_alias, "raw_event_id"),
-                self.column(ranked_alias, "event_data"),
-                self.column(ranked_alias, "dteventtimestamp"),
-            )
-            .from_(ranked_subquery)
-            .where(
-                exp.EQ(
-                    this=self.column(ranked_alias, "_row_number"),
-                    expression=exp.Literal.number("1"),
-                )
-            )
-        )
-        return exp.Subquery(
-            this=filtered_select,
-            alias=exp.TableAlias(this=exp.to_identifier(final_alias)),
-        )
-
-    def _build_duplicate_partition_key_expression(self, alias: str) -> Optional[exp.Expression]:
-        if not self.duplicate_field_map:
-            return None
-
+    def _build_duplicate_partition_key_expression(self, alias: str) -> exp.Expression:
         cases: List[Tuple[exp.Expression, exp.Expression]] = []
         for strategy_id, source_fields in self.duplicate_field_map.items():
             field_expressions: List[exp.Expression] = []
@@ -647,13 +558,13 @@ class MatchedEventSubqueryBuilder(SQLHelper):
             )
             cases.append((condition, concat_expr))
 
+        # 未配置去重字段的策略在每张风险单内仅取最新的匹配事件。
         if not cases:
-            return None
-
+            return exp.Null()
         case_expr = exp.Case()
         for condition, value in cases:
             case_expr = case_expr.when(condition, value)
-        return case_expr.else_(self._default_partition_key_expression(alias))
+        return case_expr
 
     def _concat_partition_values(self, expressions: List[exp.Expression]) -> exp.Expression:
         safe_expressions = [
@@ -679,14 +590,6 @@ class MatchedEventSubqueryBuilder(SQLHelper):
             return None
         json_path = build_event_json_path(field_name)
         return exp.func("JSON_EXTRACT_STRING", column, exp.Literal.string(json_path))
-
-    def _default_partition_key_expression(self, alias: str) -> exp.Expression:
-        timestamp_as_text = exp.Cast(this=self.column(alias, "dteventtimestamp"), to=exp.DataType.build("CHAR"))
-        return exp.func(
-            "COALESCE",
-            self.column(alias, "raw_event_id"),
-            timestamp_as_text,
-        )
 
     def _build_event_filter_conditions(self, alias: str) -> Optional[exp.Expression]:
         comparisons: List[exp.Expression] = []
@@ -796,10 +699,10 @@ class FinalSelectAssembler(SQLHelper):
     """将基础风险查询与事件子查询组合成最终 SQL。"""
 
     RISK_DEDUP_ALIAS = "ranked_risk"
-    RISK_ROW_NUMBER_ALIAS = "_risk_row_number"
 
-    def __init__(self, resolver: BkBaseFieldResolver) -> None:
+    def __init__(self, resolver: BkBaseFieldResolver, *, use_asset_rule: bool = False) -> None:
         self.resolver = resolver
+        self.use_asset_rule = use_asset_rule
 
     def assemble_count_query(self, base_query: exp.Select, matched_event: Optional[exp.Subquery]) -> exp.Select:
         joined = self._join_events(base_query, matched_event)
@@ -841,13 +744,16 @@ class FinalSelectAssembler(SQLHelper):
 
         if matched_event is not None:
             joined = self._project_matched_event_fields(joined)
-            joined = self._dedupe_joined_rows_by_risk_id(joined, order_fields)
+            joined = self._latest_events_per_risk(joined, order_fields)
             order_expressions = self._build_order_expressions(
                 order_fields,
                 has_event_join=True,
                 table_alias=self.RISK_DEDUP_ALIAS,
                 event_ts_alias=self.RISK_DEDUP_ALIAS,
             )
+            if self.resolver.event_order_field():
+                # 事件字段与命中毫秒均相同时，分页仍需稳定的风险顺序。
+                order_expressions.append(exp.Ordered(this=self.column(self.RISK_DEDUP_ALIAS, "risk_id"), desc=True))
         else:
             order_expressions = self._build_order_expressions(order_fields, has_event_join=False)
 
@@ -860,6 +766,7 @@ class FinalSelectAssembler(SQLHelper):
         # 必须用 Star 节点；exp.column("*") 会生成 base_query.`*`，Doris/Hive 不会展开。
         projections = [
             self._table_star("base_query"),
+            exp.alias_(self.column("matched_event", "strategy_rule_id"), "__matched_rule_id"),
             exp.alias_(
                 self.column("matched_event", "event_data"),
                 "__matched_event_data",
@@ -875,46 +782,30 @@ class FinalSelectAssembler(SQLHelper):
         joined.set("expressions", projections)
         return joined
 
-    def _dedupe_joined_rows_by_risk_id(self, joined: exp.Select, order_fields: List[str]) -> exp.Select:
-        """同一风险只保留一条匹配事件，再交给 LIMIT 分页。"""
-        window = exp.Window(
-            this=exp.func("ROW_NUMBER"),
-            partition_by=[self.column("base_query", "risk_id")],
-            order=exp.Order(expressions=self._build_risk_dedup_window_order(order_fields)),
-        )
-        projections = list(joined.expressions)
-        projections.append(exp.alias_(window, self.RISK_ROW_NUMBER_ALIAS))
-        joined.set("expressions", projections)
+    def _latest_events_per_risk(self, joined: exp.Select, order_fields: List[str]) -> exp.Select:
+        """先在每单的有效事件中选最新记录，按事件字段排序时再从各组中选首条。"""
+        partition = [self.column("base_query", "risk_id")]
+        # 普通风险排序只需要每单最新的一条，不必先分组再取最新。
+        grouped = self.resolver.event_order_field() and self.resolver.needs_deduplicate()
+        if grouped:
+            partition.append(self.column("matched_event", "__event_group"))
+        latest = [exp.Ordered(this=self.column("matched_event", "dteventtimestamp"), desc=True)]
+        if not grouped:
+            return self._first_row(joined, partition, latest, self.RISK_DEDUP_ALIAS)
 
-        ranked_subquery = exp.Subquery(
-            this=joined,
-            alias=exp.TableAlias(this=exp.to_identifier(self.RISK_DEDUP_ALIAS)),
+        groups = self._first_row(joined, partition, latest, "event_groups")
+        order = self._build_order_expressions(
+            order_fields, has_event_join=True, table_alias="event_groups", event_ts_alias="event_groups"
         )
-        return (
-            exp.select(exp.Star())
-            .from_(ranked_subquery)
-            .where(
-                exp.EQ(
-                    this=self.column(self.RISK_DEDUP_ALIAS, self.RISK_ROW_NUMBER_ALIAS),
-                    expression=exp.Literal.number("1"),
-                )
-            )
-        )
+        return self._first_row(groups, [self.column("event_groups", "risk_id")], order, self.RISK_DEDUP_ALIAS)
 
-    def _build_risk_dedup_window_order(self, order_fields: List[str]) -> List[exp.Expression]:
-        expressions = self._build_order_expressions(
-            order_fields,
-            has_event_join=True,
-            for_window=True,
-        )
-        if not expressions or not any(self._order_references_event_timestamp(item) for item in expressions):
-            expressions.append(
-                exp.Ordered(
-                    this=self.column("matched_event", "dteventtimestamp"),
-                    desc=True,
-                )
-            )
-        return expressions
+    def _first_row(
+        self, query: exp.Select, partition: List[exp.Column], order: List[exp.Expression], alias: str
+    ) -> exp.Select:
+        rank = exp.Window(this=exp.func("ROW_NUMBER"), partition_by=partition, order=exp.Order(expressions=order))
+        row_number = "_risk_row_number" if alias == self.RISK_DEDUP_ALIAS else "_event_row_number"
+        ranked = query.select(exp.alias_(rank, row_number)).subquery(alias)
+        return exp.select("*").from_(ranked).where(self.column(alias, row_number).eq(1))
 
     def _event_order_sql_expression(self) -> Optional[exp.Expression]:
         event_order_field = self.resolver.event_order_field()
@@ -939,35 +830,67 @@ class FinalSelectAssembler(SQLHelper):
             query = query.offset(int(offset))
         return query
 
-    @staticmethod
-    def _order_references_event_timestamp(order_expr: exp.Expression) -> bool:
-        return any(
-            isinstance(node, exp.Column) and node.name.lower() == "dteventtimestamp" for node in order_expr.walk()
-        )
-
     def _join_events(self, base_query: exp.Select, matched_event: Optional[exp.Subquery]) -> exp.Select:
         if matched_event is None:
             return base_query
-        join_conditions = [
-            exp.EQ(
-                this=self.column("matched_event", "strategy_id"),
-                expression=self.column("base_query", "strategy_id"),
-            ),
-            exp.EQ(
-                this=self.column("matched_event", "raw_event_id"),
-                expression=self.column("base_query", "raw_event_id"),
-            ),
-        ]
-        join_conditions.extend(self._build_join_timestamp_conditions("matched_event"))
-        combined = join_conditions[0]
-        for condition in join_conditions[1:]:
-            combined = exp.and_(combined, condition)
-
-        return base_query.join(
-            matched_event,
-            join_type="inner",
-            on=combined,
+        # 复用 ORM 已映射的物理风险表。毫秒边界是资产快照的派生列。
+        joined = base_query.copy()
+        source = joined.find(exp.Subquery).this
+        risk_table = source.find(exp.From).this
+        fields = ["event_time_timestamp", "event_end_time_timestamp", "status"]
+        if self.use_asset_rule:
+            fields.append("strategy_rule")
+        source.select(
+            *(self.column(risk_table.alias_or_name, name) for name in fields if name not in source.named_selects),
+            copy=False,
         )
+        joined = joined.join(matched_event, join_type="inner", on=self._event_belongs_to("base_query"))
+        # 直接查完整资产表，权限过滤和软删不能隐藏归属冲突。
+        other = risk_table.copy().as_("other_risk")
+        conflict = exp.and_(
+            self.column("other_risk", "risk_id").neq(self.column("base_query", "risk_id")),
+            self._event_belongs_to("other_risk", competitor=True),
+        )
+        return joined.join(other, join_type="left", on=conflict).where(
+            self.column("other_risk", "risk_id").is_(exp.Null())
+        )
+
+    def _event_belongs_to(self, risk_alias: str, *, competitor: bool = False) -> exp.Expression:
+        event = "matched_event"
+        timestamp = self.column(event, "dteventtimestamp")
+        # 优先使用同步的毫秒边界。只有秒级结束时间的旧快照覆盖整个末秒。
+        first_ms = self.column(risk_alias, "event_time_timestamp")
+        first_second = self.to_milliseconds(self.column(risk_alias, "event_time"))
+        start = exp.func("COALESCE", first_ms, first_second)
+        # 缺少末次命中时间时，已关单的窗口不能延长到现在，否则会吞掉同键的新单。
+        end_time = self.column(risk_alias, "event_end_time")
+        closed = self.column(risk_alias, "status").eq(self.literal(RiskStatus.CLOSED.value))
+        first_end = exp.func("COALESCE", first_ms.copy(), first_second.copy() + 999)
+        end = exp.func(
+            "COALESCE",
+            self.column(risk_alias, "event_end_time_timestamp"),
+            self.to_milliseconds(end_time) + 999,
+            exp.Case().when(closed, first_end).else_(self.to_milliseconds(exp.CurrentTimestamp()) + 999),
+        )
+        conditions = [
+            self.column(event, "strategy_id").eq(self.column(risk_alias, "strategy_id")),
+            self.column(event, "raw_event_id").eq(self.column(risk_alias, "raw_event_id")),
+            timestamp >= start,
+            timestamp <= end,
+        ]
+        if self.use_asset_rule:
+            conditions.append(self._rule_matches(risk_alias, competitor=competitor))
+        return exp.and_(*conditions)
+
+    def _rule_matches(self, risk_alias: str, *, competitor: bool) -> exp.Expression:
+        event_rule = self.column("matched_event", "strategy_rule_id")
+        risk_rule = self.column(risk_alias, "strategy_rule")
+        # 按字符串比较完整外键，避免长整数隐式转浮点。无规则事件只能靠唯一时间窗归属。
+        rules = [event_rule.is_(exp.Null()), risk_rule.eq(exp.cast(event_rule, "CHAR"))]
+        if competitor:
+            # 缺规则的风险不能认领有规则的事件，但也不能排除它与当前风险冲突。
+            rules.append(exp.func("NULLIF", risk_rule, exp.Literal.string("")).is_(exp.Null()))
+        return exp.or_(*rules)
 
     def _build_order_expressions(
         self,
@@ -976,7 +899,6 @@ class FinalSelectAssembler(SQLHelper):
         *,
         table_alias: str = "base_query",
         event_ts_alias: str = "matched_event",
-        for_window: bool = False,
     ) -> List[exp.Expression]:
         """
         将 order_fields 列表转换为 sqlglot ORDER BY 表达式列表。
@@ -996,11 +918,7 @@ class FinalSelectAssembler(SQLHelper):
                 (f for f in order_fields if f.lstrip("-").startswith(self.resolver.EVENT_DATA_PREFIX)), None
             )
             if event_raw is not None:
-                if for_window:
-                    # 窗口函数与 SELECT 别名同层，不能引用 __order_event_field。
-                    event_order_expr = self._event_order_sql_expression()
-                else:
-                    event_order_expr = self.column(table_alias, "__order_event_field")
+                event_order_expr = self.column(table_alias, "__order_event_field")
                 return [
                     exp.Ordered(this=event_order_expr, desc=event_raw.startswith("-")),
                     exp.Ordered(this=self.column(event_ts_alias, "dteventtimestamp"), desc=True),
@@ -1026,17 +944,6 @@ class FinalSelectAssembler(SQLHelper):
     @staticmethod
     def _table_star(alias: str) -> exp.Column:
         return exp.Column(this=exp.Star(), table=exp.to_identifier(alias))
-
-    def _build_join_timestamp_conditions(self, alias: str) -> List[exp.Expression]:
-        event_timestamp = self.column(alias, "dteventtimestamp")
-        start_ms = self.to_milliseconds(self.column("base_query", "event_time"))
-        # 未结束风险与详情、报告一致，取到当前秒结束。
-        end_time = exp.Coalesce(this=self.column("base_query", "event_end_time"), expressions=[exp.CurrentTimestamp()])
-        end_ms = self.to_milliseconds(self.add_seconds(end_time, seconds=1))
-        return [
-            exp.GTE(this=event_timestamp.copy(), expression=start_ms),
-            exp.LT(this=event_timestamp.copy(), expression=end_ms),
-        ]
 
     def _build_risk_level_rank_expression(self, field_expr: exp.Expression) -> exp.Expression:
         from services.web.strategy_v2.constants import RiskLevel  # noqa
@@ -1234,16 +1141,17 @@ class BkBaseEventJoiner:
     ) -> None:
         if not risk_rows:
             return
-        matched_event_map = {}
-        for row in risk_rows:
-            raw = row.get("__matched_event_data") or row.get("matched_event_data")
-            matched_event_map[row["risk_id"]] = self._normalize_matched_event_data(raw)
-        if not matched_event_map:
-            return
+        matched_event_map = {row["risk_id"]: row for row in risk_rows}
         for risk in risks:
-            data = matched_event_map.get(risk.risk_id)
-            if data is not None:
-                setattr(risk, "filtered_event_data", data)
+            row = matched_event_map.get(risk.risk_id)
+            if row is None:
+                continue
+            # 资产快照可能滞后，用本页主库外键复核，错配时不返回事件内容。
+            rule_id = row.get("__matched_rule_id")
+            if rule_id is not None and str(rule_id) != str(risk.strategy_rule_id):
+                raise RiskEventRuleMismatch()
+            raw = row.get("__matched_event_data") or row.get("matched_event_data")
+            risk.filtered_event_data = self._normalize_matched_event_data(raw)
 
     @staticmethod
     def _normalize_matched_event_data(raw: Any) -> Dict[str, Any]:
@@ -1275,7 +1183,7 @@ class BkBaseResponseAssembler:
         self.serializer_cls = serializer_cls
 
     def build_response(self, risks: List[Any], page, sql_statements: List[str]) -> Dict[str, Any]:
-        experiences = self.list_risk_resource._fetch_experiences([risk.risk_id for risk in risks])
+        experiences = self.list_risk_resource.get_experience_counts([risk.risk_id for risk in risks])
         for risk in risks:
             setattr(risk, "experiences", experiences.get(risk.risk_id, 0))
         response = page.get_paginated_response(data=self.serializer_cls(instance=risks, many=True).data).data

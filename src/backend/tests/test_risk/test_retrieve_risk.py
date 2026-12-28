@@ -22,6 +22,7 @@ from apps.permission.handlers.actions import ActionEnum
 from services.web.common.constants import ScopeType
 from services.web.databus.constants import (
     ASSET_RISK_BKBASE_RT_ID_KEY,
+    ASSET_RISK_RULE_READY_RT_ID_KEY,
     ASSET_STRATEGY_BKBASE_RT_ID_KEY,
     ASSET_STRATEGY_TAG_BKBASE_RT_ID_KEY,
     ASSET_TICKET_NODE_BKBASE_RT_ID_KEY,
@@ -171,8 +172,17 @@ class TestListRiskResource(TestCase):
     def _payload(self, **kwargs):
         return {"scope_type": ScopeType.SCENE, "scope_id": str(self.scene_id), **kwargs}
 
+    def _assert_web_snapshot_loaded_once(self, queries):
+        # Web 手工置顶的 DISTINCT 计数子查询也会引用模型列，只统计实际返回快照的 SELECT。
+        selects = [q["sql"] for q in queries if not q["sql"].startswith("SELECT COUNT(")]
+        for field in ("event_data", "event_evidence"):
+            column = f"`risk_risk`.`{field}`"
+            self.assertEqual(sum(column in sql for sql in selects), 1, field)
+
     def test_list_risk_via_db(self):
-        data = self._call_resource({})
+        with CaptureQueriesContext(connection) as queries:
+            data = self._call_resource({})
+        self._assert_web_snapshot_loaded_once(queries)
         results = data["results"]
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["risk_id"], self.risk.risk_id)
@@ -330,14 +340,14 @@ class TestListRiskResource(TestCase):
                 "type": "basic_event_field",
             }
         ]
-        matched = instance._filter_queryset_by_event_data_fields(Risk.objects.all(), filters)
+        matched, _ = instance.prepare_event_query(Risk.objects.all(), filters)
         self.assertEqual(list(matched.values_list("risk_id", flat=True)), [self.risk.risk_id])
 
     def test_gate_rejects_unmatched_display_name(self):
         """gate 按裸名 + display_name 双重匹配；display_name 不符 → 结果为空"""
         instance = ListRisk()
         filters = [{"field": "ip", "display_name": "错误展示名", "operator": "CONTAINS", "value": "1.2.3.4"}]
-        matched = instance._filter_queryset_by_event_data_fields(Risk.objects.all(), filters)
+        matched, _ = instance.prepare_event_query(Risk.objects.all(), filters)
         self.assertEqual(list(matched), [])
 
     def test_gate_basic_field_bypasses_strategy_config(self):
@@ -352,7 +362,7 @@ class TestListRiskResource(TestCase):
                 "type": "basic_event_field",
             }
         ]
-        matched = instance._filter_queryset_by_event_data_fields(Risk.objects.all(), filters)
+        matched, _ = instance.prepare_event_query(Risk.objects.all(), filters)
         self.assertEqual(list(matched.values_list("risk_id", flat=True)), [self.risk.risk_id])
 
     def test_list_risk_via_bkbase(self):
@@ -404,6 +414,44 @@ class TestListRiskResource(TestCase):
         self.assertEqual(data["sql"], sql_log)
         assert_hive_sql(self, sql_log)
 
+    def test_asset_rule_readiness_applies_to_both_queries_only_for_current_table(self):
+        resource = ListRisk()
+        resource._get_bkbase_table_map()
+        filters = [{"field": "ip", "operator": "=", "value": "127.0.0.1"}]
+        risk_rt = self.bkbase_table_config[ASSET_RISK_BKBASE_RT_ID_KEY]
+        for ready_rt, event_filters, enabled in (
+            ("", filters, False),
+            (True, filters, False),
+            (f"{risk_rt}_other", filters, False),
+            (risk_rt, filters, True),
+            (f"{risk_rt}.doris", filters, True),
+            (risk_rt, [], False),
+        ):
+            with (
+                self.subTest(ready_rt=ready_rt, event_filters=event_filters),
+                mock.patch.object(resource, "_get_configured_table_name", return_value=ready_rt) as get_table,
+                mock.patch(
+                    "bk_resource.api.bk_base.query_sync",
+                    side_effect=[{"list": [{"count": 1}]}, {"list": [{"risk_id": self.risk.risk_id}]}],
+                ),
+            ):
+                _, _, statements = resource.retrieve_via_bkbase(
+                    base_queryset=Risk.objects.filter(pk=self.risk.pk),
+                    request=self._make_request(),
+                    order_fields=["risk_id"],
+                    event_filters=event_filters,
+                    prepend_unsynced=False,
+                )
+                if event_filters:
+                    get_table.assert_called_once_with(config_key=ASSET_RISK_RULE_READY_RT_ID_KEY, fallback="")
+                else:
+                    get_table.assert_not_called()
+                self.assertEqual(len(statements), 2)
+                for sql in statements:
+                    self.assertEqual("base_query.strategy_rule" in sql.replace("`", ""), enabled)
+                    self.assertEqual("other_risk.strategy_rule" in sql.replace("`", ""), enabled)
+                assert_hive_sql(self, statements)
+
     def test_list_risk_via_bkbase_with_event_filters(self):
         sql_log = []
 
@@ -441,12 +489,11 @@ class TestListRiskResource(TestCase):
         self.assertTrue(any("matched_event.strategy_id = base_query.strategy_id" in sql for sql in normalized_sql))
         self.assertTrue(any("matched_event.raw_event_id = base_query.raw_event_id" in sql for sql in normalized_sql))
         self.assertTrue(any("matched_event.dteventtimestamp >=" in sql for sql in normalized_sql))
-        self.assertTrue(
-            any(
-                "COALESCE(base_query.event_end_time, CURRENT_TIMESTAMP()) + INTERVAL 1 SECOND" in sql
-                for sql in normalized_sql
-            )
-        )
+        for sql in normalized_sql:
+            self.assertIn("matched_event.dteventtimestamp <= COALESCE(base_query.event_end_time_timestamp", sql)
+            self.assertIn("CASE WHEN base_query.status = 'closed'", sql)
+            self.assertIn("UNIX_TIMESTAMP(CURRENT_TIMESTAMP())", sql)
+            self.assertIn("other_risk.risk_id IS NULL", sql)
         self.assertTrue(any("matched_event_src_base.thedate >=" in sql for sql in normalized_sql))
         self.assertFalse(any("base_query.thedate" in sql for sql in normalized_sql))
 
@@ -488,9 +535,12 @@ class TestListRiskResource(TestCase):
             ],
         }
 
-        with mock.patch("bk_resource.api.bk_base.query_sync", side_effect=fake_query_sync):
+        with mock.patch("bk_resource.api.bk_base.query_sync", side_effect=fake_query_sync), CaptureQueriesContext(
+            connection
+        ) as queries:
             data = self._call_resource(payload)
 
+        self._assert_web_snapshot_loaded_once(queries)
         self.assertEqual(len(sql_log), 2)
         _, data_sql = sql_log
         self.assertIn("__matched_event_data", data_sql)
@@ -639,6 +689,7 @@ class TestListRiskResource(TestCase):
 
         payload = {
             "title": "bkbase-title",
+            "sort": ["-event_data.user"],
             # 期望：thedate 应加在 base 层（risk_event_0_base）
             "start_time": datetime.datetime(2024, 1, 1, tzinfo=datetime.timezone.utc).isoformat(),
             "end_time": datetime.datetime(2024, 1, 2, tzinfo=datetime.timezone.utc).isoformat(),
@@ -666,16 +717,17 @@ class TestListRiskResource(TestCase):
         self.assertEqual(results[0]["risk_id"], self.risk.risk_id)
 
         count_sql, data_sql = data["sql"]
-        window_fragment = "ROW_NUMBER() OVER (PARTITION BY matched_event_src_filtered.strategy_id"
-        self.assertIn(window_fragment, count_sql)
-        self.assertIn("JSON_EXTRACT_STRING(matched_event_src_filtered.event_data, '$.user')", count_sql)
+        window_fragment = "ROW_NUMBER() OVER (PARTITION BY base_query.risk_id, matched_event.__event_group"
+        self.assertNotIn("ROW_NUMBER()", count_sql)
+        self.assertIn("SELECT DISTINCT base_query.risk_id", count_sql)
+        self.assertIn("JSON_EXTRACT_STRING(matched_event_src.event_data, '$.user')", count_sql)
         self.assertIn("JSON_EXTRACT_STRING(matched_event_src.event_data, '$.ip')", count_sql)
         # thedate 应在 base 层过滤
         normalized_count_sql = count_sql.replace("`", "")
         self.assertIn("matched_event_src_base.thedate >=", normalized_count_sql)
         self.assertIn("matched_event_src_base.thedate <=", normalized_count_sql)
         self.assertIn(window_fragment, data_sql)
-        self.assertIn("JSON_EXTRACT_STRING(matched_event_src_filtered.event_data, '$.user')", data_sql)
+        self.assertIn("JSON_EXTRACT_STRING(matched_event_src.event_data, '$.user')", data_sql)
         normalized_data_sql = data_sql.replace("`", "")
         self.assertIn("matched_event_src_base.thedate >=", normalized_data_sql)
         self.assertIn("matched_event_src_base.thedate <=", normalized_data_sql)
@@ -702,6 +754,7 @@ class TestListRiskResource(TestCase):
 
         payload = {
             "title": "bkbase-title",
+            "sort": ["-event_data.user"],
             # 期望：thedate 应加在 base 层（risk_event_0_base）
             "start_time": datetime.datetime(2024, 1, 1, tzinfo=datetime.timezone.utc).isoformat(),
             "end_time": datetime.datetime(2024, 1, 2, tzinfo=datetime.timezone.utc).isoformat(),
@@ -724,7 +777,7 @@ class TestListRiskResource(TestCase):
 
         combined_sql = " ".join(sql_log)
         self.assertIn("ROW_NUMBER() OVER", combined_sql)
-        self.assertIn("matched_event_src_filtered.raw_event_id", combined_sql)
+        self.assertIn("matched_event_src.raw_event_id", combined_sql)
         normalized_sql = combined_sql.replace("`", "")
         self.assertIn("matched_event_src_base.thedate >=", normalized_sql)
         self.assertIn("matched_event_src_base.thedate <=", normalized_sql)
@@ -774,7 +827,8 @@ class TestListRiskResource(TestCase):
 
         combined_sql = " ".join(sql_log)
         self.assertIn("ROW_NUMBER() OVER", combined_sql)
-        self.assertIn("COALESCE(matched_event_src_filtered.raw_event_id", combined_sql)
+        self.assertIn("PARTITION BY base_query.risk_id ORDER BY matched_event.dteventtimestamp DESC", combined_sql)
+        self.assertNotIn("__event_group", combined_sql)
         normalized_sql = combined_sql.replace("`", "")
         self.assertIn("matched_event_src_base.thedate >=", normalized_sql)
         self.assertIn("matched_event_src_base.thedate <=", normalized_sql)
@@ -809,7 +863,7 @@ class TestListRiskResource(TestCase):
 
         data_sql = sql_log[1]
         data_sql_normalized = data_sql.replace("`", "")
-        self.assertIn("CASE WHEN base_query.risk_level", data_sql_normalized)
+        self.assertIn("ORDER BY CASE WHEN ranked_risk.risk_level", data_sql_normalized)
         self.assertIn("ELSE -1 END DESC", data_sql_normalized)
         self.assertEqual(data["sql"], sql_log)
         assert_hive_sql(self, sql_log)

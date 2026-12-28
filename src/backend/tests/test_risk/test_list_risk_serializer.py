@@ -376,8 +376,6 @@ class TestBkBaseEventOrdering(SimpleTestCase):
             exp.column("raw_event_id", table="risk"),
             exp.column("event_time", table="risk"),
             exp.column("event_end_time", table="risk"),
-            exp.column("event_time_timestamp", table="risk"),
-            exp.column("event_end_time_timestamp", table="risk"),
         ).from_("risk")
         components_builder = BkBaseQueryComponentsBuilder(
             resolver=resolver,
@@ -386,7 +384,7 @@ class TestBkBaseEventOrdering(SimpleTestCase):
             table_name="risk_event",
         )
         components = components_builder.build(base_expression)
-        assembler = FinalSelectAssembler(resolver)
+        assembler = FinalSelectAssembler(resolver, use_asset_rule=True)
         data_query = assembler.assemble_data_query(
             components.base_query,
             components.matched_event,
@@ -431,7 +429,7 @@ class TestBkBaseEventOrdering(SimpleTestCase):
             thedate_range=None,
             table_name="risk_event",
         ).build(base_expression)
-        assembler = FinalSelectAssembler(resolver)
+        assembler = FinalSelectAssembler(resolver, use_asset_rule=True)
         count_query = assembler.assemble_count_query(components.base_query, components.matched_event)
         data_query = assembler.assemble_data_query(
             components.base_query,
@@ -472,113 +470,64 @@ class TestBkBaseEventOrdering(SimpleTestCase):
         ) AS base_query
         """
 
-    @staticmethod
-    def _default_event_partition_sql() -> str:
-        return """
-        PARTITION BY matched_event_src_filtered.strategy_id,
-          COALESCE(
-            matched_event_src_filtered.raw_event_id,
-            CAST(matched_event_src_filtered.dteventtimestamp AS CHAR)
-          )
-        """
-
-    @staticmethod
-    def _duplicate_event_partition_sql() -> str:
-        return """
-        PARTITION BY matched_event_src_filtered.strategy_id,
-          CASE
-            WHEN matched_event_src_filtered.strategy_id = 1001
-            THEN CONCAT_WS(
-              '||',
-              COALESCE(CAST(JSON_EXTRACT_STRING(matched_event_src_filtered.event_data, '$.user_id') AS CHAR), ''),
-              COALESCE(CAST(JSON_EXTRACT_STRING(matched_event_src_filtered.event_data, '$.group_name') AS CHAR), '')
-            )
-            ELSE COALESCE(
-              matched_event_src_filtered.raw_event_id,
-              CAST(matched_event_src_filtered.dteventtimestamp AS CHAR)
-            )
-          END
-        """
-
     @classmethod
-    def _matched_event_join_sql(cls, *, where_sql: str, partition_sql: str) -> str:
+    def _matched_risks_sql(cls, where_sql):
+        # 从未裁剪的资产表排除归属冲突，不能只在当前用户能看到的风险中查找。
+        def match(risk):
+            unknown_rule = "OR NULLIF(other_risk.strategy_rule, '') IS NULL" if risk == "other_risk" else ""
+            return f"""
+              matched_event.strategy_id = {risk}.strategy_id
+              AND matched_event.raw_event_id = {risk}.raw_event_id
+              AND matched_event.dteventtimestamp >= COALESCE(
+                {risk}.event_time_timestamp, UNIX_TIMESTAMP({risk}.event_time) * 1000)
+              AND matched_event.dteventtimestamp <= COALESCE(
+                {risk}.event_end_time_timestamp,
+                (UNIX_TIMESTAMP({risk}.event_end_time) * 1000) + 999,
+                CASE WHEN {risk}.status = 'closed'
+                     THEN COALESCE({risk}.event_time_timestamp, (UNIX_TIMESTAMP({risk}.event_time) * 1000) + 999)
+                     ELSE (UNIX_TIMESTAMP(CURRENT_TIMESTAMP()) * 1000) + 999 END)
+              AND (matched_event.strategy_rule_id IS NULL
+                   OR {risk}.strategy_rule = CAST(matched_event.strategy_rule_id AS CHAR) {unknown_rule})
+            """
+
         return f"""
+        FROM (
+          SELECT risk.risk_id, risk.strategy_id, risk.raw_event_id, risk.event_time, risk.event_end_time,
+                 risk.last_operate_time, risk.event_time_timestamp, risk.event_end_time_timestamp,
+                 risk.status, risk.strategy_rule
+          FROM risk
+        ) AS base_query
         INNER JOIN (
-          SELECT
-            matched_event_src_ranked.strategy_id,
-            matched_event_src_ranked.raw_event_id,
-            matched_event_src_ranked.event_data,
-            matched_event_src_ranked.dteventtimestamp
-          FROM (
-            SELECT
-              matched_event_src_filtered.strategy_id,
-              matched_event_src_filtered.raw_event_id,
-              matched_event_src_filtered.event_data,
-              matched_event_src_filtered.dteventtimestamp,
-              ROW_NUMBER() OVER (
-                {partition_sql}
-                ORDER BY matched_event_src_filtered.dteventtimestamp DESC,
-                  matched_event_src_filtered.raw_event_id DESC
-              ) AS _row_number
-            FROM (
-              SELECT
-                matched_event_src.strategy_id,
-                matched_event_src.raw_event_id,
-                matched_event_src.event_data,
-                matched_event_src.dteventtimestamp
-              FROM risk_event AS matched_event_src
-              WHERE {where_sql}
-            ) AS matched_event_src_filtered
-          ) AS matched_event_src_ranked
-          WHERE matched_event_src_ranked._row_number = 1
-        ) AS matched_event
-          ON (
-            (
-              matched_event.strategy_id = base_query.strategy_id
-              AND matched_event.raw_event_id = base_query.raw_event_id
-            )
-            AND matched_event.dteventtimestamp >= UNIX_TIMESTAMP(base_query.event_time) * 1000
-          )
-          AND matched_event.dteventtimestamp < UNIX_TIMESTAMP(
-            COALESCE(base_query.event_end_time, CURRENT_TIMESTAMP()) + INTERVAL 1 SECOND
-          ) * 1000
+          SELECT matched_event_src.strategy_id, matched_event_src.raw_event_id, matched_event_src.strategy_rule_id,
+                 matched_event_src.event_data, matched_event_src.dteventtimestamp
+          FROM risk_event AS matched_event_src
+          WHERE {where_sql}
+        ) AS matched_event ON {match('base_query')}
+        LEFT JOIN risk AS other_risk ON other_risk.risk_id <> base_query.risk_id AND ({match('other_risk')})
+        WHERE other_risk.risk_id IS NULL
         """
 
     @classmethod
-    def _expected_join_count_sql(cls, *, where_sql: str, partition_sql: str) -> str:
+    def _expected_join_count_sql(cls, *, where_sql):
         return f"""
         SELECT COUNT(*) AS count
-        FROM (
-          SELECT DISTINCT base_query.risk_id
-          FROM {cls._risk_subquery_sql()}
-          {cls._matched_event_join_sql(where_sql=where_sql, partition_sql=partition_sql)}
-        ) AS risk_count
+        FROM (SELECT DISTINCT base_query.risk_id {cls._matched_risks_sql(where_sql)}) AS risk_count
         LIMIT 1
         """
 
     @classmethod
-    def _expected_join_data_sql(
-        cls,
-        *,
-        where_sql: str,
-        partition_sql: str,
-        risk_window_sql: str,
-        select_extras_sql: str = "",
-        outer_order_sql: str = "",
-        limit_sql: str = "LIMIT 20",
-    ) -> str:
+    def _expected_join_data_sql(cls, *, where_sql, select_extras_sql="", outer_order_sql="", limit_sql="LIMIT 20"):
         extras = f", {select_extras_sql}" if select_extras_sql else ""
         outer_order = f" ORDER BY {outer_order_sql}" if outer_order_sql else ""
         return f"""
         SELECT *
         FROM (
-          SELECT
-            base_query.*,
-            matched_event.event_data AS __matched_event_data,
-            matched_event.dteventtimestamp AS dteventtimestamp{extras},
-            ROW_NUMBER() OVER ({risk_window_sql}) AS _risk_row_number
-          FROM {cls._risk_subquery_sql()}
-          {cls._matched_event_join_sql(where_sql=where_sql, partition_sql=partition_sql)}
+          SELECT base_query.*, matched_event.strategy_rule_id AS __matched_rule_id,
+                 matched_event.event_data AS __matched_event_data,
+                 matched_event.dteventtimestamp AS dteventtimestamp{extras},
+                 ROW_NUMBER() OVER (PARTITION BY base_query.risk_id ORDER BY matched_event.dteventtimestamp DESC)
+                 AS _risk_row_number
+          {cls._matched_risks_sql(where_sql)}
         ) AS ranked_risk
         WHERE ranked_risk._risk_row_number = 1
         {outer_order}
@@ -620,39 +569,13 @@ class TestBkBaseEventOrdering(SimpleTestCase):
         self.assertIn("base_query.event_time", sql_text)
         self.assertIn("base_query.event_end_time", sql_text)
 
-    def test_matched_event_subquery_uses_row_number_for_latest_event(self):
-        resolver = BkBaseFieldResolver(
-            order_fields=[],
-            event_filters=[
-                {
-                    "field": "latency",
-                    "display_name": "Latency",
-                    "operator": EventFilterOperator.EQUAL.value,
-                    "value": "1",
-                }
-            ],
-            duplicate_field_map={},
+    def test_event_filter_preserves_candidates_until_risk_assignment(self):
+        count, data = self._build_count_and_data_query(
+            event_filters=[{"field": "latency", "operator": "=", "value": "1"}]
         )
-        base_expression = exp.select(
-            exp.column("risk_id", table="risk"),
-            exp.column("strategy_id", table="risk"),
-            exp.column("raw_event_id", table="risk"),
-            exp.column("event_time", table="risk"),
-            exp.column("event_end_time", table="risk"),
-            exp.column("event_time_timestamp", table="risk"),
-            exp.column("event_end_time_timestamp", table="risk"),
-        ).from_("risk")
-        components_builder = BkBaseQueryComponentsBuilder(
-            resolver=resolver,
-            duplicate_field_map={},
-            thedate_range=None,
-            table_name="risk_event",
-        )
-        components = components_builder.build(base_expression)
-        matched_sql = components.matched_event.sql(dialect="mysql")
-        self.assertIn("ROW_NUMBER()", matched_sql)
-        self.assertIn("_row_number", matched_sql)
-        self.assertIn("= 1", matched_sql)
+        self.assertNotIn("ROW_NUMBER()", count.sql())
+        self.assertEqual(data.sql().count("ROW_NUMBER()"), 1)
+        self.assertIn("PARTITION BY base_query.risk_id", data.sql())
 
     def test_without_event_filters_skips_event_join(self):
         resolver = BkBaseFieldResolver(
@@ -691,7 +614,6 @@ class TestBkBaseEventOrdering(SimpleTestCase):
             count_query,
             self._expected_join_count_sql(
                 where_sql="JSON_EXTRACT_STRING(matched_event_src.event_data, '$.latency') = '1'",
-                partition_sql=self._default_event_partition_sql(),
             ),
         )
 
@@ -740,21 +662,14 @@ class TestBkBaseEventOrdering(SimpleTestCase):
             offset=0,
         )
         where_sql = "JSON_EXTRACT_STRING(matched_event_src.event_data, '$.dept') LIKE '%ops-dept%'"
-        partition_sql = self._duplicate_event_partition_sql()
         self._assert_sql(
             count_query,
-            self._expected_join_count_sql(where_sql=where_sql, partition_sql=partition_sql),
+            self._expected_join_count_sql(where_sql=where_sql),
         )
         self._assert_sql(
             data_query,
             self._expected_join_data_sql(
                 where_sql=where_sql,
-                partition_sql=partition_sql,
-                risk_window_sql=(
-                    "PARTITION BY base_query.risk_id "
-                    "ORDER BY base_query.last_operate_time DESC, base_query.risk_id DESC, "
-                    "matched_event.dteventtimestamp DESC"
-                ),
                 outer_order_sql="ranked_risk.last_operate_time DESC, ranked_risk.risk_id DESC",
                 limit_sql="LIMIT 20",
             ),
@@ -780,12 +695,6 @@ class TestBkBaseEventOrdering(SimpleTestCase):
             data_query,
             self._expected_join_data_sql(
                 where_sql="JSON_EXTRACT_STRING(matched_event_src.event_data, '$.dept') LIKE '%ops-dept%'",
-                partition_sql=self._default_event_partition_sql(),
-                risk_window_sql=(
-                    "PARTITION BY base_query.risk_id "
-                    "ORDER BY base_query.last_operate_time DESC, base_query.risk_id DESC, "
-                    "matched_event.dteventtimestamp DESC"
-                ),
                 outer_order_sql="ranked_risk.last_operate_time DESC, ranked_risk.risk_id DESC",
                 limit_sql="LIMIT 20 OFFSET 20",
             ),
@@ -810,14 +719,12 @@ class TestBkBaseEventOrdering(SimpleTestCase):
             data_query,
             self._expected_join_data_sql(
                 where_sql="JSON_EXTRACT_STRING(matched_event_src.event_data, '$.latency') = '1'",
-                partition_sql=self._default_event_partition_sql(),
-                risk_window_sql="PARTITION BY base_query.risk_id ORDER BY matched_event.dteventtimestamp DESC",
                 limit_sql="LIMIT 10",
             ),
         )
 
-    def test_window_order_uses_json_extract_not_select_alias(self):
-        """窗口 ORDER BY 与 SELECT 别名同层，必须用 JSON_EXTRACT 而不能引用 __order_event_field。"""
+    def test_event_sort_orders_latest_match_per_risk(self):
+        """每单只取最新匹配事件，外层按该事件字段排序。"""
         _, data_query = self._build_count_and_data_query(
             event_filters=[
                 {
@@ -835,14 +742,10 @@ class TestBkBaseEventOrdering(SimpleTestCase):
             data_query,
             self._expected_join_data_sql(
                 where_sql="JSON_EXTRACT_STRING(matched_event_src.event_data, '$.latency') = 'slow'",
-                partition_sql=self._default_event_partition_sql(),
                 select_extras_sql="JSON_EXTRACT_STRING(matched_event.event_data, '$.latency') AS __order_event_field",
-                risk_window_sql=(
-                    "PARTITION BY base_query.risk_id "
-                    "ORDER BY JSON_EXTRACT_STRING(matched_event.event_data, '$.latency') DESC, "
-                    "matched_event.dteventtimestamp DESC"
+                outer_order_sql=(
+                    "ranked_risk.__order_event_field DESC, ranked_risk.dteventtimestamp DESC, ranked_risk.risk_id DESC"
                 ),
-                outer_order_sql="ranked_risk.__order_event_field DESC, ranked_risk.dteventtimestamp DESC",
                 limit_sql="",
             ),
         )

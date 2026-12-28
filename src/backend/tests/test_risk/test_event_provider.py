@@ -730,7 +730,7 @@ class TestRiskEventAggregateSqlBuilder(TestCase):
             f"SELECT COUNT(*) `count` FROM {builder.table_name} `t` "
             f"WHERE `t`.`strategy_id`={builder.strategy_id} "
             f"AND `t`.`raw_event_id`='{builder.raw_event_id}' "
-            "AND `t`.`dtEventTimeStamp`>=1735747199000 AND `t`.`dtEventTimeStamp`<1735747200000 "
-            "AND `t`.`thedate`>='20250101' AND `t`.`thedate`<='20250101' LIMIT 1"
+            "AND `t`.`dtEventTimeStamp`>=1735747199000 AND `t`.`dtEventTimeStamp`<1735747199001 "
+            "AND `t`.`thedate`>='20250101' AND `t`.`thedate`<='20250101' AND `strategy_rule_id` IS NULL LIMIT 1"
         )
         self.assertEqual(sql, expected)
