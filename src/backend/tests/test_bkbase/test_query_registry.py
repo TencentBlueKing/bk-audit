@@ -108,6 +108,7 @@ sdk.bk_log.es_query_search(**data)
         call_command("export_query_chains", format="json", stdout=output)
         rows = {row["chain_id"]: row for row in json.loads(output.getvalue())}
         self.assertEqual(set(rows), {spec.chain_id for spec in QUERY_CHAINS})
+        self.assertEqual(rows["strategy_rt_preview"]["routing_mode"], "bkbase_default")
         for scene in ("sql_data_search", "smart_page_sql"):
             self.assertEqual(rows[scene]["routing_mode"], "user_sql")
         output = StringIO()

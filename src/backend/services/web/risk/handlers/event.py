@@ -20,6 +20,7 @@ import datetime
 import os
 from dataclasses import dataclass
 from functools import partial
+from typing import Any
 
 from bk_resource import api
 from bk_resource.utils.common_utils import uniqid
@@ -302,11 +303,16 @@ class EventHandler(ElasticHandler):
         return data
 
     @classmethod
-    def search_event(cls, namespace: str, start_time: str, end_time: str, page: int, page_size: int, **kwargs):
+    def search_event(
+        cls, namespace: str, start_time: str, end_time: str, page: int, page_size: int, **kwargs: Any
+    ) -> dict:
+        """详情、导出和工单共用 Doris 查询，调用方传入已授权的风险范围。"""
         return RiskEventDorisQueryService.search(namespace, start_time, end_time, page, page_size, **kwargs)
 
     @classmethod
-    def search_event_es(cls, namespace: str, start_time: str, end_time: str, page: int, page_size: int, **kwargs):
+    def search_event_es(
+        cls, namespace: str, start_time: str, end_time: str, page: int, page_size: int, **kwargs: Any
+    ) -> dict:
         """手工事件的同步标识尚未写入 Doris，保留独立的索引集核对路径。"""
         return cls._search_event(
             cls._get_search_target(),

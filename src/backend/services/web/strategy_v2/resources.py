@@ -143,7 +143,6 @@ from services.web.strategy_v2.constants import (
     HAS_UPDATE_TAG_NAME,
     REMOTE_UPDATE_FIELDS,
     STRATEGY_RISK_DEFAULT_INTERVAL,
-    BkBaseStorageType,
     EventInfoField,
     LinkTableJoinType,
     LinkTableTableType,
@@ -2310,21 +2309,8 @@ class GetRTLastData(StrategyV2Base):
         system_ids = RTPreviewPermission(request, validated_request_data).authorize()
         return self.get_last_data(validated_request_data["table_id"], validated_request_data["limit"], system_ids)
 
-    @staticmethod
-    def _preview_storage(rt_info: dict) -> Optional[str]:
-        """优先 Doris，其余仅在能确定唯一可读存储时指定路由。"""
-        storages = rt_info.get("storages")
-        if isinstance(storages, dict):
-            if BkBaseStorageType.DORIS.value in storages:
-                return BkBaseStorageType.DORIS.value
-            readable = {BkBaseStorageType.ES.value, BkBaseStorageType.HDFS.value}.intersection(storages)
-            if len(readable) == 1:
-                return readable.pop()
-        logger.warning("[GetRTLastData] Using default storage for result_table_id=%s", rt_info["result_table_id"])
-        return None
-
     def get_last_data(self, result_table_id, limit, system_ids=()):
-        rt_info = bkbase_metadata.get_result_table(result_table_id=result_table_id, related=["storages"])
+        rt_info = bkbase_metadata.get_result_table(result_table_id=result_table_id)
         canonical_id = rt_info.get("result_table_id")
         if canonical_id != result_table_id:
             raise PermissionDenied(gettext("无法确认预览结果表的身份"))
@@ -2339,9 +2325,7 @@ class GetRTLastData(StrategyV2Base):
         order = " ORDER BY dteventtimestamp DESC" if not asset else ""
         sql = f"SELECT * FROM {canonical_id}{where}{order} LIMIT {limit}"
 
-        resp = bkbase_query.query_sync(
-            sql=sql, prefer_storage=self._preview_storage(rt_info), scene="strategy_rt_preview"
-        )
+        resp = bkbase_query.query_sync(sql=sql, scene="strategy_rt_preview")
         return {"last_data": resp.get("list", [{}])}
 
 

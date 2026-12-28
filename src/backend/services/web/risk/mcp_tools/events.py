@@ -175,9 +175,9 @@ def _validate_hit(source, risk, start, end, overlaps):
 def _bucket_sql(table, key, risk, start, end, overlaps, params):
     # 同一策略和原始事件 ID 关单后可再次建单。保持精确归属，只允许明确匹配或无规则的历史事件。
     service = RiskEventDorisQueryService
-    filters = service._filters({"strategy_id": risk.strategy_id, "raw_event_id": risk.raw_event_id})
+    filters = service._build_field_filters({"strategy_id": risk.strategy_id, "raw_event_id": risk.raw_event_id})
     builder = service.build_query(
-        table, _millis(start), _millis(end) + 1, params.page, params.size, filters, service._order("")
+        table, _millis(start), _millis(end) + 1, params.page, params.size, filters, service._build_ordering("")
     )
     rule = builder.get_pypika_field("strategy_rule_id")
     timestamp = builder.get_pypika_field("dtEventTimeStamp")
@@ -204,7 +204,7 @@ def _fetch_batch(windows, strategies, params):
     for key, (risk, start, end) in windows.items():
         namespace = strategies[risk.strategy_id].namespace
         if namespace not in tables:
-            tables[namespace] = RiskEventDorisQueryService._table(namespace)
+            tables[namespace] = RiskEventDorisQueryService._get_event_table(namespace)
         queries.append(_bucket_sql(tables[namespace], key, risk, start, end, overlaps[key], params))
     data_sql, count_sql = (" UNION ALL ".join(parts) for parts in zip(*queries))
     data_sql += " ORDER BY risk_bucket, dtEventTimeStamp DESC, event_id DESC"

@@ -78,7 +78,10 @@ class TestMCPRiskEvents(TestCase):
         self.enterContext(patch("services.web.risk.resources.mcp.get_request_username", return_value="reader"))
         self.iam_filter = self.enterContext(patch.object(Risk, "iam_risk_filter", return_value=Q(risk_id="iam")))
         self.target = self.enterContext(
-            patch("services.web.risk.handlers.event_query.RiskEventDorisQueryService._table", return_value="123_event")
+            patch(
+                "services.web.risk.handlers.event_query.RiskEventDorisQueryService._get_event_table",
+                return_value="123_event",
+            )
         )
         self.query = self.enterContext(patch("services.web.bkbase.query.query_sync_bulk"))
         self.tool = MCPListRiskEvents()
