@@ -258,7 +258,6 @@ class BkBaseStorageType(TextChoices):
     REDIS = "redis", gettext_lazy("Redis")
     KAFKA = "kafka", gettext_lazy("Kafka")
     DORIS = "doris", gettext_lazy("Doris")
-    ES = "es", gettext_lazy("ES")
     PULSAR = "pulsar", gettext_lazy("Pulsar")
 
 

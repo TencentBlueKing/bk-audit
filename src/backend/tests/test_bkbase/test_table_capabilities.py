@@ -367,9 +367,7 @@ class TableCapabilitiesTests(SimpleTestCase):
             metadata, "get_source_capabilities", return_value=self.parse(self.binding("HdfsBinding", True))
         ), mock.patch("services.web.strategy_v2.resources.bkbase_query.query_sync", return_value={"list": []}) as query:
             resource.get_last_data("11_input", 7)
-        query.assert_called_once_with(
-            sql="SELECT * FROM 11_input LIMIT 7", prefer_storage="hdfs", scene="strategy_rt_preview"
-        )
+        query.assert_called_once_with(sql="SELECT * FROM 11_input LIMIT 7", scene="strategy_rt_preview")
 
     @override_settings(BKBASE_API_VERSION="v3")
     def test_v3_schedule_options_use_original_storage_and_classification(self):

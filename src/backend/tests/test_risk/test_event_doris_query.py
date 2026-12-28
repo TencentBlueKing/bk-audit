@@ -75,6 +75,17 @@ class TestEventDorisQuery(TestCase):
         self.assertIn("`thedate`<='20250102'", sql)
         self.assertIn("ORDER BY `dtEventTimeStamp` ASC,`event_id` ASC", sql)
 
+    def test_inclusive_end_preserves_explicit_zero_milliseconds(self):
+        for end in (
+            "2025-01-02 00:00:00.000",
+            "2025-01-01T16:00:00.000Z",
+            "2025-01-02T00:00:00.000+08:00",
+            "20250102T000000.000+08:00",
+        ):
+            with self.subTest(end=end):
+                self.search(end_time=end)
+                self.assertIn("`dtEventTimeStamp`<1735747200001", self.bulk.call_args.args[0][0]["sql"])
+
     def test_empty_windows_do_not_call_bkbase(self):
         for kwargs in ({"include_end_time": False}, {"start_time": "2025-01-02"}):
             self.assertEqual(self.search(**kwargs), {"page": 2, "num_pages": 0, "total": 0, "results": []})

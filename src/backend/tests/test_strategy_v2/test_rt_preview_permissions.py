@@ -66,10 +66,7 @@ class TestRTPreviewPermissions(TestCase):
             patch.object(
                 resources.bkbase_metadata,
                 "get_result_table",
-                side_effect=lambda result_table_id, related=None: {
-                    "result_table_id": result_table_id,
-                    "storages": {"doris": {}},
-                },
+                side_effect=lambda result_table_id: {"result_table_id": result_table_id},
             )
         )
         self.enterContext(

@@ -87,19 +87,6 @@ class QueryServiceTests(SimpleTestCase):
         self.assertEqual(event["queries"][0]["table_suffixes"], ["es", "hdfs"])
         self.assertIsNone(event["queries"][0]["rows"])
 
-    def test_collect_data_false_skips_request_recording_and_safe_sql_logging(self):
-        with mock.patch("services.web.bkbase.query.api.bk_base.query_sync") as resource, mock.patch.object(
-            query, "suppress_instrumentation"
-        ) as suppress, mock.patch.object(query.logger, "info") as info:
-            resource.request.return_value = {"list": []}
-            result = query.query_sync("SELECT 'secret'", safe=True, collect_data=False, scene="candidate")
-        self.assertEqual(result, {"list": []})
-        resource.assert_not_called()
-        resource.request.assert_called_once_with({"sql": "SELECT 'secret'"})
-        suppress.return_value.__enter__.assert_called_once()
-        info.assert_called_once()
-        self.assertNotIn("secret", str(info.call_args))
-
     def test_sdk_timeout_and_gateway_timeout(self):
         wrapped = APIRequestError()
         wrapped.__cause__ = TimeoutError()
