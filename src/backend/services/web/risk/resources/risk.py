@@ -532,7 +532,20 @@ class ListRisk(RiskMeta):
             base_queryset = queryset.model.objects
         return base_queryset.filter(pk__in=[item.pk for item in paged_queryset]), page
 
-    def retrieve_via_db(self, base_queryset: QuerySet, request, order_fields: List[str], pagination_class=None):
+    @staticmethod
+    def _load_page(queryset: QuerySet, defer_fields: Sequence[str]) -> List[Risk]:
+        """只在分页回查时按需延迟加载，保持 Web 列表和导出的默认取数。"""
+        return list(Risk.prefetch_strategy_tags(queryset.defer(*defer_fields)))
+
+    def retrieve_via_db(
+        self,
+        base_queryset: QuerySet,
+        request,
+        order_fields: List[str],
+        pagination_class=None,
+        *,
+        defer_fields: Sequence[str] = (),
+    ):
         # base_queryset 是不带注解的纯净 QS，用于 COUNT（避免 SUBSTRING/EXISTS 子查询开销）
         risks = self._apply_ordering(base_queryset, order_fields).only("pk")
         paged_queryset, page = self._paginate_queryset(
@@ -542,8 +555,7 @@ class ListRisk(RiskMeta):
             base_queryset=Risk.annotated_queryset(),
             pagination_class=pagination_class,
         )
-        paged_queryset = self._apply_ordering(Risk.prefetch_strategy_tags(paged_queryset), order_fields)
-        paged_risks = list(paged_queryset)
+        paged_risks = self._load_page(self._apply_ordering(paged_queryset, order_fields), defer_fields)
         risk_ids = [risk.risk_id for risk in paged_risks]
         return paged_risks, page, risk_ids
 
@@ -639,6 +651,7 @@ class ListRisk(RiskMeta):
         *,
         duplicate_fields=None,
         prepend_unsynced=True,
+        defer_fields: Sequence[str] = (),
     ):
         pagination_class = pagination_class or api_settings.DEFAULT_PAGINATION_CLASS
         manual_helper = ManualUnsyncedRiskPrepender(
@@ -666,8 +679,7 @@ class ListRisk(RiskMeta):
                 limit = getattr(page.page.paginator, "per_page", 0)
                 offset = (getattr(page.page, "number", 1) - 1) * limit if limit else 0
                 manual_ids = manual_helper.slice_ids(offset, limit)
-            paged_queryset = Risk.prefetch_strategy_tags(self._build_risk_queryset(manual_ids))
-            paged_risks = list(paged_queryset)
+            paged_risks = self._load_page(self._build_risk_queryset(manual_ids), defer_fields)
             if getattr(page, "page", None):
                 page.page.object_list = list(manual_ids)
             return paged_risks, page, []
@@ -721,9 +733,7 @@ class ListRisk(RiskMeta):
             )
 
         risk_ids = manual_ids + [row["risk_id"] for row in risk_rows]
-        paged_queryset = self._build_risk_queryset(risk_ids)
-        paged_queryset = Risk.prefetch_strategy_tags(paged_queryset)
-        paged_risks = list(paged_queryset)
+        paged_risks = self._load_page(self._build_risk_queryset(risk_ids), defer_fields)
 
         BkBaseEventJoiner(self).attach_events(paged_risks, risk_rows)
 

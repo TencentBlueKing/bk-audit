@@ -172,8 +172,17 @@ class TestListRiskResource(TestCase):
     def _payload(self, **kwargs):
         return {"scope_type": ScopeType.SCENE, "scope_id": str(self.scene_id), **kwargs}
 
+    def _assert_web_snapshot_loaded_once(self, queries):
+        # Web 手工置顶的 DISTINCT 计数子查询也会引用模型列，只统计实际返回快照的 SELECT。
+        selects = [q["sql"] for q in queries if not q["sql"].startswith("SELECT COUNT(")]
+        for field in ("event_data", "event_evidence"):
+            column = f"`risk_risk`.`{field}`"
+            self.assertEqual(sum(column in sql for sql in selects), 1, field)
+
     def test_list_risk_via_db(self):
-        data = self._call_resource({})
+        with CaptureQueriesContext(connection) as queries:
+            data = self._call_resource({})
+        self._assert_web_snapshot_loaded_once(queries)
         results = data["results"]
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["risk_id"], self.risk.risk_id)
@@ -526,9 +535,12 @@ class TestListRiskResource(TestCase):
             ],
         }
 
-        with mock.patch("bk_resource.api.bk_base.query_sync", side_effect=fake_query_sync):
+        with mock.patch("bk_resource.api.bk_base.query_sync", side_effect=fake_query_sync), CaptureQueriesContext(
+            connection
+        ) as queries:
             data = self._call_resource(payload)
 
+        self._assert_web_snapshot_loaded_once(queries)
         self.assertEqual(len(sql_log), 2)
         _, data_sql = sql_log
         self.assertIn("__matched_event_data", data_sql)
