@@ -17,7 +17,7 @@ from services.web.risk.converter.bkbase import (
 from services.web.risk.exceptions import RiskEventRuleMismatch
 
 
-class TestBkBaseEventOwnership(SimpleTestCase):
+class EventOwnershipFixture:
     def setUp(self):
         self.db = sqlite3.connect(":memory:")
         self.addCleanup(self.db.close)
@@ -35,7 +35,7 @@ class TestBkBaseEventOwnership(SimpleTestCase):
             );
             CREATE TABLE risk_event (
                 event_id TEXT, strategy_id INTEGER, raw_event_id TEXT, dteventtimestamp INTEGER,
-                strategy_rule_id INTEGER, event_data TEXT
+                strategy_rule_id INTEGER, event_data TEXT, thedate TEXT
             );
             """
         )
@@ -51,7 +51,7 @@ class TestBkBaseEventOwnership(SimpleTestCase):
 
     def add_event(self, key, time, rule, *, raw="raw", strategy=7, flag="hit", ms=0, **data):
         self.db.execute(
-            "INSERT INTO risk_event VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO risk_event VALUES (?, ?, ?, ?, ?, ?, '19700101')",
             (key, strategy, raw, time * 1000 + ms, rule, json.dumps({"flag": flag, "source": key, **data})),
         )
 
@@ -87,6 +87,8 @@ class TestBkBaseEventOwnership(SimpleTestCase):
     def assert_page(self, total, expected, offset=0, *, order="risk_id", groups=None):
         self.assertEqual(self.read_page(offset, order=order, groups=groups), (total, expected))
 
+
+class TestBkBaseEventOwnership(EventOwnershipFixture, SimpleTestCase):
     def test_legacy_table_without_rule_column_keeps_window_and_orm_checks(self):
         self.add_risk("B", 15, 25, rule=2)
         self.db.execute("ALTER TABLE risk DROP COLUMN strategy_rule")

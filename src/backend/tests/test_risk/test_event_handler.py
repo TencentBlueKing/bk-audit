@@ -5,17 +5,26 @@ from unittest import mock
 
 from bk_resource import api
 from django.conf import settings
+from django.db.models import Q
 from django.test import TestCase, override_settings
 from django.urls import resolve
 from rest_framework.test import APIRequestFactory
 
 from apps.exceptions import MetaConfigNotExistException
+from apps.meta.constants import ConfigLevelChoices
 from apps.meta.models import GlobalMetaConfig
 from core.exceptions import ApiResultError
-from services.web.databus.constants import PluginSceneChoices
+from services.web.databus.constants import (
+    DORIS_EVENT_BKBASE_RT_ID_KEY,
+    PluginSceneChoices,
+)
 from services.web.databus.models import CollectorPlugin
 from services.web.query.utils.time_range import parse_log_time
-from services.web.risk.bksec.render import load_risk_events
+from services.web.risk.bksec.render import (
+    EventNamespace,
+    load_risk_events,
+    render_value,
+)
 from services.web.risk.constants import (
     BKAUDIT_EVENT_RT_INDEX_SET_ID,
     EVENT_ES_CLUSTER_ID_KEY,
@@ -23,11 +32,16 @@ from services.web.risk.constants import (
     RISK_SYNC_START_TIME_KEY,
 )
 from services.web.risk.handlers.event import EventHandler
+from services.web.risk.handlers.event_provider_sql import RiskEventAggregateSqlBuilder
 from services.web.risk.handlers.risk import RiskHandler
 from services.web.risk.models import ManualEvent, Risk
 from services.web.risk.resources.event import ListEvent
 from services.web.risk.tasks import _sync_manual_event_status
-from services.web.strategy_v2.constants import RiskLevel
+from services.web.strategy_v2.constants import (
+    RiskLevel,
+    StrategyStatusChoices,
+    StrategyType,
+)
 from services.web.strategy_v2.models import Strategy
 from tests.test_query.constants import PLUGIN_DATA
 
@@ -52,6 +66,9 @@ class TestEventHandlerSearch(TestCase):
         )
         GlobalMetaConfig.set(BKAUDIT_EVENT_RT_INDEX_SET_ID, cls.index_set_id)
         GlobalMetaConfig.set(EVENT_ES_CLUSTER_ID_KEY, cls.cluster_id)
+        GlobalMetaConfig.set(
+            DORIS_EVENT_BKBASE_RT_ID_KEY, "591_events", ConfigLevelChoices.NAMESPACE.value, settings.DEFAULT_NAMESPACE
+        )
         cls.strategy = Strategy.objects.create(
             namespace=settings.DEFAULT_NAMESPACE,
             strategy_name="event-search",
@@ -68,6 +85,7 @@ class TestEventHandlerSearch(TestCase):
         self.enterContext(mock.patch("django.utils.timezone.now", return_value=parse_log_time(self.now)))
         self.sleep = self.enterContext(mock.patch("core.utils.retry.time.sleep"))
         self.search = self.enterContext(mock.patch.object(api.bk_log, "es_query_search"))
+        self.doris = self.enterContext(mock.patch.object(api.bk_base.query_sync, "bulk_request"))
         self.scroll = self.enterContext(mock.patch.object(api.bk_log, "es_query_scroll"))
 
     @staticmethod
@@ -93,7 +111,7 @@ class TestEventHandlerSearch(TestCase):
 
     def test_event_uses_its_own_retention_and_configured_target(self):
         self.search.return_value = self.response({"event_id": "kept"})
-        result = EventHandler.search_event(**self.params(start_time="2026-06-10 00:00:00"))
+        result = EventHandler.search_event_es(**self.params(start_time="2026-06-10 00:00:00"))
 
         self.assertEqual(result["total"], 1)
         sent = self.search.call_args.kwargs
@@ -103,32 +121,22 @@ class TestEventHandlerSearch(TestCase):
         self.assertEqual(sent["storage_cluster_id"], self.cluster_id)
         self.assertTrue(sent["use_time_range"])
 
-    def test_unlimited_retention_loads_old_events_in_list_and_sync(self):
-        CollectorPlugin.objects.filter(pk=self.event_plugin.pk).update(retention=-1)
-        self.search.return_value = self.response({"event_id": "old-event"})
-        start = datetime(2026, 5, 1, 9)
-        end = datetime(2026, 5, 1, 10)
-
-        response = self.event_list("/api/v1/events/", start_time="2026-05-01 09:00:00", end_time="2026-05-01 10:00:00")
-        synced = RiskHandler().load_events(start, end)
-
+    def test_history_uses_doris_while_model_sync_keeps_es_retention(self):
+        self.doris.return_value = [{"list": [{"event_id": "old-event"}]}, {"list": [{"count": 1}]}]
+        with mock.patch("django.utils.timezone.now", return_value=parse_log_time("2026-08-01 12:00:00")):
+            response = self.event_list("/api/v1/events/")
+            synced = RiskHandler().load_events(datetime(2026, 6, 19, 9), datetime(2026, 6, 19, 10))
         self.assertEqual(response.status_code, 200)
         self.assertEqual([event["event_id"] for event in response.data["results"]], ["old-event"])
-        self.assertEqual([event["event_id"] for event in synced], ["old-event"])
-        self.assertEqual(self.search.call_count, 2)
-        for call in self.search.call_args_list:
-            self.assertEqual(call.kwargs["start_time"], "2026-05-01 09:00:00")
-            self.assertEqual(call.kwargs["end_time"], "2026-05-01 10:00:00")
-            self.assertEqual(call.kwargs["index_set_id"], self.index_set_id)
-            self.assertEqual(call.kwargs["storage_cluster_id"], self.cluster_id)
-        self.assertIs(self.search.call_args.kwargs["include_end_time"], False)
+        self.assertEqual(synced, [])
+        self.search.assert_not_called()
 
     def test_invalid_event_retention_is_rejected_before_bklog(self):
         for retention in (0, -2):
             with self.subTest(retention=retention):
                 CollectorPlugin.objects.filter(pk=self.event_plugin.pk).update(retention=retention)
                 with self.assertRaises(MetaConfigNotExistException):
-                    EventHandler.search_event(**self.params())
+                    EventHandler.search_event_es(**self.params())
 
         self.search.assert_not_called()
 
@@ -141,7 +149,7 @@ class TestEventHandlerSearch(TestCase):
             return self.response()
 
         self.search.side_effect = search_bklog
-        page = EventHandler.search_event(
+        page = EventHandler.search_event_es(
             **self.params(start_time="2026-06-19 09:00:00.125", end_time="2026-06-19 09:00:01")
         )
 
@@ -172,7 +180,7 @@ class TestEventHandlerSearch(TestCase):
         GlobalMetaConfig.set(BKAUDIT_EVENT_RT_INDEX_SET_ID, PLUGIN_DATA["index_set_id"])
 
         with self.assertRaises(MetaConfigNotExistException):
-            EventHandler.search_event(**self.params())
+            EventHandler.search_event_es(**self.params())
         self.search.assert_not_called()
 
     def test_search_event_retries_transient_query_failure(self):
@@ -182,7 +190,7 @@ class TestEventHandlerSearch(TestCase):
             self.response({"event_id": "e"}),
         ]
 
-        self.assertEqual(EventHandler.search_event(**self.params())["total"], 1)
+        self.assertEqual(EventHandler.search_event_es(**self.params())["total"], 1)
         self.assertEqual(self.search.call_count, 3)
         self.assertEqual(self.sleep.call_count, 2)
 
@@ -193,6 +201,39 @@ class TestEventHandlerSearch(TestCase):
             EventHandler.search_all_event(**self.params())
         self.assertEqual(self.search.call_count, 3)
         self.scroll.assert_not_called()
+
+    def test_model_sync_queries_only_eligible_models_before_event_validation(self):
+        other_model = Strategy.objects.create(strategy_type=StrategyType.MODEL)
+        Strategy.objects.create(strategy_type=StrategyType.RULE)
+        Strategy.objects.create(strategy_type=StrategyType.MODEL, status=StrategyStatusChoices.DISABLED)
+        Strategy.objects.create(strategy_type=StrategyType.MODEL, status=StrategyStatusChoices.DRAFT)
+        self.search.return_value = self.response({"strategy_id": other_model.pk, "raw_event_id": "model-event"})
+
+        with mock.patch.object(RiskHandler, "generate_risk") as generate:
+            RiskHandler().generate_risk_from_event(
+                datetime(2026, 6, 19, 10), datetime(2026, 6, 19, 11), extra_filter=Q(strategy_type=StrategyType.MODEL)
+            )
+
+        generate.assert_called_once()
+        self.assertEqual(generate.call_args.args[0]["raw_event_id"], "model-event")
+        filters = self.search.call_args.kwargs["filter"]
+        self.assertEqual(len(filters), 1)
+        self.assertEqual(filters[0]["field"], "strategy_id")
+        self.assertEqual(filters[0]["operator"], "is one of")
+        self.assertCountEqual(filters[0]["value"], [str(self.strategy.pk), str(other_model.pk)])
+
+    def test_model_sync_without_eligible_models_advances_without_search(self):
+        Strategy.objects.filter(pk=self.strategy.pk).update(strategy_type=StrategyType.RULE)
+        end = datetime(2026, 6, 19, 11)
+        self.search.return_value = self.response()
+
+        RiskHandler().generate_risk_from_event(
+            datetime(2026, 6, 19, 10), end, extra_filter=Q(strategy_type=StrategyType.MODEL)
+        )
+
+        self.search.assert_not_called()
+        self.scroll.assert_not_called()
+        self.assertEqual(GlobalMetaConfig.get(RISK_SYNC_START_TIME_KEY), int(end.timestamp()))
 
     def test_sync_keeps_first_page_target_for_scroll_and_half_open_windows(self):
         first_configuration = self.cluster_id
@@ -217,6 +258,7 @@ class TestEventHandlerSearch(TestCase):
         self.assertEqual([event["event_id"] for event in page_one + page_two], ["first", "second", "boundary"])
         first_search, second_search = [call.kwargs for call in self.search.call_args_list]
         self.assertEqual(first_search["index_set_id"], self.index_set_id)
+        self.assertEqual(first_search["filter"], [])
         self.assertEqual(first_search["end_time"], second_search["start_time"])
         self.assertIs(first_search["include_end_time"], False)
         self.assertIs(second_search["include_end_time"], False)
@@ -259,16 +301,42 @@ class TestEventHandlerSearch(TestCase):
             return match.func(request, **match.kwargs).render()
 
     def test_event_list_endpoints_keep_business_filters(self):
-        self.search.return_value = self.response({"event_id": "risk-event"})
         for path in ("/api/v1/events/", "/api/v1/event_apigw/", "/api/v1/mcp_user/event/"):
             with self.subTest(path=path):
-                response = self.event_list(path)
+                self.doris.return_value = [
+                    {
+                        "list": [
+                            {"event_id": "risk-event", "dteventtimestamp": 1781830800000, "event_data": '{"key":1}'}
+                        ]
+                    },
+                    {"list": [{"count": 1}]},
+                ]
+                response = self.event_list(path, namespace="other", raw_event_id="unrelated", strategy_id="9876")
                 self.assertEqual(response.status_code, 200)
-                params = self.search.call_args.kwargs
-                filters = {item["field"]: item["value"] for item in params["filter"]}
-                self.assertEqual(filters["raw_event_id"], [self.risk.raw_event_id])
-                self.assertEqual(filters["strategy_id"], [str(self.strategy.pk)])
-                self.assertEqual(params["index_set_id"], self.index_set_id)
+                self.assertEqual(
+                    response.data,
+                    {
+                        "page": 1,
+                        "num_pages": 1,
+                        "total": 1,
+                        "event_end_time": "2026-06-19 09:00:00",
+                        "results": [
+                            {
+                                "event_id": "risk-event",
+                                "dtEventTimeStamp": 1781830800000,
+                                "event_time": "2026-06-19 09:00:00",
+                                "event_data": {"key": 1},
+                            }
+                        ],
+                    },
+                )
+                for params in self.doris.call_args.args[0]:
+                    sql = params["sql"]
+                    self.assertIn("FROM 591_events WHERE", sql)
+                    self.assertIn("`raw_event_id`='raw-event'", sql)
+                    self.assertIn(f"`strategy_id`={self.strategy.pk}", sql)
+                    self.assertIn("`dtEventTimeStamp`>=1781830800000 AND `dtEventTimeStamp`<1781830800001", sql)
+        self.search.assert_not_called()
 
     @mock.patch.object(ListEvent, "apply_async")
     def test_event_list_endpoints_reject_target_fields_before_enqueuing(self, enqueue):
@@ -281,15 +349,57 @@ class TestEventHandlerSearch(TestCase):
         self.search.assert_not_called()
 
     def test_bksec_zero_width_event_time_uses_local_window(self):
-        self.search.return_value = self.response({"event_id": "render"})
+        self.doris.return_value = [
+            {
+                "list": [
+                    {"event_id": "b", "dtEventTimeStamp": 1781830800000},
+                    {"event_id": "a", "dtEventTimeStamp": 1781830800000},
+                ]
+            },
+            {"list": [{"count": 3}]},
+        ]
+        events = load_risk_events(self.risk, limit=2)
+        self.assertEqual([event["event_id"] for event in events], ["a", "b"])
+        sql = self.doris.call_args.args[0][0]["sql"]
+        self.assertIn("`dtEventTimeStamp`>=1781830800000 AND `dtEventTimeStamp`<1781830800001", sql)
+        self.assertIn("ORDER BY `dtEventTimeStamp` DESC,`event_id` DESC LIMIT 2", sql)
+        self.search.assert_not_called()
 
-        events = load_risk_events(self.risk)
+    def test_fractional_risk_uses_milliseconds_for_all_consumers(self):
+        self.risk.event_time = self.risk.event_end_time = parse_log_time("2026-06-19 09:00:00.500")
+        self.risk.raw_event_id = r"x\'y"
+        self.risk.save()
+        self.doris.return_value = [{"list": []}, {"list": [{"count": 0}]}]
+        response = self.event_list("/api/v1/events/", start_time="2026-06-19 09:00:00", end_time="2026-06-19 09:00:01")
+        self.assertEqual(response.status_code, 200)
+        load_risk_events(self.risk)
+        self.assertEqual(self.doris.call_count, 2)
+        queries = [call.args[0][0]["sql"] for call in self.doris.call_args_list]
+        queries.append(RiskEventAggregateSqlBuilder(self.risk).build_count_sql())
+        for sql in queries:
+            self.assertIn("`dtEventTimeStamp`>=1781830800500", sql)
+            self.assertIn("`dtEventTimeStamp`<1781830800501", sql)
+            self.assertIn(r"`raw_event_id`='x\\''y'", sql)
 
-        self.assertEqual([event["event_id"] for event in events], ["render"])
-        sent = self.search.call_args.kwargs
-        self.assertEqual(sent["start_time"], "2026-06-19 09:00:00")
-        self.assertEqual(sent["end_time"], "2026-06-19 09:00:01")
-        self.assertEqual(sent["index_set_id"], self.index_set_id)
+    def test_bksec_latest_respects_same_millisecond_tie_breaker_and_display_time(self):
+        self.doris.return_value = [
+            {"list": [{"event_id": key, "dtEventTimeStamp": 1781830800000} for key in ("b", "a")]},
+            {"list": [{"count": 2}]},
+        ]
+        events = load_risk_events(self.risk, limit=2)
+        self.assertEqual(
+            render_value("{{ event.event_id }} {{ event.event_time }}", {"event": EventNamespace(events)}),
+            "b 2026-06-19 09:00:00",
+        )
+
+    def test_open_ended_risk_includes_current_millisecond(self):
+        self.risk.event_end_time = None
+        self.risk.save()
+        self.doris.return_value = [{"list": []}, {"list": [{"count": 0}]}]
+        response = self.event_list("/api/v1/events/", end_time="2026-06-26 00:00:00")
+        self.assertEqual(response.status_code, 200)
+        for sql in (self.doris.call_args.args[0][0]["sql"], RiskEventAggregateSqlBuilder(self.risk).build_count_sql()):
+            self.assertIn("`dtEventTimeStamp`<1782273600001", sql)
 
     def test_manual_event_sync_checks_event_index_and_updates_matched_record(self):
         manual_event = ManualEvent.objects.create(

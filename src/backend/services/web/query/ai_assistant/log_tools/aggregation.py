@@ -159,7 +159,7 @@ class LogAggregationService:
             }
         ]
         started = time.perf_counter()
-        responses = bkbase_query.query_sync_bulk(requests, safe=True)
+        responses = bkbase_query.query_sync_bulk(requests, safe=True, scene="log_tool_aggregation")
         took_ms = int((time.perf_counter() - started) * 1000)
         if not isinstance(responses, (tuple, list)) or len(responses) != 1 or not isinstance(responses[0], dict):
             raise ValueError("invalid statistics query response")

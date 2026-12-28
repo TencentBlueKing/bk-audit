@@ -17,6 +17,7 @@ to the current version of the project delivered to anyone in the future.
 """
 
 import json
+import re
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -32,7 +33,6 @@ from rest_framework.test import APIRequestFactory, force_authenticate
 from apps.permission.handlers.actions import ActionEnum
 from core.utils.time import mstimestamp_to_date_string
 from services.web.risk.constants import RiskStatus
-from services.web.risk.handlers.event import EventHandler
 from services.web.risk.mcp_tools.exceptions import (
     InvalidRiskQuery,
     RiskNotAccessible,
@@ -51,15 +51,19 @@ def millis(value):
 
 
 def bucket(*hits, total=None):
-    return {"doc_count": len(hits) if total is None else total, "events": {"hits": {"hits": list(hits)}}}
+    return hits, len(hits) if total is None else total
 
 
 def response(**buckets):
-    return {"aggregations": {"risks": {"buckets": buckets}}}
+    rows, counts = [], []
+    for key, (hits, total) in buckets.items():
+        rows.extend({"risk_bucket": int(key), **hit} for hit in hits)
+        counts.append({"risk_bucket": int(key), "count": total})
+    return [{"list": rows}, {"list": counts}]
 
 
 class TestMCPRiskEvents(TestCase):
-    """仅替换 IAM 策略和 ES 边界，使用真实本地授权、事件解析与序列化链路。"""
+    """仅替换 IAM 策略和 Doris 边界，使用真实本地授权、事件解析与序列化链路。"""
 
     def setUp(self):
         super().setUp()
@@ -74,9 +78,12 @@ class TestMCPRiskEvents(TestCase):
         self.enterContext(patch("services.web.risk.resources.mcp.get_request_username", return_value="reader"))
         self.iam_filter = self.enterContext(patch.object(Risk, "iam_risk_filter", return_value=Q(risk_id="iam")))
         self.target = self.enterContext(
-            patch.object(EventHandler, "_get_search_target", return_value=SimpleNamespace(retention=-1))
+            patch(
+                "services.web.risk.handlers.event_query.RiskEventDorisQueryService._get_event_table",
+                return_value="123_event",
+            )
         )
-        self.query = self.enterContext(patch.object(EventHandler, "_query_event_index"))
+        self.query = self.enterContext(patch("services.web.bkbase.query.query_sync_bulk"))
         self.tool = MCPListRiskEvents()
 
     def create_risk(self, key, days):
@@ -99,27 +106,38 @@ class TestMCPRiskEvents(TestCase):
     def hit(self, risk, event_id, **extra):
         timestamp = millis(risk.event_time)
         return {
-            "sort": [timestamp, event_id],
-            "_source": {
-                "strategy_id": risk.strategy_id,
-                "raw_event_id": risk.raw_event_id,
-                "event_id": event_id,
-                "event_time": 1,
-                "dtEventTimeStamp": timestamp,
-                "event_content": "发现异常",
-                "event_data": {"legacy": "甲乙丙", "hidden": "隐藏"},
-                "event_evidence": {"legacy": "一二三", "hidden": "隐藏"},
-                "system_id": "test",
-                "resource_type_id": "test",
-                "action_id": "test",
-                "cloudId": 1,
-                "path": "/internal",
-                "bk_data_id": 123,
-                "serverIp": "private",
-                "ext": {"id": "private"},
-                **extra,
-            },
+            "strategy_id": risk.strategy_id,
+            "raw_event_id": risk.raw_event_id,
+            "event_id": event_id,
+            "event_time": 1,
+            "dtEventTimeStamp": timestamp,
+            "event_content": "发现异常",
+            "event_data": {"legacy": "甲乙丙", "hidden": "隐藏"},
+            "event_evidence": {"legacy": "一二三", "hidden": "隐藏"},
+            "system_id": "test",
+            "resource_type_id": "test",
+            "action_id": "test",
+            "cloudId": 1,
+            "path": "/internal",
+            "bk_data_id": 123,
+            "serverIp": "private",
+            "ext": {"id": "private"},
+            **extra,
         }
+
+    def batch_sql(self):
+        self.query.assert_called_once()
+        args, kwargs = self.query.call_args
+        self.assertEqual(kwargs["scene"], "risk_event_mcp_batch")
+        requests = args[0]
+        self.assertEqual(len(requests), 2)
+        statements = []
+        for request in requests:
+            self.assertEqual(request["prefer_storage"], "doris")
+            sql = re.sub(r'[`"\s]', "", request["sql"].lower())
+            self.assertIn("123_event", sql)
+            statements.append(sql.split("unionall"))
+        return statements
 
     def post(self, body):
         path = "/api/v1/mcp_user/risks/events/"
@@ -128,7 +146,7 @@ class TestMCPRiskEvents(TestCase):
         with patch("core.permissions.get_app_info"):
             return resolve(path).func(request)
 
-    def test_no_visibility_never_contacts_es(self):
+    def test_no_visibility_never_contacts_doris(self):
         for key in ("blocked", "missing"):
             with self.subTest(key=key), self.assertRaises(RiskNotAccessible) as error:
                 self.tool.request(risk_ids=[key])
@@ -173,27 +191,22 @@ class TestMCPRiskEvents(TestCase):
         self.assertEqual(data["requested_count"], 4)
         self.assertEqual(data["returned_count"], 2)
         self.assertEqual(data["missing_or_unauthorized_risk_ids"], ["blocked", "missing"])
-        self.query.assert_called_once()
-        args, kwargs = self.query.call_args
-        self.assertIs(args[0], self.target.return_value)
-        self.assertEqual(kwargs["namespace"], self.namespace)
-        self.assertTrue(kwargs["include_end_time"])
-        self.assertEqual(kwargs["start_time"], mstimestamp_to_date_string(millis(self.iam.event_time)))
-        self.assertEqual(kwargs["end_time"], mstimestamp_to_date_string(millis(self.local.event_time) + 6000))
-        aggs = kwargs["aggs"]["risks"]
-        filters = aggs["filters"]["filters"]
-        self.assertEqual(len(filters), 2)
-        self.assertEqual(aggs["aggs"]["events"]["top_hits"]["size"], 1)
+        data_sql, count_sql = self.batch_sql()
+        for parts in (data_sql, count_sql):
+            self.assertEqual(len(parts), 2)
+            for i, risk in enumerate((self.local, self.iam)):
+                sql = parts[i]
+                self.assertIn(f"{i}asrisk_bucket", sql)
+                self.assertIn("thedate", sql)
+                self.assertIn(f"strategy_id={risk.strategy_id}", sql)
+                self.assertIn(f"raw_event_id='{risk.raw_event_id}'", sql)
+                self.assertIn(f"dteventtimestamp>={millis(risk.event_time)}", sql)
+                self.assertIn(f"dteventtimestamp<{millis(risk.event_end_time) + 1}", sql)
+                self.assertNotIn("raw-blocked", sql)
         for i, risk in enumerate((self.local, self.iam)):
+            self.assertIn("limit1", data_sql[i])
+            self.assertIn("count(*)", count_sql[i])
             timestamp = millis(risk.event_time)
-            self.assertCountEqual(
-                filters[str(i)]["bool"]["filter"],
-                [
-                    {"term": {"strategy_id": risk.strategy_id}},
-                    {"term": {"raw_event_id": risk.raw_event_id}},
-                    {"range": {"dtEventTimeStamp": {"gte": timestamp, "lte": timestamp + 5123}}},
-                ],
-            )
             item = data["results"][i]
             self.assertEqual(item["risk_id"], risk.risk_id)
             self.assertEqual(item["total"], (3, 7)[i])
@@ -252,15 +265,17 @@ class TestMCPRiskEvents(TestCase):
             start_time=(self.iam.event_time - timedelta(days=1)).isoformat(),
             end_time=self.now.isoformat(),
         )
-        filters = self.query.call_args.kwargs["aggs"]["risks"]["filters"]["filters"]["0"]["bool"]["filter"]
-        self.assertIn(
-            {
-                "range": {
-                    "dtEventTimeStamp": {"gte": millis(self.iam.event_time), "lte": millis(self.iam.event_end_time)}
-                }
-            },
-            filters,
+        for (sql,) in self.batch_sql():
+            self.assertIn(f"dteventtimestamp>={millis(self.iam.event_time)}", sql)
+            self.assertIn(f"dteventtimestamp<{millis(self.iam.event_end_time) + 1}", sql)
+
+    def test_disjoint_window_skips_query(self):
+        data = self.tool.request(
+            risk_ids=["iam"], start_time=(self.now - timedelta(hours=1)).isoformat(), end_time=self.now.isoformat()
         )
+        self.assertEqual(data["results"][0]["events"], [])
+        self.assertEqual(data["results"][0]["total"], 0)
+        self.query.assert_not_called()
 
     def test_cross_bucket_mismatch_fails_closed(self):
         for extra in (
@@ -272,39 +287,29 @@ class TestMCPRiskEvents(TestCase):
             with self.subTest(extra=extra), self.assertRaises(RiskQueryFailed):
                 self.tool.request(risk_ids=["iam"])
 
-    def test_expired_windows_and_retention_cutoff(self):
-        self.target.return_value.retention = 2
-        cutoff = self.now - timedelta(days=2)
-        with patch("services.web.risk.mcp_tools.events.timezone.now", return_value=self.now):
-            data = self.tool.request(risk_ids=["iam"])
-            self.assertEqual(data["results"][0]["events"], [])
-            self.query.assert_not_called()
-            Risk.objects.filter(pk=self.iam.pk).update(event_end_time=self.now)
-            self.query.return_value = response(**{"0": bucket()})
-            self.tool.request(
-                risk_ids=["iam"], start_time=self.iam.event_time.isoformat(), end_time=self.now.isoformat()
-            )
-        filters = self.query.call_args.kwargs["aggs"]["risks"]["filters"]["filters"]["0"]["bool"]["filter"]
-        self.assertIn({"range": {"dtEventTimeStamp": {"gte": millis(cutoff), "lte": millis(self.now)}}}, filters)
+    def test_historical_window_keeps_original_start(self):
+        start = self.now - timedelta(days=365)
+        Risk.objects.filter(pk=self.iam.pk).update(event_time=start, event_end_time=start)
+        self.iam.refresh_from_db()
+        self.query.return_value = response(**{"0": bucket(self.hit(self.iam, "historical"))})
+        row = self.tool.request(risk_ids=["iam"])["results"][0]
+        self.assertEqual(row["events"][0]["event_id"], "historical")
+        for (sql,) in self.batch_sql():
+            self.assertIn(f"dteventtimestamp>={millis(start)}", sql)
+            self.assertIn(f"dteventtimestamp<{millis(start) + 1}", sql)
 
-    def test_deep_page_uses_per_bucket_cursor_and_preserves_totals(self):
-        self.query.side_effect = [
-            response(
-                **{
-                    "0": bucket(*(self.hit(self.iam, str(i)) for i in range(200, 100, -1)), total=103),
-                    "1": bucket(self.hit(self.local, "only")),
-                }
-            ),
-            response(**{"0": bucket(self.hit(self.iam, "100"), self.hit(self.iam, "099"), total=3)}),
-        ]
+    def test_deep_page_uses_per_bucket_offset_and_preserves_totals(self):
+        self.query.return_value = response(
+            **{"0": bucket(self.hit(self.iam, "100"), self.hit(self.iam, "099"), total=103), "1": bucket(total=1)}
+        )
         rows = self.tool.request(risk_ids=["iam", "local"], page=51, page_size=2, per_risk_limit=0)["results"]
-        self.assertEqual(self.query.call_count, 2)
-        second = self.query.call_args.kwargs["aggs"]["risks"]
-        self.assertEqual(second["aggs"]["events"]["top_hits"]["size"], 2)
-        self.assertEqual(list(second["filters"]["filters"]), ["0"])
-        cursor = second["filters"]["filters"]["0"]["bool"]["filter"][-1]["bool"]
-        self.assertEqual(cursor["minimum_should_match"], 1)
-        self.assertIn({"range": {"event_id": {"lt": "101"}}}, cursor["should"][1]["bool"]["filter"])
+        data_sql, count_sql = self.batch_sql()
+        self.assertEqual(len(data_sql), 2)
+        self.assertEqual(len(count_sql), 2)
+        for sql in data_sql:
+            self.assertIn("limit2offset100", sql)
+        for sql in count_sql:
+            self.assertNotIn("offset", sql)
         self.assertEqual((rows[0]["page"], rows[0]["num_pages"], rows[0]["total"]), (51, 52, 103))
         self.assertEqual([event["event_id"] for event in rows[0]["events"]], ["100", "099"])
         self.assertEqual(rows[1]["total"], 1)
@@ -330,11 +335,13 @@ class TestMCPRiskEvents(TestCase):
         self.query.assert_not_called()
 
     def test_backend_errors_are_sanitized(self):
+        unknown = response(**{"0": bucket(self.hit(self.iam, "unknown"))})
+        unknown[0]["list"][0]["risk_bucket"] = 1
         for result, error, status, code in (
             (TimeoutError("internal"), RiskQueryTimeout, 504, "2928004"),
-            ({"timed_out": True}, RiskQueryTimeout, 504, "2928004"),
             (RuntimeError("internal"), RiskQueryFailed, 502, "2928005"),
-            ({"_shards": {"failed": 1}}, RiskQueryFailed, 502, "2928005"),
+            (response(), RiskQueryFailed, 502, "2928005"),
+            (unknown, RiskQueryFailed, 502, "2928005"),
         ):
             self.query.side_effect = [result]
             with self.subTest(result=result), self.assertRaises(error) as captured:
@@ -400,12 +407,11 @@ class TestMCPRiskEvents(TestCase):
         self.query.return_value = response(**{"0": bucket(self.hit(self.iam, "before"))})
         data = self.tool.request(risk_ids=["iam"])
         self.assertEqual(data["results"][0]["events"][0]["event_id"], "before")
-        exclusions = self.query.call_args.kwargs["aggs"]["risks"]["filters"]["filters"]["0"]["bool"]["must_not"]
-        self.assertIn({"exists": {"field": "strategy_rule_id"}}, exclusions)
-        self.assertIn(
-            {"range": {"dtEventTimeStamp": {"gte": millis(other.event_time), "lte": millis(self.iam.event_end_time)}}},
-            exclusions,
-        )
+        for (sql,) in self.batch_sql():
+            self.assertIn("strategy_rule_idisnull", sql)
+            self.assertIn("not", sql)
+            self.assertIn(f"dteventtimestamp>={millis(other.event_time)}", sql)
+            self.assertIn(f"dteventtimestamp<{millis(self.iam.event_end_time) + 1}", sql)
         for timestamp in (millis(other.event_time), millis(self.iam.event_end_time)):
             hit = self.hit(self.iam, "ambiguous", dtEventTimeStamp=timestamp)
             self.query.return_value = response(**{"0": bucket(hit)})
@@ -420,11 +426,12 @@ class TestMCPRiskEvents(TestCase):
         self.query.return_value = response(**{"0": bucket(own, self.hit(self.iam, "legacy"))})
         data = self.tool.request(risk_ids=["iam"])
         self.assertEqual([row["event_id"] for row in data["results"][0]["events"]], ["own", "legacy"])
-        exclusions = self.query.call_args.kwargs["aggs"]["risks"]["filters"]["filters"]["0"]["bool"]["must_not"]
-        exists = {"exists": {"field": "strategy_rule_id"}}
-        window = {"range": {"dtEventTimeStamp": {"gte": timestamp, "lte": millis(self.iam.event_end_time)}}}
-        self.assertIn({"bool": {"filter": [window], "must_not": [exists]}}, exclusions)
-        self.assertIn({"bool": {"filter": [exists], "must_not": [{"term": {"strategy_rule_id": 11}}]}}, exclusions)
+        for (sql,) in self.batch_sql():
+            self.assertIn("strategy_rule_idisnull", sql)
+            self.assertIn("strategy_rule_id=11", sql)
+            self.assertIn("not", sql)
+            self.assertIn(f"dteventtimestamp>={timestamp}", sql)
+            self.assertIn(f"dteventtimestamp<{millis(self.iam.event_end_time) + 1}", sql)
         for extra in ({}, {"strategy_rule_id": 22}):
             hit = self.hit(self.iam, "other", dtEventTimeStamp=timestamp, **extra)
             self.query.return_value = response(**{"0": bucket(hit)})

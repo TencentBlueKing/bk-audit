@@ -25,6 +25,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import Enum
+from functools import partial
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Type
 
@@ -354,7 +355,7 @@ class RetrieveRisk(RiskMeta):
 
         try:
             resp = (
-                EventHandler.search_event(
+                EventHandler.search_event_es(
                     namespace=settings.DEFAULT_NAMESPACE,
                     start_time=search_start,
                     end_time=search_end,
@@ -700,7 +701,7 @@ class ListRisk(RiskMeta):
         assembler = FinalSelectAssembler(resolver, use_asset_rule=use_asset_rule)
         count_query_builder = BkBaseCountQueryBuilder(assembler)
         data_query_builder = BkBaseDataQueryBuilder(assembler)
-        sql_runner = BkBaseSQLRunner(bkbase_query.query_sync)
+        sql_runner = BkBaseSQLRunner(partial(bkbase_query.query_sync, scene="risk_list"))
         count_executor = BkBaseCountExecutor(
             components_builder=components_builder,
             count_query_builder=count_query_builder,

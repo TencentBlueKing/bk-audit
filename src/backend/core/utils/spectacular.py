@@ -12,6 +12,30 @@ from rest_framework import serializers as drf_serializers
 from core.mcp.schema_adapter import describe_enums, inline_schema
 
 
+def error_envelope_schema(*, code_description: str = "平台错误码", errors_description: str = "可选的错误诊断信息。") -> Dict[str, Any]:
+    """声明 Web 和 MCP 共用的 APIRenderer 错误信封，领域说明由各入口提供。"""
+
+    return {
+        "type": "object",
+        "required": ["result", "code", "message", "request_id", "trace_id", "data"],
+        "properties": {
+            "result": {"type": "boolean"},
+            "code": {
+                "oneOf": [{"type": "integer"}, {"type": "string"}],
+                "description": code_description,
+            },
+            "message": {"type": "string", "nullable": True},
+            "request_id": {"type": "string", "nullable": True},
+            "trace_id": {"type": "string", "nullable": True},
+            "data": {
+                "nullable": True,
+                "description": "普通错误为 null；IAM 权限错误沿用平台权限申请数据。",
+            },
+            "errors": {"nullable": True, "description": errors_description},
+        },
+    }
+
+
 class BKResourceAutoSchema(AutoSchema):
     """
     自定义 AutoSchema 以适配 bk_resource.viewsets.ResourceViewSet
@@ -90,9 +114,36 @@ class BKResourceAutoSchema(AutoSchema):
             return None
         return super()._get_paginator()
 
+    def get_operation(self, *args, **kwargs):
+        """Resource 按需声明错误码与下载格式，未声明的接口保持默认契约。"""
+        operation = super().get_operation(*args, **kwargs)
+        route = self._get_matched_route()
+        if not operation or not route:
+            return operation
+        resource = route.resource_class
+        for code, description in getattr(resource, "openapi_errors", {}).items():
+            operation["responses"][str(code)] = {
+                "description": description,
+                "content": {"application/json": {"schema": error_envelope_schema()}},
+            }
+        if getattr(resource, "openapi_binary_media_types", ()):
+            response = operation["responses"]["200"]
+            response["description"] = "鉴权后的文件字节流，Content-Type 根据实际文件设置"
+            response["headers"] = {
+                "Content-Disposition": {
+                    "description": "inline 或 attachment，含安全编码的文件名",
+                    "schema": {"type": "string"},
+                },
+                "Content-Type": {"description": "实际文件媒体类型", "schema": {"type": "string"}},
+            }
+        return operation
+
     def get_response_serializers(self):
         route = self._get_matched_route()
         if route:
+            media_types = getattr(route.resource_class, "openapi_binary_media_types", ())
+            if media_types:
+                return {(200, media_type): OpenApiTypes.BINARY for media_type in media_types}
             serializer = route.resource_class.ResponseSerializer or route.resource_class.serializer_class
             if serializer:
                 if route.resource_class.many_response_data and not route.enable_paginate:
@@ -155,6 +206,10 @@ class BKResourceAutoSchema(AutoSchema):
                             continue
 
                         parameter_options = self._get_parameter_options(field)
+                        if getattr(route.resource_class, "openapi_binary_media_types", ()) and isinstance(
+                            field.default, str
+                        ):
+                            parameter_options["default"] = field.default
                         params.append(
                             OpenApiParameter(
                                 name=field_name,
@@ -219,7 +274,7 @@ class BKResourceAutoSchema(AutoSchema):
         # 尝试从 Resource 类获取 name 作为 summary
         route = self._get_matched_route()
         if route:
-            name = getattr(route.resource_class, 'name', None)
+            name = getattr(route.resource_class, 'openapi_summary', None) or getattr(route.resource_class, 'name', None)
             if name:
                 return str(name)
         return super().get_summary()
@@ -228,7 +283,7 @@ class BKResourceAutoSchema(AutoSchema):
         # 尝试从 Resource 类获取 docstring 作为 description
         route = self._get_matched_route()
         if route:
-            doc = route.resource_class.__doc__
+            doc = getattr(route.resource_class, 'openapi_description', None) or route.resource_class.__doc__
             if doc:
                 return inspect.cleandoc(str(doc))
         return super().get_description()
@@ -287,7 +342,14 @@ class MCPToolAutoSchema(BKResourceAutoSchema):
         for status_code in self._ERROR_STATUS_CODES:
             operation["responses"][str(status_code)] = {
                 "description": "平台标准错误响应",
-                "content": {"application/json": {"schema": self._error_envelope_schema()}},
+                "content": {
+                    "application/json": {
+                        "schema": error_envelope_schema(
+                            code_description=self._ERROR_CODE_DESCRIPTION,
+                            errors_description=self._ERRORS_FIELD_DESCRIPTION,
+                        )
+                    }
+                },
             }
         return operation
 
@@ -307,32 +369,6 @@ class MCPToolAutoSchema(BKResourceAutoSchema):
                 "request_id": {"type": "string", "nullable": True},
                 "trace_id": {"type": "string", "nullable": True},
                 "data": data_schema,
-            },
-        }
-
-    def _error_envelope_schema(self) -> Dict[str, Any]:
-        """声明 APIRenderer 的标准错误响应；errors 为兼容诊断字段，不作为必填契约。"""
-
-        return {
-            "type": "object",
-            "required": ["result", "code", "message", "request_id", "trace_id", "data"],
-            "properties": {
-                "result": {"type": "boolean"},
-                "code": {
-                    "oneOf": [{"type": "integer"}, {"type": "string"}],
-                    "description": self._ERROR_CODE_DESCRIPTION,
-                },
-                "message": {"type": "string", "nullable": True},
-                "request_id": {"type": "string", "nullable": True},
-                "trace_id": {"type": "string", "nullable": True},
-                "data": {
-                    "nullable": True,
-                    "description": "普通错误为 null；IAM 权限错误沿用平台权限申请数据。",
-                },
-                "errors": {
-                    "nullable": True,
-                    "description": self._ERRORS_FIELD_DESCRIPTION,
-                },
             },
         }
 

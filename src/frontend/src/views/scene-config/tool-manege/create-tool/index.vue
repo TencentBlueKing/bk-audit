@@ -15,7 +15,9 @@
   to the current version of the project delivered to anyone in the future.
 -->
 <template>
-  <div v-if="!isCreating && !isFailed && !isSuccessful">
+  <div
+    v-if="formData.tool_type === 'api' || (!isCreating && !isFailed && !isSuccessful)"
+    v-show="!isCreating && !isFailed && !isSuccessful">
     <smart-action
       class="create-tools-page"
       :offset-target="getSmartActionOffsetTarget">
@@ -74,15 +76,16 @@
           <component
             :is="ToolTypeComMap[formData.tool_type]"
             v-else-if="isShowComponent"
+            :key="formData.uid"
             ref="comRef"
             :data-search-config-type="formData.data_search_config_type"
             :form-data-config="formData"
             :is-edit-mode="isEditMode"
             :is-first-edit="isFirstEdit"
             :is-update="isUpdate"
-            :name="formData.name"
             :report-lists-panels="reportListsPanels"
-            :uid="formData.uid"
+            :uid="formData.uid || ''"
+            v-bind="formData.tool_type === 'api' ? { validatePage: validatePageForm } : {}"
             @change-is-update-submit="changeIsUpdateSubmit"
             @change-submit="changeSubmit"
             @get-is-done-de-bug="getIsDoneDeBug" />
@@ -124,7 +127,7 @@
 
 <script setup lang='tsx'>
   import _ from 'lodash';
-  import { computed, nextTick, onMounted, provide, ref, toRef, watch } from 'vue';
+  import { computed, nextTick, onMounted, ref, watch } from 'vue';
   import { useI18n } from 'vue-i18n';
   import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router';
 
@@ -141,6 +144,8 @@
     createSceneToolManageContext,
     provideToolManageContext,
   } from '@views/tool-manage-shared/context';
+  import { purposeToScene, sceneToPurpose } from '@views/tools/api-tool/ui-extension';
+
   import Api from '@views/tool-manage-shared/create-tool/components/api/index.vue';
   import BaseInfo from '@views/tool-manage-shared/create-tool/components/base-info.vue';
   import CardPartVue from '@views/tool-manage-shared/create-tool/components/card-part.vue';
@@ -174,8 +179,9 @@
   const isShowComponent = ref(false);
 
   const formRef = ref();
+  const validatePageForm = () => formRef.value?.validate?.() ?? Promise.resolve();
   const comRef = ref();
-  const toolTypeSectionRef = ref();
+  const toolTypeSectionRef = ref<{ focusUsageScene: () => void }>();
 
   const { messageWarn } = useMessage();
   const isCreating = ref(false);
@@ -194,6 +200,7 @@
     description: '',
     status: 'published',
     tool_type: 'data_search',
+    usage_scene: '',
     is_bkvision: false,
     data_search_config_type: 'sql',
     updated_at: '',
@@ -237,9 +244,6 @@
     tag_id: string;
     tag_name: string;
   }>>([]);
-
-  // 提供响应式的工具名称给子组件
-  provide('newToolDataName', toRef(() => formData.value.name));
 
   const getSmartActionOffsetTarget = () => document.querySelector('.create-tools-page');
 
@@ -305,16 +309,22 @@
     defaultValue: new ToolDetailModel(),
     onSuccess: (data) => {
       formData.value = data as any;
-      nextTick(() => {
-        comRef.value.setConfigs(formData.value.config);
-      });
-      isEditDataReady.value = true;
-    },
-    onFinally: () => {
+      formData.value.usage_scene = purposeToScene(data.display_purpose);
+      let remain = 5;
+      const applyEditConfig = () => {
+        if (comRef.value?.setConfigs) {
+          comRef.value.setConfigs(_.cloneDeep(formData.value.config));
+          return;
+        }
+        remain -= 1;
+        if (remain > 0) nextTick(applyEditConfig);
+      };
+      nextTick(applyEditConfig);
       isEditDataReady.value = true;
     },
   });
-  const showDetailSkeleton = computed(() => isEditMode && !isEditDataReady.value);
+  const showDetailSkeleton = computed(() => isEditMode
+    && (!isEditDataReady.value || formData.value.uid !== route.params.id));
   const detailSkeletonRows = [
     { height: 32, width: 480 },
     { height: 32, width: 480 },
@@ -341,37 +351,31 @@
     isCreating.value = false;
     isFailed.value = false;
     isSuccessful.value = false;
+    if (formData.value.tool_type === 'api') return;
     nextTick(() => {
       comRef.value.setConfigs(formData.value.config);
     });
   };
 
   // 提交
+  const ensureUsageScene = () => {
+    if (formData.value.tool_type !== 'api' || formData.value.usage_scene) return true;
+    messageWarn('请选择数据查询或数据分析');
+    toolTypeSectionRef.value?.focusUsageScene();
+    return false;
+  };
+
   const handleSubmit = () => {
+    if (showDetailSkeleton.value || !ensureUsageScene()) return;
     const tastQueue = [formRef.value.validate()];
     if (comRef.value && formData.value.tool_type !== 'api') {
       tastQueue.push(comRef.value.getValue());
     }
-    // 创建时 api 判断是否调试成功
-    if (comRef.value && formData.value.tool_type === 'api' && !isEditMode) {
-      const debugResult = comRef.value.getDebugResult();
-      if (!debugResult.isDoneDeBug) {
-        messageWarn(t('请先进行接口调试'));
-        return;
-      } if (debugResult.isDoneDeBug && !debugResult.isSuccess) {
-        messageWarn(t('接口调试失败'));
-        return;
-      }
-    }
-
-    // api 类型校验分页配置等
-    if (comRef.value && formData.value.tool_type === 'api' && comRef.value.validate) {
-      if (!comRef.value.validate()) {
-        return;
-      }
-    }
 
     Promise.all(tastQueue).then(() => {
+      if (showDetailSkeleton.value) return;
+      // 先等异步表单校验结束，再按当前配置校验调试资格并取提交参数。
+      if (formData.value.tool_type === 'api' && !comRef.value?.validate?.()) return;
       // 获取组件配置
       if (comRef.value?.getFields) {
         if (formData.value.tool_type === 'bk_vision') {
@@ -379,11 +383,15 @@
           if (!isUpdate.value) {
             formData.value.updated_time = bkVisionUpdateTime.value || null;
           }
+        } else if (formData.value.tool_type === 'api') {
+          formData.value.config = comRef.value.getFields();
+          formData.value.display_purpose = sceneToPurpose(formData.value.usage_scene);
         } else {
           formData.value.config = comRef.value.getFields();
         }
       }
       const data = _.cloneDeep(formData.value);
+      delete data.usage_scene;
       const groups = data.config.output_config?.groups || [];
       const enableGrouping = data.config.output_config?.enable_grouping || false;
       let hasEmptyOutputFields = false;
@@ -428,41 +436,28 @@
             }
           }
           window.changeConfirm = false;
-          router.push({
+          router.replace({
             name: backRouteName,
             query: {
               scene_id: route.query?.scene_id,
               scope_id: route.query?.scope_id,
               scope_type: route.query?.scope_type,
             },
+          }).catch(() => {
+            isCreating.value = false;
           });
         })
         .catch(() => {
           isSuccessful.value = false;
           isFailed.value = true;
-        })
-        .finally(() => {
           isCreating.value = false;
         });
     });
   };
 
   const isApiDoneDeBug = ref(false);
-  // api工具获取是否调试成功
-  const getIsDoneDeBug = (val: boolean, isEditInfo: boolean, isSuccess: boolean, isSame: boolean) => {
-    if (!isEditMode) {
-      isApiDoneDeBug.value = !val || !isSuccess;
-    } else {
-      if (isSame) {
-        isApiDoneDeBug.value = false;
-      } else if (!isEditInfo && !isSuccess) {
-        isApiDoneDeBug.value = true;
-      } else if (!isEditInfo) {
-        isApiDoneDeBug.value = false;
-      } else {
-        isApiDoneDeBug.value = !val || !isSuccess;
-      }
-    }
+  const getIsDoneDeBug = (passed: boolean) => {
+    isApiDoneDeBug.value = !passed;
   };
 
   watch(() => formData.value.tool_type, (val) => {
@@ -475,18 +470,30 @@
     }
     if (val === 'api') {
       isShowComponent.value = true;
+      if (!isEditMode && !formData.value.usage_scene) {
+        formData.value.usage_scene = 'data_query';
+      }
     }
   }, {
     deep: true,
     immediate: true,
   });
 
+  const loadToolDetail = () => {
+    const uid = route.params.id;
+    fetchToolsDetail({ uid }).catch(() => {
+      if (uid === route.params.id) messageWarn('工具详情加载失败，请刷新页面重试');
+    });
+  };
+
   onMounted(() => {
-    if (isEditMode) {
-      fetchToolsDetail({
-        uid: route.params.id,
-      });
-    }
+    if (isEditMode) loadToolDetail();
+  });
+
+  watch(() => route.params.id, (uid) => {
+    if (!uid || route.name !== 'sceneToolEdit') return;
+    isEditDataReady.value = false;
+    loadToolDetail();
   });
 
   useRouterBack(() => {

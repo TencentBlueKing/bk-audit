@@ -2321,7 +2321,7 @@ class GetRTLastData(StrategyV2Base):
         order = " ORDER BY dteventtimestamp DESC" if not asset else ""
         sql = f"SELECT * FROM {canonical_id}{where}{order} LIMIT {limit}"
 
-        resp = bkbase_query.query_sync(sql=sql)
+        resp = bkbase_query.query_sync(sql=sql, scene="strategy_rt_preview")
         return {"last_data": resp.get("list", [{}])}
 
 

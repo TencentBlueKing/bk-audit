@@ -2050,7 +2050,7 @@ class TestRetrieveRiskDetail(TestCase):
             risk_guidance="测试指引",
         )
         self.search_event_patcher = mock.patch(
-            "services.web.risk.resources.risk.EventHandler.search_event", return_value={"results": [], "total": 0}
+            "services.web.risk.resources.risk.EventHandler.search_event_es", return_value={"results": [], "total": 0}
         )
         self.search_event_mock = self.search_event_patcher.start()
         self.addCleanup(self.search_event_patcher.stop)
@@ -2269,7 +2269,7 @@ class TestSyncManualEventStatus(TestCase):
             called_kwargs["value"] = kwargs
             return {"results": [{"manual_event_id": manual_event.manual_event_id}], "total": 1}
 
-        with mock.patch("services.web.risk.tasks.EventHandler.search_event", side_effect=fake_search_event):
+        with mock.patch("services.web.risk.tasks.EventHandler.search_event_es", side_effect=fake_search_event):
             _sync_manual_event_status()
 
         manual_event.refresh_from_db()
@@ -2290,7 +2290,7 @@ class TestSyncManualEventStatus(TestCase):
         )
 
         with mock.patch(
-            "services.web.risk.tasks.EventHandler.search_event", return_value={"results": [], "total": 0}
+            "services.web.risk.tasks.EventHandler.search_event_es", return_value={"results": [], "total": 0}
         ) as search_event:
             _sync_manual_event_status()
 
@@ -2319,7 +2319,7 @@ class TestSyncManualEventStatus(TestCase):
             called_kwargs["value"] = kwargs
             return {"results": [{"manual_event_id": manual_event_a.manual_event_id}], "total": 1}
 
-        with mock.patch("services.web.risk.tasks.EventHandler.search_event", side_effect=fake_search_event):
+        with mock.patch("services.web.risk.tasks.EventHandler.search_event_es", side_effect=fake_search_event):
             _sync_manual_event_status()
 
         manual_event_a.refresh_from_db()

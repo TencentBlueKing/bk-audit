@@ -15,7 +15,8 @@
   to the current version of the project delivered to anyone in the future.
 -->
 <template>
-  <card-part-vue :title="t('基础信息')">
+  <card-part-vue
+    :title="t('基础信息')">
     <template #content>
       <div class="flex-center">
         <bk-form-item
@@ -32,11 +33,12 @@
             width="100%" />
           <bk-input
             v-else
-            v-model.trim="formData.name"
+            v-model="formData.name"
             :maxlength="32"
             :placeholder="namePlaceholder"
             show-word-limit
-            style="width: 100%;" />
+            style="width: 100%;"
+            @blur="trimName" />
         </bk-form-item>
         <bk-form-item
           :label="t('工具标签')"
@@ -52,29 +54,27 @@
             v-else
             v-model="formData.tags"
             allow-create
-            class="bk-select"
+            class="bk-select tool-tag-select"
             filterable
-            :input-search="false"
             multiple
             multiple-mode="tag"
-            :placeholder="t('请选择')"
-            :search-placeholder="t('请输入关键字')">
+            :placeholder="t('请选择或输入，按 Enter 创建自定义标签')"
+            :search-placeholder="t('请搜索')">
             <bk-option
               v-for="(item, index) in allTagData"
+              :id="item.tag_id"
               :key="index"
-              :label="item.tag_name"
-              :value="item.tag_id" />
+              :name="item.tag_name" />
           </bk-select>
         </bk-form-item>
       </div>
       <div class="base-info-row">
         <bk-form-item
-          class="mr16"
           :label="t('工具说明')"
           label-width="160"
           property="description"
           required
-          style="flex: 1;">
+          style="flex: 1; margin-right: var(--bk-theme-space-16)">
           <audit-skeleton
             v-if="detailLoading"
             custom-class="tool-field-skeleton"
@@ -83,8 +83,8 @@
           <bk-input
             v-else
             v-model.trim="formData.description"
-            :maxlength="2000"
-            :placeholder="t('请输入说明')"
+            :maxlength="formData.tool_type === 'api' ? 100 : 2000"
+            :placeholder="formData.tool_type === 'api' ? t('请输入') : t('请输入说明')"
             :resize="false"
             show-word-limit
             style="width: 100%;"
@@ -92,20 +92,22 @@
         </bk-form-item>
         <bk-form-item
           class="square-display-item"
-          :label="t('是否展示')"
+          label-width="160"
           style="flex: 1;">
           <template #label>
-            <span class="square-display-label">
-              {{ t('是否展示') }}
-              <audit-icon
-                v-bk-tooltips="{
-                  content: squareDisplayTip,
-                }"
-                class="square-display-tip"
-                type="info-fill" />
+            <span
+              v-bk-tooltips="{ content: squareDisplayTip }"
+              class="underline-dashed">
+              {{ t(isApi ? '在工具广场展示' : '是否展示') }}
             </span>
           </template>
+          <audit-skeleton
+            v-if="detailLoading"
+            custom-class="tool-field-skeleton"
+            height="32"
+            width="44" />
           <bk-switcher
+            v-else
             v-model="showInSquare"
             theme="primary" />
         </bk-form-item>
@@ -115,7 +117,7 @@
 </template>
 
 <script setup lang="ts">
-  import { computed } from 'vue';
+  import { computed, ref } from 'vue';
   import { useI18n } from 'vue-i18n';
 
   import type { FormData } from '../types';
@@ -132,10 +134,15 @@
   }>();
 
   const formData = defineModel<FormData>('formData', { required: true });
+  const trimName = () => {
+    const next = (formData.value.name || '').trim();
+    if (formData.value.name !== next) formData.value.name = next;
+  };
 
   const { t } = useI18n();
   const namePlaceholder = t('请输入，32字符内');
   const squareDisplayTip = t('仅控制工具是否在工具广场展示。关闭后，审计策略中配置的下钻仍可正常使用。');
+  const isApi = computed(() => formData.value.tool_type === 'api');
   const showInSquare = computed({
     get: () => formData.value.status !== 'unpublished',
     set: (value: boolean) => {
@@ -162,22 +169,33 @@
   .square-display-item :deep(.bk-form-content) {
     display: flex;
     align-items: center;
-    height: 32px;
+    height: var(--bk-theme-space-32);
   }
 
-  .square-display-label {
-    display: inline-flex;
-    align-items: center;
-  }
-
-  .square-display-tip {
-    margin-left: var(--bk-theme-space-4);
-    font-size: var(--bk-theme-font-size-base);
-    color: var(--bk-theme-text-weak);
-    cursor: default;
+  .underline-dashed {
+    text-decoration: underline;
+    text-decoration-style: dashed;
+    text-decoration-color: var(--bk-theme-border-strong);
+    text-underline-offset: 4px;
   }
 
   :deep(.tool-field-skeleton) {
     border-radius: var(--bk-theme-control-radius);
+  }
+
+  /* bk-select 多选输入默认 width: 1%，空态 placeholder 会被裁成省略号 */
+  :deep(.tool-tag-select) {
+    width: 100%;
+  }
+
+  :deep(.tool-tag-select .bk-select-tag-wrapper) {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  :deep(.tool-tag-select .bk-select-tag-input) {
+    flex: 1 1 auto;
+    width: 1%;
+    min-width: 0;
   }
 </style>

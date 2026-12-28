@@ -135,10 +135,12 @@ class TestToolDebugPermissions(SimpleTestCase):
         self.payload.update(is_superuser=True, role="manager", manage_platform=True, manage_scene=True)
         self._assert_rejected(self._post())
 
-    def test_scene_manager_does_not_need_to_match_incidental_scene_context(self):
+    def test_scene_manager_cannot_use_invalid_management_scene(self):
         self.scene_manager = True
         self.payload["scene_id"] = "incidental-scene"
-        self._assert_api_result(self._post(query="?scene_id=different-scene"))
+        self.assertEqual(self._post().status_code, 400)
+        self.create_executor.assert_not_called()
+        self.http.assert_not_called()
 
     def test_legacy_payload_without_params_remains_valid(self):
         self.scene_manager = True

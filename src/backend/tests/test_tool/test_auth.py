@@ -513,7 +513,7 @@ class TestIEOPAuthIntegration(TestCase):
 
     @mock.patch('services.web.tool.executor.auth.datetime')
     def test_date_format(self, mock_datetime):
-        """测试Date头的格式正确"""
+        """IEOP 沿用本地钟面时间，不能在生成签名时额外转换为 UTC。"""
         # Mock datetime.now() 返回固定时间
         mock_now = datetime(2026, 1, 27, 12, 0, 0)
         mock_datetime.now.return_value = mock_now
@@ -525,6 +525,6 @@ class TestIEOPAuthIntegration(TestCase):
         headers = {}
         handler.apply_auth(headers, body={}, url="https://api.example.com/test")
 
-        # 验证Date头格式
+        mock_datetime.now.assert_called_once_with()
         expected_date = mock_now.strftime('%a, %d %b %Y %H:%M:%S GMT')
         self.assertEqual(headers["Date"], expected_date)

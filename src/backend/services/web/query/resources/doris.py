@@ -147,7 +147,7 @@ class CollectorSearchAllResource(CollectorSearchBaseResource):
         if query_timeout is not None:
             for params in bulk_req_params:
                 params["request_timeout"] = query_timeout
-        bulk_resp = bkbase_query.query_sync_bulk(bulk_req_params)
+        bulk_resp = bkbase_query.query_sync_bulk(bulk_req_params, scene="log_search")
         data_resp, count_resp = bulk_resp
         data = self.parse_data(data_resp.get("list", []))
         # 补充系统信息
@@ -206,7 +206,7 @@ class CollectorSearchAllStatisticResource(CollectorSearchBaseResource):
             if query_sql  # 从 stats_sql 字典中获取每个查询 SQL
         ]
         # 请求 BKBASE 数据
-        bulk_resp = bkbase_query.query_sync_bulk(bulk_req_params)
+        bulk_resp = bkbase_query.query_sync_bulk(bulk_req_params, scene="log_statistics")
         results = {}
         for per_resp, sql_name in zip(bulk_resp, (k for k, v in stats_sql.items() if v)):
             per_ret = per_resp.get("list", [])

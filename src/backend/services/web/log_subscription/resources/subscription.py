@@ -144,7 +144,9 @@ class QueryLogSubscription(LogSubscriptionMeta):
             return response
 
         # 6. 执行查询
-        data_resp, count_resp = bkbase_query.query_sync_bulk([{"sql": query_sql}, {"sql": count_sql}])
+        data_resp, count_resp = bkbase_query.query_sync_bulk(
+            [{"sql": query_sql}, {"sql": count_sql}], scene="log_subscription"
+        )
 
         results = data_resp.get("list", [])
         count_list = count_resp.get("list", [])

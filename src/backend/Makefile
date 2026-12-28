@@ -67,6 +67,12 @@ TEST_COMPOSE := docker compose -f docker-compose.test.yml -p bk-audit-test
 
 TEST_ARGS ?=
 
+# 仅同一台机器上共用 MySQL 的本地任务需要排队。保持 pytest 入口，xdist 在锁内启动 worker。
+RUN_PYTEST := $(PYTEST)
+ifneq ($(strip $(TEST_MYSQL_LOCK)),)
+RUN_PYTEST := $(PYTHON) tests/utils/with_mysql_lock.py $(PYTEST)
+endif
+
 .PHONY: test-deps-up test-deps-status test-deps-down test-deps-reset test test-cov test-special test-all
 
 test-deps-up:
@@ -85,13 +91,13 @@ test-deps-reset:
 # 日常测试不收集覆盖率。全量 --cov 会扫描整个后端。
 # 复用已迁移的测试库：make test TEST_ARGS=--reuse-db
 test:
-	$(PYTEST) -m "not special" $(TEST_ARGS)
+	$(RUN_PYTEST) -m "not special" $(TEST_ARGS)
 
 test-cov:
-	$(PYTEST) -m "not special" --cov=. --cov-report=term-missing --cov-report=xml $(TEST_ARGS)
+	$(RUN_PYTEST) -m "not special" --cov=. --cov-report=term-missing --cov-report=xml $(TEST_ARGS)
 
 test-special:
-	$(PYTEST) -m special $(TEST_ARGS)
+	$(RUN_PYTEST) -m special $(TEST_ARGS)
 
 # 串行执行两层门禁，避免常规与专项测试并发争用测试数据库和中间件资源。
 test-all:

@@ -37,7 +37,8 @@ class TestEventProviderSqlBuilder(TestCase):
     BASE_WHERE = (
         f"WHERE `t`.`strategy_id`={STRATEGY_ID} "
         f"AND `t`.`raw_event_id`='{RAW_EVENT_ID}' "
-        f"AND `t`.`dtEventTimeStamp` BETWEEN {START_TIME} AND {END_TIME}"
+        f"AND `t`.`dtEventTimeStamp`>={START_TIME} AND `t`.`dtEventTimeStamp`<{END_TIME} "
+        "AND `t`.`thedate`>='20250101' AND `t`.`thedate`<='20250102'"
     )
 
     def setUp(self):
@@ -254,7 +255,7 @@ class TestEventProviderSqlBuilder(TestCase):
         expected = (
             "SELECT JSON_EXTRACT_STRING(`t`.`event_data`,'$.username') `username` "
             f"FROM {self.TABLE_NAME} `t` {self.BASE_WHERE} "
-            "ORDER BY `t`.`dtEventTimeStamp` ASC LIMIT 1"
+            "ORDER BY `t`.`dtEventTimeStamp` ASC,`t`.`event_id` ASC LIMIT 1"
         )
         self.assertEqual(sql, expected)
 
@@ -272,7 +273,7 @@ class TestEventProviderSqlBuilder(TestCase):
         expected = (
             "SELECT JSON_EXTRACT_STRING(`t`.`event_data`,'$.ip') `ip` "
             f"FROM {self.TABLE_NAME} `t` {self.BASE_WHERE} "
-            "ORDER BY `t`.`dtEventTimeStamp` DESC LIMIT 1"
+            "ORDER BY `t`.`dtEventTimeStamp` DESC,`t`.`event_id` DESC LIMIT 1"
         )
         self.assertEqual(sql, expected)
 
@@ -310,7 +311,7 @@ class TestEventProviderSqlBuilder(TestCase):
         expected = (
             "SELECT JSON_EXTRACT_STRING(`t`.`event_data`,'$.name') `name` "
             f"FROM {self.TABLE_NAME} `t` {self.BASE_WHERE} "
-            "ORDER BY `t`.`dtEventTimeStamp` ASC LIMIT 1"
+            "ORDER BY `t`.`dtEventTimeStamp` ASC,`t`.`event_id` ASC LIMIT 1"
         )
         self.assertEqual(sql, expected)
 
@@ -452,7 +453,10 @@ class TestEventProviderGet(TestCase):
         mock_global_config.return_value = "591_test_table"
         mock_query_sync.return_value = {"list": [{"event_id": 100}]}
 
-        self.provider.get(function="count", field_name="event_id")
+        with mock.patch("services.web.risk.report.providers.bkbase_query.query_sync", wraps=mock_query_sync) as query:
+            self.provider.get(function="count", field_name="event_id")
+        self.assertEqual(query.call_args.kwargs["scene"], "risk_report_event_aggregate")
+        self.assertEqual(mock_global_config.call_args.kwargs["instance_key"], settings.DEFAULT_NAMESPACE)
 
         # 验证 query_sync 被调用，且 sql 参数包含关键元素
         call_kwargs = mock_query_sync.call_args.kwargs
@@ -664,12 +668,12 @@ class TestRiskEventAggregateSqlBuilder(TestCase):
             "apps.meta.models.GlobalMetaConfig.get",
             return_value="591_test_event_table",
         )
-        self.mock_config.start()
+        self.config_get = self.mock_config.start()
 
         self.strategy = Strategy.objects.create(
             strategy_id=9999,
             strategy_name="Test Strategy",
-            namespace="default",
+            namespace="report_namespace",
         )
 
         now = timezone.now()
@@ -716,14 +720,17 @@ class TestRiskEventAggregateSqlBuilder(TestCase):
             RiskEventAggregateSqlBuilder,
         )
 
+        self.risk.event_time = datetime.fromisoformat("2025-01-01T23:59:59+08:00")
+        self.risk.event_end_time = self.risk.event_time
         builder = RiskEventAggregateSqlBuilder(self.risk)
         sql = builder.build_count_sql()
+        self.assertEqual(self.config_get.call_args.kwargs["instance_key"], self.strategy.namespace)
 
         expected = (
             f"SELECT COUNT(*) `count` FROM {builder.table_name} `t` "
             f"WHERE `t`.`strategy_id`={builder.strategy_id} "
             f"AND `t`.`raw_event_id`='{builder.raw_event_id}' "
-            f"AND `t`.`dtEventTimeStamp` BETWEEN {builder.start_time} AND {builder.end_time} "
-            f"LIMIT 1"
+            "AND `t`.`dtEventTimeStamp`>=1735747199000 AND `t`.`dtEventTimeStamp`<1735747199001 "
+            "AND `t`.`thedate`>='20250101' AND `t`.`thedate`<='20250101' AND `strategy_rule_id` IS NULL LIMIT 1"
         )
         self.assertEqual(sql, expected)
