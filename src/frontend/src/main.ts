@@ -52,6 +52,7 @@ import SmartAction from '@components/smart-action/index.vue';
 import SelectVerify from '@components/select-verify/index.vue';
 import SearchBox from '@components/search-box/index.vue';
 
+import { useCheckVersion } from '@utils/assist/check-version';
 import { warmAgents } from '@utils/assist/ping-agent';
 import { installTagOverflowTips } from '@utils/assist/tag-overflow-tips';
 import { configureTenantDisplayName } from '@utils/assist/tenant-display-name';
@@ -182,6 +183,9 @@ RootManageService.config()
       } catch (error) {
         console.warn('[bk-rum-web] flush failed', error);
       }
+    }
+    if (import.meta.env.PROD) {
+      useCheckVersion();
     }
   })
   .catch((e) => {

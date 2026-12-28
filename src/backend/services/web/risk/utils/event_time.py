@@ -11,15 +11,27 @@ from rest_framework import serializers
 
 from core.utils.time import mstimestamp_to_date_string
 from services.web.query.utils.time_range import parse_log_time
+from services.web.risk.constants import RiskStatus
 
 if TYPE_CHECKING:
     from services.web.risk.models import Risk
 
 
+def event_millis(value: datetime) -> int:
+    return int(value.timestamp()) * 1000 + value.microsecond // 1000
+
+
+def window_end(first: datetime, last: datetime | None, status: str, upper: datetime) -> datetime:
+    """缺末次时间时与列表反查一致，关单不延展到同键新风险。"""
+    if last is not None:
+        return last
+    return first if status == RiskStatus.CLOSED else upper
+
+
 def risk_event_bounds(risk: Risk) -> tuple[int, int]:
-    """列表 JOIN 使用风险资产的秒级时间列。只在这里扩展末秒，避免展示时间向上取整后再次扩窗。"""
-    end = risk.event_end_time or timezone.now()
-    return int(risk.event_time.timestamp()) * 1000, (int(end.timestamp()) + 1) * 1000
+    """主库命中时间精确到毫秒。仅资产表缺少毫秒列时，列表 JOIN 才回退到秒。"""
+    end = window_end(risk.event_time, risk.event_end_time, risk.status, timezone.now())
+    return event_millis(risk.event_time), event_millis(end) + 1
 
 
 def event_query_bounds(
@@ -32,8 +44,8 @@ def event_query_bounds(
     except (ValueError, TypeError, OverflowError) as exc:
         raise serializers.ValidationError(gettext("时间格式不合法。")) from exc
 
-    start_ms = int(start.timestamp() * 1000)
-    stop_ms = int(end.timestamp() * 1000)
+    start_ms = event_millis(start)
+    stop_ms = event_millis(end)
     inclusive = serializers.BooleanField().run_validation(include_end_time)
     if start > end:
         return start_ms, start_ms

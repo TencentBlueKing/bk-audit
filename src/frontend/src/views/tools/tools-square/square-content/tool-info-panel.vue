@@ -172,6 +172,8 @@
 
   import type { OutputFields } from '@model/tool/tool-detail';
   import ToolDetailModel from '@model/tool/tool-detail';
+
+  import { unpackInputVariables } from '@views/tools/api-tool/ui-extension';
   import ToolInfo from '@model/tool/tool-info';
 
   import AuditUserProfile from '../components/audit-profile/audit-user-profile.vue';
@@ -197,7 +199,6 @@
   } from '@/utils/assist/scene-system-params';
   import {
     buildSearchValuesCacheKey,
-    clearSearchValuesCacheByUid,
     getSearchItemDefaultValue,
   } from '@/views/tools/tools-square/utils/search-item-default';
   import {
@@ -823,7 +824,7 @@
       if (!ref) return;
       if (detail.tool_type === 'bk_vision') {
         ref.executeBkVision();
-      } else {
+      } else if (detail.tool_type !== 'api') {
         ref.submit();
       }
     });
@@ -919,6 +920,7 @@
     // 检查是否有下钻参数
     const drillParams = getDrillDownParams(uid);
     const inputRawNames = getToolInputRawNames(data);
+    const inputVariables = unpackInputVariables(data.config?.input_variable || [], data.config);
 
     if (data.tool_type !== 'bk_vision') {
       const createSearchItem = (item: any) => ({
@@ -935,7 +937,7 @@
           configMap.set(configItem.source_field, configItem);
         });
 
-        searchListMap.value[uid] = (data.config?.input_variable || []).map((item: any) => {
+        searchListMap.value[uid] = inputVariables.map((item: any) => {
           const searchItem = createSearchItem(item);
           const configItem = configMap.get(searchItem.raw_name);
           if (!configItem) return searchItem;
@@ -965,7 +967,7 @@
       } else if (!searchListMap.value[uid]) {
         // 非下钻：从工具配置构建完整 searchList，并尝试恢复缓存的用户输入值
         const cachedValues = searchValuesMap.value[getSearchValuesCacheKey(uid)];
-        searchListMap.value[uid] = (data.config?.input_variable || []).map((item: any) => {
+        searchListMap.value[uid] = inputVariables.map((item: any) => {
           const searchItem = createSearchItem(item);
           // 如果有缓存的用户输入值，优先使用缓存值
           if (cachedValues && cachedValues[searchItem.raw_name] !== undefined) {
@@ -997,7 +999,7 @@
         const ref = toolContentRefs.value[uid];
         if (ref) {
           ref.setFormItemData(searchListMap.value[uid]);
-          if (shouldAutoExecute) {
+          if (shouldAutoExecute && data.tool_type !== 'api') {
             nextTick(() => {
               ref.submit();
             });
@@ -1023,7 +1025,7 @@
           configMap.set(configItem.source_field, configItem);
         });
 
-        searchListMap.value[uid] = (data.config?.input_variable || []).map((item: any) => {
+        searchListMap.value[uid] = inputVariables.map((item: any) => {
           const searchItem = createBkVisionSearchItem(item);
           const configItem = configMap.get(searchItem.raw_name);
           if (!configItem) return searchItem;
@@ -1050,7 +1052,7 @@
         clearDrillDownParams(uid);
       } else {
         const cachedValues = searchValuesMap.value[getSearchValuesCacheKey(uid)];
-        searchListMap.value[uid] = (data.config?.input_variable || []).map((item: any) => {
+        searchListMap.value[uid] = inputVariables.map((item: any) => {
           const searchItem = createBkVisionSearchItem(item);
           if (cachedValues && cachedValues[searchItem.raw_name] !== undefined) {
             searchItem.value = cachedValues[searchItem.raw_name];
@@ -1329,11 +1331,7 @@
     window.open(routeData.href, '_blank');
   };
 
-  // smart_page（审计用户画像）查询状态在 sessionStorage 中按 toolUid 区分存储的 key 前缀
-  // 关闭工具 tab 时清理对应 key，避免下次打开时仍恢复上次输入
-  const STORAGE_KEY_PROFILE_QUERY_PREFIX = 'tool_audit_profile_query_';
-
-  // 监听工具列表变化，清理已关闭工具的缓存数据
+  // 监听工具列表变化，只清运行时实例。查询参数留给下次打开回填。
   watch(
     () => props.toolList,
     (newList) => {
@@ -1343,7 +1341,6 @@
         if (!activeUids.has(uid)) {
           delete toolDetailMap.value[uid];
           delete searchListMap.value[uid];
-          searchValuesMap.value = clearSearchValuesCacheByUid(searchValuesMap.value, uid);
           delete toolContentRefs.value[uid];
         }
       });
@@ -1355,23 +1352,6 @@
           delete gameDetailToolUidMap.value[uid];
         }
       });
-      // 清理已关闭的 smart_page 工具在 sessionStorage 中保存的查询输入
-      // key 格式为 前缀 + uid[:scene:xx | :system:xx]
-      try {
-        Object.keys(sessionStorage)
-          .filter(key => key.startsWith(STORAGE_KEY_PROFILE_QUERY_PREFIX))
-          .forEach((key) => {
-            const cacheKey = key.slice(STORAGE_KEY_PROFILE_QUERY_PREFIX.length);
-            if (!cacheKey) return;
-            const stillOpen = [...activeUids].some(uid => cacheKey === uid || cacheKey.startsWith(`${uid}:`));
-            if (!stillOpen) {
-              sessionStorage.removeItem(key);
-            }
-          });
-      } catch {
-        // 静默处理
-      }
-      syncSearchValuesToStorage();
     },
     { deep: true },
   );

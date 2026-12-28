@@ -1,0 +1,62 @@
+[
+  {
+    "name": "扫描心跳缺失",
+    "promql": "sum (sum_over_time(__PREFIX__api_tool_scan_heartbeat[5m]))",
+    "level": 1,
+    "method": "lt",
+    "threshold": 1,
+    "trigger": 1,
+    "recover": 3,
+    "no_data": true
+  },
+  {
+    "name": "扫描持续失败",
+    "promql": "sum (sum_over_time(__PREFIX__api_tool_scan_heartbeat{status=\"failed\"}[1m]))",
+    "level": 1,
+    "method": "gte",
+    "threshold": 3,
+    "trigger": 1,
+    "recover": 2,
+    "no_data": false
+  },
+  {
+    "name": "轮询任务积压",
+    "promql": "max (max_over_time(__PREFIX__api_tool_scan_oldest_due_ms{status=\"success\"}[1m]))",
+    "level": 1,
+    "method": "gt",
+    "threshold": 60000,
+    "trigger": 3,
+    "recover": 2,
+    "no_data": false
+  },
+  {
+    "name": "轮询派发失败",
+    "promql": "sum (sum_over_time(__PREFIX__api_tool_scan_dispatch_failed_count[2m]))",
+    "level": 2,
+    "method": "gte",
+    "threshold": 3,
+    "trigger": 1,
+    "recover": 2,
+    "no_data": false
+  },
+  {
+    "name": "轮询临时异常率过高",
+    "promql": "(sum (sum_over_time(__PREFIX__api_tool_stage_count{stage=\"poll_outcome\",outcome=~\"retryable_upstream_error|transport_interrupted|result_interrupted|task_soft_timeout\"}[5m])) / sum (sum_over_time(__PREFIX__api_tool_stage_count{stage=\"poll_outcome\"}[5m]))) and (sum (sum_over_time(__PREFIX__api_tool_stage_count{stage=\"poll_outcome\"}[5m])) >= 20)",
+    "level": 2,
+    "method": "gt",
+    "threshold": 0.3,
+    "trigger": 1,
+    "recover": 2,
+    "no_data": false
+  },
+  {
+    "name": "广场异步超时或提交未知占比过高",
+    "promql": "(sum (sum_over_time(__PREFIX__api_tool_execution_terminal_count{source=\"square\",execution_mode=\"async\",status=~\"timed_out|submit_unknown\"}[10m])) / sum (sum_over_time(__PREFIX__api_tool_execution_terminal_count{source=\"square\",execution_mode=\"async\"}[10m]))) and (sum (sum_over_time(__PREFIX__api_tool_execution_terminal_count{source=\"square\",execution_mode=\"async\"}[10m])) >= 20)",
+    "level": 2,
+    "method": "gt",
+    "threshold": 0.1,
+    "trigger": 1,
+    "recover": 2,
+    "no_data": false
+  }
+]

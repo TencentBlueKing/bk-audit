@@ -677,6 +677,25 @@
     ));
   });
 
+  /** 菜单新建：策略列表就绪后，空命中策略默认选第一条（不可为空）；属初始化，不标脏 */
+  const ensureDefaultStrategy = () => {
+    if (isEdit.value || isRiskBoundStrategy.value) return;
+    if (!strategyOptions.value.length) return;
+    const first = strategyOptions.value[0];
+    scope.value.groups = scope.value.groups.map(group => ({
+      ...group,
+      conditions: group.conditions.map((condition) => {
+        if (condition.field !== 'strategy_id' || condition.value) return normalizeCondition(condition);
+        return normalizeCondition({
+          ...condition,
+          operator: 'eq',
+          value: first.id,
+          value_display: first.name,
+        });
+      }),
+    }));
+  };
+
   /**
    * 菜单新建：暂用风险侧 /risks/strategies/。
    * 风险单加白：只保留当前风险策略，不请求列表。
@@ -721,6 +740,8 @@
         ...selected.filter(item => !ids.has(item.id)),
         ...fetched,
       ];
+      // 无关键词的首轮拉取：空策略默认第一条
+      if (!kw) ensureDefaultStrategy();
     })
       .catch(() => {
         seedSelectedStrategies();
@@ -1553,6 +1574,10 @@
     cursor: pointer;
     background: var(--bk-theme-surface-default);
     border: 1px solid var(--bk-theme-border-default);
+  }
+
+  .duration-item + .duration-item {
+    margin-left: -1px;
   }
 
   .duration-item + .duration-item {

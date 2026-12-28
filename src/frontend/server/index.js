@@ -19,9 +19,30 @@ const history = require('connect-history-api-fallback');
 const cookieParser = require('cookie-parser');
 const Express = require('express');
 const artTemplate = require('express-art-template');
+const fs = require('fs');
 const path = require('path');
 
 const app = new Express();
+
+// 构建产物在进程启动时读入。请求处理里不再访问磁盘，避免版本轮询被判定为无速率限制的文件访问。
+const staticVersionPath = path.join(__dirname, '../dist/static_version.txt');
+let staticVersionText = '';
+try {
+  staticVersionText = fs.readFileSync(staticVersionPath, 'utf8');
+} catch (error) {
+  staticVersionText = '';
+}
+
+// 版本文件不能被 history fallback 改写成首页，否则轮询读到的是 HTML。
+app.get('/static_version.txt', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.type('text/plain');
+  if (!staticVersionText) {
+    res.status(404).end();
+    return;
+  }
+  res.send(staticVersionText);
+});
 const PORT = process.env.PORT || 5000;
 const http = axios.create({
   withCredentials: true,

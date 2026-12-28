@@ -25,6 +25,7 @@ from services.web.risk.constants import (
     IGNORE_SEARCH_ALL_FILTER_FIELDS,
     EventMappingFields,
 )
+from services.web.risk.handlers.event_ownership import single_risk_condition
 from services.web.risk.utils.event_time import event_partition_dates, event_query_bounds
 
 if TYPE_CHECKING:
@@ -138,7 +139,7 @@ class RiskEventDorisQueryService:
         risk: Risk | None = None,
         **fields: Any,
     ) -> dict:
-        """调用方负责风险授权和限定事件标识，传入 risk 时额外收窄查询时间。"""
+        """调用方负责风险授权和限定事件标识，传入 risk 时按时间、发现规则和重叠风险限定归属。"""
         start_ms, stop_ms = event_query_bounds(start_time, end_time, include_end_time, risk)
         filters = cls._build_field_filters(fields)
         order = cls._build_ordering(sort_list)
@@ -146,6 +147,8 @@ class RiskEventDorisQueryService:
             return {"page": page, "num_pages": 0, "total": 0, "results": []}
 
         builder = cls.build_query(cls._get_event_table(namespace), start_ms, stop_ms, page, page_size, filters, order)
+        if risk is not None:
+            builder.query = builder.query.where(single_risk_condition(risk, start_ms, stop_ms))
         data_response, count_response = bkbase_query.query_sync_bulk(
             [
                 {"sql": sql, "prefer_storage": StorageType.DORIS.value}

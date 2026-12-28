@@ -17,7 +17,7 @@ to the current version of the project delivered to anyone in the future.
 
 EventProvider SQL 生成器
 
-纯 SQL 生成，不负责执行查询。
+按风险构造时从主库读取重叠窗口，不执行 BKBase 查询。
 使用 BkbaseDorisSqlGenerator 生成聚合、Latest、First 三种 SQL。
 """
 from __future__ import annotations
@@ -43,6 +43,7 @@ from core.sql.model import (
 )
 from services.web.databus.constants import DORIS_EVENT_BKBASE_RT_ID_KEY
 from services.web.query.utils.doris import _escape_doris_string
+from services.web.risk.handlers.event_ownership import single_risk_condition
 from services.web.risk.models import Risk
 from services.web.risk.utils.event_time import event_partition_dates, risk_event_bounds
 
@@ -114,8 +115,8 @@ class EventAggregateSqlBuilder:
         self.start_time = start_time
         self.end_time = end_time
 
-        self._generator = BkbaseDorisSqlGenerator(BKBaseQueryBuilder())
         self._table = Table(table_name=table_name, alias=self.TABLE_ALIAS)
+        self._ownership = None
         self._base_where = self._build_base_where()
 
     def _build_base_where(self) -> WhereCondition:
@@ -164,6 +165,14 @@ class EventAggregateSqlBuilder:
             field_type=FieldType.LONG,
         )
 
+    def _render(self, config: SqlConfig, *, count: bool = False) -> str:
+        # 生成器会保存本次查询的表映射，不在不同字段的查询间共享。
+        generator = BkbaseDorisSqlGenerator(BKBaseQueryBuilder())
+        query = generator.generate_count(config) if count else generator.generate(config)
+        if self._ownership is not None:
+            query = query.where(self._ownership)
+        return str(query)
+
     def build_count_sql(self) -> str:
         """
         构建 COUNT(*) SQL
@@ -176,7 +185,7 @@ class EventAggregateSqlBuilder:
             from_table=self._table,
             where=self._base_where,
         )
-        return str(self._generator.generate_count(config))
+        return self._render(config, count=True)
 
     def build_aggregate_sql(self, fields: List[Field]) -> Optional[str]:
         """
@@ -198,7 +207,7 @@ class EventAggregateSqlBuilder:
             group_by=[],
         )
 
-        return str(self._generator.generate(config))
+        return self._render(config)
 
     def _event_order(self, direction: PypikaOrder) -> List[Order]:
         event_id = EventFieldConfig(raw_name="event_id", display_name="event_id", field_type=FieldType.STRING)
@@ -227,7 +236,7 @@ class EventAggregateSqlBuilder:
             pagination=Pagination(limit=1),
         )
 
-        return str(self._generator.generate(config))
+        return self._render(config)
 
     def build_latest_sql(self, fields: List[Field]) -> Optional[str]:
         """
@@ -252,7 +261,7 @@ class EventAggregateSqlBuilder:
             pagination=Pagination(limit=1),
         )
 
-        return str(self._generator.generate(config))
+        return self._render(config)
 
 
 class RiskEventAggregateSqlBuilder(EventAggregateSqlBuilder):
@@ -299,3 +308,5 @@ class RiskEventAggregateSqlBuilder(EventAggregateSqlBuilder):
             start_time=start_time,
             end_time=end_time,
         )
+        # 同一构造器生成的计数、聚合、首末事件共用一次主库判重结果。
+        self._ownership = single_risk_condition(risk, start_time, end_time)

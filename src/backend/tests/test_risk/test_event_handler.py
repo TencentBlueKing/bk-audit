@@ -306,7 +306,7 @@ class TestEventHandlerSearch(TestCase):
                 self.doris.return_value = [
                     {
                         "list": [
-                            {"event_id": "risk-event", "dteventtimestamp": 1781830800123, "event_data": '{"key":1}'}
+                            {"event_id": "risk-event", "dteventtimestamp": 1781830800000, "event_data": '{"key":1}'}
                         ]
                     },
                     {"list": [{"count": 1}]},
@@ -323,7 +323,7 @@ class TestEventHandlerSearch(TestCase):
                         "results": [
                             {
                                 "event_id": "risk-event",
-                                "dtEventTimeStamp": 1781830800123,
+                                "dtEventTimeStamp": 1781830800000,
                                 "event_time": "2026-06-19 09:00:00",
                                 "event_data": {"key": 1},
                             }
@@ -335,7 +335,7 @@ class TestEventHandlerSearch(TestCase):
                     self.assertIn("FROM 591_events WHERE", sql)
                     self.assertIn("`raw_event_id`='raw-event'", sql)
                     self.assertIn(f"`strategy_id`={self.strategy.pk}", sql)
-                    self.assertIn("`dtEventTimeStamp`>=1781830800000 AND `dtEventTimeStamp`<1781830801000", sql)
+                    self.assertIn("`dtEventTimeStamp`>=1781830800000 AND `dtEventTimeStamp`<1781830800001", sql)
         self.search.assert_not_called()
 
     @mock.patch.object(ListEvent, "apply_async")
@@ -352,8 +352,8 @@ class TestEventHandlerSearch(TestCase):
         self.doris.return_value = [
             {
                 "list": [
-                    {"event_id": "b", "dtEventTimeStamp": 1781830800900},
-                    {"event_id": "a", "dtEventTimeStamp": 1781830800100},
+                    {"event_id": "b", "dtEventTimeStamp": 1781830800000},
+                    {"event_id": "a", "dtEventTimeStamp": 1781830800000},
                 ]
             },
             {"list": [{"count": 3}]},
@@ -361,11 +361,11 @@ class TestEventHandlerSearch(TestCase):
         events = load_risk_events(self.risk, limit=2)
         self.assertEqual([event["event_id"] for event in events], ["a", "b"])
         sql = self.doris.call_args.args[0][0]["sql"]
-        self.assertIn("`dtEventTimeStamp`>=1781830800000 AND `dtEventTimeStamp`<1781830801000", sql)
+        self.assertIn("`dtEventTimeStamp`>=1781830800000 AND `dtEventTimeStamp`<1781830800001", sql)
         self.assertIn("ORDER BY `dtEventTimeStamp` DESC,`event_id` DESC LIMIT 2", sql)
         self.search.assert_not_called()
 
-    def test_fractional_risk_uses_asset_seconds_for_all_consumers(self):
+    def test_fractional_risk_uses_milliseconds_for_all_consumers(self):
         self.risk.event_time = self.risk.event_end_time = parse_log_time("2026-06-19 09:00:00.500")
         self.risk.raw_event_id = r"x\'y"
         self.risk.save()
@@ -377,13 +377,13 @@ class TestEventHandlerSearch(TestCase):
         queries = [call.args[0][0]["sql"] for call in self.doris.call_args_list]
         queries.append(RiskEventAggregateSqlBuilder(self.risk).build_count_sql())
         for sql in queries:
-            self.assertIn("`dtEventTimeStamp`>=1781830800000", sql)
-            self.assertIn("`dtEventTimeStamp`<1781830801000", sql)
+            self.assertIn("`dtEventTimeStamp`>=1781830800500", sql)
+            self.assertIn("`dtEventTimeStamp`<1781830800501", sql)
             self.assertIn(r"`raw_event_id`='x\\''y'", sql)
 
     def test_bksec_latest_respects_same_millisecond_tie_breaker_and_display_time(self):
         self.doris.return_value = [
-            {"list": [{"event_id": key, "dtEventTimeStamp": 1781830800900} for key in ("b", "a")]},
+            {"list": [{"event_id": key, "dtEventTimeStamp": 1781830800000} for key in ("b", "a")]},
             {"list": [{"count": 2}]},
         ]
         events = load_risk_events(self.risk, limit=2)
@@ -392,14 +392,14 @@ class TestEventHandlerSearch(TestCase):
             "b 2026-06-19 09:00:00",
         )
 
-    def test_open_ended_risk_stops_after_current_second(self):
+    def test_open_ended_risk_includes_current_millisecond(self):
         self.risk.event_end_time = None
         self.risk.save()
         self.doris.return_value = [{"list": []}, {"list": [{"count": 0}]}]
         response = self.event_list("/api/v1/events/", end_time="2026-06-26 00:00:00")
         self.assertEqual(response.status_code, 200)
         for sql in (self.doris.call_args.args[0][0]["sql"], RiskEventAggregateSqlBuilder(self.risk).build_count_sql()):
-            self.assertIn("`dtEventTimeStamp`<1782273601000", sql)
+            self.assertIn("`dtEventTimeStamp`<1782273600001", sql)
 
     def test_manual_event_sync_checks_event_index_and_updates_matched_record(self):
         manual_event = ManualEvent.objects.create(

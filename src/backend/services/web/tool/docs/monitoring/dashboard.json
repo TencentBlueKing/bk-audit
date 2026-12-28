@@ -1,0 +1,1346 @@
+{
+  "description": "从上往下看心跳、积压和派发失败，再看广场任务及异常。每个点是过去 5 分钟的统计，相邻点不能相加。",
+  "panels": [
+    {
+      "datasource": {
+        "type": "bkmonitor-timeseries-datasource",
+        "uid": "__DS__"
+      },
+      "description": "每个结束的异步任务只计一次。失败查上游结果，超时查轮询异常和积压，提交未知先确认上游是否受理，避免重复提交。没有任务结束时可为空。",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 8,
+            "lineWidth": 2,
+            "showPoints": "auto",
+            "spanNulls": false
+          },
+          "decimals": 0,
+          "min": 0,
+          "unit": "suffix: 次"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*failed.*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "失败"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "red",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*succeeded.*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "成功"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "green",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*timed_out.*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "超时"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "orange",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*submit_unknown.*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "提交结果未知"
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 7
+      },
+      "id": 1,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "pluginVersion": "10.4.10",
+      "targets": [
+        {
+          "cluster": [],
+          "datasource": {
+            "type": "bkmonitor-timeseries-datasource",
+            "uid": "__DS__"
+          },
+          "enableDownSampling": false,
+          "expressionList": [],
+          "format": "time_series",
+          "host": [],
+          "mode": "code",
+          "module": [],
+          "promqlAlias": "",
+          "query_configs": [],
+          "refId": "A",
+          "source": "sum by (status) (sum_over_time(__PREFIX__api_tool_execution_terminal_count{execution_mode=\"async\",source=\"square\"}[5m]))",
+          "step": "",
+          "type": "range"
+        }
+      ],
+      "title": "广场任务 · 成功、失败与超时（近 5 分钟）",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "bkmonitor-timeseries-datasource",
+        "uid": "__DS__"
+      },
+      "description": "完整调试单独统计，排除单步试调。只有调试失败时先查工具配置，不代表广场用户也受影响。",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 8,
+            "lineWidth": 2,
+            "showPoints": "auto",
+            "spanNulls": false
+          },
+          "decimals": 0,
+          "min": 0,
+          "unit": "suffix: 次"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*failed.*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "失败"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "red",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*succeeded.*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "成功"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "green",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*timed_out.*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "超时"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "orange",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*submit_unknown.*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "提交结果未知"
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 23
+      },
+      "id": 2,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "pluginVersion": "10.4.10",
+      "targets": [
+        {
+          "cluster": [],
+          "datasource": {
+            "type": "bkmonitor-timeseries-datasource",
+            "uid": "__DS__"
+          },
+          "enableDownSampling": false,
+          "expressionList": [],
+          "format": "time_series",
+          "host": [],
+          "mode": "code",
+          "module": [],
+          "promqlAlias": "",
+          "query_configs": [],
+          "refId": "A",
+          "source": "sum by (status) (sum_over_time(__PREFIX__api_tool_execution_terminal_count{execution_mode=\"async\",source=\"debug\"}[5m]))",
+          "step": "",
+          "type": "range"
+        }
+      ],
+      "title": "完整调试 · 近 5 分钟结束任务数",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "bkmonitor-timeseries-datasource",
+        "uid": "__DS__"
+      },
+      "description": "按广场和调试、结束状态分别统计。观察成功任务是否变慢，若调度正常，优先检查上游处理时间。无结束任务时为空。",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 8,
+            "lineWidth": 2,
+            "showPoints": "auto",
+            "spanNulls": false
+          },
+          "min": 0,
+          "unit": "ms"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*(square.*failed|failed.*square).*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "广场 · 失败"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*(debug.*failed|failed.*debug).*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "调试 · 失败"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*(square.*succeeded|succeeded.*square).*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "广场 · 成功"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*(debug.*succeeded|succeeded.*debug).*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "调试 · 成功"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*(square.*timed_out|timed_out.*square).*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "广场 · 超时"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*(debug.*timed_out|timed_out.*debug).*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "调试 · 超时"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*(square.*submit_unknown|submit_unknown.*square).*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "广场 · 提交结果未知"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*(debug.*submit_unknown|submit_unknown.*debug).*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "调试 · 提交结果未知"
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 23
+      },
+      "id": 3,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "pluginVersion": "10.4.10",
+      "targets": [
+        {
+          "cluster": [],
+          "datasource": {
+            "type": "bkmonitor-timeseries-datasource",
+            "uid": "__DS__"
+          },
+          "enableDownSampling": false,
+          "expressionList": [],
+          "format": "time_series",
+          "host": [],
+          "mode": "code",
+          "module": [],
+          "promqlAlias": "",
+          "query_configs": [],
+          "refId": "A",
+          "source": "sum by (source,status) (sum_over_time(__PREFIX__api_tool_execution_total_duration_ms{execution_mode=\"async\"}[5m])) / sum by (source,status) (sum_over_time(__PREFIX__api_tool_execution_terminal_count{execution_mode=\"async\"}[5m]))",
+          "step": "",
+          "type": "range"
+        }
+      ],
+      "title": "平均完成耗时 · 含上游等待（近 5 分钟）",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "bkmonitor-timeseries-datasource",
+        "uid": "__DS__"
+      },
+      "description": "包含广场和调试。一次查询计一次，同一任务可贡献多次。等待增加时结合终态和逾期判断。没有轮询时可为空。",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 8,
+            "lineWidth": 2,
+            "showPoints": "auto",
+            "spanNulls": false
+          },
+          "decimals": 0,
+          "min": 0,
+          "unit": "suffix: 次"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*failed.*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "失败"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "red",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*succeeded.*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "成功"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "green",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*processing.*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "等待中"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "blue",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*timed_out.*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "超时"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "orange",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*submit_unknown.*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "提交结果未知"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*protocol_error.*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "协议错误"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*retryable_upstream_error.*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "上游临时异常"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*transport_interrupted.*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "网络中断"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*result_interrupted.*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "结果读取中断"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*task_soft_timeout.*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "轮询软超时"
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 15
+      },
+      "id": 4,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "pluginVersion": "10.4.10",
+      "targets": [
+        {
+          "cluster": [],
+          "datasource": {
+            "type": "bkmonitor-timeseries-datasource",
+            "uid": "__DS__"
+          },
+          "enableDownSampling": false,
+          "expressionList": [],
+          "format": "time_series",
+          "host": [],
+          "mode": "code",
+          "module": [],
+          "promqlAlias": "",
+          "query_configs": [],
+          "refId": "A",
+          "source": "sum by (outcome) (sum_over_time(__PREFIX__api_tool_stage_count{stage=\"poll_outcome\"}[5m]))",
+          "step": "",
+          "type": "range"
+        }
+      ],
+      "title": "轮询结果 · 等待中属于正常（近 5 分钟）",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "bkmonitor-timeseries-datasource",
+        "uid": "__DS__"
+      },
+      "description": "同一任务可能多次异常。上游临时异常会继续轮询，持续出现查网关和上游接口。快照错误查配置，附件错误查存储与文件限制。正常时可为空。",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 8,
+            "lineWidth": 2,
+            "showPoints": "auto",
+            "spanNulls": false
+          },
+          "decimals": 0,
+          "min": 0,
+          "unit": "suffix: 次"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*snapshot_error.*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "读取快照异常"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "red",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*attachment_error.*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "附件转存异常"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "orange",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*(poll_outcome.*failed|failed.*poll_outcome).*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "失败"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "red",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*(poll_outcome.*timed_out|timed_out.*poll_outcome).*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "超时"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "orange",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*(poll_outcome.*submit_unknown|submit_unknown.*poll_outcome).*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "提交结果未知"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*(poll_outcome.*protocol_error|protocol_error.*poll_outcome).*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "协议错误"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*(poll_outcome.*retryable_upstream_error|retryable_upstream_error.*poll_outcome).*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "上游临时异常"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*(poll_outcome.*transport_interrupted|transport_interrupted.*poll_outcome).*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "网络中断"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*(poll_outcome.*result_interrupted|result_interrupted.*poll_outcome).*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "结果读取中断"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*(poll_outcome.*task_soft_timeout|task_soft_timeout.*poll_outcome).*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "轮询软超时"
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 7
+      },
+      "id": 5,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "pluginVersion": "10.4.10",
+      "targets": [
+        {
+          "cluster": [],
+          "datasource": {
+            "type": "bkmonitor-timeseries-datasource",
+            "uid": "__DS__"
+          },
+          "enableDownSampling": false,
+          "expressionList": [],
+          "format": "time_series",
+          "host": [],
+          "mode": "code",
+          "module": [],
+          "promqlAlias": "",
+          "query_configs": [],
+          "refId": "A",
+          "source": "sum by (stage,outcome) (sum_over_time(__PREFIX__api_tool_stage_count{outcome!~\"processing|succeeded\"}[5m]))",
+          "step": "",
+          "type": "range"
+        }
+      ],
+      "title": "异常发生在哪一步 · 近 5 分钟次数",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "bkmonitor-timeseries-datasource",
+        "uid": "__DS__"
+      },
+      "description": "先看成功心跳。每 10 秒扫描一次，无任务也应有数据。断流先查 Beat、Worker 与指标投递，出现失败查数据库。",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 8,
+            "lineWidth": 2,
+            "showPoints": "auto",
+            "spanNulls": false
+          },
+          "decimals": 0,
+          "min": 0,
+          "unit": "suffix: 次"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*success.*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "成功"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "green",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*failed.*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "失败"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "red",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 0,
+        "y": 0
+      },
+      "id": 6,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "pluginVersion": "10.4.10",
+      "targets": [
+        {
+          "cluster": [],
+          "datasource": {
+            "type": "bkmonitor-timeseries-datasource",
+            "uid": "__DS__"
+          },
+          "enableDownSampling": false,
+          "expressionList": [],
+          "format": "time_series",
+          "host": [],
+          "mode": "code",
+          "module": [],
+          "promqlAlias": "",
+          "query_configs": [],
+          "refId": "A",
+          "source": "sum by (status) (sum_over_time(__PREFIX__api_tool_scan_heartbeat[5m]))",
+          "step": "",
+          "type": "range"
+        }
+      ],
+      "title": "扫描心跳 · 每 5 分钟约 30 次",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "bkmonitor-timeseries-datasource",
+        "uid": "__DS__"
+      },
+      "description": "投递成功不代表任务完成。同一任务可以多次投递。逾期上升且派发持续为零时，检查扫描和队列。",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 8,
+            "lineWidth": 2,
+            "showPoints": "auto",
+            "spanNulls": false
+          },
+          "decimals": 0,
+          "displayName": "派发成功",
+          "min": 0,
+          "unit": "suffix: 次"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 15
+      },
+      "id": 7,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "pluginVersion": "10.4.10",
+      "targets": [
+        {
+          "cluster": [],
+          "datasource": {
+            "type": "bkmonitor-timeseries-datasource",
+            "uid": "__DS__"
+          },
+          "enableDownSampling": false,
+          "expressionList": [],
+          "format": "time_series",
+          "host": [],
+          "mode": "code",
+          "module": [],
+          "promqlAlias": "派发成功",
+          "query_configs": [],
+          "refId": "A",
+          "source": "sum (sum_over_time(__PREFIX__api_tool_scan_dispatched_count[5m]))",
+          "step": "",
+          "type": "range"
+        }
+      ],
+      "title": "成功派发 · 近 5 分钟轮询次数",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "bkmonitor-timeseries-datasource",
+        "uid": "__DS__"
+      },
+      "description": "近 5 分钟投递到队列失败的次数。非零查消息队列连接和 Worker。告警按 2 分钟累计至少 3 次判断。",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 8,
+            "lineWidth": 2,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "decimals": 0,
+          "displayName": "派发失败",
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          },
+          "unit": "suffix: 次"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 16,
+        "y": 0
+      },
+      "id": 8,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "pluginVersion": "10.4.10",
+      "targets": [
+        {
+          "cluster": [],
+          "datasource": {
+            "type": "bkmonitor-timeseries-datasource",
+            "uid": "__DS__"
+          },
+          "enableDownSampling": false,
+          "expressionList": [],
+          "format": "time_series",
+          "host": [],
+          "mode": "code",
+          "module": [],
+          "promqlAlias": "派发失败",
+          "query_configs": [],
+          "refId": "A",
+          "source": "sum (sum_over_time(__PREFIX__api_tool_scan_dispatch_failed_count[5m]))",
+          "step": "",
+          "type": "range"
+        }
+      ],
+      "title": "派发失败 · 正常为 0 次",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "bkmonitor-timeseries-datasource",
+        "uid": "__DS__"
+      },
+      "description": "近 5 分钟内待轮询任务最久晚了多久。连续 3 分钟超 60 秒查队列和 Worker。图上峰值保留 5 分钟，不能单凭峰值判断持续积压。",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 8,
+            "lineWidth": 2,
+            "showPoints": "auto",
+            "spanNulls": false,
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "displayName": "等待调度",
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 60000
+              }
+            ]
+          },
+          "unit": "ms"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 8,
+        "y": 0
+      },
+      "id": 9,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "pluginVersion": "10.4.10",
+      "targets": [
+        {
+          "cluster": [],
+          "datasource": {
+            "type": "bkmonitor-timeseries-datasource",
+            "uid": "__DS__"
+          },
+          "enableDownSampling": false,
+          "expressionList": [],
+          "format": "time_series",
+          "host": [],
+          "mode": "code",
+          "module": [],
+          "promqlAlias": "轮询逾期",
+          "query_configs": [],
+          "refId": "A",
+          "source": "max (max_over_time(__PREFIX__api_tool_scan_oldest_due_ms{status=\"success\"}[5m]))",
+          "step": "",
+          "type": "range"
+        }
+      ],
+      "title": "最久逾期 · 超过 60 秒关注积压",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "bkmonitor-timeseries-datasource",
+        "uid": "__DS__"
+      },
+      "description": "观察扫描是否接近 10 秒调度间隔，持续偏高时结合积压检查数据库与队列投递。",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "drawStyle": "line",
+            "fillOpacity": 8,
+            "lineWidth": 2,
+            "showPoints": "auto",
+            "spanNulls": false
+          },
+          "min": 0,
+          "unit": "ms"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*success.*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "成功"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "green",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*failed.*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "失败"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "red",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 23
+      },
+      "id": 10,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "pluginVersion": "10.4.10",
+      "targets": [
+        {
+          "cluster": [],
+          "datasource": {
+            "type": "bkmonitor-timeseries-datasource",
+            "uid": "__DS__"
+          },
+          "enableDownSampling": false,
+          "expressionList": [],
+          "format": "time_series",
+          "host": [],
+          "mode": "code",
+          "module": [],
+          "promqlAlias": "",
+          "query_configs": [],
+          "refId": "A",
+          "source": "max by (status) (max_over_time(__PREFIX__api_tool_scan_duration_ms[5m]))",
+          "step": "",
+          "type": "range"
+        }
+      ],
+      "title": "单轮扫描与派发 · 近 5 分钟最长耗时",
+      "type": "timeseries"
+    }
+  ],
+  "refresh": "1m",
+  "schemaVersion": 39,
+  "tags": [
+    "APITool",
+    "__ENV__"
+  ],
+  "templating": {
+    "list": []
+  },
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "timezone": "Asia/Shanghai",
+  "title": "API 工具异步任务 · __ENV__",
+  "uid": "audit-api-tool-__SLUG__"
+}
