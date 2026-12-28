@@ -31,6 +31,8 @@ from rest_framework.exceptions import ValidationError
 from apps.audit.resources import AuditMixinResource
 from apps.notice.constants import (
     EventType,
+    MemberRole,
+    MemberType,
     MemberVariable,
     MsgType,
     RelateType,
@@ -380,7 +382,10 @@ class GetNoticeCommon(NoticeMeta):
 
     def perform_request(self, validated_request_data):
         return {
+            # 旧版 $ 变量入口，保留兼容；新版用户组按 member_type / member_role 配置 group_member
             "member_variable": choices_to_dict(MemberVariable, val="value", name="label"),
+            "member_type": choices_to_dict(MemberType, val="value", name="label"),
+            "member_role": choices_to_dict(MemberRole, val="value", name="label"),
         }
 
 
