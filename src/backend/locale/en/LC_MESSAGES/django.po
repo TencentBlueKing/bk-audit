@@ -965,6 +965,9 @@ msgstr "Terminated"
 msgid "已结束"
 msgstr "Finished"
 
+msgid "处理失败，请刷新确认风险状态后重试"
+msgstr "Processing failed. Refresh the page and check the risk status before retrying."
+
 msgid "执行失败"
 msgstr "Failed"
 

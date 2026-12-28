@@ -583,6 +583,8 @@ class ResourceType(OperateRecordModel):
     def resource_request_url(self, system: System = None) -> str:
         if not system:
             system = System.objects.filter(system_id=self.system_id).first()
+        if not system.callback_url:
+            return ""
         return system.callback_url.rstrip("/") + "/" + self.path.lstrip("/")
 
     @staticmethod

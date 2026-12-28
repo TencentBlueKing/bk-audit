@@ -913,7 +913,7 @@ class CreateSystemReqSerializer(serializers.ModelSerializer):
     clients = serializers.ListField(
         label=_("客户端"),
         child=serializers.CharField(),
-        allow_empty=False,
+        default=list,
     )
     managers = serializers.ListField(
         label=_("系统管理员"),
@@ -980,7 +980,6 @@ class UpdateSystemReqSerializer(serializers.Serializer):
     clients = serializers.ListField(
         label=_("客户端"),
         child=serializers.CharField(),
-        allow_empty=False,
         required=False,
     )
     name = serializers.CharField(
@@ -1003,7 +1002,7 @@ class UpdateSystemReqSerializer(serializers.Serializer):
     callback_url = serializers.CharField(
         label=_("回调地址"),
         required=False,
-        allow_blank=False,
+        allow_blank=True,
         max_length=255,
     )
     managers = serializers.ListField(

@@ -2291,12 +2291,18 @@ class ListProjectTablesRequestSerializer(ListTableProjectsRequestSerializer):
     table_type = serializers.ChoiceField(choices=["BizRt", "BuildIn", "MineBizRt"])
 
 
+def validate_rt_fields_table_id(value):
+    if get_bkbase_version() == BKBaseVersion.V4 and not bkbase_metadata.is_valid_result_table_id(value):
+        raise serializers.ValidationError(gettext("结果表 ID 格式错误，请传入“业务ID_表名”格式的逻辑表 ID"))
+    return value
+
+
 class GetRTFieldsRequestSerializer(serializers.Serializer):
     """
     Get RT Fields
     """
 
-    table_id = serializers.CharField(label=gettext_lazy("Table ID"))
+    table_id = serializers.CharField(label=gettext_lazy("Table ID"), validators=[validate_rt_fields_table_id])
 
 
 class GetRTMetaRequestSerializer(serializers.Serializer):
@@ -2347,10 +2353,12 @@ class BulkGetRTFieldsRequestSerializer(serializers.Serializer):
         label=gettext_lazy("Table IDS"), help_text=gettext_lazy("Multiple separated by commas")
     )
 
-    def validate(self, attrs):
-        attrs = super().validate(attrs)
-        attrs['table_ids'] = list(dict.fromkeys(attrs['table_ids'].split(',')))
-        return attrs
+    def validate_table_ids(self, value):
+        # 分发并发请求前校验整批，避免部分表已开始查询才发现非法 ID。
+        table_ids = list(dict.fromkeys(value.split(",")))
+        for table_id in table_ids:
+            validate_rt_fields_table_id(table_id)
+        return table_ids
 
 
 class GetRTFieldsResponseSerializer(serializers.Serializer):

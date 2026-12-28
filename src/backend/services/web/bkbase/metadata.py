@@ -267,6 +267,11 @@ def _result_table_info(context, result_table_id):
     return result
 
 
+def is_valid_result_table_id(value):
+    """V4 逻辑结果表 ID 只包含业务 ID 和表名，不包含前端级联选项的类型前缀。"""
+    return isinstance(value, str) and re.fullmatch(r"[0-9]+_[A-Za-z0-9_]+", value) is not None
+
+
 def result_table_identity(context, result):
     """优先使用显式逻辑ID解析结果表身份，校验租户、标签和完整引用。"""
     if (
@@ -293,7 +298,7 @@ def result_table_identity(context, result):
     label_id = labels.get("result_table_id")
     if logical_id in (None, ""):
         logical_id = label_id
-    if not isinstance(logical_id, str) or not re.fullmatch(r"[0-9]+_[A-Za-z0-9_]+", logical_id):
+    if not is_valid_result_table_id(logical_id):
         raise BKBaseResourceMappingError(message="Missing or invalid ResultTable logical identity")
     if label_id not in (None, "", logical_id):
         raise BKBaseResourceMappingError(message="Conflicting ResultTable logical identities")
@@ -303,8 +308,7 @@ def result_table_identity(context, result):
 def get_result_table_ref(context, result_table_id):
     """按逻辑 ID 解析同租户任意项目的权威引用，不依赖存储绑定。"""
     if (
-        not isinstance(result_table_id, str)
-        or not re.fullmatch(r"[0-9]+_[A-Za-z0-9_]+", result_table_id)
+        not is_valid_result_table_id(result_table_id)
         or not isinstance(context.get("tenant"), str)
         or not context["tenant"]
     ):
@@ -319,7 +323,7 @@ def get_result_table_ref(context, result_table_id):
 def get_source_capabilities(result_table_id, *, context=None):
     """从正式结果表和就绪 Binding 读取输入能力，避免借用 V3 表分类。"""
     context = _context(context)
-    if not isinstance(result_table_id, str) or not re.fullmatch(r"[0-9]+_[A-Za-z0-9_]+", result_table_id):
+    if not is_valid_result_table_id(result_table_id):
         raise BKBaseResourceMappingError(message="Invalid ResultTable logical ID")
     if not isinstance(context.get("tenant"), str) or not context["tenant"]:
         raise BKBaseResourceMappingError(message="Missing ResultTable tenant")

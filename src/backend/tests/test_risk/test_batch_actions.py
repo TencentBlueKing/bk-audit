@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from bk_resource import resource
+from django.db import OperationalError, connection, connections
 
 from apps.permission.handlers.actions import ActionEnum
 from apps.permission.handlers.drf import IAMPermission
@@ -13,14 +14,23 @@ from services.web.risk.exceptions import (
     BulkSelectionOverLimit,
     RiskConfirmPermissionDenied,
 )
-from services.web.risk.models import ProcessApplication, Risk
+from services.web.risk.models import (
+    ProcessApplication,
+    Risk,
+    TicketNode,
+    TicketPermission,
+    UserType,
+)
 from services.web.risk.permissions import (
     BatchRiskTicketPermission,
     RiskConfirmPermission,
     RiskTicketPermission,
 )
 from services.web.risk.resources.risk import (
+    CustomCloseRisk,
+    RiskMeta,
     _build_batch_actions_preview,
+    _complete_bulk,
     _load_bulk_selection,
     _selection_token,
     resolve_bulk_risk_ids,
@@ -34,6 +44,7 @@ from services.web.risk.serializers import (
 )
 from services.web.risk.views import RisksViewSet
 from services.web.strategy_v2.models import Strategy
+from tests.base import FastTransactionTestCase
 from tests.base import TestCase as BaseTestCase
 
 _USERNAME = "tester"
@@ -243,6 +254,118 @@ class TestBulkCloseRisk(BaseTestCase):
         resp = resource.risk.bulk_close_risk(risk_ids=[r.risk_id], description="批量关单")
         self.assertEqual(resp["success_count"], 0)
         self.assertIn("自动处理审批中", resp["failed"][0]["reason"])
+
+    def test_auth_users_inserts_only_missing_grants(self):
+        risk = self._mk(1, RiskStatus.AWAIT_PROCESS)
+        other = self._mk(2, RiskStatus.AWAIT_PROCESS)
+        action = ActionEnum.LIST_RISK.id
+        risk.auth_users(action, ["existing"])
+        risk.auth_users(action, ["observer"], UserType.NOTICE_USER)
+        risk.auth_users(ActionEnum.PROCESS_RISK.id, ["processor"])
+        other.auth_users(action, ["other"])
+        with mock.patch.object(
+            TicketPermission.objects, "bulk_create", wraps=TicketPermission.objects.bulk_create
+        ) as create:
+            risk.auth_users(action, ["existing", "observer", "processor", "other", "other"])
+            create.assert_called_once()
+            self.assertTrue(create.call_args.kwargs["ignore_conflicts"])
+            self.assertCountEqual(
+                [row.user for row in create.call_args.kwargs["objs"]], ["observer", "processor", "other"]
+            )
+            create.reset_mock()
+            risk.auth_users(action, ["existing", "other"])
+            create.assert_not_called()
+        with self.assertNumQueries(0):
+            risk.auth_users(action, [])
+
+    def test_database_failure_is_not_exposed_or_retried(self):
+        risk = self._mk(1, RiskStatus.AWAIT_PROCESS)
+        with mock.patch.object(
+            CustomCloseRisk, "perform_request", side_effect=OperationalError(1213, "Deadlock")
+        ) as run:
+            resp = resource.risk.bulk_close_risk.request({"risk_ids": [risk.risk_id], "description": "批量关单"})
+        run.assert_called_once()
+        self.assertEqual(resp["success_count"], 0)
+        self.assertEqual(resp["failed"][0]["risk_id"], risk.risk_id)
+        self.assertNotIn("Deadlock", resp["failed"][0]["reason"])
+        self.assertNotIn("1213", resp["failed"][0]["reason"])
+
+    def test_batch_database_error_preserves_failed_ids(self):
+        items = [{"risk_id": "a"}, {"risk_id": "b"}]
+        with mock.patch.object(RiskMeta, "bulk_request", side_effect=OperationalError(1213, "Deadlock")):
+            result = _complete_bulk(items, [], mock.Mock())
+        self.assertEqual(result["success_count"], 0)
+        self.assertEqual([row["risk_id"] for row in result["failed"]], ["a", "b"])
+        self.assertNotIn("Deadlock", str(result))
+
+    def test_only_explicit_success_is_counted(self):
+        items = [{"risk_id": str(i)} for i in range(4)]
+        results = [{"success": True}, None, {"success": False, "reason": "业务拒绝"}]
+        with mock.patch.object(RiskMeta, "bulk_request", return_value=results):
+            result = _complete_bulk(items, [], mock.Mock())
+        self.assertEqual(result["success_count"], 1)
+        self.assertEqual(result["success_risk_ids"], ["0"])
+        self.assertEqual([row["risk_id"] for row in result["failed"]], ["1", "2", "3"])
+        self.assertEqual(result["failed"][1]["reason"], "业务拒绝")
+
+
+class TestBulkCloseRiskConcurrency(FastTransactionTestCase):
+    def test_repeatable_read_with_existing_grants(self):
+        if connection.vendor != "mysql":
+            self.skipTest("验证 MySQL 重复授权的插入锁冲突")
+        strategy = Strategy.objects.create(strategy_name="并发关单")
+        ids = [f"bulk_close_{i}" for i in range(28)]
+        action = ActionEnum.LIST_RISK.id
+        risks = [
+            Risk(
+                risk_id=rid,
+                strategy=strategy,
+                status=RiskStatus.AWAIT_PROCESS,
+                display_status=RiskDisplayStatus.AWAIT_PROCESS,
+                event_time="2024-01-01T00:00:00Z",
+                raw_event_id=rid,
+                current_operator=[_USERNAME],
+                notice_users=["observer"],
+            )
+            for rid in ids
+        ]
+        Risk.objects.bulk_create(risks)
+        # 同一批次覆盖完整授权、缺少关注人和完全未授权的风险。
+        for i, risk in enumerate(risks):
+            if i % 3 != 0:
+                risk.auth_users(action, [_USERNAME])
+            if i % 3 == 2:
+                risk.auth_users(action, ["observer"], UserType.NOTICE_USER)
+
+        # 只在执行关单的工作线程设置隔离级别，保留真实 SDK 线程池及单笔事务。
+        request = CustomCloseRisk.request
+
+        def close_in_rr(instance, *args, **kwargs):
+            try:
+                with connection.cursor() as cursor:
+                    cursor.execute("SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                return request(instance, *args, **kwargs)
+            finally:
+                connections.close_all()
+
+        with (
+            mock.patch("bk_resource.base.get_processes", return_value=8),
+            mock.patch("services.web.risk.resources.risk.get_request_username", return_value=_USERNAME),
+            mock.patch.object(CustomCloseRisk, "request", close_in_rr),
+            mock.patch.object(CustomCloseRisk, "add_audit_instance_to_context"),
+        ):
+            result = resource.risk.bulk_close_risk.request({"risk_ids": ids, "description": "并发关单"})
+        self.assertEqual(result["failed"], [])
+        self.assertEqual(result["success_count"], len(ids))
+        closed = Risk.objects.filter(risk_id__in=ids, status=RiskStatus.CLOSED, display_status=RiskDisplayStatus.CLOSED)
+        self.assertCountEqual(closed.values_list("risk_id", flat=True), ids)
+        nodes = TicketNode.objects.filter(risk_id__in=ids).values_list("risk_id", "action")
+        self.assertCountEqual(nodes, [(rid, name) for rid in ids for name in ("CustomProcess", "CloseRisk")])
+        grants = TicketPermission.objects.filter(risk_id__in=ids, action=action).values_list(
+            "risk_id", "user", "user_type"
+        )
+        expected = [(_USERNAME, UserType.OPERATOR), ("observer", UserType.NOTICE_USER)]
+        self.assertCountEqual(grants, [(rid, user, role) for rid in ids for user, role in expected])
 
 
 class TestBatchActionRules(BaseTestCase):

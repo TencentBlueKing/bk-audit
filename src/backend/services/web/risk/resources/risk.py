@@ -35,7 +35,7 @@ from bk_resource.utils.cache import CacheTypeItem
 from bk_resource.utils.common_utils import ignored
 from django.conf import settings
 from django.core.cache import cache
-from django.db import transaction
+from django.db import DatabaseError, transaction
 from django.db.models import Case, Count, IntegerField, Max, Q, QuerySet, Subquery, When
 from django.http import FileResponse
 from django.shortcuts import get_object_or_404
@@ -2502,6 +2502,12 @@ def _collect_payloads(risk_ids: Sequence[str], risk_map: Dict[str, Risk], build)
     return payloads, failed
 
 
+def _bulk_error_reason(exc: Exception) -> str:
+    if isinstance(exc, DatabaseError):
+        return gettext("处理失败，请刷新确认风险状态后重试")
+    return str(exc)
+
+
 def _complete_bulk(payloads: Sequence[dict], failed: List[Dict[str, str]], run_item) -> Dict[str, Any]:
     """用 Resource.bulk_request 并发执行。单条失败记入 failed，不中断其余条目。"""
 
@@ -2522,32 +2528,28 @@ def _complete_bulk(payloads: Sequence[dict], failed: List[Dict[str, str]], run_i
                 run_item({k: v for k, v in validated_request_data.items() if k != "_request"})
             except Exception as exc:
                 logger.exception("bulk item failed for %s", validated_request_data.get("risk_id"))
-                return {"success": False, "reason": str(exc)}
+                return {"success": False, "reason": _bulk_error_reason(exc)}
             return {"success": True}
 
     try:
         results = _BatchRunner().bulk_request(payloads, ignore_exceptions=True)
     except Exception as exc:
         logger.exception("bulk_request failed")
-        failed.extend({"risk_id": item.get("risk_id", ""), "reason": str(exc)} for item in payloads)
+        reason = _bulk_error_reason(exc)
+        failed.extend({"risk_id": item.get("risk_id", ""), "reason": reason} for item in payloads)
         return {"success_count": 0, "failed": failed, "success_risk_ids": []}
 
-    success_count = 0
+    # SDK 忽略单项异常时可能返回 None，缺失结果也不能当作成功。
     success_risk_ids: List[str] = []
-    for payload, result in zip(payloads, results or []):
-        if isinstance(result, dict) and result.get("success") is False:
-            failed.append(
-                {
-                    "risk_id": payload.get("risk_id", ""),
-                    "reason": result.get("reason") or gettext("执行失败"),
-                }
-            )
+    outcomes = iter(results or [])
+    for payload in payloads:
+        result = next(outcomes, None)
+        if isinstance(result, dict) and result.get("success") is True:
+            success_risk_ids.append(payload["risk_id"])
             continue
-        success_count += 1
-        rid = payload.get("risk_id")
-        if rid is not None:
-            success_risk_ids.append(rid)
-    return {"success_count": success_count, "failed": failed, "success_risk_ids": success_risk_ids}
+        reason = result.get("reason") if isinstance(result, dict) else None
+        failed.append({"risk_id": payload["risk_id"], "reason": reason or gettext("执行失败")})
+    return {"success_count": len(success_risk_ids), "failed": failed, "success_risk_ids": success_risk_ids}
 
 
 def _apply_whitelist_after_misreport(

@@ -965,6 +965,9 @@ msgstr "被终止"
 msgid "已结束"
 msgstr "已结束"
 
+msgid "处理失败，请刷新确认风险状态后重试"
+msgstr "处理失败，请刷新确认风险状态后重试"
+
 msgid "执行失败"
 msgstr "执行失败"
 

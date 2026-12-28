@@ -472,9 +472,23 @@ class Risk(StrategyTagMixin, SoftDeleteModel):
         """
         授权相关用户查询权限
         """
+        if not users:
+            return
+
+        # 流转时会重复授权。MySQL RR 下并发 INSERT IGNORE 已有记录仍可能死锁，
+        # 只补缺失授权，保留唯一约束及冲突保护以处理查询后并发新增的记录。
+        candidates = set(users)
+        existing = TicketPermission.objects.filter(
+            risk_id=self.risk_id, action=action, user_type=user_type, user__in=candidates
+        ).values_list("user", flat=True)
+        missing = sorted(candidates.difference(existing))
+        if not missing:
+            return
+
         TicketPermission.objects.bulk_create(
             objs=[
-                TicketPermission(risk_id=self.risk_id, action=action, user_type=user_type, user=user) for user in users
+                TicketPermission(risk_id=self.risk_id, action=action, user_type=user_type, user=user)
+                for user in missing
             ],
             ignore_conflicts=True,
         )

@@ -23,6 +23,7 @@ from django.utils.translation import gettext_lazy as _
 
 from apps.meta.models import ResourceType, System
 from apps.meta.utils.builtin_assets import asset_callback_tenant_headers
+from core.exceptions import ValidationError
 from services.web.bkbase import source as bkbase_source
 from services.web.bkbase.common import get_bkbase_version
 from services.web.bkbase.constants import BKBaseVersion
@@ -96,7 +97,7 @@ class HttpPullHandler:
         3. 检查URL是否包含高危端口
         """
         if not url:
-            raise SecurityForbiddenError(messages=_("URL不能为空"))
+            raise ValidationError(_("请先配置系统的资源实例回调地址"))
 
         from urllib.parse import urlparse
 

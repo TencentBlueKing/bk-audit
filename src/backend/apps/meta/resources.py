@@ -33,6 +33,7 @@ from bk_resource import CacheResource, Resource, api, resource
 from bk_resource.contrib.model import ModelResource
 from bk_resource.exceptions import APIRequestError
 from blueapps.utils.logger import logger
+from django.apps import apps
 from django.conf import settings
 from django.core.cache import cache as default_cache
 from django.db import transaction
@@ -182,6 +183,7 @@ from apps.permission.handlers.drf import wrapper_permission_field
 from apps.permission.handlers.resource_types import ResourceEnum
 from core.choices import list_registered_choices
 from core.constants import OrderTypeChoices
+from core.exceptions import ValidationError
 from core.models import get_request_username
 from core.tenant import use_multi_tenant_mode
 from core.utils.cache import CacheMixin
@@ -922,6 +924,8 @@ class ResourceTypeSchema(Meta, CacheMixin, Resource):
         return f"resource:{self.__class__.__name__}:{system.system_id}:{resource_type.resource_type_id}"
 
     def get_schema(self, system: System, resource_type: ResourceType) -> list:
+        if not system.callback_url:
+            return []
         # 获取缓存
         cache_data = self.get_cache({"system": system, "resource_type": resource_type})
         if cache_data is not None:
@@ -1517,10 +1521,18 @@ class UpdateSystem(Meta, SystemAuditMixinResource):
 
     @transaction.atomic
     def update_system(self, system: System, validated_request_data: dict) -> dict:
-        need_update_join_data = False
+        callback_url = validated_request_data.get("callback_url", system.callback_url)
+        if system.callback_url and not callback_url and apps.is_installed("services.web.databus"):
+            # 在用的拉取任务仍会请求旧地址，需先关闭再清空。
+            from services.web.databus.constants import SnapshotRunningStatus
+            from services.web.databus.models import Snapshot
+
+            if Snapshot.objects.filter(
+                system_id=system.system_id, status__in=[SnapshotRunningStatus.RUNNING, SnapshotRunningStatus.PREPARING]
+            ).exists():
+                raise ValidationError(gettext("请先关闭正在运行或启动中的关联数据拉取任务，再清空回调地址"))
+        need_update_join_data = bool(callback_url) and callback_url != system.callback_url
         for key, value in validated_request_data.items():
-            if key == "callback_url" and value != system.callback_url:
-                need_update_join_data = True
             setattr(system, key, value)
         system.save(update_fields=validated_request_data.keys())
         return {
