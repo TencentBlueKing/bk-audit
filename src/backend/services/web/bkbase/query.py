@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, TypeVar
 
 from bk_resource import api
 from blueapps.utils.logger import logger
+from opentelemetry.instrumentation.utils import suppress_instrumentation
 from requests.exceptions import Timeout
 
 if TYPE_CHECKING:
@@ -103,6 +104,7 @@ def query_sync(
     request_timeout: float | None = None,
     debug: bool = False,
     safe: bool = False,
+    collect_data: bool = True,
     scene: str = "",
 ) -> dict:
     """scene 只用于本地观测，未指定存储时由 BKBase 决定路由。"""
@@ -112,7 +114,14 @@ def query_sync(
     if request_timeout is not None:
         params["request_timeout"] = request_timeout
 
-    return _execute_with_observation(scene, [params], lambda: _resource(debug, safe)(**params))
+    def execute() -> dict:
+        if collect_data:
+            return _resource(debug, safe)(**params)
+        # 可能含身份值，跳过 SDK 请求记录、SafeQuerySync 的 SQL 日志和链路采集。
+        with suppress_instrumentation():
+            return _resource(debug, False).request(params)
+
+    return _execute_with_observation(scene, [params], execute)
 
 
 def query_sync_bulk(requests: list[dict], *, debug: bool = False, safe: bool = False, scene: str = "") -> list[dict]:

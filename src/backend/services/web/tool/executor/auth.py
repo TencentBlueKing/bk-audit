@@ -139,7 +139,7 @@ class IEOPAuthHandler(BaseAuthHandler):
         method = self.method
         path = self.path
 
-        # Date 头需使用 UTC 时间并标注 GMT
+        # 沿用 IEOP 已接入服务的本地时间格式。Date 参与签名，切换 UTC 前需与服务端联验。
         date = datetime.now().strftime('%a, %d %b %Y %H:%M:%S GMT')
 
         # 生成签名

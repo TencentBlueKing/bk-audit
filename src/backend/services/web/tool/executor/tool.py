@@ -17,12 +17,11 @@ to the current version of the project delivered to anyone in the future.
 """
 import abc
 from typing import Any, Dict, Generic, List, Optional, Type, TypeVar, Union
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
 
 import requests
 from bk_resource.exceptions import APIRequestError
 from blueapps.utils.logger import logger
-from django.conf import settings
 from django.utils.translation import gettext
 from pydantic import BaseModel
 
@@ -46,6 +45,7 @@ from services.web.tool.constants import (
     SQLDataSearchConfig,
     SQLDataSearchInputVariable,
     ToolTypeEnum,
+    encode_api_path_parameter,
 )
 from services.web.tool.exceptions import (
     ApiToolExecuteError,
@@ -58,6 +58,11 @@ from services.web.tool.exceptions import (
     ToolTypeNotSupport,
 )
 from services.web.tool.executor.auth import AuthHandlerFactory
+from services.web.tool.executor.http_response import (
+    legacy_sync_result,
+    read_legacy_sync_json,
+)
+from services.web.tool.executor.http_transport import send_api_request
 from services.web.tool.executor.model import (
     ApiRequestParam,
     ApiToolErrorType,
@@ -371,7 +376,6 @@ class BkVisionExecutor(BaseToolExecutor[BkVisionConfig, None, BkVisionExecuteRes
 class ApiToolExecutor(BaseToolExecutor[ApiToolConfig, APIToolExecuteParams, ApiToolExecuteResult]):
     """API 工具执行器"""
 
-    SENSITIVE_LOG_FIELDS = {"app_secret", "bk_app_secret"}
     PATH_PARAM_FORBIDDEN_CHARS = ("/", "\\", "?", "#", "&", "=")
     PATH_PARAM_DOT_SEGMENTS = {".", ".."}
 
@@ -388,7 +392,7 @@ class ApiToolExecutor(BaseToolExecutor[ApiToolConfig, APIToolExecuteParams, ApiT
                 status_code=400,
                 detail=gettext("URL 路径参数“%s”包含非法字符或路径段") % name,
             )
-        return quote(raw_value, safe="")
+        return encode_api_path_parameter(raw_value)
 
     @staticmethod
     def _validate_rendered_url(template_url: str, rendered_url: str) -> None:
@@ -419,23 +423,6 @@ class ApiToolExecutor(BaseToolExecutor[ApiToolConfig, APIToolExecuteParams, ApiT
         仅做结构解析，不做业务渲染
         """
         return APIToolExecuteParams.model_validate(params)
-
-    @classmethod
-    def _sanitize_log_payload(cls, payload: Any) -> Any:
-        """
-        日志脱敏：对字典/列表中的敏感字段做递归脱敏
-        """
-        if isinstance(payload, dict):
-            sanitized = {}
-            for key, value in payload.items():
-                if key.lower() in cls.SENSITIVE_LOG_FIELDS:
-                    sanitized[key] = "***"
-                else:
-                    sanitized[key] = cls._sanitize_log_payload(value)
-            return sanitized
-        if isinstance(payload, list):
-            return [cls._sanitize_log_payload(item) for item in payload]
-        return payload
 
     @staticmethod
     def _parse_pagination_value(value: Any) -> int:
@@ -499,10 +486,10 @@ class ApiToolExecutor(BaseToolExecutor[ApiToolConfig, APIToolExecuteParams, ApiT
             value = tool_vars_map.get(var_config.raw_name)
 
             # 2. 校验
-            if var_config.required and value is None:
-                raise InputVariableMissingError(var_config.display_name)
-            elif value is None:
-                # 非必填且无值，不传
+            # 默认值权限已经按原始输入检查，此处只跳过未填项，不回填配置默认值。
+            if var_config.is_empty(value):
+                if var_config.required:
+                    raise InputVariableMissingError(var_config.display_name)
                 continue
 
             # 3. 格式化值
@@ -514,7 +501,9 @@ class ApiToolExecutor(BaseToolExecutor[ApiToolConfig, APIToolExecuteParams, ApiT
         final_params.extend(self._render_pagination_request_params(params))
         return final_params
 
-    def _execute(self, params: APIToolExecuteParams) -> ApiToolExecuteResult:
+    def prepare_request(self, params: Union[dict, APIToolExecuteParams]) -> dict:
+        """扩展执行直接复用已校验的参数，兼容单独传入字典构造请求。"""
+        params = APIToolExecuteParams.model_validate(params)
         # 1. 渲染参数
         request_params = self._render_request_params(params)
 
@@ -556,50 +545,35 @@ class ApiToolExecutor(BaseToolExecutor[ApiToolConfig, APIToolExecuteParams, ApiT
         if body_params:
             request_kwargs["json"] = body_params
 
-        try:
-            # 日志脱敏
-            safe_body = self._sanitize_log_payload(body_params)
-            safe_query_params = self._sanitize_log_payload(query_params)
-            logger.info(
-                f"[{self.__class__.__name__}] Request: {method.upper()} {url}, "
-                f"body={safe_body}, query_params={safe_query_params}"
-            )
+        return {"method": method, "url": url, "headers": headers, **request_kwargs}
 
-            response = requests.request(
-                method=method,
-                url=url,
-                headers=headers,
-                timeout=settings.API_TOOL_EXECUTE_DEFAULT_TIMEOUT,
-                **request_kwargs,
-            )
+    @staticmethod
+    def request_stream(request, *, timeout=None, allow_redirects=False):
+        return send_api_request(request, timeout=timeout, stream=True, allow_redirects=allow_redirects)
+
+    def _execute(self, params: APIToolExecuteParams) -> ApiToolExecuteResult:
+        request = self.prepare_request(params)
+        try:
+            logger.info("API tool upstream request: method=%s", request["method"].upper())
+            response = send_api_request(request, allow_redirects=True)
             try:
-                parsed_result = response.json()
-                return ApiToolExecuteResult(
-                    status_code=response.status_code,
-                    result=parsed_result,
-                    err_type=ApiToolErrorType.NONE,
-                    message="",
-                )
-            except ValueError:
-                return ApiToolExecuteResult(
-                    status_code=response.status_code,
-                    result=None,
-                    err_type=ApiToolErrorType.NON_JSON_RESPONSE,
-                    message=(
-                        response.text[: settings.API_TOOL_EXECUTE_DEFAULT_MAX_RETURN_CHAR] if response.text else ""
-                    ),
-                )
+                payload = read_legacy_sync_json(response)
+                return legacy_sync_result(response.status_code, payload)
+            finally:
+                response.close()
         except requests.RequestException as e:
+            logger.warning("API tool upstream request failed: error_type=%s", type(e).__name__)
             return ApiToolExecuteResult(
                 status_code=500,
                 result=None,
                 err_type=ApiToolErrorType.REQUEST_ERROR,
-                message=str(e),
+                # 传输异常可能包含完整 URL 和查询参数，不能作为业务提示回显。
+                message=gettext("调用上游接口失败"),
             )
         except ApiToolExecuteError:
             raise
         except Exception as e:  # NOCC:broad-except(需要处理所有错误)
-            logger.error(f"[{self.__class__.__name__}] Request Failed: {e}", exc_info=True)
+            logger.error("API tool upstream request failed: error_type=%s", type(e).__name__)
             raise ApiToolExecuteError(status_code=500, detail=gettext("请求异常，请联系系统管理员"))
 
 

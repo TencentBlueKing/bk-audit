@@ -101,16 +101,34 @@
       <div class="top-line" />
       <div
         id="scroll-dialog-content"
+        :class="{ 'is-api-tool': toolDetails?.tool_type === 'api' }"
         :style="{ height: dialogHeight }">
         <scroll-faker>
+          <tool-content
+            v-if="toolDetails?.tool_type === 'api'"
+            ref="toolContentRef"
+            auto-execute-on-enter
+            :content-style="{ height: 'auto' }"
+            :drill-down-item-config="drillDownItemConfig"
+            :drill-down-item-row-data="drillDownItemRowData"
+            :get-tool-name-and-type="getToolNameAndType"
+            :is-drill-down-open="isDrillDownOpen"
+            :max-height="dialogTableHeight"
+            :risk-tool-params="riskToolParams"
+            :search-list="searchList"
+            :source="source"
+            :tool-details="toolDetails"
+            :uid="uid"
+            @open-field-down="handleFieldDownClick"
+            @update:search-list="(val: SearchItem[]) => searchList = val" />
           <template
-            v-if="toolDetails?.tool_type === 'data_search' || toolDetails?.tool_type === 'api'">
+            v-else-if="toolDetails?.tool_type === 'data_search'">
             <div>
               <div
                 v-if="showQueryInput"
                 class="top-search">
                 <div class="top-search-title">
-                  {{ t('查询输入') }}
+                  {{ t(dialogUsage.conditionTitle) }}
                 </div>
                 <bk-form
                   ref="formRef"
@@ -125,19 +143,20 @@
                       :key="index"
                       class="formref-item-item"
                       :property="item?.raw_name"
-                      :required="item?.required">
+                      :required="isParamRequired(item?.required)">
                       <template #label>
                         <span
                           v-bk-tooltips="{
                             disabled: !item?.description && !item?.raw_name.replace(/(body|path|query)$/, ''),
                             content: item?.description || item?.raw_name.replace(/(body|path|query)$/, ''),
                           }">
-                          {{ item?.display_name || item?.raw_name.replace(/(body|path|query)$/, '') }}
+                          {{ formItemLabel(item) }}
                         </span>
                       </template>
                       <tool-form-item
                         ref="formItemRef"
                         :data-config="item"
+                        input-placeholder="请输入"
                         @change="(val:any) => handleFormItemChange(val, item)" />
                     </bk-form-item>
                   </div>
@@ -147,7 +166,7 @@
                    
                     theme="primary"
                     @click.stop="submit" style="margin-right: var(--bk-theme-space-8)">
-                    查询
+                    {{ dialogUsage.actionText }}
                   </bk-button>
                   <bk-button
                    
@@ -158,29 +177,15 @@
               </div>
               <div class="top-search">
                 <div class="top-search-title">
-                  {{ t('查询结果') }}
+                  {{ t(dialogUsage.resultTitle) }}
                 </div>
                 <div class="top-search-result">
                   <bk-loading :loading="isLoading">
-                    <!-- sql工具 -->
                     <data-search-result
-                      v-if="toolDetails?.tool_type === 'data_search'"
                       ref="dataSearchResultRef"
                       :get-tool-name-and-type="getToolNameAndType"
                       :max-height="dialogTableHeight"
                       remote-pagination
-                      :risk-tool-params="riskToolParams"
-                      :search-list="searchList"
-                      :tool-details="toolDetails"
-                      :uid="uid"
-                      @handle-field-down-click="handleFieldDownClick" />
-
-                    <!-- api工具 -->
-                    <api-search-result
-                      v-show="toolDetails?.tool_type === 'api'"
-                      ref="apiSearchResultRef"
-                      :get-tool-name-and-type="getToolNameAndType"
-                      :max-height="dialogTableHeight"
                       :risk-tool-params="riskToolParams"
                       :search-list="searchList"
                       :tool-details="toolDetails"
@@ -234,12 +239,15 @@
   // import type { OutputFields } from '@model/tool/tool-detail';
   import ToolDetailModel from '@model/tool/tool-detail';
 
+  import { clearDownstream } from '@views/tools/api-tool/selector-link';
+  import { readUsageScene, usageCopy } from '@views/tools/api-tool/ui-extension';
+
   import ToolTips from '@components/show-tooltips-text/index.vue';
 
-  import ApiSearchResult from './api-search-result.vue';
   import BkVisionResult from './bk-vision-result.vue';
   import DataSearchResult from './data-search-result.vue';
   import DialogHeader from './dialog-header.vue';
+  import ToolContent from '../tool-content.vue';
 
   import useRequest from '@/hooks/use-request';
   import { getSceneSystemParams, getToolDetailScopeQuery } from '@/utils/assist/scene-system-params';
@@ -247,9 +255,12 @@
   import {
     getSearchItemDefaultValue,
     resolveSearchValueWithDefault,
+    restoreSearchDefaults,
   } from '@/views/tools/tools-square/utils/search-item-default';
-  import { hasVisibleSearchParams } from '@/views/tools/tools-square/utils/tool-url-params';
+  import { hasVisibleSearchParams, isParamRequired, isSearchFieldValueFilled } from '@/views/tools/tools-square/utils/tool-url-params';
   import ToolFormItem from '@/views/tools/tools-square/components/tool-form-item.vue';
+  import { unpackInputVariables } from '@views/tools/api-tool/ui-extension';
+  import { formatTimeRangeFieldLabel, isTimeRangeCategory } from '@/views/tools/tools-square/utils/time-range-value';
 
   interface TagItem {
     tag_id: string
@@ -271,7 +282,21 @@
     }>;
     disabled: boolean;
     is_show?: boolean;
+    split_config?: {
+      start_field?: string;
+      end_field?: string;
+    };
   }
+
+  const formItemLabel = (item?: SearchItem) => {
+    if (isTimeRangeCategory(item?.field_category)) {
+      return formatTimeRangeFieldLabel(item)
+        || item?.display_name
+        || String(item?.raw_name || '').replace(/(body|path|query)$/, '');
+    }
+    return item?.display_name || String(item?.raw_name || '').replace(/(body|path|query)$/, '');
+  };
+
   interface Props {
     tagsEnums: Array<TagItem>,
     source?: string,
@@ -353,7 +378,7 @@
   const rules = ref({});
   const formRef = ref();
   const dataSearchResultRef = ref();
-  const apiSearchResultRef = ref();
+  const toolContentRef = ref<InstanceType<typeof ToolContent>>();
   const bkVisionResultRef = ref();
 
   const router = useRouter();
@@ -382,15 +407,7 @@
   // API / SQL 工具在无参数或参数均不可见时，隐藏查询输入区域
   const showQueryInput = computed(() => hasVisibleSearchParams(searchList.value));
 
-  const isLoading = computed(() => {
-    if (dataSearchResultRef.value) {
-      return dataSearchResultRef.value.isLoading;
-    }
-    if (apiSearchResultRef.value) {
-      return apiSearchResultRef.value.isLoading;
-    }
-    return false;
-  });
+  const isLoading = computed(() => dataSearchResultRef.value?.isLoading || false);
 
   // 获取工具详情
   const buildFetchToolDetailParams = (toolUid: string) => ({
@@ -406,6 +423,12 @@
     onSuccess: (data) => {
       uid.value = data.uid;
 
+      if (data.tool_type === 'api' && !isFullScreen.value) {
+        if (dialogWidth.value === '50%') dialogWidth.value = '1120px';
+        if (dialogHeight.value === '50vh') {
+          dialogHeight.value = `${Math.max(640, Math.round(window.innerHeight * 0.72))}px`;
+        }
+      }
       if (data.tool_type !== 'bk_vision') {
         // 创建弹框form
         createDialogContent(data);
@@ -437,6 +460,12 @@
       }, 0);
     },
   });
+
+  const dialogUsage = computed(() => (
+    toolDetails.value?.tool_type === 'api'
+      ? usageCopy(readUsageScene(toolDetails.value?.config, toolDetails.value?.display_purpose))
+      : usageCopy('')
+  ));
 
   // 点击头部标签(切换工具)
   const handleChangeTool = (TagItem: any) => {
@@ -516,12 +545,17 @@
     // 调用子组件的执行方法
     if (toolDetails.value?.tool_type === 'data_search' && dataSearchResultRef.value) {
       dataSearchResultRef.value.executeTool();
-    } else if (toolDetails.value?.tool_type === 'api' && apiSearchResultRef.value) {
-      apiSearchResultRef.value.executeTool();
     }
   };
 
   const submit = () => {
+    const missingRequired = searchList.value.some(item => (
+      isParamRequired(item.required) && !isSearchFieldValueFilled(item)
+    ));
+    if (missingRequired) {
+      formRef.value?.validate();
+      return;
+    }
     // 查询输入隐藏时无表单，直接执行查询
     if (!formRef.value) {
       executeQuery();
@@ -532,31 +566,16 @@
     });
   };
 
-  // 清空表单验证
   const handleReset = () => {
     isDrillDownOpen.value = false;
     drillDownItemConfig.value = [];
     drillDownItemRowData.value = {};
 
-    // 检查 searchList.value 中的所有 value 是否为空
-    const allValuesEmpty = searchList.value.every(item => item.value === null
-      || (Array.isArray(item.value) && item.value.length === 0));
-    if (allValuesEmpty) {
-      return;
-    }
-
-    searchList.value = searchList.value.map(item => ({
-      ...item,
-      value: (item.field_category === 'person_select' || item.field_category === 'time_range_select') ? [] : null,
-    }));
-
-    if (formItemRef.value) {
-      formItemRef.value.forEach((item: any) => {
-        item?.resetValue();
-      });
-    }
-
-    formRef.value?.clearValidate();
+    searchList.value = restoreSearchDefaults(searchList.value, toolDetails.value?.config?.input_variable);
+    nextTick(() => {
+      formItemRef.value?.forEach((item: InstanceType<typeof ToolFormItem>) => item?.resetValue());
+      formRef.value?.clearValidate();
+    });
   };
 
   const handleFormItemChange = (val: any, item: SearchItem) => {
@@ -566,11 +585,15 @@
         return;
       }
       target.value = val;
+      const cleared = clearDownstream(searchList.value.map(row => ({ ...row })), item.raw_name);
+      searchList.value = cleared;
+      nextTick(() => {
+        formItemRef.value?.forEach((formItem: any, index: number) => {
+          formItem?.setData(cleared[index]?.value);
+        });
+      });
     }
   };
-
-  // 获取表单项的默认值（使用后端合并后的 default_value）
-  const getSearchItemDefaultValueFromItem = (item: any) => getSearchItemDefaultValue(item);
 
   // 根据 json_path 提取数据
   const extractDataByPath = (data: any, path: string): any => {
@@ -603,14 +626,18 @@
     // 构造form-item
     const createSearchItem = (item: any) => ({
       ...item,
-      value: getSearchItemDefaultValueFromItem(item),
+      value: getSearchItemDefaultValue(item),
       required: item.required,
       disabled: props.source === 'risk' && (toolDetails.value?.tool_type === 'data_search' || toolDetails.value?.tool_type === 'api'),
     });
 
+    const inputVariables = unpackInputVariables(
+      currentToolDetail.config.input_variable || [],
+      currentToolDetail.config,
+    );
     // 非下钻
     if (!isDrillDownOpen.value) {
-      searchList.value = currentToolDetail.config.input_variable.map(createSearchItem);
+      searchList.value = inputVariables.map(createSearchItem);
     } else {
       // 下钻填充值
       if (!drillDownItemConfig.value
@@ -625,7 +652,7 @@
       });
 
       // 一次性完成映射
-      searchList.value = currentToolDetail.config.input_variable.map((item: any) => {
+      searchList.value = inputVariables.map((item: any) => {
         const searchItem = createSearchItem(item);
         const configItem = configMap.get(searchItem.raw_name);
         if (!configItem) return searchItem;
@@ -664,24 +691,34 @@
         if (field.is_show === false) {
           return true;
         }
-        if (!field.required) {
+        if (!isParamRequired(field.required)) {
           return true;
         }
-        if (field.field_category === 'time_range_select') {
-          return Array.isArray(field.value) && field.value.length > 0;
-        }
-        if (field.field_category === 'person_select') {
-          if (Array.isArray(field.value)) {
-            return field.value.length > 0;
-          }
-          return field.value !== '';
-        }
-        return field.value !== null && field.value !== '';
+        return isSearchFieldValueFilled(field);
       };
 
       const isValid = props.source
-        ? searchList.value.map(e => (e.required ? validateField(e) : true)).every(e => e)
+        ? searchList.value.map(e => (isParamRequired(e.required) ? validateField(e) : true)).every(e => e)
         : searchList.value.every(validateField);
+      const shouldQuery = !showQueryInput.value || isValid;
+
+      if (currentToolDetail.tool_type === 'api') {
+        let tries = 0;
+        const applyApiContent = () => {
+          if (!toolContentRef.value && tries < 5) {
+            tries += 1;
+            nextTick(applyApiContent);
+            return;
+          }
+          toolContentRef.value?.setFormItemData(searchList.value);
+          if (shouldQuery) {
+            toolContentRef.value?.armAutoQuery();
+            nextTick(() => toolContentRef.value?.submit());
+          }
+        };
+        applyApiContent();
+        return;
+      }
 
       if (formItemRef.value) {
         // form-item赋值
@@ -694,7 +731,7 @@
       }
 
       // 无可见查询参数，或校验通过时自动查询
-      if (!showQueryInput.value || isValid) {
+      if (shouldQuery) {
         submit();
       }
     });
@@ -784,10 +821,11 @@
     const uid = dialogUid.value;
     isShow.value = false;
     dialogWidth.value = '50%';
+    dialogHeight.value = '50vh';
     isFullScreen.value = false;
     try {
       handleReset();
-      apiSearchResultRef.value?.resetGroupData();
+      toolContentRef.value?.resetApiGroupData();
       bkVisionResultRef.value?.closeBK();
     } finally {
       emit('close', uid);
@@ -1024,6 +1062,15 @@
   margin-top: var(--bk-theme-space-12);background: var(--bk-theme-border-default);
 }
 
+.is-api-tool {
+  background: var(--bk-theme-surface-page);
+}
+
+.is-api-tool :deep(.tool-content-root) {
+  height: auto;
+  padding: var(--bk-theme-space-16) var(--bk-theme-space-24);
+}
+
 .top-search {
   margin-top: var(--bk-theme-space-32);
 
@@ -1042,7 +1089,7 @@
     margin-top: var(--bk-theme-space-12);
 
     .top-search-table-title {
-      margin-bottom: var(--bk-theme-space-8);
+      margin-bottom: var(--bk-theme-space-16);
       font-size: 12px;
       line-height: 20px;
       letter-spacing: 0;

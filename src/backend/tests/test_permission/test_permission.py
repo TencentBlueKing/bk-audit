@@ -18,10 +18,13 @@ to the current version of the project delivered to anyone in the future.
 from types import SimpleNamespace
 from unittest import mock
 
+from django.conf import settings
 from django.test import override_settings
+from iam import Resource
 
 from apps.meta.models import System
 from apps.permission.handlers.actions import ActionEnum
+from apps.permission.handlers.permission import Permission
 from tests.base import TestCase
 from tests.test_permission.constants import (
     CHECK_ALLOWED_API_RESP,
@@ -101,3 +104,27 @@ class PermissionTest(TestCase):
             subject={"type": "user", "id": "admin"},
             action_id=ActionEnum.VIEW_SCENE.id,
         )
+
+
+def test_v3_batch_single_action_without_policy_denies_all_instances():
+    permission = Permission(username="batch-denied")
+    resources = [[Resource(settings.BK_IAM_SYSTEM_ID, "scene", scene_id, {})] for scene_id in ("100", "200")]
+    with (
+        mock.patch.object(permission.iam_client, "_do_policy_query", return_value=[]),
+        mock.patch.object(permission.iam_client, "_do_policy_query_by_actions", return_value=[]),
+    ):
+        result = permission.batch_is_allowed([ActionEnum.VIEW_SCENE], resources)
+    assert result == {"100": {ActionEnum.VIEW_SCENE.id: False}, "200": {ActionEnum.VIEW_SCENE.id: False}}
+
+
+def test_v3_batch_multiple_actions_preserve_scene_permissions():
+    permission = Permission(username="scene-viewer")
+    resources = [[Resource(settings.BK_IAM_SYSTEM_ID, "scene", scene_id, {})] for scene_id in ("100", "200")]
+    view, manage = ActionEnum.VIEW_SCENE, ActionEnum.MANAGE_SCENE
+    policies = [
+        {"action": {"id": view.id}, "condition": {"op": "eq", "field": "scene.id", "value": "100"}},
+        {"action": {"id": manage.id}, "condition": {}},
+    ]
+    with mock.patch.object(permission.iam_client, "_do_policy_query_by_actions", return_value=policies):
+        result = permission.batch_is_allowed([view, manage], resources)
+    assert result == {"100": {view.id: True, manage.id: False}, "200": {view.id: False, manage.id: False}}

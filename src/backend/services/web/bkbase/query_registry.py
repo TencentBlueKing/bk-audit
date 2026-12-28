@@ -304,4 +304,17 @@ QUERY_CHAINS = (
         permission_boundary='工具执行权限',
         redaction_mode='无',
     ),
+    QueryChainSpec(
+        chain_id='api_tool_candidate',
+        module='tool',
+        entry_points='Web/APIGW',
+        engine='dynamic',
+        routing_mode='user_sql',
+        table_source='候选 SQL 模板',
+        time_boundary_mode='模板指定',
+        has_thedate_pruning=None,
+        sort_and_pagination='模板指定',
+        permission_boundary='已授权的候选来源',
+        redaction_mode='仅投影候选值和标签',
+    ),
 )

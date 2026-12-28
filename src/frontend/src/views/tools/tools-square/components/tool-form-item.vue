@@ -22,49 +22,50 @@
         dataConfig.field_category === 'variable'"
       v-model="inputData"
       v-bk-tooltips="{
-        disabled: !dataConfig.disabled,
-        content: t('下钻场景中，为确保数据安全，禁止更改查询输入参数'),
+        disabled: !fieldDisabled,
+        content: disabledTip,
         placement: 'top',
       }"
-      :disabled="dataConfig.disabled"
-      :placeholder="t('请输入默认值')"
+      :disabled="fieldDisabled"
+      :placeholder="t(inputPlaceholder)"
       @update:model-value="handleInputDataChange" />
 
     <bk-input
       v-else-if="dataConfig.field_category === 'number_input'"
       v-model="numberInputData"
       v-bk-tooltips="{
-        disabled: !dataConfig.disabled,
-        content: t('下钻场景中，为确保数据安全，禁止更改查询输入参数'),
+        disabled: !fieldDisabled,
+        content: disabledTip,
         placement: 'top',
       }"
-      :disabled="dataConfig.disabled"
-      :placeholder="t('请输入默认值')"
+      :disabled="fieldDisabled"
+      :placeholder="t(inputPlaceholder)"
       type="number"
       @update:model-value="handleNumberInputDataChange" />
 
     <audit-user-selector-tenant
-      v-else-if="dataConfig.field_category === 'person_select'"
+      v-else-if="dataConfig.field_category === 'person_select' || dataConfig.field_category === 'single_person_select'"
       v-model="user"
       v-bk-tooltips="{
-        disabled: !dataConfig.disabled,
-        content: t('下钻场景中，为确保数据安全，禁止更改查询输入参数'),
+        disabled: !fieldDisabled,
+        content: disabledTip,
         placement: 'top',
       }"
       allow-create
-      :disabled="dataConfig.disabled"
+      :disabled="fieldDisabled"
+      :multiple="dataConfig.field_category !== 'single_person_select'"
       @change="handleUserChange" />
 
-    <date-picker
+    <tool-time-range-picker
       v-else-if="dataConfig.field_category === 'time_range_select' || dataConfig.field_category === 'time-ranger'"
       v-model="pickerRangeValue"
       v-bk-tooltips="{
-        disabled: !dataConfig.disabled,
-        content: t('下钻场景中，为确保数据安全，禁止更改查询输入参数'),
+        disabled: !fieldDisabled,
+        content: disabledTip,
         placement: 'top',
       }"
       class="date-picker"
-      :disabled="dataConfig.disabled"
+      :disabled="fieldDisabled"
       style="width: 100%"
       @update:model-value="handleRangeChange" />
 
@@ -72,13 +73,13 @@
       v-else-if="dataConfig.field_category === 'time_select' || dataConfig.field_category === 'time-picker'"
       v-model="pickerValue"
       v-bk-tooltips="{
-        disabled: !dataConfig.disabled,
-        content: t('下钻场景中，为确保数据安全，禁止更改查询输入参数'),
+        disabled: !fieldDisabled,
+        content: disabledTip,
         placement: 'top',
       }"
       append-to-body
       clearable
-      :disabled="dataConfig.disabled"
+      :disabled="fieldDisabled"
       style="width: 100%"
       type="datetime"
       @change="handleTimeChange" />
@@ -87,12 +88,12 @@
       v-else-if="dataConfig.field_category === 'multiselect'"
       v-model="enumValue"
       v-bk-tooltips="{
-        disabled: !dataConfig.disabled,
-        content: t('下钻场景中，为确保数据安全，禁止更改查询输入参数'),
+        disabled: !fieldDisabled,
+        content: disabledTip,
         placement: 'top',
       }"
       class="bk-select"
-      :disabled="dataConfig.disabled"
+      :disabled="fieldDisabled"
       filterable
       :input-search="false"
       multiple
@@ -105,17 +106,34 @@
         :value="selectItem.key" />
     </bk-select>
 
+    <game-linked-select
+      v-else-if="dataConfig.field_category === 'game_business' || dataConfig.field_category === 'game_account' || dataConfig.field_category === 'dynamic_select'"
+      v-bk-tooltips="{
+        disabled: !fieldDisabled,
+        content: disabledTip,
+        placement: 'top',
+      }"
+      :binding="dataConfig.selector_binding"
+      :disabled="fieldDisabled"
+      :field-category="dataConfig.field_category"
+      locate="tool"
+      :model-value="gameValue"
+      :peers="peers"
+      :self-key="dataConfig.raw_name"
+      :tool-uid="toolUid"
+      @update:model-value="handleGameChange" />
+
     <bk-tag-input
       v-else
       v-model="selectorValue"
       v-bk-tooltips="{
-        disabled: !dataConfig.disabled,
-        content: t('下钻场景中，为确保数据安全，禁止更改查询输入参数'),
+        disabled: !fieldDisabled,
+        content: disabledTip,
         placement: 'top',
       }"
       allow-create
       collapse-tags
-      :disabled="dataConfig.disabled"
+      :disabled="fieldDisabled"
       has-delete-icon
       :list="[]"
       @change="handleSelectorChange" />
@@ -123,14 +141,17 @@
 </template>
 
 <script setup lang="ts">
-  import { onMounted, ref, watch } from 'vue';
+  import { computed, onMounted, ref, watch } from 'vue';
   import { useI18n } from 'vue-i18n';
 
   import MetaManageService from '@service/meta-manage';
-
   import useRequest from '@hooks/use-request';
 
-  import { DateRange } from '@blueking/date-picker';
+  import { getSearchItemDefaultValue } from '@views/tools/tools-square/utils/search-item-default';
+
+  import GameLinkedSelect from '@views/tools/api-tool/components/game-linked-select.vue';
+  import ToolTimeRangePicker from '@views/tools/api-tool/components/tool-time-range-picker.vue';
+  import type { SelectorBinding } from '@views/tools/api-tool/ui-extension';
 
   interface SearchItem {
     // value: string;
@@ -145,6 +166,11 @@
       name: string
     }>;
     disabled?: boolean;
+    selector_binding?: SelectorBinding;
+    data_source?: { uid?: string; param_bindings?: Record<string, string> };
+    tool_uid?: string;
+    is_show?: boolean | string;
+    value?: any;
   }
   interface FieldCategoryItem {
     id: string;
@@ -154,6 +180,10 @@
     dataConfig: SearchItem,
     originModel?: boolean,
     targetValue?: any,
+    peers?: SearchItem[],
+    toolUid?: string,
+    locked?: boolean,
+    inputPlaceholder?: string,
   }
   interface Emits {
     (e: 'change', value: any): void
@@ -166,17 +196,33 @@
 
   const props = withDefaults(defineProps<Props>(), {
     targetValue: undefined,
+    peers: () => [],
+    toolUid: '',
+    locked: false,
+    inputPlaceholder: '请输入默认值',
   });
   const emits = defineEmits<Emits>();
+  // 批量重置由父级一次性更新表单，单个控件回显时不触发下游参数清空。
+  let resetting = false;
+  const emitChange = (value: unknown) => {
+    if (!resetting) emits('change', value);
+  };
   const { t } = useI18n();
+  const fieldDisabled = computed(() => Boolean(props.dataConfig.disabled) || props.locked);
+  const disabledTip = computed(() => (
+    props.dataConfig.disabled
+      ? t('下钻场景中，为确保数据安全，禁止更改查询输入参数')
+      : '任务进行中暂不可修改条件'
+  ));
 
   const inputData = ref<string>('');
   const numberInputData = ref<number>(NaN);
-  const pickerRangeValue = ref<Array<string>>();
+  const pickerRangeValue = ref<Array<string>>([]);
   const pickerValue = ref<string>('');
-  const user = ref<Array<string>>([]);
+  const user = ref<Array<string> | string>([]);
   const enumValue = ref<Array<string>>([]);
   const selectorValue = ref<Array<string>>([]);
+  const gameValue = ref<string | number | null>(null);
   const FieldCategory = ref<FieldCategoryItem[]>([]);
 
   // 获取字段类型
@@ -193,42 +239,51 @@
   const handleInputDataChange = (value: string) => {
     const val =  handleShowText(value);
     inputData.value = val;
-    emits('change', val || '');
+    emitChange(val || '');
   };
-  const handleNumberInputDataChange = (value: number) => {
-    numberInputData.value = value;
-    emits('change', value || null);
+  const handleNumberInputDataChange = (value: number | string) => {
+    if (value === '' || value === null || value === undefined || Number.isNaN(Number(value))) {
+      numberInputData.value = Number.NaN;
+      emitChange(null);
+      return;
+    }
+    const number = Number(value);
+    numberInputData.value = number;
+    emitChange(number);
   };
   const handleUserChange = (value: Array<string> | string) => {
     const val =  handleShowText(value);
-    const formattedValue = val === '' ? [] :  val.split(',');
-    user.value = formattedValue;
-    emits('change', formattedValue || []);
-  };
-  const handleRangeChange = (value: Array<string>) => {
-    // 新增工具配置默认值，只用原始值
-    if (props.originModel) {
-      pickerRangeValue.value = value;
-      emits('change', value || []);
+    if (props.dataConfig.field_category === 'single_person_select') {
+      const one = val === '' ? '' : val.split(',')[0].trim();
+      user.value = one;
+      emitChange(one);
       return;
     }
-    // 工具使用查询，使用format值
-    const date = new DateRange(value, 'YYYY-MM-DD HH:mm:ss', window.timezone);
-    pickerRangeValue.value = value;
-    // 如果值为空，则返回空数组
-    value.length > 0 ? emits('change', [date.startDisplayText, date.endDisplayText]) : emits('change', []);
+    const formattedValue = val === '' ? [] :  val.split(',');
+    user.value = formattedValue;
+    emitChange(formattedValue);
+  };
+  const handleRangeChange = (value: unknown) => {
+    const range = Array.isArray(value) ? value.map(item => String(item)) : [];
+    pickerRangeValue.value = range;
+    emitChange(range);
   };
   const handleTimeChange = (value: string) => {
     pickerValue.value = value;
-    emits('change', value || null);
+    emitChange(value || '');
   };
   const handleEnumChange = (value: Array<string>) => {
     enumValue.value = value;
-    emits('change', value || []);
+    emitChange(value || []);
+  };
+  const handleGameChange = (value: unknown) => {
+    const next = typeof value === 'string' || typeof value === 'number' ? value : null;
+    gameValue.value = next;
+    emitChange(next ?? '');
   };
   const handleSelectorChange = (value: Array<string>) => {
     selectorValue.value = value;
-    emits('change', value || []);
+    emitChange(value || []);
   };
 
   // 时间戳转换为格式化字符串
@@ -259,7 +314,10 @@
     const timestamp = Number(val);
     if (!isNaN(timestamp) && timestamp > 0) {
       handleTimeChange(formatTimestamp(timestamp));
+      return;
     }
+    // 配置里的值无法显示时清空，避免空框仍带着无效值被当成已填
+    handleTimeChange('');
   };
   // 判断值是否为数组（包括字符串形式的数组）
   const handleShowText = (value: any) => {
@@ -293,7 +351,7 @@
       }
     }
     // 3. 其他情况直接返回原值
-    return value || '';
+    return value == null ? '' : String(value);
   };
   const setData = (val: any) => {
     const type = props.dataConfig.field_category;
@@ -309,6 +367,7 @@
 
       // 人员选择
       person_select: () => handleUserChange(val),
+      single_person_select: () => handleUserChange(val),
 
       // 时间范围选择（统一处理）
       time_range_select: () => handleRangeChange(val),
@@ -320,6 +379,9 @@
 
       // 多选
       multiselect: () => handleEnumChange(val),
+      game_business: () => handleGameChange(val),
+      game_account: () => handleGameChange(val),
+      dynamic_select: () => handleGameChange(val),
     };
 
     // 执行对应的处理器，未匹配则使用默认的 selector 处理
@@ -345,41 +407,33 @@
 
   defineExpose<Exposes>({
     resetValue() {
-      inputData.value = '';
-      numberInputData.value = NaN;
-      pickerRangeValue.value = [];
-      pickerValue.value = '';
-      user.value = [];
-      enumValue.value = [];
+      resetting = true;
+      try {
+        setData(getSearchItemDefaultValue(props.dataConfig));
+      } finally {
+        resetting = false;
+      }
     },
     setData(val: any) {
       setData(val);
     },
     getData() {
-      // 工具使用使用now语法， 每次查询获取最新值
-      if (props.dataConfig.field_category === 'time_range_select') {
-        const date = new DateRange(pickerRangeValue.value, 'YYYY-MM-DD HH:mm:ss', window.timezone);
-        emits('change', [date.startDisplayText, date.endDisplayText]);
+      // 工具使用每次查询取最新值。没有选择时保持空，不把组件内部默认区间写进提交值
+      const category = props.dataConfig.field_category;
+      if (category !== 'time_range_select' && category !== 'time-ranger') return;
+      const value = pickerRangeValue.value;
+      if (!Array.isArray(value) || value.length !== 2 || value.some(item => item === '' || item == null)) {
+        emits('change', '');
+        return;
       }
+      emits('change', value);
     },
   });
 </script>
 <style lang="postcss" scoped> /* stylelint-disable */
   .form-item {
-    :deep(.__bk_date_picker__) {
-       .date-icon {
-        background-color: transparent;
-       }
-      .date-icon-right{
-        display: inline-block;
-        position: absolute;
-        right: 0;
-      }
-      .date-content{
-       position: absolute;
-       width: 85%;
-       margin-left: var(--bk-theme-space-16);
-      }
+    :deep(.__bk_date_picker__ .date-icon) {
+      background-color: transparent;
     }
 
     :deep(.date-wrapper) {
@@ -397,15 +451,5 @@
       min-width: 0;
     }
 
-    .date-content {
-      flex: 1;
-      justify-content: space-between;
-
-      span {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-    }
   }
 </style>

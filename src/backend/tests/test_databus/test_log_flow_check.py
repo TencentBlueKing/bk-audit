@@ -751,6 +751,29 @@ class CollectorLogFlowCheckTests(FlowCacheIsolationMixin, TestCase):
         self.assertEqual(heartbeat["metrics"]["log_collect_storage_round_query_ok"], 1)
 
     @override_settings(**METRIC_CONFIGURED)
+    @mock.patch(f"{API_BK_LOG}.get_collector_tail_log.request")
+    def test_round_counts_tail_query_failure_but_not_empty_result(self, mock_tail):
+        """采样器会把请求异常转为失败结果，整轮仍需计数并保留同一项的存储水位。"""
+        collectors = [make_collector(collector_config_id=i) for i in (2178, 2179, 2180)]
+        mock_tail.side_effect = [ReadTimeout(), [], [{"origin": {"time": 1794556370}}]]
+        _, _, _, _, mock_metric = self._round(collectors, source_side_effect=sample_source)
+
+        records = reported_records(mock_metric)
+        heartbeat = next(r["metrics"] for r in records if "log_collect_check_heartbeat" in r["metrics"])
+        self.assertEqual(heartbeat["log_collect_collector_total"], 3)
+        self.assertEqual(heartbeat["log_collect_collector_failed"], 1)
+        self.assertEqual(heartbeat["log_collect_storage_round_query_ok"], 1)
+        sources = [
+            r["metrics"]["log_collect_source_query_ok"]
+            for r in records
+            if "log_collect_source_query_ok" in r["metrics"]
+        ]
+        self.assertEqual(sources, [0, 1, 1])
+        storage = [r["metrics"] for r in records if "log_collect_storage_query_ok" in r["metrics"]]
+        self.assertEqual([m["log_collect_storage_receive_time"] for m in storage], [1794556310] * 3)
+        self.assertEqual([m.get("log_collect_lag_seconds") for m in storage], [None, None, 60])
+
+    @override_settings(**METRIC_CONFIGURED)
     def test_round_aggregate_failure_keeps_source_records(self):
         """整轮聚合失败单独由心跳观测，不伪装成 N 个采集项异常。"""
         _, _, _, _, mock_metric = self._round(

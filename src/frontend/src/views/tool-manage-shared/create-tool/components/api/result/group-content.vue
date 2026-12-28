@@ -29,23 +29,28 @@
       <div
         class="draggable-element"
         :data-group-key="element.key">
-        <div class="draggable-heard">
+        <div
+          class="draggable-heard"
+          @click="handelOpenUp(element)">
           <audit-icon
             class="move"
-            type="move" />
+            type="move"
+            @click.stop />
           <span v-if="!element.isInput">
             <audit-icon
               class="angle-fill-down"
               :style="element.isOpen ? '' : 'transform: rotate(270deg);' "
-              type="angle-fill-down"
-              @click.stop="handelOpenUp(element)" />
+              type="angle-fill-down" />
             <span class="heard-title"> {{ element.name }}</span>
             <audit-icon
               class="edit-fill"
               type="edit-fill"
               @click.stop="handleEdit(element.key)" />
           </span>
-          <span v-else>
+          <span
+            v-else
+            class="group-name-editor"
+            @click.stop>
             <bk-input
               :model-value="element.name"
               @blur="handleBlur(element.key)"
@@ -61,7 +66,8 @@
             <audit-icon
               class="delete"
               :style="localValue.length === 1 ? 'color: #979ba5;cursor: not-allowed;' : ''"
-              type="delete" />
+              type="delete"
+              @click.stop />
             <template #content>
               <div class="popover-delete-title">
                 {{ t('确认删除该分组？') }}
@@ -282,10 +288,11 @@
     .draggable-heard {
       display: flex;
       height: 32px;
-      padding: 0 var(--bk-theme-space-12);
+      padding: 0 var(--bk-theme-space-16) 0 var(--bk-theme-space-8);
       vertical-align: middle;
-      background: var(--bk-theme-surface-muted);
-      border-radius: var(--bk-theme-tag-radius);
+      cursor: pointer;
+      background: var(--bk-theme-surface-soft);
+      border-radius: var(--bk-theme-control-radius);
       align-items: center;
 
       .move {
@@ -293,13 +300,21 @@
         cursor: move;
       }
 
+      > span {
+        display: inline-flex;
+        gap: var(--bk-theme-space-8);
+        align-items: center;
+        margin-left: var(--bk-theme-space-8);
+      }
+
       .angle-fill-down {
         display: inline-block;
+        font-size: 12px;
+        line-height: 12px;
         color: var(--bk-theme-text-weak);
       }
 
       .heard-title {
-        margin-left: var(--bk-theme-space-4);
         font-size: 12px;
         font-weight: 700;
         line-height: 20px;
@@ -307,8 +322,20 @@
         color: var(--bk-theme-text-strong);
       }
 
+      .group-name-editor {
+        height: 28px;
+
+        :deep(.bk-input) {
+          height: 28px;
+        }
+
+        :deep(.bk-input--text) {
+          height: 26px;
+          line-height: 26px;
+        }
+      }
+
       .edit-fill {
-        margin-left: var(--bk-theme-space-4);
         font-size: 16px;
         color: var(--bk-theme-border-strong);
         cursor: pointer;
@@ -320,7 +347,7 @@
 
       .delete {
         position: absolute;
-        right: 5px;
+        right: var(--bk-theme-space-16);
         font-size: 16px;
         color: var(--bk-theme-color-danger-2);
         cursor: pointer;

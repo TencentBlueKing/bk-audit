@@ -7,7 +7,11 @@
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from core.models import get_request_username
-from services.web.tool.constants import FieldCategory
+from services.web.tool.constants import (
+    ApiFieldCategory,
+    FieldCategory,
+    api_input_is_empty,
+)
 
 
 def _is_none_or_empty_string(value) -> bool:
@@ -83,6 +87,13 @@ def _values_are_equal_for_empty(val1: Any, val2: Any, field_category: Optional[s
         - person_select/multiselect: 空值等价 (None/""/[] 都视为 None)、字符串/数组等价、数组顺序无关
         - input/number/time 等其他类型: 严格比较 (None 和 [] 不等价、"" 和 [] 不等价)
     """
+    # API 单选空数组和空串都表示未填。保留隐藏字段的权限比较，尤其不能让 False 匹配数字 0。
+    if field_category in (FieldCategory.SINGLE_PERSON_SELECT, ApiFieldCategory.DYNAMIC_SELECT):
+        empty1, empty2 = api_input_is_empty(field_category, val1), api_input_is_empty(field_category, val2)
+        if empty1 or empty2:
+            return empty1 == empty2
+        return isinstance(val1, bool) == isinstance(val2, bool) and val1 == val2
+
     normalized1 = _normalize_value_for_comparison(val1, field_category)
     normalized2 = _normalize_value_for_comparison(val2, field_category)
     return normalized1 == normalized2

@@ -179,57 +179,111 @@
             v-if="isParams"
             ref="paramsConfigRef"
             :api-variable-position="apiVariablePosition"
-            :input-variable="formData.input_variable"
-            :is-edit-mode="isEditMode"
-            @config-change="handleParamsConfigChange" />
-          <div class="item-params-add">
-            <bk-button
-              class="ml10"
-              outline
-              theme="primary"
-              @click="handlerOpenDeDugRef">
-              {{ t('接口调试') }}
-            </bk-button>
-            <span v-if="isDoneDeBug">
-              <audit-icon
-                :class="isSuccess ? 'corret-fill' : `delete-fill`"
-                :type="isSuccess ? 'corret-fill' : `delete-fill`" />
-              <span class="corret-fill-text">{{ t(isSuccess ? '调试成功' :
-                '调试失败') }}</span>
-            </span>
-          </div>
+            :input-variable="formData.input_variable" />
         </div>
       </audit-form>
     </template>
   </card-part-vue>
+  <response-settings
+    :config="responseConfig"
+    :debug-state="{ done: isDoneDeBug, success: isSuccess, processing: isDebugging, missingExecution }"
+    :get-params="readLiveParams"
+    :form-error="responseFormError"
+    :is-edit-mode="isEditMode"
+    :debug-attempted="debugAttempted"
+    :fallback-task-id="fallbackTaskId"
+    :redebug-hint="redebugHint"
+    :request-sample="sendSampleRequest"
+    :submit-method="formData.api_config.method"
+    :submit-url="formData.api_config.url"
+    @debug="handlerOpenDeDugRef"
+    @open-records="debugRecordShow = true" />
   <pagination-config
-    v-if="(isSuccess && isDoneDeBug) || hasInitPagination"
+    v-if="showSchemaPreview && responseConfig.mode !== 'async'"
     ref="paginationConfigRef"
     :default-position="defaultPosition"
     :input-variable-names="inputVariableNames"
     :result-data="resultData" />
   <result-config
-    v-if="(isSuccess && isDoneDeBug) || hasInitResultConfig"
+    v-if="showSchemaPreview"
     ref="resultConfigRef"
     :is-edit-mode="isEditMode"
-    :result-data="resultData" />
+    :result-data="resultData"
+    :usage-scene="formDataConfig?.usage_scene || ''" />
   <de-dug
     ref="deDugRef"
     :api-config="formData.api_config"
     :auth-list="authList"
+    :config-changed="redebugHint"
     :is-params="isParams"
-    :is-success="isSuccess"
-    @de-bug-done="handleDeBugDone" />
+    :get-draft-config="packDebugConfig"
+    :poll-extras="responseConfig.extra_params"
+    :response-mode="responseConfig.mode"
+    :tool-uid="formDataConfig?.uid || ''"
+    @de-bug-done="handleDeBugDone"
+    @debug-start="handleDebugStart" />
+  <history-drawer
+    audience="debug"
+    :is-show="debugRecordShow"
+    :loading="debugRecordLoading"
+    :records="debugHistoryRecords"
+    :scene="debugScene"
+    :business-labels="businessLabels"
+    @detail="openDebugDetail"
+    @refill="debugRecordShow = false"
+    @update:is-show="onDebugRecordShowChange" />
+  <task-detail-drawer
+    audience="debug"
+    :error="debugDetailError"
+    :is-show="debugDetailShow"
+    :loading="debugDetailLoading"
+    :record="activeDebugRecord"
+    :scene="debugScene"
+    :show-mask="!debugRecordShow"
+    :business-labels="businessLabels"
+    @preview="openDebugReport"
+    @update:is-show="onDebugDetailShowChange" />
+  <report-preview-drawer
+    :file="debugPreviewFile"
+    :is-show="debugReportShow"
+    :show-mask="!debugRecordShow && !debugDetailShow"
+    @update:is-show="debugReportShow = $event" />
 </template>
 <script setup lang='tsx'>
-  import { computed, nextTick, onMounted, ref, watch } from 'vue';
+  import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
   import { useI18n } from 'vue-i18n';
 
   import MetaManageService from '@service/meta-manage';
 
   import resultDataModel from '@model/tool/api';
 
+  import ToolManageService from '@service/tool-manage';
+
+  import { getConcreteSceneId, getSceneSystemParams } from '@utils/assist/scene-system-params';
+
+  import { useToolManageContext } from '@views/tool-manage-shared/context';
+
+  import useMessage from '@hooks/use-message';
   import useRequest from '@hooks/use-request';
+
+  import HistoryDrawer, { type HistoryRecord } from '@views/tools/api-tool/components/history-drawer.vue';
+  import ReportPreviewDrawer from '@views/tools/api-tool/components/report-preview-drawer.vue';
+  import ResponseSettings from '@views/tools/api-tool/components/response-settings.vue';
+  import TaskDetailDrawer from '@views/tools/api-tool/components/task-detail-drawer.vue';
+  import {
+    createResponseConfig,
+    packApiToolConfig,
+    readResponseConfig,
+    sanitizePaginationForDebug,
+    type ResultFile,
+    unpackInputVariables,
+    validateDynamicFields,
+    validatePollSampleConfig,
+    validateResponseConfig,
+  } from '@views/tools/api-tool/ui-extension';
+  import { keepKnownTimes, mapExecution } from '@views/tools/api-tool/execution-map';
+  import { collectGameBusinessFields, createGameBusinessLabelCache } from '@views/tools/api-tool/game-business-label';
+  import { executionListOrigin, publishExecutionDetail, subscribeExecutionDetail } from '@views/tools/api-tool/execution-sync';
 
   import CardPartVue from '../card-part.vue';
 
@@ -238,38 +292,41 @@
   import { buildTree } from './result/build-tree';
   import resultConfig from './result/index.vue';
   import paginationConfig from './result/pagination-config.vue';
+  import useExecutionSession from './use-execution-session';
 
 
   interface Props {
     isEditMode: boolean;
-  }
-
-  interface SetConfigsOptions {
-    /** 步骤切换回填时保留「需重新调试」态，避免仅凭旧 schema 误恢复为调试成功 */
-    needsRedebug?: boolean;
+    formDataConfig?: { usage_scene?: string; uid?: string };
+    validatePage?: () => Promise<unknown>;
   }
 
   interface Exposes {
     getFields: () => void;
-    setConfigs: (data: any, options?: SetConfigsOptions) => void;
-    getDebugResult: () => void;
+    setConfigs: (data: any) => void;
+    canSubmit: () => boolean;
     validate: () => boolean;
   }
 
   interface Emits {
-    (e: 'getIsDoneDeBug', val: boolean, isEditInfo: boolean, isSuccess: boolean, isSame: boolean): void;
+    (e: 'getIsDoneDeBug', passed: boolean): void;
   }
 
   const props = defineProps<Props>();
+  const toolManageScope = useToolManageContext().scope;
+  const debugHistoryScope = () => {
+    if (toolManageScope !== 'scene') return { scope_type: '' };
+    const sceneId = getConcreteSceneId();
+    return {
+      scope_type: 'scene',
+      ...(sceneId ? { scope_id: String(sceneId) } : {}),
+    };
+  };
   const emits = defineEmits<Emits>();
   const { t } = useI18n();
+  const { messageSuccess, messageWarn } = useMessage();
   const deDugRef = ref();
-  const isSameInitApiConfig = ref(true); // 是否与ApiConfig初始化数据相同
-  const isSameInitParamsConfig = ref(true); // 是否与ParamsConfig初始化数据相同
   const formRef = ref();
-  const initformData = ref();
-  const isSetConfigsSuccess = ref(false);
-  const editModeIseditInfo = ref(false); // 编辑模式是否编辑信息
   const resultConfigRef = ref();
   const paginationConfigRef = ref();
   const paramsConfigRef = ref();
@@ -339,7 +396,11 @@
       enable_grouping: true,
       enable_pagination: false,
       pagination_config: [] as Array<Record<string, unknown>>,
-      result_schema: undefined as { tree_data?: string | any[] | Record<string, unknown> } | undefined,
+      result_schema: undefined as {
+        tree_data?: string | any[] | Record<string, unknown>;
+        kind?: 'json' | 'files' | 'mixed';
+      } | undefined,
+      last_debug_execution_id: '' as string | undefined,
     },
   });
 
@@ -359,15 +420,27 @@
     }
     return apiVariablePositionList.value;
   });
-  // 获取参数名列表，供分页配置校验重名使用
-  const inputVariableNames = computed(() => {
-    const params = paramsConfigRef.value?.getData() || formData.value.input_variable || [];
-    return params.map((item: any) => item.raw_name).filter(Boolean);
+  const configuredInputVariable = (list: any[] = []) => list.filter((item) => {
+    const name = String(item?.var_name || item?.raw_name || '').trim();
+    if (name) return true;
+    const start = String(item?.split_config?.start_field || '').trim();
+    const end = String(item?.split_config?.end_field || '').trim();
+    return !!(start || end);
   });
+
+  // 未勾选参数设置时，不使用表单初始占位行
+  const readLiveParams = () => {
+    if (!isParams.value) return [];
+    const list = paramsConfigRef.value?.getData?.() || formData.value.input_variable || [];
+    return configuredInputVariable(list);
+  };
+
+  // 获取参数名列表，供分页配置校验重名使用
+  const inputVariableNames = computed(() => readLiveParams().map((item: any) => item.raw_name).filter(Boolean));
 
   // 获取查询输入设置中最后一条参数的传参方式，供分页设置新增行时作为 position 默认值
   const defaultPosition = computed(() => {
-    const params = paramsConfigRef.value?.getData() || formData.value.input_variable || [];
+    const params = readLiveParams();
     if (params.length > 0) {
       const lastParam = params[params.length - 1];
       return lastParam.position || 'query';
@@ -392,18 +465,194 @@
     },
   });
 
-  const isSuccess = ref(false);
-  const isDoneDeBug = ref(false);
-  // 编辑模式下，之前是否已设置过分页（用于回显时直接展示分页设置模块）
-  const hasInitPagination = ref(false);
-  // 编辑模式下，之前是否已设置过查询结果（一般编辑模式下都设置过，用于回显时直接展示查询结果设置模块）
-  const hasInitResultConfig = ref(false);
+  const responseConfig = ref(createResponseConfig());
+  const session = useExecutionSession(() => ({
+    api: formData.value.api_config,
+    params: readLiveParams(),
+    response: responseConfig.value,
+  }));
+  const {
+    changed: redebugHint,
+    processing: isDebugging,
+    done: isDoneDeBug,
+    success: isSuccess,
+    executionId: lastDebugExecutionId,
+  } = session;
+  const missingExecution = computed(() => isSuccess.value
+    && responseConfig.value.mode === 'async' && !lastDebugExecutionId.value);
+  const canSubmit = computed(() => isSuccess.value && !missingExecution.value);
+  watch(canSubmit, passed => emits('getIsDoneDeBug', passed), { immediate: true });
+  const responseFormError = ref('');
+  const debugAttempted = ref(false);
+  const fallbackTaskId = ref('');
+  let fallbackTaskIdTicket = 0;
+  const debugRecordShow = ref(false);
+  const debugRecordLoading = ref(false);
+  const debugDetailShow = ref(false);
+  const debugDetailLoading = ref(false);
+  const debugDetailError = ref('');
+  const activeDebugRecord = ref<HistoryRecord | null>(null);
+  let debugDetailTicket = 0;
+  const debugRecords = ref<HistoryRecord[]>([]);
+  const debugScene = computed(() => props.formDataConfig?.usage_scene || 'data_query');
+  const debugHistoryRecords = computed(() => debugRecords.value);
+  const debugReportShow = ref(false);
+  const debugPreviewFile = ref<ResultFile | null>(null);
+  const businessLabelCache = createGameBusinessLabelCache();
+  const businessLabels = businessLabelCache.labels;
+  const ensureBusinessLabels = () => {
+    const fields = collectGameBusinessFields(readLiveParams());
+    const uid = props.formDataConfig?.uid || '';
+    const scope = getSceneSystemParams();
+    const sceneId = toolManageScope === 'scene' ? getConcreteSceneId() : undefined;
+    businessLabelCache.ensure({
+      fields,
+      toolUid: uid,
+      locate: uid ? 'tool' : 'draft',
+      scopeType: scope.scope_type,
+      scopeId: scope.scope_id,
+      sceneId,
+    });
+  };
+  watch(
+    [debugRecordShow, debugDetailShow],
+    () => {
+      if (!debugRecordShow.value && !debugDetailShow.value) return;
+      ensureBusinessLabels();
+    },
+  );
+  watch(() => props.formDataConfig?.uid, () => {
+    businessLabelCache.reset();
+    if (debugRecordShow.value || debugDetailShow.value) ensureBusinessLabels();
+    loadFallbackTaskId();
+  });
+  watch(() => responseConfig.value.task_id_path, () => {
+    loadFallbackTaskId();
+  });
+  const openDebugDetail = async (record: HistoryRecord) => {
+    if (!record.id) return;
+    const ticket = debugDetailTicket + 1;
+    debugDetailTicket = ticket;
+    debugDetailShow.value = true;
+    debugDetailLoading.value = true;
+    debugDetailError.value = '';
+    try {
+      const detail = await ToolManageService.fetchExecutionDetail(record.id);
+      if (ticket !== debugDetailTicket) return;
+      const same = activeDebugRecord.value?.id === record.id ? activeDebugRecord.value : null;
+      activeDebugRecord.value = keepKnownTimes(mapExecution(detail), same);
+    } catch (error: any) {
+      if (ticket !== debugDetailTicket) return;
+      debugDetailError.value = error?.message || '任务详情读取失败';
+    } finally {
+      if (ticket === debugDetailTicket) debugDetailLoading.value = false;
+    }
+  };
+  const openDebugReport = (file: ResultFile) => {
+    debugPreviewFile.value = file;
+    debugReportShow.value = true;
+  };
+  watch(debugRecordShow, (show, _, onCleanup) => {
+    const uid = props.formDataConfig?.uid;
+    if (!show || !uid) return;
+    let active = true;
+    let timer = 0;
+    onCleanup(() => {
+      active = false;
+      window.clearTimeout(timer);
+    });
+
+    // 每次打开独立轮询，静默刷新不切换骨架，也不把列表摘要写入已打开的详情。
+    const load = async (silent = false) => {
+      if (!silent) debugRecordLoading.value = true;
+      try {
+        const data = await ToolManageService.fetchExecutions({
+          source: 'debug',
+          tool_uid: uid,
+          ...debugHistoryScope(),
+          page: 1,
+          page_size: 10,
+        });
+        if (!active) return;
+        const rows: Array<Record<string, any>> = Array.isArray(data?.results) ? data.results : [];
+        rows.forEach(row => publishExecutionDetail(row, executionListOrigin));
+        debugRecords.value = rows.map(mapExecution);
+      } catch (error: any) {
+        if (!active) return;
+        if (!silent) {
+          debugRecords.value = [];
+          if (error?.code !== 'CANCEL') messageWarn(error?.message || '调试记录读取失败');
+        }
+      } finally {
+        if (active) debugRecordLoading.value = false;
+      }
+      if (active && debugRecords.value.some(record => record.status === 'running')) {
+        timer = window.setTimeout(() => load(true), 5000);
+      }
+    };
+    load();
+  });
+  const stopExecutionSync = subscribeExecutionDetail((detail, origin) => {
+    if (origin === executionListOrigin) return;
+    const id = String(detail?.execution_id || '');
+    if (activeDebugRecord.value?.id === id) {
+      activeDebugRecord.value = keepKnownTimes(mapExecution(detail), activeDebugRecord.value);
+    }
+  });
+  watch(debugDetailShow, (show) => {
+    if (show) return;
+    debugDetailTicket += 1;
+    debugDetailLoading.value = false;
+    debugDetailError.value = '';
+  });
+  onBeforeUnmount(stopExecutionSync);
   // 只有在“触发重新调试前”才会缓存当前分页/查询结果配置
   const hasCachedOutputConfig = ref(false);
   const resultData = ref<Array<resultDataModel> | string>('');
+  const debugResultKind = ref<'' | 'json' | 'files' | 'mixed'>('');
+  const showSchemaPreview = computed(() => isSuccess.value && !!resultData.value
+    && (debugResultKind.value === 'json' || debugResultKind.value === 'mixed'));
   const isHeadersPass = ref(true);
   const isHeadersNoPassIndex = ref<number[]>([]);
-  const handlerOpenDeDugRef = () => {
+  const scrollToFirstInvalid = () => {
+    const run = (attempt: number) => {
+      nextTick(() => {
+        const root = document.querySelector('.create-tools-page');
+        if (!root) return;
+        const nodes = Array.from(root.querySelectorAll(
+          '.cell-error-icon, .selector-link-error, .var-name-rules, .var-split-rules, .default-value-box, .bk-form-item.is-error, .rules-header-key, .response-field.is-error, .response-form-error',
+        )) as HTMLElement[];
+        const first = nodes
+          .filter(node => node.getClientRects().length > 0)
+          .sort((left, right) => left.getBoundingClientRect().top - right.getBoundingClientRect().top)[0];
+        if (!first) {
+          if (attempt < 2) requestAnimationFrame(() => run(attempt + 1));
+          return;
+        }
+        const scroller = first.closest('.render-field') as HTMLElement | null;
+        if (scroller) {
+          const scrollerRect = scroller.getBoundingClientRect();
+          const targetRect = first.getBoundingClientRect();
+          if (targetRect.left < scrollerRect.left || targetRect.right > scrollerRect.right) {
+            scroller.scrollLeft += targetRect.left - scrollerRect.left - 24;
+          }
+        }
+        first.scrollIntoView({ behavior: 'auto', block: 'center', inline: 'nearest' });
+      });
+    };
+    run(0);
+  };
+
+  const handlerOpenDeDugRef = async () => {
+    if (isDebugging.value) {
+      deDugRef.value?.open(readLiveParams());
+      return;
+    }
+    let invalid = false;
+    if (props.validatePage) {
+      const pageValid = await Promise.resolve(props.validatePage()).then(() => true, () => false);
+      if (!pageValid) invalid = true;
+    }
     isHeadersPass.value = true;
     isHeadersNoPassIndex.value = [];
     // 判断 formData.value.api_config.headers中的key是否为空 isHeadersNoPassIndex 存储不为空的数组下标index
@@ -414,15 +663,26 @@
           isHeadersNoPassIndex.value.push(index);
         }
       });
-      return;
+      invalid = true;
     }
     if (paramsConfigRef.value?.validatePass()) {
+      invalid = true;
+    }
+    responseFormError.value = '';
+    const responseError = validateResponseConfig(responseConfig.value);
+    if (responseError) {
+      responseFormError.value = responseError;
+      invalid = true;
+    }
+    const formValid = formRef.value?.validate
+      ? await formRef.value.validate().then(() => true, () => false)
+      : true;
+    if (formValid === false) invalid = true;
+    if (invalid) {
+      scrollToFirstInvalid();
       return;
     }
-    formRef.value.validate().then(() => {
-      const paramsConfig =  paramsConfigRef.value?.getData() || [];
-      deDugRef.value?.init(paramsConfig);
-    });
+    deDugRef.value?.open(readLiveParams());
   };
 
   // 方法改变默认值
@@ -442,8 +702,6 @@
   };
   // 添加 headers
   const handleAddHeaders = () => {
-    isSuccess.value = false;
-    isDoneDeBug.value = false;
     formData.value.api_config.headers.push({
       key: '',
       value: '',
@@ -469,6 +727,7 @@
       ...(resultConfigFromRef || {}),
       ...(paginationData || {}),
       result_schema: {
+        ...(formData.value.output_config?.result_schema || {}),
         tree_data: formData.value.output_config?.result_schema?.tree_data,
       },
     };
@@ -477,6 +736,7 @@
   /** 调试成功后按新 schema diff：结构仍存在的配置保留，消失字段清除 */
   const reapplyAndDiffOutputConfig = (prevResultConfig: any, prevPaginationConfig: any) => {
     nextTick(() => {
+      if (!isSuccess.value) return;
       if (prevResultConfig) {
         resultConfigRef.value?.setConfigs(prevResultConfig);
       }
@@ -486,6 +746,7 @@
       // 等待 setConfigs 内部 nextTick 完成后再做字段 diff
       nextTick(() => {
         nextTick(() => {
+          if (!isSuccess.value) return;
           resultConfigRef.value?.deleteNotExistedFields?.();
           paginationConfigRef.value?.deleteNotExistedFields?.();
         });
@@ -493,63 +754,134 @@
     });
   };
 
-  // 调试
-  const handleDeBugDone = (res: any, isSucc: boolean) => {
-    // 调试失败：保留原调试结果与分页/查询结果配置，不清空
-    if (!isSucc) {
-      isSuccess.value = false;
-      isDoneDeBug.value = true;
-      isSameInitParamsConfig.value = false;
-      emits(
-        'getIsDoneDeBug',
-        isDoneDeBug.value,
-        editModeIseditInfo.value,
-        isSuccess.value,
-        isSameInitApiConfig.value && isSameInitParamsConfig.value,
-      );
-      return;
-    }
+  type ResultKind = 'json' | 'files' | 'mixed';
+  let pendingResult: { res: string; resultKind: ResultKind } | undefined;
+  const handleDebugStart = () => {
+    debugAttempted.value = true;
+    pendingResult = undefined;
+    cacheCurrentOutputConfig();
+    session.start();
+  };
 
-    // 重新调试成功后：把“重新调试前缓存”的配置回填（此时子组件刚挂载，需要 nextTick 后 set）
-    const cachedOutputConfig = formData.value.output_config || {};
-    const prevResultConfig = cachedOutputConfig.groups && Array.isArray(cachedOutputConfig.groups)
-      ? {
-        enable_grouping: !!cachedOutputConfig.enable_grouping,
-        groups: cachedOutputConfig.groups,
-      }
-      : null;
-    const prevPaginationConfig = (
-      cachedOutputConfig.pagination_config
-      && Array.isArray(cachedOutputConfig.pagination_config)
-    )
-      ? {
-        enable_pagination: !!cachedOutputConfig.enable_pagination,
-        pagination_config: cachedOutputConfig.pagination_config,
-      }
-      : null;
-    const hadPreviousConfig = !!(prevResultConfig || prevPaginationConfig);
-
-    resultData.value = res;
-    isSuccess.value = true;
-    isDoneDeBug.value = true;
-    isSameInitParamsConfig.value = true;
-    hasInitPagination.value = true;
-    hasInitResultConfig.value = true;
-
-    emits(
-      'getIsDoneDeBug',
-      isDoneDeBug.value,
-      editModeIseditInfo.value,
-      isSuccess.value,
-      isSameInitApiConfig.value && isSameInitParamsConfig.value,
-    );
-
-    // 有历史配置时：回填后按新返回结构 diff，仅删除已不存在的字段
-    if (hasCachedOutputConfig.value && hadPreviousConfig && (prevResultConfig || prevPaginationConfig)) {
-      reapplyAndDiffOutputConfig(prevResultConfig, prevPaginationConfig);
-      hasCachedOutputConfig.value = false;
+  const onDebugRecordShowChange = (show: boolean) => {
+    debugRecordShow.value = show;
+    if (!show) {
+      debugDetailShow.value = false;
+      debugReportShow.value = false;
     }
   };
+
+  const onDebugDetailShowChange = (show: boolean) => {
+    debugDetailShow.value = show;
+    if (!show) debugReportShow.value = false;
+  };
+
+  const readByPath = (payload: unknown, path: string) => path.split('.').filter(Boolean)
+    .reduce<unknown>((current, key) => {
+      if (!current || typeof current !== 'object') return undefined;
+      return (current as Record<string, unknown>)[key];
+    }, payload);
+
+  const parseMaybeJson = (payload: unknown) => {
+    if (typeof payload !== 'string') return payload;
+    try {
+      return JSON.parse(payload);
+    } catch {
+      return payload;
+    }
+  };
+
+  const extractTaskId = (detail: any, path: string) => {
+    const trimmed = path.trim();
+    if (!trimmed) return '';
+    const sources = [
+      detail?.upstream_response?.submit?.response,
+      detail?.submit_response,
+      detail?.submit_result,
+      detail?.result,
+    ];
+    for (const source of sources) {
+      const parsed = parseMaybeJson(source);
+      const value = readByPath(parsed, trimmed);
+      if (value === undefined || value === null || value === '' || typeof value === 'object') continue;
+      return String(value);
+    }
+    return '';
+  };
+
+  const loadFallbackTaskId = async () => {
+    const ticket = ++fallbackTaskIdTicket;
+    const path = responseConfig.value.task_id_path.trim();
+    // 路径一变就丢掉上一次按旧路径取出的任务 ID，避免弹窗继续回填。
+    fallbackTaskId.value = '';
+    const uid = props.formDataConfig?.uid;
+    if (!props.isEditMode || !uid || !path) {
+      return;
+    }
+    try {
+      const data = await ToolManageService.fetchExecutions({
+        source: 'debug',
+        tool_uid: uid,
+        ...debugHistoryScope(),
+        page: 1,
+        page_size: 20,
+      });
+      if (ticket !== fallbackTaskIdTicket) return;
+      const rows: Array<Record<string, any>> = Array.isArray(data?.results) ? data.results : [];
+      const succeeded = rows.filter(row => row?.status === 'succeeded' && row?.execution_id);
+      for (const row of succeeded) {
+        const detail = await ToolManageService.fetchExecutionDetail(String(row.execution_id));
+        if (ticket !== fallbackTaskIdTicket) return;
+        // 只按当前页面的任务 ID 取值路径读取，路径对不上就不回填。
+        const taskId = extractTaskId(detail, path);
+        if (taskId) {
+          fallbackTaskId.value = taskId;
+          return;
+        }
+      }
+    } catch {
+      if (ticket !== fallbackTaskIdTicket) return;
+      fallbackTaskId.value = '';
+    }
+  };
+
+  const handleDeBugDone = (
+    res: string,
+    isSucc: boolean,
+    executionId = '',
+    resultKind: ResultKind = 'json',
+  ) => {
+    if (isSucc) pendingResult = { res, resultKind };
+    session.finish(isSucc, executionId);
+    if (canSubmit.value) messageSuccess('调试成功');
+    if (isSucc) loadFallbackTaskId();
+  };
+
+  // 请求完成时可能已修改配置，只有回到发起调试的配置才可应用响应。
+  watch(isSuccess, (passed) => {
+    if (!passed || !pendingResult) return;
+    const { res, resultKind } = pendingResult;
+    pendingResult = undefined;
+    debugResultKind.value = resultKind;
+    resultData.value = resultKind === 'files' ? '' : res;
+    const previous = formData.value.output_config;
+    // 新响应不能继承旧树；没有 JSON 时也不存在可复用的分组或分页字段。
+    formData.value.output_config = {
+      ...previous,
+      ...(!previous || !resultData.value ? {
+        enable_grouping: false,
+        groups: [],
+        enable_pagination: false,
+        pagination_config: [],
+      } : {}),
+      result_schema: { kind: resultKind },
+    };
+
+    if (hasCachedOutputConfig.value && resultData.value) {
+      reapplyAndDiffOutputConfig(previous, previous);
+    }
+    hasCachedOutputConfig.value = false;
+  });
 
   const initResultConfig = (data: any) => {
     if (!data.output_config?.result_schema?.tree_data) {
@@ -559,38 +891,18 @@
     resultConfigRef.value?.setConfigs(data.output_config);
   };
 
-  /** 从已保存的 config 恢复调试成功态（新建/编辑步骤切换回第一步） */
+  /** 进入编辑页时只认详情里的已保存配置，不查询历史执行。 */
   const restoreDebugStateFromConfig = (data: any) => {
-    const hasSchema = !!data.output_config?.result_schema?.tree_data;
+    const output = data.output_config || {};
+    const schema = output.result_schema || {};
+    const savedKind = schema.kind === 'json' || schema.kind === 'files' || schema.kind === 'mixed' ? schema.kind : '';
+    const hasSchema = !!schema.tree_data || !!output.last_debug_execution_id || !!savedKind;
     if (!hasSchema) {
       return false;
     }
-    resultData.value = data.output_config.result_schema.tree_data;
-    hasInitResultConfig.value = true;
-    hasInitPagination.value = true;
-    isDoneDeBug.value = true;
-    isSuccess.value = true;
-    isSameInitParamsConfig.value = true;
-    editModeIseditInfo.value = false;
+    debugResultKind.value = savedKind || (schema.tree_data ? 'json' : '');
+    resultData.value = debugResultKind.value === 'files' ? '' : schema.tree_data;
     return true;
-  };
-
-  /** 标记需重新调试：保留已缓存的 output_config，隐藏结果区并通知父级禁用下一步/提交 */
-  const applyNeedsRedebugState = () => {
-    hasInitPagination.value = false;
-    hasInitResultConfig.value = false;
-    isSuccess.value = false;
-    isDoneDeBug.value = false;
-    isSameInitApiConfig.value = false;
-    isSameInitParamsConfig.value = false;
-    editModeIseditInfo.value = true;
-    emits(
-      'getIsDoneDeBug',
-      false,
-      true,
-      false,
-      false,
-    );
   };
 
   const restorePaginationConfig = (data: any) => {
@@ -610,114 +922,72 @@
     isHeadersNoPassIndex.value = [];
   };
 
-  // 参数配置改变；needsRedebug 为 true 时表示接口相关参数发生实质变更，需重新调试
-  const handleParamsConfigChange = (needsRedebug: boolean) => {
-    isSameInitParamsConfig.value = !needsRedebug;
-
-    if (!needsRedebug) {
-      editModeIseditInfo.value = false;
-      emits(
-        'getIsDoneDeBug',
-        isDoneDeBug.value,
-        false,
-        isSuccess.value,
-        isSameInitApiConfig.value && isSameInitParamsConfig.value,
-      );
-      return;
-    }
-
-    // 需重新调试时：缓存当前配置，但先隐藏分页/查询结果区块（等待成功后再展示并 diff）
-    cacheCurrentOutputConfig();
-    applyNeedsRedebugState();
-  };
-
-  // 判断是否只是改变了headers的description字段
-  const isOnlyHeadersDescriptionChanged = (newValue: any, initValue: any): boolean => {
-    if (!initValue) return false;
-
-    // 比较除了headers之外的所有字段
-    const newConfigWithoutHeaders = { ...newValue };
-    const initConfigWithoutHeaders = { ...initValue };
-    delete newConfigWithoutHeaders.headers;
-    delete initConfigWithoutHeaders.headers;
-
-    if (JSON.stringify(newConfigWithoutHeaders) !== JSON.stringify(initConfigWithoutHeaders)) {
-      return false;
-    }
-
-    // 比较headers数组的长度
-    if (newValue.headers?.length !== initValue.headers?.length) {
-      return false;
-    }
-
-    // 比较headers数组中每一项的key和value，忽略description
-    return newValue.headers.every((newHeader: any, index: number) => {
-      const initHeader = initValue.headers[index];
-      if (!initHeader) return false;
-      return newHeader.key === initHeader.key && newHeader.value === initHeader.value;
-    });
-  };
-
-  watch(() => formData.value.api_config, (newValue) => {
-    if (isSetConfigsSuccess.value) {
-      // 判断 newValue 与 initformData.value 是否完全相同
-      if (initformData.value && JSON.stringify(newValue) === JSON.stringify(initformData.value.api_config)) {
-        editModeIseditInfo.value = false;
-        isSameInitApiConfig.value = true;
-        emits(
-          'getIsDoneDeBug',
-          isDoneDeBug.value,
-          false,
-          isSuccess.value,
-          isSameInitApiConfig.value && isSameInitParamsConfig.value,
-        );
-        return;
-      }
-
-      // 如果只是改变了 headers 的 description，那么不需要重新调试
-      if (isOnlyHeadersDescriptionChanged(newValue, initformData.value?.api_config)) {
-        isSameInitApiConfig.value = true;
-        editModeIseditInfo.value = false;
-        emits(
-          'getIsDoneDeBug',
-          isDoneDeBug.value,
-          false,
-          isSuccess.value,
-          isSameInitApiConfig.value && isSameInitParamsConfig.value,
-        );
-        return;
-      }
-
-      // 仅在初始化完成后，api 配置发生实质变更才需要重置调试状态
-      // 保留分页/查询结果配置，待重新调试成功后再按 schema diff
+  watch(redebugHint, (changed) => {
+    responseFormError.value = '';
+    if (changed) {
       cacheCurrentOutputConfig();
-      applyNeedsRedebugState();
+    } else if (isSuccess.value && hasCachedOutputConfig.value) {
+      const output = formData.value.output_config;
+      reapplyAndDiffOutputConfig(output, output);
+      hasCachedOutputConfig.value = false;
     }
-  }, {
-    deep: true,
   });
+
+  const packLiveConfig = () => {
+    const live = JSON.parse(JSON.stringify(formData.value));
+    live.input_variable = readLiveParams();
+    live.response_config = JSON.parse(JSON.stringify(responseConfig.value));
+    return packApiToolConfig(live, lastDebugExecutionId.value);
+  };
+
+  /** 调试和试发读取当前分页草稿，只把完整配置发给后端。 */
+  const packDebugConfig = () => {
+    const live = JSON.parse(JSON.stringify(formData.value));
+    live.input_variable = readLiveParams();
+    live.response_config = JSON.parse(JSON.stringify(responseConfig.value));
+    const paginationData = paginationConfigRef.value?.getPaginationConfig?.();
+    if (paginationData) {
+      live.output_config = {
+        ...(live.output_config || {}),
+        ...paginationData,
+      };
+    }
+    return sanitizePaginationForDebug(packApiToolConfig(live, lastDebugExecutionId.value));
+  };
+
+  const sendSampleRequest = async (payload?: { stage?: 'submit' | 'poll'; taskId?: string; values?: Record<string, unknown> }) => {
+    if (payload?.stage === 'poll') {
+      const error = validatePollSampleConfig(responseConfig.value, payload.taskId || '');
+      if (error) {
+        responseFormError.value = error;
+        return;
+      }
+    }
+    return deDugRef.value?.requestSample(readLiveParams(), payload);
+  };
 
   onMounted(() => {
     fetchGlobalChoices();
-    // 初始化调试结果
-    if (!props.isEditMode) {
-      emits('getIsDoneDeBug', false, false, false,  isSameInitApiConfig.value && isSameInitParamsConfig.value);
-    }
   });
   defineExpose<Exposes>({
     // 提交获取字段
     getFields() {
-      if (paramsConfigRef.value?.getData) {
-        formData.value.input_variable = paramsConfigRef.value.getData();
+      if (debugResultKind.value) {
+        formData.value.output_config = {
+          ...(formData.value.output_config || {}),
+          result_schema: {
+            ...(formData.value.output_config?.result_schema || {}),
+            kind: debugResultKind.value,
+          },
+        };
       }
-
       const existingOutput = formData.value.output_config;
       const resultConfigFromRef = resultConfigRef.value?.handleGetResultConfig?.();
       const paginationData = paginationConfigRef.value?.getPaginationConfig?.();
 
       // 步骤切换后子组件尚未挂载时，保留 formData 中已缓存的 output_config
       if (!resultConfigFromRef && !paginationData && existingOutput?.result_schema?.tree_data) {
-        return formData.value;
+        return packLiveConfig();
       }
 
       let treeData = existingOutput?.result_schema?.tree_data;
@@ -738,27 +1008,29 @@
       }
 
       formData.value.output_config = {
+        ...existingOutput,
         ...(resultConfigFromRef || {}),
         ...(paginationData || {
           enable_pagination: existingOutput?.enable_pagination || false,
           pagination_config: existingOutput?.pagination_config || [],
         }),
         result_schema: {
+          ...(existingOutput?.result_schema || {}),
           tree_data: treeData,
         },
       };
-      return formData.value;
+      return packLiveConfig();
     },
-    setConfigs(data: any, options?: SetConfigsOptions) {
+    setConfigs(data: any) {
       if (!data) return;
-      const needsRedebug = !!options?.needsRedebug;
       isParams.value = false;
       nextTick(() => {
         if (data.api_config) {
           formData.value.api_config = data.api_config;
         }
         isParams.value = data.input_variable?.length > 0;
-        formData.value.input_variable = data.input_variable;
+        responseConfig.value = readResponseConfig(data);
+        formData.value.input_variable = unpackInputVariables(data.input_variable || [], data);
         formData.value.output_config = data.output_config;
         if (formData.value.api_config.auth_config.method === 'none') {
           formData.value.api_config.auth_config.config = {
@@ -780,51 +1052,37 @@
           }
         });
 
-        // 需重新调试时：保留 output_config 供再次调试后 diff，但不恢复为调试成功
-        if (needsRedebug) {
-          hasCachedOutputConfig.value = !!data.output_config?.result_schema?.tree_data;
-          applyNeedsRedebugState();
-          setTimeout(() => {
-            initformData.value = JSON.parse(JSON.stringify(formData.value));
-            isSetConfigsSuccess.value = true;
-          }, 0);
-          return;
-        }
-
-        // 新建/编辑：若已有调试结果 schema，恢复调试态与结果配置区块
         const hasRestoredDebug = restoreDebugStateFromConfig(data);
-
-        setTimeout(() => {
-          emits(
-            'getIsDoneDeBug',
-            isDoneDeBug.value,
-            editModeIseditInfo.value,
-            isSuccess.value,
-            isSameInitApiConfig.value && isSameInitParamsConfig.value,
-          );
-          initformData.value = JSON.parse(JSON.stringify(formData.value));
-          isSetConfigsSuccess.value = true;
-        }, 0);
-
-        // 等待 v-if 控制的 result-config / pagination-config 挂载后再回填
-        if (hasRestoredDebug) {
+        // 参数组件在 mounted 中归一化参数，待其就绪后再建立详情基准。
+        nextTick(() => {
+          session.restore(hasRestoredDebug, data.output_config?.last_debug_execution_id);
+          loadFallbackTaskId();
+          if (!hasRestoredDebug) return;
           nextTick(() => {
-            nextTick(() => {
-              initResultConfig(data);
-              restorePaginationConfig(data);
-            });
+            initResultConfig(data);
+            restorePaginationConfig(data);
           });
-        }
+        });
       });
     },
-    getDebugResult() {
-      return {
-        isDoneDeBug: isDoneDeBug.value,
-        isSuccess: isSuccess.value,
-      };
-    },
+    canSubmit: () => canSubmit.value,
     validate() {
-      // 校验分页配置
+      if (!canSubmit.value) {
+        messageWarn(isDoneDeBug.value && !isSuccess.value ? t('接口调试失败') : t('请先进行接口调试'));
+        return false;
+      }
+      responseFormError.value = '';
+      const responseError = validateResponseConfig(responseConfig.value);
+      if (responseError) {
+        responseFormError.value = responseError;
+        return false;
+      }
+      const dynamicError = validateDynamicFields(readLiveParams());
+      if (dynamicError) {
+        responseFormError.value = dynamicError;
+        return false;
+      }
+      if (paramsConfigRef.value?.validatePass?.()) return false;
       if (paginationConfigRef.value?.validate) {
         return paginationConfigRef.value.validate();
       }

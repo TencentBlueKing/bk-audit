@@ -21,64 +21,36 @@
     quick-close
     :title="t('接口调试')"
     transfer
-    :width="600"
-    @close="handleClose">
-    <div class="info debug-block">
-      <div class="title">
-        {{ t('请求信息') }}
-      </div>
-      <div class="info-concent">
-        <!-- <div class="left"> -->
-        <div class="info-concent-item">
-          <div class="info-concent-item-left">
-            URL:
-          </div>
-          <div class="info-concent-item-value">
-            {{ apiConfig.url }}
-          </div>
+    :width="640">
+    <div
+      ref="debugShellRef"
+      class="debug-shell"
+      :class="{ 'is-response-open': responseOpen }">
+    <div class="debug-body">
+      <div class="request-panel">
+        <div class="request-row">
+          <span>URL：</span>
+          <span>{{ displayApi.url || '--' }}</span>
         </div>
-        <div class="info-concent-item">
-          <div class="info-concent-item-left">
-            {{ t('请求方法') }}:
-          </div>
-          <div class="info-concent-item-value">
-            {{ apiConfig.method }}
-          </div>
+        <div class="request-row">
+          <span>请求方法：</span>
+          <span>{{ displayApi.method || '--' }}</span>
         </div>
-        <div class="info-concent-item">
-          <div class="info-concent-item-left">
-            {{ t('认证方式') }}:
-          </div>
-          <div class="info-concent-item-value">
-            {{ getMethodText(apiConfig.auth_config.method) }}
-          </div>
+        <div class="request-row">
+          <span>认证方式：</span>
+          <span>{{ authLabel }}</span>
         </div>
-        <div class="info-concent-item">
-          <div class="info-concent-item-left">
-            {{ t('请求头') }}:
-          </div>
-          <div class="info-concent-item-value">
-            <div v-if="apiConfig.headers.length === 0">
-              --
-            </div>
-            <div v-else>
-              <div
-                v-for="(item, index) in apiConfig.headers"
-                :key="index">
-                <div class="item-headers-item">
-                  {{ item.key || "--" }} = {{ item.value || "--" }}
-                </div>
-              </div>
-            </div>
-          </div>
+        <div class="request-row">
+          <span>请求头：</span>
+          <span>服务端配置</span>
         </div>
-      </div>
-    </div>
-    <div class="params debug-block">
-      <div
-        v-if="isParams"
-        class="title">
-        {{ t('接口参数') }}
+        <div
+          v-for="item in pollExtras || []"
+          :key="item.name"
+          class="request-row">
+          <span>{{ item.name }}：</span>
+          <span>{{ item.value || '--' }}（轮询请求）</span>
+        </div>
       </div>
       <bk-form
         v-if="isParams"
@@ -87,11 +59,12 @@
         form-type="vertical"
         :model="formModel"
         :rules="rules">
-        <span
+        <template
           v-for="(item, index) in list"
           :key="index">
           <bk-form-item
             v-if="handleIsShow(item.is_show)"
+            :class="{ 'is-error': debugErrors[item.raw_name] }"
             :property="item.raw_name"
             :required="item.required === 'true'">
             <template
@@ -100,35 +73,40 @@
                 v-if="item.description !== ''"
                 placement="top"
                 theme="dark">
-                <span class="dashed-underline">{{ item.display_name === '' ? item.var_name
-                  : `${item.display_name}(${item.var_name})` }}</span>
+                <span class="dashed-underline">{{ fieldLabel(item) }}</span>
                 <template #content>
                   <div>{{ t(item.description) }}</div>
                 </template>
               </bk-popover>
-              <span v-if="item.description ===''">{{ item.display_name === '' ? item.var_name
-                : `${item.display_name}(${item.var_name})` }}</span>
+              <span v-if="item.description ===''">{{ fieldLabel(item) }}</span>
             </template>
             <span>
               <bk-input
                 v-if="item.field_category == 'number_input'"
                 v-model="formModel[item.raw_name]"
                 clearable
+                :disabled="processing"
                 type="number" />
               <audit-user-selector-tenant
-                v-else-if="item.field_category === 'person_select'"
+                v-else-if="item.field_category === 'person_select'
+                  || item.field_category === 'single_person_select'"
                 v-model="formModel[item.raw_name]"
-                allow-create />
+                allow-create
+                :is-disabled="processing"
+                :multiple="item.field_category !== 'single_person_select'"
+                placeholder="请选择人员"
+                @change="() => syncLinkedValue(item.raw_name)" />
               <div
                 v-else-if="item.field_category === 'time_range_select' || item.field_category === 'time-ranger'"
                 @mouseenter.stop="handleMouseEnterTimeRange(item.raw_name)"
                 @mouseleave.stop="handleMouseLeaveTimeRange">
 
-                <date-picker
+                <tool-time-range-picker
                   v-model="formModel[item.raw_name]"
+                  :disabled="processing"
                   style="width: 100%" />
                 <audit-icon
-                  v-show="MouseEnterTimeRange === item.raw_name && formModel[item.raw_name].length > 0"
+                  v-show="!processing && MouseEnterTimeRange === item.raw_name && formModel[item.raw_name].length > 0"
                   class="delete-fill-btn"
                   type="delete-fill"
                   @click.stop="handleDeleteTimeRange(item.raw_name)" />
@@ -139,56 +117,202 @@
                 v-model="formModel[item.raw_name]"
                 append-to-body
                 clearable
+                :disabled="processing"
                 style="width: 100%"
                 type="datetime" />
+              <game-linked-select
+                v-else-if="item.field_category === 'game_business' || item.field_category === 'game_account'"
+                v-model="formModel[item.raw_name]"
+                :binding="item.selector_binding"
+                :disabled="processing"
+                :field-category="item.field_category"
+                locate="draft"
+                :peers="debugPeers"
+                :self-key="item.raw_name"
+                @update:model-value="() => syncLinkedValue(item.raw_name)" />
               <bk-input
                 v-else
                 v-model="formModel[item.raw_name]"
-                clearable />
+                clearable
+                :disabled="processing" />
             </span>
+            <div
+              v-if="debugErrors[item.raw_name]"
+              class="debug-field-error">
+              {{ debugErrors[item.raw_name] }}
+            </div>
           </bk-form-item>
-        </span>
+        </template>
       </bk-form>
-      <bk-button
-        theme="primary"
-        @click="handleDebug">
-        {{ t('调试') }}
-      </bk-button>
+      <div
+        v-if="hiddenDefaultError"
+        class="debug-field-error is-static">
+        {{ hiddenDefaultError }}
+      </div>
+      <div class="debug-actions">
+        <span
+          class="debug-action-wrap"
+          :class="{ 'is-busy': processing }">
+          <bk-button
+            class="debug-submit"
+            :class="{ 'is-busy': processing }"
+            :loading="processing"
+            theme="primary"
+            @click="handleDebug">
+            {{ t('调试') }}
+          </bk-button>
+        </span>
+        <bk-button
+          class="w88"
+          :disabled="processing"
+          @click="handleReset">
+          {{ t('重置') }}
+        </bk-button>
+      </div>
     </div>
-    <div class="info result-panel">
-      <div class="title">
-        {{ t('响应结果') }}
+    <div
+      class="response-panel"
+      :class="responseOpen ? 'is-open' : 'is-collapsed'">
+      <div
+        class="response-head"
+        @click="toggleResponse">
+        <span class="response-head-title">
+          <audit-icon
+            :class="{ 'is-collapsed': !responseOpen }"
+            type="angle-fill-down" />
+          {{ t('响应结果') }}
+        </span>
+        <button
+          v-if="canCopy"
+          class="response-copy is-ready"
+          type="button"
+          @click.stop="copyResult">
+          <audit-icon type="copy" />
+          复制
+        </button>
       </div>
       <div
-        v-if="!isErr && (isNoSuccess || isNOJson)"
-        class="err">
-        <audit-icon
-          class="alert"
-          type="alert" />
-        <span>{{ t( isNOJson ? '工具目前仅支持解析Json格式的数据' : '工具调试接口失败') }}</span>
-      </div>
-      <div
-        v-if="isDebug && parsedResult !== undefined"
-        class="json-scroll">
-        <div class="result">
-          <pre class="json-result">
-            <json-viewer
-              copyable
-              :expand-depth="99"
-              theme="jv-light"
-              :value="parsedResult" />
-          </pre>
+        v-show="responseOpen"
+        class="response-body">
+        <div
+          v-if="responsePhase === 'empty'"
+          class="response-state">
+          <img
+            alt=""
+            class="response-empty-image"
+            src="/images/not-data.png">
+          <div class="response-empty-title">
+            暂无响应结果
+          </div>
+          <div class="response-empty-desc">
+            请输入请求参数后点击「调试」按钮出调试结果
+          </div>
+        </div>
+        <div
+          v-else-if="responsePhase === 'settled-empty'"
+          class="response-state">
+          <img
+            alt=""
+            class="response-empty-image"
+            src="/images/not-data.png">
+          <div class="response-empty-title">
+            暂无响应结果
+          </div>
+        </div>
+        <div
+          v-else-if="responsePhase === 'processing'"
+          class="response-state">
+          <audit-icon
+            class="response-spinner"
+            type="loading" />
+          <div class="response-process-title">
+            调试中
+          </div>
+          <div
+            v-if="runningExecutionId"
+            class="response-process-desc">
+            系统会定时查询任务状态，完成后在这里显示结果
+          </div>
+        </div>
+        <div
+          v-else-if="responsePhase === 'failed'"
+          class="response-fail">
+          <div class="response-state">
+            <div class="response-fail-mark">
+              <span>×</span>
+            </div>
+            <div class="response-fail-title">
+              调试失败
+            </div>
+            <div class="response-fail-desc">
+              {{ failReason }}
+            </div>
+          </div>
+          <div
+            v-if="failureBody"
+            class="json-view">
+            <!-- eslint-disable-next-line vue/html-indent -->
+            <pre class="json-code"><span
+              v-for="(seg, index) in failureSegments"
+              :key="index"
+              :class="seg.kind">{{ seg.text }}</span></pre>
+          </div>
+        </div>
+        <div
+          v-else-if="responsePhase === 'json'"
+          class="json-view">
+          <!-- eslint-disable-next-line vue/html-indent -->
+          <pre class="json-code"><span
+            v-for="(seg, index) in jsonSegments"
+            :key="index"
+            :class="seg.kind">{{ seg.text }}</span></pre>
+        </div>
+        <div
+          v-else-if="responsePhase === 'files'"
+          class="response-files">
+          <div
+            v-for="file in resultFiles"
+            :key="file.id"
+            class="response-file"
+            :class="{ 'is-download': !file.previewable }"
+            @click="file.previewable && openReport(file)">
+            <div class="response-file-main">
+              <div class="response-file-name">
+                <show-tooltips-text :data="file.name" />
+              </div>
+              <div
+                v-if="file.description"
+                class="response-file-desc">
+                <show-tooltips-text :data="file.description" />
+              </div>
+            </div>
+            <audit-icon
+              v-if="file.previewable"
+              class="response-file-arrow"
+              type="angle-line-up" />
+            <button
+              v-else
+              class="response-file-download"
+              :disabled="downloadingId === file.id"
+              type="button"
+              @click.stop="downloadFile(file)">
+              <audit-icon type="download" />
+              下载
+            </button>
+          </div>
         </div>
       </div>
-      <bk-exception
-        v-if="isErr && (!isNoSuccess && !isNOJson)"
-        :description="t('数据查询失败')"
-        type="500" />
     </div>
+    </div>
+    <report-preview-drawer
+      :file="previewFile"
+      :is-show="reportShow"
+      @update:is-show="reportShow = $event" />
   </bk-sideslider>
 </template>
 <script setup lang="ts">
-  import { computed, ref } from 'vue';
+  import { cloneDeep } from 'lodash';
+  import { computed, nextTick, onUnmounted, ref, watch } from 'vue';
   import { useI18n } from 'vue-i18n';
 
   import ToolManageService from '@service/tool-manage';
@@ -199,6 +323,22 @@
 
   import useMessage from '@/hooks/use-message';
   import useRequest from '@/hooks/use-request';
+
+  import { getConcreteSceneId } from '@utils/assist/scene-system-params';
+
+  import { useToolManageContext } from '@views/tool-manage-shared/context';
+
+  import ShowTooltipsText from '@components/show-tooltips-text/index.vue';
+
+  import GameLinkedSelect from '@views/tools/api-tool/components/game-linked-select.vue';
+  import ReportPreviewDrawer from '@views/tools/api-tool/components/report-preview-drawer.vue';
+  import ToolTimeRangePicker from '@views/tools/api-tool/components/tool-time-range-picker.vue';
+  import { getSearchItemDefaultValue } from '@views/tools/tools-square/utils/search-item-default';
+  import { formatTimeRangeFieldLabel, isTimeRangeCategory } from '@views/tools/tools-square/utils/time-range-value';
+  import { attachmentsToFiles, isRunningStatus, saveAttachment } from '@views/tools/api-tool/execution-map';
+  import { publishExecutionDetail } from '@views/tools/api-tool/execution-sync';
+  import { clearDownstream } from '@views/tools/api-tool/selector-link';
+  import { type ResultFile } from '@views/tools/api-tool/ui-extension';
 
   interface FormItem {
     display_name: string;
@@ -211,54 +351,79 @@
     raw_name: string;
     is_show: boolean | string;
     position: string;
+    split_config?: {
+      start_field?: string;
+      end_field?: string;
+      start_display_name?: string;
+      end_display_name?: string;
+    };
+    start_display_name?: string;
+    end_display_name?: string;
+    selector_binding?: { mode?: 'all' | 'by_person'; source_raw_name?: string };
   }
+
+  const fieldLabel = (item: FormItem) => {
+    if (isTimeRangeCategory(item.field_category)) {
+      return formatTimeRangeFieldLabel(item) || item.display_name || item.var_name || item.raw_name;
+    }
+    return item.display_name === '' ? item.var_name : `${item.display_name}(${item.var_name})`;
+  };
   interface Props {
     apiConfig: Record<string, any>,
+    configChanged: boolean,
     isParams: boolean,
     authList:Array<{
       id: string,
       name: string
     }>,
-    isSuccess: boolean
+    responseMode?: 'sync' | 'async',
+    toolUid?: string,
+    getDraftConfig?: () => Record<string, any>,
+    pollExtras?: Array<{ name: string; value: string }>,
   }
   interface Exposes {
-    init: (data: FormItem[]) => void;
+    open: (data: FormItem[]) => void;
+    requestSample: (data: FormItem[], payload?: { stage?: 'submit' | 'poll'; taskId?: string; values?: Record<string, unknown> }) => Promise<unknown> | undefined;
   }
 
   interface Emits {
-    (e: 'deBugDone', id: string, is: boolean): void
+    (e: 'deBugDone', result: string, is: boolean, executionId?: string, resultKind?: 'json' | 'files' | 'mixed'): void;
+    (e: 'debugStart'): void;
   }
 
   const props = defineProps<Props>();
+  const toolManageScope = useToolManageContext().scope;
   const emits = defineEmits<Emits>();
-  const isErr = ref(false);
   const isNoSuccess = ref(false);
-  const isDebug = ref(false);
+  const failureMessage = ref('');
   const isNOJson = ref(false);
   const { t } = useI18n();
-  const { messageSuccess } = useMessage();
+  const { messageSuccess, messageError, messageWarn } = useMessage();
+  const responseOpen = ref(false);
+  const responsePhases = ['empty', 'settled-empty', 'processing', 'failed', 'json', 'files'] as const;
+  const responsePhase = ref<(typeof responsePhases)[number]>('empty');
+  let debugSeq = 0;
+  const resultFiles = ref<ResultFile[]>([]);
+  let pollTimer = 0;
+  const processing = ref(false);
+  const runningExecutionId = ref('');
+  const reportShow = ref(false);
+  const previewFile = ref<ResultFile | null>(null);
   const formRef = ref();
+  const debugShellRef = ref<HTMLElement>();
   const isShow = ref(false);
   const formModel = ref<Record<string, any>>({});
+  // 只保留本次编辑中实际发送过的值，不缓存关闭抽屉前未发送的修改。
+  const lastDebugValues = new Map<string, { type: string; value: unknown }>();
+  const displayApi = ref<{ url?: string; method?: string; authMethod?: string }>({});
+  let viewingExecution = false;
   const rules = ref({});
 
   const list = ref<FormItem[]>([]);
 
   const result = ref();
-  // 只在响应字符串变化时解析一次。模板里每次 JSON.parse 都会换成新对象，
-  // json-viewer 会整树重绘，侧栏测高跟着来回跳。
-  const parsedResult = computed(() => {
-    const raw = result.value;
-    if (raw === null || raw === undefined || raw === '') return undefined;
-    try {
-      return JSON.parse(raw);
-    } catch {
-      return undefined;
-    }
-  });
   const MouseEnterTimeRange = ref<string| null>(null);
 
-  const getMethodText = (method: string) => props.authList?.find(item => item.id === method)?.name;
   const handleMouseEnterTimeRange = (e: string) => {
     MouseEnterTimeRange.value = e;
   };
@@ -270,26 +435,41 @@
   const handleDeleteTimeRange = (rawName: string) => {
     formModel.value[rawName] = [];
   };
-  const {
-    run: fetchToolsDebug,
-  } = useRequest(ToolManageService.fetchToolsDebug, {
-    defaultValue: {},
-    onSuccess: () => {
-    },
-  });
+  const { run: fetchToolsDebug } = useRequest(ToolManageService.fetchToolsDebug, { defaultValue: {} });
+  const { run: fetchSample } = useRequest(ToolManageService.fetchToolsDebug, { defaultValue: {} });
 
   const handleIsShow = (val: boolean | string) => val === true || val === 'true';
   // 处理表单字段值转换
-  const processFieldValue = (field: FormItem) => {
-    const value = formModel.value[field.raw_name];
-
+  const processFieldValue = (field: FormItem, value: any) => {
     if (field.field_category === 'time_range_select' || field.field_category === 'time-ranger') {
       const date = new DateRange(value, 'YYYY-MM-DD HH:mm:ss', window.timezone);
+      const start = date.startDate?.valueOf();
+      const end = date.endDate?.valueOf();
+      if (typeof start === 'number' && typeof end === 'number') {
+        return [Math.trunc(start), Math.trunc(end)];
+      }
       return [date.startDisplayText, date.endDisplayText];
     }
 
     if (field.field_category === 'time_select' || field.field_category === 'time-picker') {
       return formatDate(value);
+    }
+    if (field.field_category === 'number_input') {
+      if (value === '' || value === null || value === undefined) return value;
+      const numeric = typeof value === 'number' ? value : Number(value);
+      return Number.isFinite(numeric) ? numeric : value;
+    }
+    if (field.field_category === 'single_person_select') {
+      const one = Array.isArray(value) ? value[0] : value;
+      if (!one) return '';
+      if (typeof one === 'string') return one;
+      return one.id
+        || one.bk_username
+        || one.username
+        || one.login_name
+        || one.name
+        || one.display_name
+        || '';
     }
     if (field.field_category === 'person_select') {
       let arr: any[] = [];
@@ -317,120 +497,949 @@
   };
 
   // 构建调试请求参数
-  const buildDebugParams = () => list.value.map(field => ({
-    raw_name: field.raw_name,
-    value: processFieldValue(field),
-  }));
+  const buildDebugParams = (fields: FormItem[], values: Record<string, any>) => fields.flatMap((field) => {
+    const value = processFieldValue(field, values[field.raw_name]);
+    if (!isParamRequired(field.required) && isBlankValue(value)) return [];
+    return [{ raw_name: field.raw_name, value }];
+  });
 
-  // 处理调试响应结果
+  const toPrettyJson = (payload: unknown) => {
+    if (typeof payload === 'string') {
+      try {
+        return JSON.stringify(JSON.parse(payload), null, 2);
+      } catch {
+        return payload;
+      }
+    }
+    try {
+      return JSON.stringify(payload ?? {}, null, 2);
+    } catch {
+      return String(payload);
+    }
+  };
+
+  const finishSuccess = (payload: unknown, executionId = '') => {
+    runningExecutionId.value = '';
+    isNoSuccess.value = false;
+    isNOJson.value = false;
+    failureMessage.value = '';
+    processing.value = false;
+    result.value = toPrettyJson(payload ?? {});
+    const hasJson = payload !== undefined && payload !== null && payload !== ''
+      && !(typeof payload === 'object' && !Array.isArray(payload) && Object.keys(payload as object).length === 0)
+      && !(Array.isArray(payload) && payload.length === 0);
+    responsePhase.value = !hasJson && resultFiles.value.length === 0
+      ? 'settled-empty'
+      : (resultFiles.value.length ? 'files' : 'json');
+    if (!hasJson && resultFiles.value.length === 0) result.value = '';
+    const resultKind = resultFiles.value.length ? (hasJson ? 'mixed' : 'files') : 'json';
+    emits('deBugDone', result.value, true, executionId, resultKind);
+  };
+
+  const finishFailure = (reason: string) => {
+    runningExecutionId.value = '';
+    processing.value = false;
+    isNoSuccess.value = false;
+    failureMessage.value = '';
+    responsePhase.value = 'failed';
+    result.value = reason;
+    emits('deBugDone', '', false);
+  };
+
+  const pollExecution = async (executionId: string) => {
+    const seq = debugSeq;
+    window.clearTimeout(pollTimer);
+    try {
+      const detail = await ToolManageService.fetchExecutionDetail(executionId);
+      if (seq !== debugSeq) return;
+      resultFiles.value = attachmentsToFiles(detail?.attachments || []);
+      // 仅向历史视图广播本次任务；历史视图的查询不能反向驱动编辑态。
+      publishExecutionDetail(detail);
+      if (!processing.value) return;
+      if (isRunningStatus(detail?.status)) {
+        responsePhase.value = 'processing';
+        processing.value = true;
+        pollTimer = window.setTimeout(() => {
+          if (seq !== debugSeq) return;
+          pollExecution(executionId);
+        }, 5000);
+        return;
+      }
+      if (detail?.status === 'succeeded') {
+        finishSuccess(detail.result, executionId);
+        return;
+      }
+      finishFailure(detail?.message || '调试失败');
+    } catch (error: any) {
+      if (seq !== debugSeq) return;
+      finishFailure(error?.message || '调试记录读取失败');
+    }
+  };
+
   const handleDebugResponse = (res: any) => {
+    const body = res?.data || {};
+    if (body.execution_id && (body.response_mode === 'async' || isRunningStatus(body.status))) {
+      runningExecutionId.value = body.execution_id;
+      responsePhase.value = 'processing';
+      processing.value = true;
+      pollExecution(body.execution_id);
+      return;
+    }
     if (res && res.data) {
       switch (res.data.err_type) {
       case 'non_json_response':
-        isErr.value = false;
         isNoSuccess.value = false;
         isNOJson.value = true;
-        result.value = JSON.stringify(res.data);
+        failureMessage.value = '';
+        processing.value = false;
+        result.value = toPrettyJson(res.data);
+        responsePhase.value = 'failed';
         emits('deBugDone', '', false);
         break;
       case 'request_error':
-        isErr.value = true;
-        isNoSuccess.value = false;
-        isNOJson.value = false;
-        emits('deBugDone', '', false);
+        finishFailure('请求失败');
         break;
       case 'none':
         if (res.data.status_code !== 200) {
-          isErr.value = false;
           isNoSuccess.value = true;
           isNOJson.value = false;
-          result.value = JSON.stringify(res.data.result);
+          processing.value = false;
+          const upstreamText = [res?.message, res.data?.message]
+            .find(item => typeof item === 'string' && item.trim()) || '';
+          failureMessage.value = upstreamText || '工具调试接口失败';
+          result.value = toPrettyJson(res.data);
+          responsePhase.value = 'failed';
           emits('deBugDone', '', false);
         } else {
-          messageSuccess('调试成功');
-          isErr.value = false;
-          isNoSuccess.value = false;
-          isNOJson.value = false;
-          result.value = JSON.stringify(res.data.result);
-          emits('deBugDone', JSON.stringify(res.data.result), true);
+          resultFiles.value = attachmentsToFiles(res.data.attachments || []);
+          finishSuccess(res.data.result, res.data.execution_id || '');
         }
         break;
+      default: {
+        const files = attachmentsToFiles(body.attachments || []);
+        if (body.status === 'failed' || body.status === 'submit_unknown' || body.status === 'timed_out') {
+          finishFailure(body.message || '调试失败');
+        } else if (body.result || files.length) {
+          if (files.length) resultFiles.value = files;
+          finishSuccess(body.result, body.execution_id || '');
+        } else {
+          finishFailure('调试失败');
+        }
+      }
       }
     } else {
-      isErr.value = true;
-      isNoSuccess.value = false;
-      emits('deBugDone', '', false);
+      finishFailure('调试失败');
     }
   };
 
   // 执行调试请求
-  const executeDebugRequest = () => {
-    isDebug.value = true;
-    result.value = null;
+  const formattedResult = computed(() => {
+    if (!result.value) return '';
+    if (typeof result.value === 'string') return result.value;
+    return JSON.stringify(result.value, null, 2);
+  });
+  const failureBody = computed(() => (
+    formattedResult.value && formattedResult.value !== failReason.value ? formattedResult.value : ''
+  ));
+  const failureSegments = computed(() => tokenizeJson(failureBody.value));
+  const hasCopyableJson = (text: string) => {
+    const trimmed = text.trim();
+    return !!trimmed && trimmed !== '{}' && trimmed !== '[]' && trimmed !== 'null';
+  };
+  const canCopy = computed(() => {
+    if (responsePhase.value === 'json' || responsePhase.value === 'files') {
+      return hasCopyableJson(formattedResult.value);
+    }
+    if (responsePhase.value === 'failed') return hasCopyableJson(failureBody.value);
+    return false;
+  });
+  const authLabel = computed(() => props.authList
+    ?.find(item => item.id === displayApi.value.authMethod)?.name || '服务端配置');
+  const jsonSegments = computed(() => tokenizeJson(formattedResult.value));
+  const failReason = computed(() => {
+    if (isNOJson.value) return '工具目前仅支持解析Json格式的数据';
+    if (isNoSuccess.value) return failureMessage.value || '工具调试接口失败';
+    return typeof result.value === 'string' && result.value ? result.value : '调试失败';
+  });
+  const copyResult = async () => {
+    if (!canCopy.value) return;
+    try {
+      await navigator.clipboard.writeText(formattedResult.value);
+      messageSuccess('已复制');
+    } catch {
+      messageError('复制失败');
+    }
+  };
+  const debugPeers = computed(() => list.value.map(item => ({
+    ...item,
+    value: formModel.value[item.raw_name] ?? item.default_value,
+  })));
+  const debugErrors = ref<Record<string, string>>({});
+  const hiddenDefaultError = ref('');
+  const isParamRequired = (required: unknown) => required === true || required === 'true';
+  const isBlankValue = (value: unknown) => {
+    if (Array.isArray(value)) {
+      return value.length === 0 || value.every(item => item === '' || item === null || item === undefined);
+    }
+    if (typeof value === 'string') return value.trim() === '';
+    if (typeof value === 'number') return false;
+    return value === null || value === undefined;
+  };
+  watch(responsePhase, () => {
+    if (responseOpen.value) scrollDebugToResponseTitle();
+  });
+  watch(runningExecutionId, () => {
+    if (responseOpen.value && responsePhase.value === 'processing') scrollDebugToResponseTitle();
+  });
+  watch(formModel, () => {
+    if (!Object.keys(debugErrors.value).length) return;
+    const next = { ...debugErrors.value };
+    Object.keys(next).forEach((key) => {
+      if (!isBlankValue(formModel.value[key])) delete next[key];
+    });
+    debugErrors.value = next;
+  }, { deep: true });
 
+  const openReport = (file: ResultFile) => {
+    previewFile.value = file;
+    reportShow.value = true;
+  };
+  const downloadingId = ref('');
+  const downloadFile = async (file: ResultFile) => {
+    if (downloadingId.value === file.id) return;
+    downloadingId.value = file.id;
+    try {
+      const url = file.downloadUrl || file.url;
+      if (url) {
+        await saveAttachment(url, file.name);
+        return;
+      }
+      if (file.content) {
+        const blob = new Blob([file.content], { type: 'text/plain;charset=utf-8' });
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(blob);
+        link.download = file.name;
+        link.click();
+        URL.revokeObjectURL(link.href);
+        return;
+      }
+      messageError('下载失败，请重试');
+    } catch (error) {
+      messageError(error instanceof Error ? error.message : '下载失败，请重试');
+    } finally {
+      downloadingId.value = '';
+    }
+  };
+
+  const buildRequest = (
+    stage: 'full' | 'submit' | 'poll',
+    fields: FormItem[],
+    values: Record<string, any>,
+    taskId = '',
+  ) => {
+    const draft = props.getDraftConfig?.() || {};
     const config = {
-      api_config: props.apiConfig,
-      input_variable: props.isParams ? list.value : [],
-      output_config: {
-        enable_grouping: true,
+      api_config: draft.api_config || props.apiConfig,
+      input_variable: draft.input_variable || (props.isParams ? fields : []),
+      output_config: draft.output_config || {
+        enable_grouping: false,
         groups: [],
+        response_mode: props.responseMode || 'sync',
       },
     };
+    if (stage !== 'full' && Array.isArray(config.input_variable)) {
+      config.input_variable = config.input_variable.map((item: any) => (
+        Object.prototype.hasOwnProperty.call(values, item.raw_name)
+          ? { ...item, default_value: values[item.raw_name] }
+          : item
+      ));
+    }
+    const sceneId = toolManageScope === 'scene' ? getConcreteSceneId() : undefined;
+    const pollParams = stage === 'poll'
+      ? (config.output_config?.polling?.poll_request?.parameters || [])
+        .filter((item: any) => item?.name)
+        .map((item: any) => ({
+          position: item.position,
+          name: item.name,
+          value: item.source === 'task_id' ? taskId : String(item.value ?? item.path ?? ''),
+        }))
+      : undefined;
 
-    const params = buildDebugParams();
-
-    fetchToolsDebug({
+    return {
       tool_type: 'api',
+      ...(props.toolUid ? { uid: props.toolUid } : {}),
+      ...(sceneId ? { scene_id: sceneId } : {}),
       config,
-      params: props.isParams ? {
-        tool_variables: params,
-      } : {},
-    }).then(handleDebugResponse);
+      params: {
+        debug_stage: stage,
+        ...(props.isParams && stage !== 'poll' ? { tool_variables: buildDebugParams(fields, values) } : {}),
+        ...(pollParams ? { poll_params: pollParams } : {}),
+      },
+    };
+  };
+
+  const executeDebugRequest = () => {
+    const request = buildRequest('full', list.value, formModel.value);
+    const seq = ++debugSeq;
+    lastDebugValues.clear();
+    list.value.forEach((field) => {
+      if (handleIsShow(field.is_show)) {
+        lastDebugValues.set(field.raw_name, {
+          type: field.field_category,
+          value: cloneDeep(formModel.value[field.raw_name]),
+        });
+      }
+    });
+    viewingExecution = true;
+    processing.value = true;
+    responsePhase.value = 'processing';
+    result.value = null;
+    resultFiles.value = [];
+    isNOJson.value = false;
+    isNoSuccess.value = false;
+    failureMessage.value = '';
+    emits('debugStart');
+    return fetchToolsDebug(request).then((res) => {
+      if (seq !== debugSeq) return;
+      handleDebugResponse(res);
+    })
+      .catch((error: any) => {
+        if (seq !== debugSeq) return;
+        finishFailure(error?.message || '调试失败');
+      })
+      .finally(() => {
+        if (seq !== debugSeq) return;
+        if (!runningExecutionId.value) processing.value = false;
+      });
   };
 
   // 调试
   const handleDebug = () => {
-    result.value = null;
-    if (list.value.length === 0) {
-      executeDebugRequest();
+    if (processing.value) return;
+    // 查看进行中的旧任务时，抽屉仍是发起时的参数，不能直接把它们发给修改后的接口。
+    if (viewingExecution && props.configChanged) {
+      messageWarn('配置已修改，请重新打开接口调试');
       return;
     }
-
-    formRef.value.validate().then(executeDebugRequest);
+    const errors: Record<string, string> = {};
+    const hiddenMissing: string[] = [];
+    list.value.forEach((item) => {
+      if (!isParamRequired(item.required)) return;
+      const value = formModel.value[item.raw_name];
+      if (!isBlankValue(value)) return;
+      if (handleIsShow(item.is_show)) {
+        errors[item.raw_name] = '不能为空';
+        return;
+      }
+      hiddenMissing.push(fieldLabel(item));
+    });
+    debugErrors.value = errors;
+    hiddenDefaultError.value = hiddenMissing.length ? `${hiddenMissing.join('、')}的默认值不能为空` : '';
+    if (Object.keys(errors).length || hiddenMissing.length) return;
+    responseOpen.value = true;
+    scrollDebugToResponseTitle();
+    executeDebugRequest();
   };
 
-  const initWithData = (data: FormItem[]) => {
-    isShow.value = true;
-    list.value = JSON.parse(JSON.stringify(data));
-    formModel.value = data.reduce((obj: Record<string, any>, item: Record<string, any>) => {
+  // 运行时的人员、业务联动会清空下游默认值，单独保留打开时的草稿。
+  let draftFields: FormItem[] = [];
+  const defaultValueOf = (item: FormItem) => getSearchItemDefaultValue(
+    isTimeRangeCategory(item.field_category) && item.time_range != null
+      ? { ...item, default_value: item.time_range }
+      : item,
+  );
+  const fillParams = (restoreSent: boolean) => {
+    debugErrors.value = {};
+    hiddenDefaultError.value = '';
+    list.value = cloneDeep(draftFields);
+    formModel.value = list.value.reduce((obj: Record<string, any>, item) => {
+      const saved = restoreSent ? lastDebugValues.get(item.raw_name) : undefined;
       // eslint-disable-next-line no-param-reassign
-      obj[item.raw_name] = item.field_category === 'time_range_select' ? item.time_range :  item.default_value;
+      obj[item.raw_name] = handleIsShow(item.is_show) && saved?.type === item.field_category
+        ? cloneDeep(saved.value)
+        : defaultValueOf(item);
       return obj;
     }, {});
   };
-  // 关闭初始化数据
-  const handleClose = () => {
-    if (props.isSuccess) {
-      return;
-    }
-    isShow.value = false;
-    list.value = [];
-    formModel.value = {};
-    isErr.value = false;
-    isNoSuccess.value = false;
-    result.value = '';
-    isDebug.value = false;
-    isNOJson.value = false;
+
+  const handleReset = () => {
+    if (processing.value) return;
+    fillParams(false);
+    formRef.value?.clearValidate();
   };
-  defineExpose<Exposes>({
-    init(data: FormItem[]) {
-      initWithData(data);
-    },
+
+  const scrollDebugToResponseTitle = () => {
+    nextTick(() => {
+      if (!responseOpen.value) return;
+      const scroller = debugShellRef.value;
+      const head = scroller?.querySelector<HTMLElement>('.response-head');
+      if (!scroller || !head || scroller.scrollHeight <= scroller.clientHeight) return;
+      const maxScroll = scroller.scrollHeight - scroller.clientHeight;
+      if (responsePhase.value === 'processing') {
+        scroller.scrollTop = maxScroll;
+        return;
+      }
+      const headTop = head.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+      scroller.scrollTop = Math.min(maxScroll, Math.max(0, headTop));
+    });
+  };
+
+  const toggleResponse = () => {
+    responseOpen.value = !responseOpen.value;
+    if (responseOpen.value) scrollDebugToResponseTitle();
+  };
+
+  const open = (data: FormItem[]) => {
+    isShow.value = true;
+    responseOpen.value = responsePhase.value !== 'empty';
+    if (responseOpen.value) scrollDebugToResponseTitle();
+    if (processing.value) return;
+    viewingExecution = false;
+    displayApi.value = {
+      url: props.apiConfig.url,
+      method: props.apiConfig.method,
+      authMethod: props.apiConfig.auth_config?.method,
+    };
+    draftFields = cloneDeep(data);
+    fillParams(true);
+  };
+
+  // 试发只使用弹窗的局部参数，不重置完整调试的序号、定时器或响应面板。
+  const requestSample = async (data: FormItem[], payload?: { stage?: 'submit' | 'poll'; taskId?: string; values?: Record<string, unknown> }) => {
+    const stage = payload?.stage || 'submit';
+    if (stage === 'poll' && !payload?.taskId) return;
+    const typed = payload?.values || {};
+    const dialogValue = (item: FormItem) => {
+      const keys = [item.var_name, item.raw_name, `${item.var_name || ''}${item.position || ''}`];
+      const matched = keys.find(key => key && Object.prototype.hasOwnProperty.call(typed, key));
+      return matched ? typed[matched] : undefined;
+    };
+    const values = data.reduce((model: Record<string, any>, item) => {
+      const fromDialog = dialogValue(item);
+      model[item.raw_name] = fromDialog !== undefined ? fromDialog : defaultValueOf(item);
+      return model;
+    }, {});
+    if (stage !== 'poll' && data.some(item => (
+      isParamRequired(item.required) && isBlankValue(values[item.raw_name])
+    ))) return;
+    const res: any = await fetchSample(buildRequest(stage, data, values, payload?.taskId));
+    const body = res?.data;
+    if (!body) return null;
+    if (body.http_status >= 400) {
+      const message = [res.message, body.message].find(item => typeof item === 'string' && item.trim());
+      messageError(message || '发送请求失败');
+      return null;
+    }
+    return body.result ?? body;
+  };
+
+  onUnmounted(() => {
+    debugSeq += 1;
+    window.clearTimeout(pollTimer);
   });
+
+  const syncLinkedValue = (rawName: string) => {
+    list.value = clearDownstream(list.value.map(item => ({
+      ...item,
+      value: formModel.value[item.raw_name],
+    })), rawName).map((item) => {
+      formModel.value[item.raw_name] = item.value ?? item.default_value;
+      const next = { ...item } as FormItem & { value?: unknown };
+      delete next.value;
+      return next;
+    });
+  };
+
+  defineExpose<Exposes>({ open, requestSample });
+
+  const tokenizeJson = (source: string) => {
+    const segments: Array<{ text: string; kind: string }> = [];
+    const pattern = /"(?:\\.|[^"\\])*"(?:\s*:)?/g;
+    let cursor = 0;
+    source.replace(pattern, (match, offset) => {
+      if (offset > cursor) segments.push({ text: source.slice(cursor, offset), kind: 'json-plain' });
+      const isKey = match.trimEnd().endsWith(':');
+      const colon = isKey ? match.match(/\s*:$/)?.[0] || ':' : '';
+      const body = isKey ? match.slice(0, match.length - colon.length) : match;
+      segments.push({ text: body, kind: isKey ? 'json-key' : 'json-string' });
+      if (colon) segments.push({ text: colon, kind: 'json-plain' });
+      cursor = offset + match.length;
+      return match;
+    });
+    if (cursor < source.length) segments.push({ text: source.slice(cursor), kind: 'json-plain' });
+    return segments;
+  };
+
 
 </script>
 
 <style lang="postcss" scoped>
+.debug-shell {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.debug-shell.is-response-open {
+  overflow: auto;
+}
+
+.debug-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 24px;
+  padding: 24px 40px;
+  overflow: auto;
+}
+
+.debug-shell:not(.is-response-open) .debug-body {
+  padding-bottom: 84px;
+}
+
+.debug-shell.is-response-open .debug-body {
+  flex: none;
+  overflow: visible;
+}
+
+.debug-body :deep(.bk-form-item) {
+  margin-bottom: 0;
+}
+
+.debug-body .example {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  padding-top: 0;
+}
+
+.debug-body :deep(.bk-form-label) {
+  height: auto;
+  padding: 0;
+  margin-bottom: 6px;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--bk-theme-color-neutral-3);
+}
+
+.debug-body :deep(.bk-form-content) {
+  position: relative;
+  margin: 0;
+  line-height: 20px;
+}
+
+.debug-field-error {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--bk-theme-status-danger-text);
+}
+
+.debug-field-error.is-static {
+  position: static;
+}
+
+.debug-body :deep(.bk-form-item.is-error .bk-input),
+.debug-body :deep(.bk-form-item.is-error .bk-select-trigger),
+.debug-body :deep(.bk-form-item.is-error .tags-container),
+.debug-body :deep(.bk-form-item.is-error .bk-date-picker-editor) {
+  border-color: var(--bk-theme-status-danger-text);
+}
+
+.request-panel {
+  display: flex;
+  flex-direction: column;
+  padding: 12px 0;
+  background: var(--bk-theme-color-neutral-9);
+  border-radius: var(--bk-theme-radius-8);
+}
+
+.request-row {
+  display: flex;
+  gap: 8px;
+  padding: 6px 0;
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.request-row span:first-child {
+  flex: none;
+  width: 84px;
+  color: var(--bk-theme-color-neutral-3);
+  text-align: right;
+}
+
+.request-row span:last-child {
+  flex: 1;
+  min-width: 0;
+  color: var(--bk-theme-text-strong);
+  word-break: break-all;
+}
+
+.debug-actions {
+  display: flex;
+  gap: var(--bk-theme-space-8);
+  align-items: center;
+}
+
+.debug-action-wrap {
+  display: inline-flex;
+}
+
+.debug-action-wrap.is-busy {
+  cursor: not-allowed;
+}
+
+.debug-submit.is-busy {
+  pointer-events: none;
+}
+
+.debug-submit.is-busy:active,
+.debug-submit.is-busy:hover {
+  filter: none;
+}
+
+button.debug-submit {
+  width: 88px;
+  height: 32px;
+  padding: 0 16px;
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--bk-theme-color-neutral-11);
+  cursor: pointer;
+  background: var(--bk-theme-color-brand-2);
+  border: 0;
+  border-radius: var(--bk-theme-radius-6);
+}
+
+.bk-button.debug-submit,
+.debug-body :deep(.bk-button.debug-submit.is-loading) {
+  flex: none;
+  align-self: flex-start;
+  width: 88px !important;
+  min-width: 88px !important;
+  height: 32px !important;
+  padding: 0 16px;
+}
+
+.debug-submit.is-disabled,
+.debug-submit:disabled {
+  color: var(--bk-theme-color-neutral-11);
+  cursor: not-allowed;
+  background: var(--bk-theme-color-neutral-6);
+}
+
+
+.response-panel {
+  padding: 12px 24px 24px;
+  background: var(--bk-theme-color-neutral-11);
+  box-shadow: 0 -4px 6px rgb(0 0 0 / 8%);
+}
+
+.response-panel.is-collapsed {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 2;
+  padding-bottom: 12px;
+}
+
+.response-panel.is-open {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  position: static;
+}
+
+.response-panel.is-open .response-body {
+  flex: 1;
+}
+
+.response-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 24px;
+  cursor: pointer;
+}
+
+.response-head-title {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 22px;
+  color: var(--bk-theme-color-neutral-3);
+}
+
+.response-head-title :deep(.audit-icon) {
+  font-size: 14px;
+}
+
+.response-head-title :deep(.is-collapsed) {
+  transform: rotate(-90deg);
+}
+
+.response-copy-wrap {
+  display: inline-flex;
+}
+
+.response-copy-wrap.is-disabled {
+  cursor: not-allowed;
+}
+
+.response-copy-wrap.is-disabled .response-copy {
+  pointer-events: none;
+}
+
+.response-copy {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  padding: 0;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--bk-theme-color-neutral-5);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+}
+
+.response-copy :deep(.audit-icon) {
+  font-size: 16px;
+}
+
+.response-copy :deep(svg) {
+  width: 16px;
+  height: 16px;
+}
+
+.response-copy.is-ready {
+  color: var(--bk-theme-color-brand-2);
+}
+
+.response-body {
+  padding-top: 12px;
+}
+
+.response-state {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: center;
+  text-align: center;
+}
+
+.response-empty-image {
+  display: block;
+  width: 220px;
+  height: 100px;
+}
+
+.response-empty-title {
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--bk-theme-text-strong);
+}
+
+.response-empty-desc,
+.response-process-desc,
+.response-fail-desc {
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--bk-theme-color-neutral-3);
+}
+
+.response-fail-desc {
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.response-process-title,
+.response-fail-title {
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 24px;
+}
+
+.response-process-title {
+  color: var(--bk-theme-color-neutral-3);
+}
+
+.response-fail-title {
+  color: var(--bk-theme-text-strong);
+}
+
+.response-spinner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  overflow: hidden;
+  font-size: 48px;
+  line-height: 1;
+  color: var(--bk-theme-color-brand-2);
+  animation: debug-spin 1s linear infinite;
+}
+
+.response-spinner :deep(svg) {
+  width: 48px;
+  height: 48px;
+}
+
+.response-fail-mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  color: var(--bk-theme-color-neutral-11);
+  background: var(--bk-theme-color-danger-1);
+  border-radius: 50%;
+}
+
+.response-fail-mark span {
+  display: block;
+  font-size: 28px;
+  line-height: 1;
+}
+
+.response-files {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.response-file {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  padding: 12px 16px;
+  cursor: pointer;
+  background: linear-gradient(90deg, var(--bk-theme-color-brand-6), var(--bk-theme-color-brand-7));
+  border: 1px solid var(--bk-theme-color-brand-4);
+  border-radius: var(--bk-theme-radius-8);
+}
+
+.response-file.is-download {
+  cursor: default;
+  background: linear-gradient(90deg, var(--bk-theme-color-neutral-9), var(--bk-theme-color-neutral-11));
+  border-color: var(--bk-theme-color-neutral-7);
+}
+
+.response-file-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.response-file-name {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 22px;
+  color: var(--bk-theme-color-neutral-2);
+}
+
+.response-file-desc {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--bk-theme-text-weak);
+}
+
+.response-file-arrow {
+  flex: none;
+  font-size: 16px;
+  color: var(--bk-theme-color-neutral-3);
+  transform: rotate(90deg);
+}
+
+.response-file-download {
+  display: inline-flex;
+  flex: none;
+  gap: 6px;
+  align-items: center;
+  height: 32px;
+  padding: 0 16px;
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--bk-theme-color-neutral-3);
+  cursor: pointer;
+  background: var(--bk-theme-color-neutral-11);
+  border: 1px solid var(--bk-theme-color-neutral-6);
+  border-radius: var(--bk-theme-radius-6);
+}
+
+.json-view {
+  max-height: none;
+  padding: 12px 16px;
+  overflow: auto;
+  background: var(--bk-theme-color-neutral-10);
+  border-radius: var(--bk-theme-radius-8);
+  scrollbar-color: var(--bk-theme-color-neutral-6) transparent;
+  scrollbar-width: thin;
+}
+
+.json-view::-webkit-scrollbar {
+  width: 6px;
+}
+
+.json-view::-webkit-scrollbar-thumb {
+  background: var(--bk-theme-color-neutral-6);
+  border-radius: 999px;
+}
+
+.response-fail {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.json-view pre {
+  margin: 0;
+  font-family: "JetBrains Mono", Consolas, monospace;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--bk-theme-color-neutral-3);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.json-view :deep(.json-key) {
+  color: #92278f;
+}
+
+.json-view :deep(.json-string) {
+  color: #1b8045;
+}
+
+@keyframes debug-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.response-title {
+  display: flex;
+  gap: var(--bk-theme-space-8);
+  align-items: center;
+  cursor: pointer;
+}
+
 .info {
   padding: var(--bk-theme-space-16);
 
@@ -476,30 +1485,11 @@
 }
 
 .example {
-  padding-top: var(--bk-theme-space-16);
+  padding-top: 0;
 }
 
 .params {
   padding: var(--bk-theme-space-16);
-}
-
-.debug-block {
-  flex: none;
-}
-
-.result-panel {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  min-height: 0;
-  overflow: hidden;
-}
-
-.json-scroll {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow: auto;
-  overscroll-behavior: contain;
 }
 
 .result {
@@ -669,12 +1659,11 @@
   }
 }
 </style>
-<style lang="postcss">
+<style  lang="postcss">
 .jv-push {
   .open {
     background-color: transparent;  /* 透明背景 */
-  }
-}
+  }}
 
 /*
   bk-sideslider 在内容高于视口时会给 .bk-modal-content 写死 height / overflow / scrollbar-gutter。
@@ -721,5 +1710,24 @@
   height: 100%;
   min-height: 0;
   overflow: hidden;
+}
+
+.api-debug-sideslider .debug-shell {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.bk-sideslider-content:has(.debug-body) {
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - 52px);
+  padding: 0;
+}
+
+.bk-modal-wrapper:has(.debug-body) .bk-sideslider-title {
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 24px;
+  color: var(--bk-theme-color-neutral-2);
 }
 </style>

@@ -195,8 +195,8 @@
             ref="whitelistFormRef"
             data-testid="batch-whitelist-form"
             embedded
-            :initial-scope="initialScope"
             locked-type="false_positive"
+            :initial-scope="initialScope"
             :scene-id="availability.sceneId"
             show-apply-hint />
         </template>

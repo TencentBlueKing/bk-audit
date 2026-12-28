@@ -72,7 +72,7 @@ class RiskHandler:
     """
 
     @classmethod
-    def fetch_eligible_strategy_ids(cls, extra_filter: Optional[Q] = None) -> Set[str]:
+    def fetch_eligible_strategy_ids(cls, extra_filter: Optional[Q] = None) -> Set[int]:
         """
         获取可用策略ID集合（排除停用与草稿：草稿未部署不产生事件）
         """
@@ -86,7 +86,7 @@ class RiskHandler:
     def generate_risk(
         self,
         event: dict,
-        eligible_strategy_ids: Set[str],
+        eligible_strategy_ids: Set[int],
         manual: bool = False,
         counter: Optional[RiskEventProcessCounter] = None,
     ):
@@ -139,7 +139,8 @@ class RiskHandler:
         从事件生成风险
         """
         eligible_strategy_ids = self.fetch_eligible_strategy_ids(extra_filter=extra_filter)
-        events = self.load_events(start_time, end_time)
+        # 定向补扫在查询时就限定策略，避免其他策略的事件在资格判断前被重复校验、计入丢弃。
+        events = self.load_events(start_time, end_time, strategy_ids=eligible_strategy_ids if extra_filter else None)
         # 一个时间片共用一个计数器，处理完后聚合上报一次，避免逐条投递监控任务
         counter = RiskEventProcessCounter()
         try:
@@ -155,21 +156,27 @@ class RiskHandler:
         if counter is not None:
             counter.record(event, result, reason)
 
-    def load_events(self, start_time: datetime.datetime, end_time: datetime.datetime) -> List[dict]:
+    def load_events(
+        self, start_time: datetime.datetime, end_time: datetime.datetime, strategy_ids: Optional[Set[int]] = None
+    ) -> List[dict]:
         """
-        加载事件
+        加载事件。None 表示不限策略，空集合表示本时间片没有符合条件的策略。
         """
 
-        # 加载数据
-        data = EventHandler.search_all_event(
-            namespace=settings.DEFAULT_NAMESPACE,
-            start_time=start_time.strftime(api_settings.DATETIME_FORMAT),
-            end_time=end_time.strftime(api_settings.DATETIME_FORMAT),
-            page=1,
-            page_size=RISK_SYNC_BATCH_SIZE,
-            sort_list=EVENT_DATA_SORT_FIELD,
-            include_end_time=False,
-        )
+        if strategy_ids is not None and not strategy_ids:
+            data = []
+        else:
+            filters = {"strategy_id": ",".join(map(str, sorted(strategy_ids)))} if strategy_ids else {}
+            data = EventHandler.search_all_event(
+                namespace=settings.DEFAULT_NAMESPACE,
+                start_time=start_time.strftime(api_settings.DATETIME_FORMAT),
+                end_time=end_time.strftime(api_settings.DATETIME_FORMAT),
+                page=1,
+                page_size=RISK_SYNC_BATCH_SIZE,
+                sort_list=EVENT_DATA_SORT_FIELD,
+                include_end_time=False,
+                **filters,
+            )
         logger.info("[LoadEventSuccess] Total %d", len(data))
 
         # 存储起始时间
@@ -284,7 +291,7 @@ class RiskHandler:
     def create_risk(
         self,
         event: dict,
-        eligible_strategy_ids: Set[str],
+        eligible_strategy_ids: Set[int],
         manual: bool = False,
         counter: Optional[RiskEventProcessCounter] = None,
     ) -> Tuple[bool, Optional[Risk]]:

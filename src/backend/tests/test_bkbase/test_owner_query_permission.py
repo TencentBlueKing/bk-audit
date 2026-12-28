@@ -55,7 +55,7 @@ class OwnerQueryPermissionTests(SimpleTestCase):
         )
         self.enterContext(mock.patch("requests.sessions.Session.request", side_effect=self.transport))
         self.enterContext(mock.patch("services.web.tool.executor.tool.get_request_username", return_value="caller"))
-        self.enterContext(mock.patch("services.web.tool.resources.get_request_username", return_value="caller"))
+        self.enterContext(mock.patch("services.web.tool.resources.tool.get_request_username", return_value="caller"))
         self.scene = self.enterContext(
             mock.patch.object(SqlDataSearchExecutor, "_get_tool_scene_id", return_value=None)
         )
