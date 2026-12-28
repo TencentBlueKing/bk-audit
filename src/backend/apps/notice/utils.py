@@ -100,6 +100,16 @@ def is_email_only_group(group_member: object) -> bool:
 BOT_KEY_PREFIX = "enc:"
 
 
+def resolve_wecom_bot_key(value: str = "") -> str:
+    """获取企业微信群机器人 Key：优先请求值，否则使用环境变量配置的官方 Key。"""
+    from django.conf import settings
+
+    bot_key = str(value or "").strip()
+    if bot_key:
+        return bot_key
+    return str(getattr(settings, "OFFICIAL_WECOM_BOT_KEY", "") or "").strip()
+
+
 def encrypt_bot_key(value: str) -> str:
     if not value:
         return ""

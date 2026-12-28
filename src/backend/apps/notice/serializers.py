@@ -499,13 +499,33 @@ class TestSendReceiverSerializer(serializers.Serializer):
     value = serializers.CharField(label=gettext_lazy("接收人值"))
 
 
+class TestSendWecomGroupSerializer(serializers.Serializer):
+    chat_id = serializers.CharField(label=gettext_lazy("群会话ID"))
+    bot_key = serializers.CharField(label=gettext_lazy("机器人Key"), required=False, allow_blank=True, default="")
+
+
 class TestSendPlatformTemplateBodySerializer(PreviewPlatformTemplateBodySerializer):
-    receivers = TestSendReceiverSerializer(label=gettext_lazy("测试接收人"), many=True, allow_empty=False)
+    receivers = TestSendReceiverSerializer(label=gettext_lazy("测试接收人"), many=True, allow_empty=False, required=False)
+    wecom_groups = TestSendWecomGroupSerializer(
+        label=gettext_lazy("企业微信群"), many=True, allow_empty=False, required=False
+    )
 
 
 class TestSendPlatformTemplateRequestSerializer(TestSendPlatformTemplateBodySerializer):
     template_type = serializers.ChoiceField(label=gettext_lazy("模板类型"), choices=TemplateType.choices)
-    channel = serializers.ChoiceField(label=gettext_lazy("模板渠道"), choices=TemplateChannel.choices)
+    channel = serializers.ChoiceField(
+        label=gettext_lazy("模板渠道"),
+        choices=list(TemplateChannel.choices) + [(MsgType.WECOM_GROUP.value, MsgType.WECOM_GROUP.label)],
+    )
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        if attrs.get("channel") == MsgType.WECOM_GROUP.value:
+            if not attrs.get("wecom_groups"):
+                raise serializers.ValidationError({"wecom_groups": gettext_lazy("请至少填写一个企业微信群")})
+        elif not attrs.get("receivers"):
+            raise serializers.ValidationError({"receivers": gettext_lazy("请至少填写一个测试接收人")})
+        return attrs
 
 
 class TestSendPlatformTemplateResponseSerializer(serializers.Serializer):
@@ -565,4 +585,4 @@ class UpdateNotificationSettingsRequestSerializer(serializers.Serializer):
 class NotificationSettingsResponseSerializer(serializers.Serializer):
     convergence_rules = NotificationSettingsRuleSerializer(label=gettext_lazy("收敛规则"), many=True)
     updated_by = serializers.CharField(label=gettext_lazy("最近更新人"), allow_blank=True, allow_null=True)
-    updated_at = serializers.DateTimeField(label=gettext_lazy("最近更新时间"), allow_null=True)
+    updated_at = serializers.CharField(label=gettext_lazy("最近更新时间"), allow_blank=True, allow_null=True)
