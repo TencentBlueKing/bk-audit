@@ -38,7 +38,7 @@ _SOURCE_FIELDS = _EVENT_FIELDS + ["system_id", "resource_type_id", "action_id"]
 
 class ListRiskEventsRequest(RiskBatchRequest):
     start_time: datetime | None = Field(None, description="事件时间起点，不早于各风险首次事件时间。")
-    end_time: datetime | None = Field(None, description="事件时间终点，不晚于各风险末次事件时间，回显向上取整到秒。")
+    end_time: datetime | None = Field(None, description="事件查询上限（含），与风险窗口取交集。缺少末次时间时，未关单截至当前，已关单截至首次事件。")
     page: int = Field(1, strict=True, ge=1, description="各风险独立分页，从 1 开始。")
     page_size: int = Field(20, strict=True, ge=1, description="单条风险每页事件数。")
     per_risk_limit: int | None = Field(None, strict=True, ge=0, description="批量时每条风险每页事件数，省略或 0 沿用 page_size。")
@@ -78,32 +78,32 @@ class ListRiskEventsRequest(RiskBatchRequest):
 
 
 class RiskEvent(BaseModel):
-    event_id: str | None = None
-    event_time: str
-    raw_event_id: str
-    strategy_id: int
-    strategy_rule_id: int | None = None
-    event_source: str | None = None
-    event_type: str | list[str] | None = None
-    operator: str | list[str] | None = None
-    event_content: str | None = None
-    event_data: dict[str, Any]
-    event_evidence: Any = None
-    truncated_fields: list[str]
+    event_id: str | None = Field(None, description="事件 ID，历史事件可能缺失")
+    event_time: str = Field(description="事件展示时间，优先使用关联查询的 dtEventTimeStamp，缺失时回退到事件原始时间")
+    raw_event_id: str = Field(description="原始事件标识，可能跨风险复用，不能单独用于判断归属")
+    strategy_id: int = Field(description="发现风险的策略 ID")
+    strategy_rule_id: int | None = Field(None, description="发现规则 ID，用于核对事件归属，历史记录可能为空")
+    event_source: str | None = Field(None, description="事件来源")
+    event_type: str | list[str] | None = Field(None, description="事件类型，兼容历史单值和多值")
+    operator: str | list[str] | None = Field(None, description="事件责任人")
+    event_content: str | None = Field(None, description="该条事件的正文，受 max_field_length 限制")
+    event_data: dict[str, Any] = Field(description="该事件按请求模式选取的扩展字段")
+    event_evidence: Any = Field(None, description="按证据字段配置及请求模式返回的内容，兼容文本、对象和数组")
+    truncated_fields: list[str] = Field(description="本条事件被截断的字段路径")
 
 
 class RiskEvents(BaseModel):
-    risk_id: str
-    total: int
-    page: int
-    num_pages: int
-    event_time: str
-    event_end_time: str
-    events: list[RiskEvent]
+    risk_id: str = Field(description="风险唯一标识，可用于查询详情、事件和已有报告")
+    total: int = Field(description="当前风险在查询时间窗内匹配的事件总数")
+    page: int = Field(description="当前风险的事件页码，从 1 开始")
+    num_pages: int = Field(description="按本风险匹配数和实际每页条数计算的总页数")
+    event_time: str = Field(description="该风险实际查询窗口的起点")
+    event_end_time: str = Field(description="查询终点向上取整到秒的展示值，事件归属按毫秒判定")
+    events: list[RiskEvent] = Field(description="当前风险本页的关联事件，时间窗无交集时为空列表")
 
 
 class ListRiskEventsResponse(RiskBatchResponse):
-    results: list[RiskEvents]
+    results: list[RiskEvents] = Field(description="按可见风险分别分页，空结果也保留对应风险")
 
 
 def _time(value):
@@ -129,8 +129,8 @@ def _overlaps(windows):
     predicate = Q()
     for strategy_id, raw_event_id in pairs:
         predicate |= Q(strategy_id=strategy_id, raw_event_id=raw_event_id)
-    lower = min(w[1] for w in windows.values())
-    upper = max(w[2] for w in windows.values())
+    lower = min(start for _, start, _ in windows.values())
+    upper = max(end for _, _, end in windows.values())
     # 软删风险的事件仍可能在 ES 保留期内。每批只查一次，避免按风险逐条回查。
     candidates = (
         Risk._objects.filter(
@@ -170,6 +170,7 @@ def _exclusions(rule_id, overlaps):
     return excluded
 
 
+# 查询条件决定分页和总数，返回前再核对归属。异常命中不能静默跳过，否则总数仍会包含它。
 def _validate_hit(source, risk, start, end, overlaps):
     try:
         timestamp = int(source["dtEventTimeStamp"])
@@ -236,8 +237,8 @@ def _fetch_batch(target, windows, params):
         response = EventHandler._query_event_index(
             target,
             namespace=settings.DEFAULT_NAMESPACE,
-            start_time=_time(min(w[1] for w in active.values())),
-            end_time=_time(ceil_to_second(max(w[2] for w in active.values()))),
+            start_time=_time(min(start for _, start, _ in active.values())),
+            end_time=_time(ceil_to_second(max(end for _, _, end in active.values()))),
             include_end_time=True,
             query_string="",
             filter=[],
@@ -265,6 +266,7 @@ def _fetch_batch(target, windows, params):
         buckets = response["aggregations"]["risks"]["buckets"]
         for key in list(active):
             bucket = buckets[key]
+            # 翻页游标会排除已读事件，只有首轮桶计数代表完整窗口的总数。
             totals.setdefault(key, bucket["doc_count"])
             hits = bucket["events"]["hits"]["hits"]
             risk, start, end = active[key]
@@ -328,6 +330,7 @@ def list_risk_events(params, risks):
             }
         )
         if start <= end:
+            # 以响应位置作为桶键，跳过空时间窗后仍能回填到原风险。
             windows[str(index)] = (risk, start, end)
     strategies = load_strategies(risks)
     # 分批限制 ES 单次桶数，空时间窗或不可见对象不触发检索。
@@ -337,6 +340,7 @@ def list_risk_events(params, risks):
     for index in range(0, len(keys), _RISKS_PER_BATCH):
         batch = {key: windows[key] for key in keys[index : index + _RISKS_PER_BATCH]}
         totals, records = _fetch_batch(target, batch, params)
+        # 批量解析按输入顺序逐条返回，展开和回填必须按相同的桶顺序遍历。
         hits = [hit for rows in records.values() for hit in rows]
         parsed = iter(validator.validate_results(parser.parse_data(hits))) if hits else iter(())
         for key, (risk, _, _) in batch.items():

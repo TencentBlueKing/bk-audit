@@ -39,7 +39,7 @@ from services.web.risk.mcp_tools.base import (
     project_event_evidence,
 )
 from services.web.risk.mcp_tools.reports import ReportSummary, load_reports
-from services.web.risk.mcp_tools.search_common import risk_facts
+from services.web.risk.mcp_tools.search_common import RiskTag, risk_facts
 from services.web.risk.models import Risk, RiskExperience, TicketNode
 from services.web.scene.models import Scene
 from services.web.strategy_v2.constants import RiskLevel
@@ -58,71 +58,66 @@ class GetRiskDetailsRequest(RiskBatchRequest):
 
 
 class HistoryItem(BaseModel):
-    action: str
-    action_label: str
-    operator: str
-    current_operator: list[str]
-    time: str
-    status: str
+    action: str = Field(description="流转动作标识")
+    action_label: str = Field(description="流转动作显示名")
+    operator: str = Field(description="执行该动作的人")
+    current_operator: list[str] = Field(description="该流转节点记录的处理人")
+    time: str = Field(description="动作发生时间")
+    status: str = Field(description="该流转节点的状态")
     summary: dict[str, Any] = Field(description="按动作提取处理说明、转单人员或审批结论")
 
 
 class ExperienceItem(BaseModel):
-    content: str
-    created_by: str | None
-    created_at: str
-    updated_at: str | None
-
-
-class RiskTag(BaseModel):
-    tag_id: int
-    tag_name: str
+    content: str = Field(description="处理经验正文")
+    created_by: str | None = Field(description="经验记录创建人")
+    created_at: str = Field(description="经验记录创建时间")
+    updated_at: str | None = Field(description="经验记录最近更新时间")
 
 
 class RiskDetail(BaseModel):
-    risk_id: str
-    title: str | None
-    risk_level: RiskLevel | None
-    risk_level_label: str | None
-    status: RiskDisplayStatus
-    status_label: str
-    risk_label: RiskLabel | None
-    risk_label_name: str | None
-    bksec_ticket_status: BkSecTicketStatus
-    bksec_ticket_status_label: str
-    strategy_id: int
-    strategy_name: str | None
+    risk_id: str = Field(description="风险唯一标识，可用于查询详情、事件和已有报告")
+    title: str | None = Field(description="风险标题")
+    risk_level: RiskLevel | None = Field(description="风险记录中的等级，未定级或无法识别时为空")
+    risk_level_label: str | None = Field(description="风险等级显示名")
+    status: RiskDisplayStatus = Field(description="风险在页面上的展示状态")
+    status_label: str = Field(description="风险展示状态的名称")
+    risk_label: RiskLabel | None = Field(description="风险标记编码")
+    risk_label_name: str | None = Field(description="风险标记名称")
+    bksec_ticket_status: BkSecTicketStatus = Field(description="安全工单状态，独立于风险展示状态")
+    bksec_ticket_status_label: str = Field(description="安全工单状态显示名")
+    strategy_id: int = Field(description="发现风险的策略 ID")
+    strategy_name: str | None = Field(description="策略名称，风险关联策略已删除或缺失时为空")
     strategy_available: bool = Field(description="是否有可展示的风险策略摘要")
-    strategy_deleted: bool
-    strategy_rule_id: int | None
-    scene_id: int | None
-    scene_name: str | None
-    tags: list[RiskTag]
-    event_time: str
-    event_end_time: str | None
-    last_operate_time: str | None
-    operator: list[str]
-    current_operator: list[str]
-    notice_users: list[str]
-    confirmer: list[str]
-    raw_event_id: str
-    event_source: str | None
-    event_type: list[str] | str
-    event_content: str | None
-    risk_hazard: str | None
-    risk_guidance: str | None
-    event_data: dict[str, Any]
-    event_evidence: list[Any] | dict[str, Any] | str | None
+    strategy_deleted: bool = Field(description="关联策略是否已标记删除，找不到策略时为 false")
+    strategy_rule_id: int | None = Field(description="发现规则 ID，用于核对事件归属，历史记录可能为空")
+    scene_id: int | None = Field(description="风险记录的归属场景 ID，历史风险可能为空")
+    scene_name: str | None = Field(description="归属场景名称，场景缺失时为空")
+    tags: list[RiskTag] = Field(description="关联策略的标签，独立于风险标记 risk_label")
+    event_time: str = Field(description="首次发现风险的时间")
+    event_end_time: str | None = Field(description="末次命中时间，历史风险可能为空")
+    last_operate_time: str | None = Field(description="最近一次风险处置时间")
+    operator: list[str] = Field(description="事件责任人")
+    current_operator: list[str] = Field(description="当前风险处理人")
+    notice_users: list[str] = Field(description="风险通知对象")
+    confirmer: list[str] = Field(description="风险确认人")
+    raw_event_id: str = Field(description="原始事件标识，可能跨风险复用，不能单独用于判断归属")
+    event_source: str | None = Field(description="事件来源")
+    event_type: list[str] | str = Field(description="事件类型，兼容历史单值和多值")
+    event_content: str | None = Field(description="风险快照中的事件正文")
+    risk_hazard: str | None = Field(description="风险记录中保存的危害说明")
+    risk_guidance: str | None = Field(description="风险记录中保存的处置建议")
+    event_data: dict[str, Any] = Field(description="风险快照中按 event_data_mode 选取的扩展字段")
+    event_evidence: list[Any] | dict[str, Any] | str | None = Field(description="按证据字段配置及请求模式返回的内容，兼容文本、对象和数组")
     truncated_fields: list[str] = Field(description="截断的事件字段路径，证据数组下标从 0 开始")
-    ticket_history: list[HistoryItem]
-    ticket_history_truncated: bool
-    experiences: list[ExperienceItem]
-    has_report: bool
-    report_summary: ReportSummary
+    ticket_history: list[HistoryItem] = Field(description="最近的非测试流转记录，按时间正序展示，经验记录单列")
+    ticket_history_truncated: bool = Field(description="请求流转历史时是否还有更早的节点未返回，未请求时为 false")
+    experiences: list[ExperienceItem] = Field(description="已有处理经验，未请求时返回空列表")
+    has_report: bool = Field(description="是否已有报告记录")
+    report_summary: ReportSummary = Field(description="已有报告的状态和可选大纲，正文通过报告工具读取")
 
 
 class GetRiskDetailsResponse(RiskBatchResponse):
-    items: list[RiskDetail]
+    items: list[RiskDetail] = Field(description="按请求顺序返回的可见风险详情")
 
 
 def _load_history(ids: list[str], limit: int) -> dict:
@@ -196,6 +191,7 @@ def get_risk_details(params: GetRiskDetailsRequest, risks: list[Risk]) -> dict:
     history = _load_history(ids, limit) if params.include_ticket_history else {}
     experiences = _load_experiences(ids) if params.include_experiences else {}
     reports = load_reports(risks, params.include_report_outline)
+    # 关联数据先按整批 ID 取回。按风险组装时只查内存映射，避免为每条风险重复查询。
     items = []
     for risk in risks:
         strategy = strategies.get(risk.strategy_id)

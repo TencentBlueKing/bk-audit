@@ -43,7 +43,7 @@ from services.web.risk.constants import (
     bksec_ticket_status_filter,
 )
 from services.web.risk.mcp_tools.base import project_event_data
-from services.web.risk.mcp_tools.search_common import risk_facts
+from services.web.risk.mcp_tools.search_common import RiskTag, risk_facts
 from services.web.risk.mcp_tools.search_filters import PositiveID, RiskScope, load_view
 from services.web.risk.models import Risk
 from services.web.risk.serializers import EventFieldFilterItemSerializer
@@ -58,7 +58,7 @@ Scalar = Annotated[str, StringConstraints(min_length=1)] | StrictInt | StrictFlo
 class EventFilter(MCPRequest):
     field: NonBlank = Field(description="使用概览返回的 field_name，例如 client_ip")
     display_name: NonBlank = Field(description="与事件字段配置一致的显示名")
-    operator: EventFilterOperator
+    operator: EventFilterOperator = Field(description="事件字段的比较运算符")
     value: Scalar | list[Scalar] = Field(
         description="IN、NOT IN 传非空数组，其余操作符传单值。文本保留首尾空格，event_time 按 YYYY-MM-DD HH:mm:ss 传入。"
     )
@@ -96,40 +96,36 @@ class EventFilter(MCPRequest):
         return self
 
 
-class RiskTag(BaseModel):
-    tag_id: int
-    tag_name: str
-
-
 class RiskListItem(BaseModel):
     """仅 risk_id 固定返回。其余属性按 returned_fields 投影。"""
 
-    risk_id: str
-    title: str | None = None
-    risk_level: RiskLevel | None = None
-    risk_level_label: str | None = None
-    status: RiskDisplayStatus | None = None
-    status_label: str | None = None
-    risk_label: RiskLabel | None = None
-    risk_label_name: str | None = None
-    bksec_ticket_status: BkSecTicketStatus | None = None
-    bksec_ticket_status_label: str | None = None
-    strategy_id: int | None = None
-    strategy_name: str | None = None
-    scene_id: int | None = None
-    scene_name: str | None = None
-    tags: list[RiskTag] | None = None
-    event_time: str | None = None
-    event_end_time: str | None = None
-    last_operate_time: str | None = None
-    operator: list[str] | None = None
-    current_operator: list[str] | None = None
-    notice_users: list[str] | None = None
-    has_report: bool | None = None
-    experience_count: int | None = None
-    event_content: str | None = None
-    event_content_truncated: bool | None = None
-    event_data: dict[str, Any] | None = None
+    risk_id: str = Field(description="风险唯一标识，可用于查询详情、事件和已有报告")
+    title: str | None = Field(None, description="风险标题")
+    risk_level: RiskLevel | None = Field(None, description="风险记录中的等级，未定级或无法识别时为空")
+    risk_level_label: str | None = Field(None, description="风险等级显示名")
+    status: RiskDisplayStatus | None = Field(None, description="风险在页面上的展示状态")
+    status_label: str | None = Field(None, description="风险展示状态的名称")
+    risk_label: RiskLabel | None = Field(None, description="风险标记编码")
+    risk_label_name: str | None = Field(None, description="风险标记名称")
+    bksec_ticket_status: BkSecTicketStatus | None = Field(None, description="安全工单状态，独立于风险展示状态")
+    bksec_ticket_status_label: str | None = Field(None, description="安全工单状态显示名")
+    strategy_id: int | None = Field(None, description="发现风险的策略 ID")
+    strategy_name: str | None = Field(None, description="策略名称，风险关联策略已删除或缺失时为空")
+    scene_id: int | None = Field(None, description="风险记录的归属场景 ID，历史风险可能为空")
+    scene_name: str | None = Field(None, description="归属场景名称，场景缺失时为空")
+    tags: list[RiskTag] | None = Field(None, description="关联策略的标签，独立于风险标记 risk_label")
+    event_time: str | None = Field(None, description="首次发现风险的时间")
+    event_end_time: str | None = Field(None, description="末次命中时间，历史风险可能为空")
+    last_operate_time: str | None = Field(None, description="最近一次风险处置时间")
+    operator: list[str] | None = Field(None, description="事件责任人")
+    current_operator: list[str] | None = Field(None, description="当前风险处理人")
+    notice_users: list[str] | None = Field(None, description="风险通知对象")
+    has_report: bool | None = Field(None, description="是否已有报告记录")
+    experience_count: int | None = Field(None, description="该风险已有的处理经验条数")
+    event_content: str | None = Field(None, description="风险快照中的事件正文")
+    event_content_truncated: bool | None = Field(None, description="事件正文是否因长度限制被截断")
+    # 普通列表取风险快照，有事件筛选时取命中的事件。两者的字段值可能不同。
+    event_data: dict[str, Any] | None = Field(None, description="无事件筛选时取风险快照，有筛选时取匹配事件的扩展字段")
 
 
 class ListRisksRequest(RiskScope):
@@ -210,6 +206,7 @@ class ListRisksRequest(RiskScope):
             return self.sort
         return [*self.sort, "-risk_id"]
 
+    # 同一份投影同时决定回查时加载的快照和最终输出列。显式 fields 优先于默认展开选项。
     def returned_fields(self):
         if self.fields is not None:
             selected = list(dict.fromkeys(["risk_id", *self.fields]))
@@ -224,11 +221,11 @@ class ListRisksRequest(RiskScope):
 
 
 class ListRisksResponse(BaseModel):
-    total: int
-    page: int
-    page_size: int
-    returned_fields: list[str]
-    items: list[RiskListItem]
+    total: int = Field(description="当前权限和筛选范围内的风险总数")
+    page: int = Field(description="当前页码，从 1 开始")
+    page_size: int = Field(description="每页最多返回的记录数")
+    returned_fields: list[str] = Field(description="本次实际返回的列，始终包含 risk_id。未选字段省略")
+    items: list[RiskListItem] = Field(description="当前页的风险，字段范围见 returned_fields")
 
 
 def _retrieve(params, resource, queryset, fields):
@@ -300,7 +297,7 @@ def _render_rows(params, resource, rows, fields):
     return items
 
 
-def list_risks(params: ListRisksRequest, username: str, namespace: str) -> dict:
+def list_risks(params: ListRisksRequest, username: str) -> dict:
     resource, queryset = load_view(params, username, params.view_type)
     if params.bksec_ticket_statuses:
         condition = Q()

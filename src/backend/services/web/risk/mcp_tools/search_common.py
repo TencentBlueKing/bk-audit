@@ -16,12 +16,20 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
+from pydantic import BaseModel, Field
+
 from services.web.risk.constants import (
     RiskDisplayStatus,
     RiskLabel,
     resolve_bksec_ticket_status,
 )
 from services.web.strategy_v2.constants import RiskLevel
+
+
+# 列表按需返回标签，详情固定返回标签。两者的单个标签结构相同。
+class RiskTag(BaseModel):
+    tag_id: int = Field(description="策略标签 ID")
+    tag_name: str = Field(description="策略标签名称")
 
 
 def risk_facts(risk, strategy, scene_name) -> dict:

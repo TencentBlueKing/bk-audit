@@ -48,51 +48,51 @@ class GetRiskOverviewRequest(RiskScope):
 
 
 class RiskSummary(BaseModel):
-    total_risks: int
-    has_report_count: int
-    earliest_event_time: str | None
-    latest_event_time: str | None
-    view_counts: dict[str, int] | None = None
-    view_counts_note: str | None = None
-    by_status: dict[str, int]
-    by_risk_level: dict[str, int]
+    total_risks: int = Field(description="当前视图内符合筛选条件的去重风险数")
+    has_report_count: int = Field(description="其中已有报告的风险数")
+    earliest_event_time: str | None = Field(description="最早的风险首次发现时间")
+    latest_event_time: str | None = Field(description="最晚的风险首次发现时间，不代表最近一次事件发生时间")
+    view_counts: dict[str, int] | None = Field(None, description="相同筛选条件下各视图的风险数，视图可重叠，不可直接相加")
+    view_counts_note: str | None = Field(None, description="视图计数的授权和重叠口径")
+    by_status: dict[str, int] = Field(description="按风险展示状态统计的数量")
+    by_risk_level: dict[str, int] = Field(description="按已知风险等级统计的数量，未定级风险另计")
     unclassified_risk_level_count: int = Field(description="等级为空或未匹配已知等级的风险数，与各等级计数相加等于总数")
-    by_risk_label: dict[str, int]
-    by_bksec_ticket_status: dict[str, int]
+    by_risk_label: dict[str, int] = Field(description="按风险标记统计的数量")
+    by_bksec_ticket_status: dict[str, int] = Field(description="按安全工单状态统计的数量")
 
 
 class DistributionItem(BaseModel):
-    id: int
-    name: str | None
-    count: int
+    id: int = Field(description="分组对应的场景、策略或标签 ID")
+    name: str | None = Field(description="分组名称，关联记录缺失时为空")
+    count: int = Field(description="该组内去重后的风险数")
 
 
 class Distribution(BaseModel):
-    total: int
-    truncated: bool
-    items: list[DistributionItem]
+    total: int = Field(description="应用 top_n 前的分组总数")
+    truncated: bool = Field(description="是否有分组因 top_n 限制未返回")
+    items: list[DistributionItem] = Field(description="按风险数降序排列的分组，数量相同时按 ID 升序")
 
 
 class RiskDistributions(BaseModel):
-    scenes: Distribution
-    strategies: Distribution
-    tags: Distribution
-    scene_note: str
+    scenes: Distribution = Field(description="按风险归属场景分组，排除未关联场景的风险")
+    strategies: Distribution = Field(description="按发现策略分组")
+    tags: Distribution = Field(description="按策略标签分组，同一风险可计入多个标签")
+    scene_note: str = Field(description="场景分布与可见场景目录的口径差异")
 
 
 class StrategyEventField(BaseModel):
-    field_name: str
-    display_name: str
-    field_type: str | None
-    type: str | None = None
+    field_name: str = Field(description="字段标识，用于定位原始值")
+    display_name: str = Field(description="页面展示的字段名")
+    field_type: str | None = Field(description="字段值的数据类型")
+    type: str | None = Field(None, description="基本事件字段用 basic_event_field，扩展字段可省略")
 
 
 class GetRiskOverviewResponse(BaseModel):
-    applied_filters: RiskScope
-    summary: RiskSummary
-    distributions: RiskDistributions
-    strategy_event_fields: list[StrategyEventField] | None = None
-    schema_definitions: dict[str, dict[str, str]] | None = None
+    applied_filters: RiskScope = Field(description="本次统计应用的视图、时间和归属范围")
+    summary: RiskSummary = Field(description="当前筛选范围的风险计数和时间分布")
+    distributions: RiskDistributions = Field(description="场景、策略和标签的风险分组")
+    strategy_event_fields: list[StrategyEventField] | None = Field(None, description="指定策略在当前可见风险范围内可用于事件反查的字段")
+    schema_definitions: dict[str, dict[str, str]] | None = Field(None, description="视图、状态、等级和标签的取值说明")
 
 
 def risk_schema_definitions():
@@ -172,7 +172,7 @@ def _distribution(queryset, key, names, name_field, top_n):
     }
 
 
-def get_risk_overview(params: GetRiskOverviewRequest, username: str, namespace: str) -> dict:
+def get_risk_overview(params: GetRiskOverviewRequest, username: str) -> dict:
     _, queryset = load_view(params, username, params.view_type)
     result = {
         "applied_filters": params.model_dump(mode="json", include=set(RiskScope.model_fields)),

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""场景目录与风险查询共用的用户态场景权限。"""
+"""场景目录按 IAM 角色确定可见范围。场景内的风险另按风险视图授权。"""
 
 from apps.permission.handlers.actions import ActionEnum
 from apps.permission.handlers.service import PermissionService

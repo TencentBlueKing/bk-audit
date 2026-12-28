@@ -46,30 +46,30 @@ class GetRiskReportsRequest(RiskBatchRequest):
 class ReportHeading(BaseModel):
     index: int = Field(description="从 0 开始的章节序号")
     level: int = Field(description="标题级别，1 至 6")
-    title: str
+    title: str = Field(description="章节标题文本")
     offset: int = Field(description="标题行在原文中的字符偏移")
 
 
 class ReportSummary(BaseModel):
-    has_report: bool
-    report_generating: bool
+    has_report: bool = Field(description="是否已有报告记录")
+    report_generating: bool = Field(description="报告生成锁是否存在，可与 has_report 同时为真")
     status: str | None = Field(description="报告状态，auto 为自动生成，manual 为人工编辑")
-    status_label: str | None
-    updated_at: str | None
+    status_label: str | None = Field(description="报告状态显示名")
+    updated_at: str | None = Field(description="报告最近更新时间")
     total_length: int = Field(description="报告全文字符数")
-    outline: list[ReportHeading]
+    outline: list[ReportHeading] = Field(description="从已有正文提取的标题，未请求或没有标题时为空列表")
 
 
 class RiskReportItem(ReportSummary):
-    risk_id: str
-    content: str
-    returned_length: int
+    risk_id: str = Field(description="风险唯一标识，可用于查询详情、事件和已有报告")
+    content: str = Field(description="按章节或字符范围读取的正文片段")
+    returned_length: int = Field(description="本次返回的正文字符数，可能包含多个不连续章节")
     truncated: bool = Field(description="本段之后是否还有正文可继续读取")
     next_offset: int | None = Field(description="续读偏移，章节提取或已读至末尾时为空")
 
 
 class GetRiskReportsResponse(RiskBatchResponse):
-    items: list[RiskReportItem]
+    items: list[RiskReportItem] = Field(description="按风险返回报告状态和正文，无报告的可见风险也保留条目")
 
 
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
@@ -129,6 +129,7 @@ def load_reports(risks: list[Risk], include_outline: bool, read_content: bool = 
 
 def get_risk_reports(params: GetRiskReportsRequest, risks: list[Risk]) -> dict:
     sections = sorted(set(params.section_indices)) if params.section_indices else None
+    # 即使调用者不需要返回大纲，按章节取正文仍要用大纲定位原文边界。
     reports = load_reports(risks, params.include_outline or sections is not None, read_content=True)
     items = []
     for risk_id, report in reports.items():
