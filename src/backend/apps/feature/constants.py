@@ -42,6 +42,7 @@ class FeatureTypeChoices(TextChoices):
     STORAGE_EDIT = "storage_edit", gettext_lazy("存储编辑")
     ENABLE_DORIS = "enable_doris", gettext_lazy("启用 Doris")
     CHECK_BKVISION_SHARE_PERMISSION = "check_bkvision_share_permission", gettext_lazy("校验BKVision分享权限")
+    AI_CAPABILITY = "ai_capability", gettext_lazy("AI能力")
     BKSEC = "bksec", gettext_lazy("BKSEC安全工单")
     NOTICE_WECOM_GROUP = "notice_wecom_group", gettext_lazy("企业微信群通知")
     NOTICE_EXTERNAL_EMAIL = "notice_external_email", gettext_lazy("外部邮箱通知")

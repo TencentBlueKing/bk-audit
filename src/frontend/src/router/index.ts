@@ -52,6 +52,7 @@ import SystemManage from '@views/system-manage/routes'; // 系统列表
 import Tools from '@views/tools/routes'; // 工具广场
 
 import { changeConfirm } from '@utils/assist';
+import { filterAiRoutes } from '@utils/feature-toggle';
 
 import { isSystemScopedContextQuery, setActiveSceneSelection } from '@/utils/assist/scene-system-params';
 
@@ -308,7 +309,7 @@ export default (config: ConfigModel) => {
     {
       // redirect 放到空 path 子路由，避免子页懒加载失败时被父级 `/` redirect 带到待我处理
       path: '/',
-      children: [
+      children: filterAiRoutes<RouteRecordRaw>([
         {
           path: '',
           redirect: {
@@ -336,7 +337,7 @@ export default (config: ConfigModel) => {
         SceneRiskManage,
         SecChat,
         ConfirmManage,
-      ],
+      ], config),
     },
     {
       path: '/:pathMatch(.*)*',

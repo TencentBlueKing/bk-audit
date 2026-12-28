@@ -1,6 +1,7 @@
 """覆盖 IAM 系统快照的发布入口、迁移校验与真实 ETL 消费。"""
 import json
 from copy import deepcopy
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
@@ -10,20 +11,46 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import SimpleTestCase, override_settings
 
-from api.bk_base_v4.default import BkBaseV4Resource, ResultTableInfo
+from api.bk_base_v4.default import INIT_DEADLINE, BkBaseV4Resource, ResultTableInfo
 from services.web.bkbase.exceptions import BKBaseResourceMappingError
 from services.web.databus.collector.etl.etl_config_handler.base import BkBaseConfig
 from services.web.databus.collector.snapshot.system import v4
+from services.web.databus.collector.snapshot.system.base import (
+    get_file_path,
+    init_itsm_v4,
+)
 from services.web.databus.constants import ACTION_DATA_CONFIG_KEY
+from services.web.entry.constants import (
+    INIT_ITSM_V4_FINISHED_KEY,
+    INIT_ITSM_V4_MIGRATE_FINISHED_KEY,
+)
 from services.web.entry.init.base import SystemInitHandler
+from services.web.entry.init.deploy_diagnostics import deploy_command
+from services.web.entry.init.v4_wait import V4InitWait
 
 SYSTEM_PATH = "services.web.databus.collector.snapshot.system.v4"
+MIGRATE_PATH = "services.web.databus.collector.snapshot.system.base"
 ENTRY_PATH = "services.web.entry.init.base"
 COMMAND_PATH = "services.web.databus.management.commands.iam_data_pull"
 
 
 def ref(kind, name, namespace="audit"):
     return {"kind": kind, "tenant": "default", "namespace": namespace, "name": name}
+
+
+class SystemSnapshotInitLookupTests(SimpleTestCase):
+    def test_result_table_gateway_404_is_not_pending(self):
+        error = APIRequestError(module_name="bkbase_v4", url="/result_tables", result="synthetic gateway 404")
+        error.http_status = 404
+        remote = mock.Mock()
+        remote.result_table_info.side_effect = error
+        token = INIT_DEADLINE.set(1)
+        try:
+            with self.assertRaises(APIRequestError) as caught:
+                v4._result_table_info(remote, {"tenant": "default"}, "47_actions")
+        finally:
+            INIT_DEADLINE.reset(token)
+        self.assertIs(caught.exception, error)
 
 
 def observed(ref_data, spec, phase="Ok"):
@@ -428,6 +455,23 @@ class SystemSnapshotTests(SimpleTestCase):
 
 
 class SystemSnapshotEntrypointTests(SimpleTestCase):
+    @override_settings(BKBASE_API_VERSION="v4", SNAPSHOT_USERINFO_RESOURCE_URL="")
+    def test_strict_snapshot_reports_each_kind_ready_only_after_its_return(self):
+        handler = SystemInitHandler()
+        with (
+            self.assertLogs("app", level="INFO") as emitted,
+            deploy_command(StringIO(), "deploy_init", "测试"),
+            mock.patch(f"{ENTRY_PATH}.create_iam_data_link", side_effect=["DataSource", None, None]) as create,
+            mock.patch("services.web.entry.init.v4_wait.sleep"),
+        ):
+            self.assertTrue(handler.init_snapshot(v4_wait=V4InitWait(20)))
+        output = [line for line in emitted.output if "[InitSnapshot]" in line]
+        self.assertEqual([call.args[0] for call in create.call_args_list], ["action", "resource_type", "action"])
+        self.assertEqual(len(output), 2)
+        self.assertIn("resource_type", output[0])
+        self.assertIn("action", output[1])
+        self.assertTrue(all("已确认就绪" in line for line in output))
+
     @override_settings(BKBASE_API_VERSION="v3")
     def test_v3_release_still_honors_legacy_complete_marker(self):
         with (
@@ -440,15 +484,22 @@ class SystemSnapshotEntrypointTests(SimpleTestCase):
 
     @override_settings(BKBASE_API_VERSION="v4", SNAPSHOT_USERINFO_RESOURCE_URL="configured")
     def test_v4_release_ignores_old_marker_and_continues_other_kinds(self):
+        handler = SystemInitHandler()
         with (
             mock.patch.object(SystemInitHandler, "pre_check", return_value=True) as precheck,
             mock.patch.object(SystemInitHandler, "post_init") as post_init,
             mock.patch(f"{ENTRY_PATH}.create_iam_data_link", side_effect=["Clean", None, None]) as create,
         ):
-            self.assertIs(SystemInitHandler().init_snapshot(), False)
+            self.assertIs(handler.init_snapshot(), False)
         precheck.assert_not_called()
         post_init.assert_not_called()
-        self.assertEqual(create.call_args_list, [mock.call("action"), mock.call("resource_type"), mock.call("user")])
+        self.assertEqual(
+            create.call_args_list,
+            [
+                mock.call(kind, init_redis_fallback=handler._resolve_snapshot_redis)
+                for kind in ("action", "resource_type", "user")
+            ],
+        )
 
     @override_settings(BKBASE_API_VERSION="v4")
     def test_manual_command_propagates_pending_to_exit_status(self):
@@ -477,3 +528,373 @@ class SystemSnapshotEntrypointTests(SimpleTestCase):
             with self.assertRaisesMessage(CommandError, "禁止发布"):
                 call_command("init_system")
         later.assert_not_called()
+
+
+class ItsmV4MigrateInitTests(SimpleTestCase):
+    """ITSM V4 迁移文件导入。"""
+
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base_dir = Path(temp.name)
+        migrate_dir = self.base_dir / "support-files" / "migrate_files"
+        migrate_dir.mkdir(parents=True)
+        self.file_path = migrate_dir / "system_SJZX.json"
+        self.approver_processor = {
+            "id": "DATA_TABLE[approver]",
+            "key": "DATA_TABLE",
+            "feel": "",
+            "name": "审批人",
+            "path": "approver",
+            "type": "List[User]",
+            "default": None,
+            "variables": None,
+            "jsonschema": None,
+            "translations": {"title": "审批人", "title_en": "审批人", "title_zh_hans": "审批人"},
+        }
+        self.source = {
+            "system": {"code": "bk-audit-itsm"},
+            "form_models": [{"portal_id": "DEFAULT"}],
+            "workflows": [
+                {
+                    "workflow": {"name": "默认审批流", "portal_id": "DEFAULT"},
+                    "version": {"activities": {"a1": {"meta": {"processors": ["user_a"], "processors_type": "user"}}}},
+                },
+                {
+                    "workflow": {"name": "场景审批流", "portal_id": "DEFAULT"},
+                    "version": {
+                        "activities": {"a2": {"meta": {"processors": [""], "processors_type": "user"}}},
+                        "form_canvas_data": {
+                            "jsonschema": {
+                                "properties": {
+                                    "approver": {
+                                        "type": "array",
+                                        "translations": {
+                                            "title": "审批人",
+                                            "title_en": "审批人",
+                                            "title_zh_hans": "审批人",
+                                        },
+                                    }
+                                }
+                            }
+                        },
+                    },
+                },
+            ],
+        }
+        self.file_path.write_text(json.dumps(self.source, ensure_ascii=False), encoding="utf-8")
+        override = override_settings(
+            BASE_DIR=str(self.base_dir),
+            ITSM_V4_MIGRATE_FILE_PATH="support-files/migrate_files",
+            ITSM_V4_APPROVER="alice,bob",
+        )
+        override.enable()
+        self.addCleanup(override.disable)
+
+    def _call_init(self, result=None, error=None, remote_results=None, remote_error=None):
+        uploaded = {}
+
+        def system_migrate(file):
+            uploaded["name"] = Path(file.name).name
+            uploaded["data"] = json.loads(file.read().decode("utf-8"))
+            if error:
+                raise error
+            return result
+
+        # api 是动态代理，patch 用显式 new
+        with mock.patch(f"{MIGRATE_PATH}.api", new=mock.MagicMock()) as api:
+            lookup = api.bk_itsm_v4.system_workflow_list
+            if remote_error:
+                lookup.side_effect = remote_error
+            else:
+                lookup.return_value = {"results": remote_results or []}
+            api.bk_itsm_v4.system_migrate.side_effect = system_migrate
+            self.api = api
+            return init_itsm_v4(), api.bk_itsm_v4.system_migrate, uploaded
+
+    def _import_error(self):
+        return APIRequestError(
+            module_name="bk_itsm_v4",
+            url="/api/v1/system/migrate/",
+            result={"message": "[40000] 表单模型: [审计中心表单]名称不唯一"},
+        )
+
+    def test_uploads_patched_data_and_keeps_source_file_unchanged(self):
+        _, migrate, uploaded = self._call_init({"message": "ok"})
+        migrate.assert_called_once()
+        self.assertEqual(uploaded["name"], "system_SJZX.json")
+        self.assertEqual(uploaded["data"]["form_models"][0]["portal_id"], "DEFAULT")
+        self.assertEqual(uploaded["data"]["workflows"][0]["workflow"]["portal_id"], "DEFAULT")
+        activity = uploaded["data"]["workflows"][0]["version"]["activities"]["a1"]["meta"]
+        self.assertEqual(activity["processors"], ["alice", "bob"])
+        self.assertEqual(activity["processors_type"], "user")
+        self.assertEqual(json.loads(self.file_path.read_text(encoding="utf-8")), self.source)
+
+    @override_settings(ITSM_V4_WORKFLOW_PORTAL_ID="portal-x")
+    def test_upload_keeps_default_portal(self):
+        """接口只导入默认门户，不受建单/受理门户配置影响。"""
+        _, _, uploaded = self._call_init({"message": "ok"})
+        self.assertEqual(uploaded["data"]["form_models"][0]["portal_id"], "DEFAULT")
+        self.assertEqual({item["workflow"]["portal_id"] for item in uploaded["data"]["workflows"]}, {"DEFAULT"})
+        self.assertEqual(json.loads(self.file_path.read_text(encoding="utf-8")), self.source)
+
+    def test_form_approver_nodes_reference_field(self):
+        _, _, uploaded = self._call_init({"message": "ok"})
+        workflows = uploaded["data"]["workflows"]
+        fixed = workflows[0]["version"]["activities"]["a1"]["meta"]
+        dynamic = workflows[1]["version"]["activities"]["a2"]["meta"]
+        self.assertEqual(fixed["processors"], ["alice", "bob"])
+        self.assertEqual(dynamic["processors"], [self.approver_processor])
+        self.assertEqual(dynamic["processors_type"], "user")
+
+    def test_api_error_reuses_matching_remote_workflows_and_writes_marker(self):
+        with mock.patch(f"{MIGRATE_PATH}.GlobalMetaConfig.set") as set_marker:
+            result, _, _ = self._call_init(
+                error=self._import_error(),
+                remote_results=[
+                    {"name": "默认审批流", "is_enable": True, "system_id": "bk-audit-itsm"},
+                    {"name": "场景审批流", "is_enable": True, "system_id": "bk-audit-itsm"},
+                ],
+            )
+        self.assertIs(result, True)
+        set_marker.assert_called_once_with(INIT_ITSM_V4_MIGRATE_FINISHED_KEY, True)
+        lookup_kwargs = self.api.bk_itsm_v4.system_workflow_list.call_args.kwargs
+        self.assertEqual(lookup_kwargs["system_id"], "bk-audit-itsm")
+        self.assertIs(lookup_kwargs["is_enable"], True)
+
+    def test_api_error_with_same_name_but_disabled_workflows_keeps_failure(self):
+        with mock.patch(f"{MIGRATE_PATH}.GlobalMetaConfig.set") as set_marker:
+            result, _, _ = self._call_init(
+                error=self._import_error(),
+                remote_results=[
+                    {"name": "默认审批流", "is_enable": False, "system_id": "bk-audit-itsm"},
+                    {"name": "场景审批流", "is_enable": False, "system_id": "bk-audit-itsm"},
+                ],
+            )
+        self.assertIs(result, False)
+        set_marker.assert_not_called()
+
+    def test_api_error_other_system_workflows_keeps_failure(self):
+        with mock.patch(f"{MIGRATE_PATH}.GlobalMetaConfig.set") as set_marker:
+            result, _, _ = self._call_init(
+                error=self._import_error(),
+                remote_results=[
+                    {"name": "默认审批流", "is_enable": True, "system_id": "other-system"},
+                    {"name": "场景审批流", "is_enable": True, "system_id": "other-system"},
+                ],
+            )
+        self.assertIs(result, False)
+        set_marker.assert_not_called()
+
+    def test_api_error_without_matching_remote_workflows_keeps_failure(self):
+        with mock.patch(f"{MIGRATE_PATH}.GlobalMetaConfig.set") as set_marker:
+            result, _, _ = self._call_init(error=self._import_error(), remote_results=[{"name": "其它流程"}])
+        self.assertIs(result, False)
+        set_marker.assert_not_called()
+
+    def test_api_error_with_partial_remote_workflows_does_not_overwrite(self):
+        self.source["workflows"].append({"workflow": {"name": "另一审批流"}})
+        self.file_path.write_text(json.dumps(self.source, ensure_ascii=False), encoding="utf-8")
+        with mock.patch(f"{MIGRATE_PATH}.GlobalMetaConfig.set") as set_marker:
+            result, _, _ = self._call_init(error=self._import_error(), remote_results=[{"name": "默认审批流"}])
+        self.assertIs(result, False)
+        set_marker.assert_not_called()
+
+    def test_remote_lookup_failure_keeps_import_failed(self):
+        with mock.patch(f"{MIGRATE_PATH}.GlobalMetaConfig.set") as set_marker:
+            result, _, _ = self._call_init(error=self._import_error(), remote_error=self._import_error())
+        self.assertIs(result, False)
+        set_marker.assert_not_called()
+
+    def test_rejects_multiple_json_in_directory(self):
+        (self.file_path.parent / "a_first.json").write_text("{}", encoding="utf-8")
+        (self.file_path.parent / "note.txt").write_text("ignore", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "JSON 文件数量不为 1"):
+            get_file_path(str(self.base_dir), "support-files/migrate_files")
+
+    def test_multiple_json_files_fail_without_calling_gateway(self):
+        (self.file_path.parent / "a_first.json").write_text("{}", encoding="utf-8")
+        result, migrate, uploaded = self._call_init({"message": "ok"})
+        self.assertIs(result, False)
+        migrate.assert_not_called()
+        self.assertEqual(uploaded, {})
+
+    def test_accepts_explicit_json_file_path(self):
+        with override_settings(ITSM_V4_MIGRATE_FILE_PATH="support-files/migrate_files/system_SJZX.json"):
+            self.assertEqual(
+                get_file_path(str(self.base_dir), "support-files/migrate_files/system_SJZX.json").name,
+                "system_SJZX.json",
+            )
+            result, migrate, uploaded = self._call_init({"message": "ok"})
+        self.assertIs(result, True)
+        migrate.assert_called_once()
+        self.assertEqual(uploaded["name"], "system_SJZX.json")
+
+    def test_accepts_absolute_json_file_path(self):
+        with override_settings(ITSM_V4_MIGRATE_FILE_PATH=str(self.file_path)):
+            self.assertEqual(get_file_path(str(self.base_dir), str(self.file_path)), self.file_path)
+
+    def test_accepts_absolute_directory(self):
+        directory = str(self.file_path.parent)
+        with override_settings(ITSM_V4_MIGRATE_FILE_PATH=directory):
+            self.assertEqual(get_file_path(str(self.base_dir), directory), self.file_path)
+            result, migrate, uploaded = self._call_init({"message": "ok"})
+        self.assertIs(result, True)
+        migrate.assert_called_once()
+        self.assertEqual(uploaded["name"], "system_SJZX.json")
+
+    def test_separator_prefixed_path_stays_under_base_dir(self):
+        configured = r"\src\backend\support-files\migrate_files"
+        with override_settings(ITSM_V4_MIGRATE_FILE_PATH=configured):
+            with self.assertRaises(ValueError) as caught:
+                get_file_path(str(self.base_dir), configured)
+        self.assertIn(str(self.base_dir), str(caught.exception))
+
+    def test_missing_file_fails_without_calling_gateway(self):
+        with override_settings(ITSM_V4_MIGRATE_FILE_PATH="support-files/empty"):
+            result, migrate, uploaded = self._call_init({"message": "ok"})
+        self.assertIs(result, False)
+        migrate.assert_not_called()
+        self.assertEqual(uploaded, {})
+
+    def test_success_when_gateway_data_message_is_ok(self):
+        result, _, _ = self._call_init({"message": "ok"})
+        self.assertIs(result, True)
+
+    def test_failure_when_gateway_data_message_is_not_ok(self):
+        result, _, _ = self._call_init({"message": "failed"})
+        self.assertIs(result, False)
+
+    def test_failure_when_api_request_error(self):
+        error = APIRequestError(module_name="bk_itsm_v4", url="/api/v1/system/migrate/", result={"message": "error"})
+        result, _, _ = self._call_init(error=error)
+        self.assertIs(result, False)
+
+
+class ItsmV4InitEntrypointTests(SimpleTestCase):
+    """导入结果与完成标记传播。"""
+
+    def _patch_legacy_init(self, itsm_result=None):
+        """让 init() 真实执行，但把资源步骤替换为无副作用的替身。"""
+        steps = (
+            "pre_init",
+            "init_standard_fields",
+            "init_es",
+            "init_doris",
+            "init_redis",
+            "init_snapshot",
+            "init_event",
+            "create_or_update_plugin_etl",
+            "init_system",
+            "init_asset",
+            "init_system_rule_audit",
+            "init_global_meta_config",
+        )
+        self.enterContext(mock.patch.multiple(SystemInitHandler, **dict.fromkeys(steps, mock.DEFAULT)))
+        self.enterContext(mock.patch("services.web.entry.init.base.init_strategy_storage"))
+        if itsm_result is not None:
+            return self.enterContext(mock.patch.object(SystemInitHandler, "init_itsm_v4", return_value=itsm_result))
+        return None
+
+    @override_settings(BKAPP_ENABLE_ITSM_V4=True, BKAPP_ENABLE_ITSM_V4_MIGRATE=True)
+    def test_init_system_command_imports_migration_when_enabled(self):
+        migrate = self._patch_legacy_init(True)
+        call_command("init_system")
+        migrate.assert_called_once_with()
+
+    @override_settings(BKAPP_ENABLE_ITSM_V4=False)
+    def test_init_system_command_skips_migration_when_disabled(self):
+        self._patch_legacy_init()
+        with mock.patch("services.web.entry.init.base.init_itsm_v4") as import_package:
+            call_command("init_system")
+        import_package.assert_not_called()
+
+    @override_settings(BKAPP_ENABLE_ITSM_V4=True)
+    def test_existing_v4_upgrade_skips_migration(self):
+        """存量升级不配新变量时不上传、不写标记。"""
+        self._patch_legacy_init()
+        with (
+            mock.patch(
+                f"{ENTRY_PATH}.GlobalMetaConfig.get",
+                side_effect=lambda key, **kwargs: key == INIT_ITSM_V4_FINISHED_KEY,
+            ),
+            mock.patch(f"{ENTRY_PATH}.init_itsm_v4") as import_package,
+            mock.patch(f"{MIGRATE_PATH}.GlobalMetaConfig.set") as set_marker,
+            mock.patch.object(SystemInitHandler, "post_init") as post_init,
+        ):
+            call_command("init_system")
+        import_package.assert_not_called()
+        set_marker.assert_not_called()
+        post_init.assert_not_called()
+
+    @override_settings(BKAPP_ENABLE_ITSM_V4=True, BKAPP_ENABLE_ITSM_V4_MIGRATE=False)
+    def test_existing_v4_upgrade_with_migrate_disabled_skips(self):
+        """显式关闭导入时跳过。"""
+        self._patch_legacy_init()
+        with mock.patch(f"{ENTRY_PATH}.init_itsm_v4") as import_package:
+            call_command("init_system")
+        import_package.assert_not_called()
+
+    @override_settings(BKAPP_ENABLE_ITSM_V4=True, BKAPP_ENABLE_ITSM_V4_MIGRATE=True)
+    def test_first_install_imports_migration(self):
+        """首装显式开启导入并写完成标记。"""
+        self._patch_legacy_init()
+        with (
+            mock.patch.object(SystemInitHandler, "pre_check", return_value=False),
+            mock.patch(f"{ENTRY_PATH}.init_itsm_v4", return_value=True) as import_package,
+            mock.patch.object(SystemInitHandler, "post_init") as post_init,
+        ):
+            call_command("init_system")
+        import_package.assert_called_once_with()
+        post_init.assert_called_once_with(INIT_ITSM_V4_MIGRATE_FINISHED_KEY)
+
+    @override_settings(BKAPP_ENABLE_ITSM_V4=True, BKAPP_ENABLE_ITSM_V4_MIGRATE=True)
+    def test_init_system_command_blocks_release_when_migration_fails(self):
+        self._patch_legacy_init(False)
+        with self.assertRaisesMessage(CommandError, "禁止发布"):
+            call_command("init_system")
+
+    @override_settings(BKAPP_ENABLE_ITSM_V4=True, BKAPP_ENABLE_ITSM_V4_MIGRATE=True)
+    def test_retry_after_remote_success_writes_marker(self):
+        self._patch_legacy_init()
+        with (
+            mock.patch.object(SystemInitHandler, "pre_check", return_value=False),
+            mock.patch("services.web.entry.init.base.init_itsm_v4", return_value=True) as import_package,
+            mock.patch.object(SystemInitHandler, "post_init") as post_init,
+        ):
+            call_command("init_system")
+        import_package.assert_called_once_with()
+        post_init.assert_called_once_with(INIT_ITSM_V4_MIGRATE_FINISHED_KEY)
+
+    @override_settings(BKAPP_ENABLE_ITSM_V4=True, BKAPP_ENABLE_ITSM_V4_MIGRATE=True)
+    def test_retry_after_remote_success_skips_upload(self):
+        """标记命中后重试不再上传。"""
+        self._patch_legacy_init()
+        with (
+            mock.patch.object(SystemInitHandler, "pre_check", return_value=True),
+            mock.patch(f"{ENTRY_PATH}.init_itsm_v4") as import_package,
+            mock.patch.object(SystemInitHandler, "post_init") as post_init,
+        ):
+            call_command("init_system")
+        import_package.assert_not_called()
+        post_init.assert_not_called()
+
+    @override_settings(BKAPP_ENABLE_ITSM_V4=True, BKAPP_ENABLE_ITSM_V4_MIGRATE=True)
+    def test_success_writes_finished_marker(self):
+        with (
+            mock.patch.object(SystemInitHandler, "pre_check", return_value=False),
+            mock.patch(f"{ENTRY_PATH}.init_itsm_v4", return_value=True),
+            mock.patch.object(SystemInitHandler, "post_init") as post_init,
+        ):
+            self.assertIs(SystemInitHandler().init_itsm_v4(), True)
+        post_init.assert_called_once_with(INIT_ITSM_V4_MIGRATE_FINISHED_KEY)
+
+    @override_settings(BKAPP_ENABLE_ITSM_V4=True, BKAPP_ENABLE_ITSM_V4_MIGRATE=True)
+    def test_failure_keeps_marker_unset(self):
+        with (
+            mock.patch.object(SystemInitHandler, "pre_check", return_value=False),
+            mock.patch(f"{ENTRY_PATH}.init_itsm_v4", return_value=False),
+            mock.patch.object(SystemInitHandler, "post_init") as post_init,
+        ):
+            self.assertIs(SystemInitHandler().init_itsm_v4(), False)
+        post_init.assert_not_called()

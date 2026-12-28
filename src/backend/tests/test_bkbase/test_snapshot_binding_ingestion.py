@@ -414,8 +414,14 @@ class SnapshotBindingIngestionTests(TestCase):
         self.assertEqual(self.requests, [])
 
     @override_settings(BKBASE_V4_TENANT="other_tenant")
-    def test_other_tenant_has_no_guessed_generic_resource_route(self):
-        self.assert_discovery_rejected()
+    def test_other_tenant_cannot_adopt_cross_tenant_binding(self):
+        from services.web.bkbase.exceptions import BKBaseResourceMappingError
+
+        self.snapshot.bkbase_v4_resources = deepcopy(self.expected)
+        self.snapshot.save(update_fields=["bkbase_v4_resources"])
+        with override_settings(BKBASE_V4_TENANT="other_tenant"):
+            with self.assertRaises(BKBaseResourceMappingError):
+                source.ingest_snapshot_binding(self.snapshot, source.get_bkbase_context())
         self.assertEqual(self.requests, [])
 
     @override_settings(BKBASE_V4_NAMESPACE="")

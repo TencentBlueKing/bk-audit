@@ -83,6 +83,7 @@
                   <edit-tag
                     v-if="operatorsComfig[0]?.typeValue === 'user-selector'"
                     :data="operatorsComfig[0].valueText || ''"
+                    is-user
                     style="display: inline-block;" />
                   <span v-else> {{ operatorsComfig[0]?.valueText ||'--' }} </span>
                 </span>

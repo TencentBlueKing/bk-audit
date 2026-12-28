@@ -659,6 +659,133 @@ class AutoProcessTest(TicketTest):
     @mock.patch(
         "services.web.risk.handlers.ticket.RiskFlowBaseHandler.notice_current_operator", mock.Mock(return_value=None)
     )
+    def test_new_package_success_not_affected_by_old_failed_running_node(self):
+        """新套餐 B 成功时按触发节点处理，不被仍标记 RUNNING 的旧失败节点 A 带偏。"""
+        with RuleContext(pa_info={"need_approve": False}) as (pa, rule):
+            with RiskContext() as risk:
+                risk.rule_id = rule.rule_id
+                risk.rule_version = rule.version
+                risk.status = RiskStatus.AUTO_PROCESS
+                risk.save()
+                old = self._create_node(
+                    risk,
+                    AutoProcess.__name__,
+                    1,
+                    {"task": {"task_id": "old-task"}, "status": {"state": SOPSTaskStatus.FAILED.value}},
+                )
+                new = self._create_node(
+                    risk,
+                    AutoProcess.__name__,
+                    2,
+                    {"task": {"task_id": "new-task"}, "status": {"state": SOPSTaskStatus.FINISHED.value}},
+                    status=TicketNodeStatus.FINISHED,
+                )
+                new.extra = {
+                    "pa_config": {
+                        **CUSTOM_AUTO_PROCESS_PARAMS,
+                        "pa_id": pa.id,
+                        "auto_close_risk": True,
+                    }
+                }
+                new.save(update_fields=["extra"])
+                with mock.patch(
+                    "services.web.risk.handlers.ticket.api.bk_sops.get_task_status"
+                ) as get_task_status, mock.patch(
+                    "services.web.risk.handlers.ticket.resource.risk.force_revoke_auto_process",
+                    mock.Mock(return_value=None),
+                ):
+                    AutoProcess(
+                        risk_id=risk.risk_id,
+                        operator="admin",
+                        trigger_node_id=str(new.id),
+                    ).run()
+                get_task_status.assert_not_called()
+                risk.refresh_from_db()
+                old.refresh_from_db()
+                new.refresh_from_db()
+                self.assertEqual(risk.status, RiskStatus.CLOSED)
+                self.assertEqual(old.status, TicketNodeStatus.RUNNING)
+                self.assertEqual(old.process_result["status"]["state"], SOPSTaskStatus.FAILED.value)
+                self.assertEqual(new.status, TicketNodeStatus.FINISHED)
+                self.assertEqual(new.process_result["status"]["state"], SOPSTaskStatus.FINISHED.value)
+
+    @mock.patch(
+        "services.web.risk.handlers.ticket.RiskFlowBaseHandler.auth_current_operator", mock.Mock(return_value=None)
+    )
+    @mock.patch(
+        "services.web.risk.handlers.ticket.RiskFlowBaseHandler.notice_current_operator", mock.Mock(return_value=None)
+    )
+    def test_reused_finished_node_does_not_overwrite_concurrent_detail_refresh(self):
+        """已完成节点复用本地终态时跳过重复保存，不能覆盖详情补查刚写入的 REVOKED/耗时。"""
+        with RiskContext() as risk:
+            risk.status = RiskStatus.AUTO_PROCESS
+            risk.save(update_fields=["status"])
+            node = self._create_node(
+                risk,
+                AutoProcess.__name__,
+                1,
+                {
+                    "task": {"task_id": "old-task"},
+                    "status": {"state": SOPSTaskStatus.FAILED.value},
+                },
+                status=TicketNodeStatus.FINISHED,
+            )
+            handler = AutoProcess(risk_id=risk.risk_id, operator="admin")
+
+            def refresh_detail(process_result, task_id=""):
+                current = TicketNode.objects.get(id=node.id)
+                process_result_db = dict(current.process_result or {})
+                process_result_db["status"] = {"state": SOPSTaskStatus.REVOKED.value}
+                process_result_db["duration"] = 17
+                TicketNode.objects.filter(id=node.id).update(process_result=process_result_db, duration=17)
+                return process_result
+
+            with mock.patch.object(handler, "_attach_failure_hint", side_effect=refresh_detail):
+                handler._refresh_existing_task()
+            node.refresh_from_db()
+            self.assertEqual(node.process_result["status"]["state"], SOPSTaskStatus.REVOKED.value)
+            self.assertEqual(node.process_result["duration"], 17)
+            self.assertEqual(node.duration, 17)
+
+    def test_refresh_query_does_not_overwrite_concurrent_callback_terminal(self):
+        """回源查询期间回调已写入成功终态时，旧失败结果不能覆盖节点。"""
+        with RiskContext() as risk:
+            risk.status = RiskStatus.AUTO_PROCESS
+            risk.save(update_fields=["status"])
+            node = self._create_node(
+                risk,
+                AutoProcess.__name__,
+                1,
+                {
+                    "task": {"task_id": "query-race-task"},
+                    "status": {"state": SOPSTaskStatus.RUNNING.value},
+                },
+            )
+            handler = AutoProcess(risk_id=risk.risk_id, operator="admin")
+
+            def get_task_status(**kwargs):
+                current = TicketNode.objects.get(id=node.id)
+                process_result = dict(current.process_result or {})
+                process_result["status"] = {"state": SOPSTaskStatus.FINISHED.value}
+                process_result["duration"] = 17
+                TicketNode.objects.filter(id=node.id).update(
+                    status=TicketNodeStatus.FINISHED,
+                    process_result=process_result,
+                    duration=17,
+                )
+                return {"state": SOPSTaskStatus.FAILED.value}
+
+            with mock.patch(
+                "services.web.risk.handlers.ticket.api.bk_sops.get_task_status",
+                side_effect=get_task_status,
+            ), mock.patch.object(handler, "_attach_failure_hint", side_effect=lambda result, task_id="": result):
+                result = handler._refresh_existing_task()
+            node.refresh_from_db()
+            self.assertEqual(result["status"]["state"], SOPSTaskStatus.FINISHED.value)
+            self.assertEqual(node.status, TicketNodeStatus.FINISHED)
+            self.assertEqual(node.process_result["status"]["state"], SOPSTaskStatus.FINISHED.value)
+            self.assertEqual(node.duration, 17)
+
     def test_refresh_writes_terminal_state_to_owning_node(self):
         """自动轮询发现任务已结束时，终态写回持有任务的节点，不写到后来的人工节点，也不另建任务。"""
         with RuleContext(pa_info={"need_approve": False}) as (_, rule):

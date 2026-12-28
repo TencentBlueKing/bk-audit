@@ -57,6 +57,7 @@
           <template v-if="!edits.managers">
             <edit-tag
               :data="data.managers"
+              is-user
               :max="5" />
             <auth-component
               v-if="canEditSystem && systemId"

@@ -66,11 +66,7 @@ class DatasetAndPullConfirmedTests(SimpleTestCase):
     def test_metadata_uses_formal_detail_and_paged_storages_without_binding_ref(self):
         with mock.patch.object(
             metadata.api.bk_base_v4, "dataset_detail", return_value=self.detail
-        ) as detail, mock.patch.object(
-            metadata.api.bk_base_v4, "dataset_list_raw", side_effect=self.pages
-        ) as listing, mock.patch.object(
-            metadata.api.bk_base_v4, "result_table", side_effect=AssertionError("mcp called")
-        ):
+        ) as detail, mock.patch.object(metadata.api.bk_base_v4, "dataset_list_raw", side_effect=self.pages) as listing:
             result = metadata.get_result_table("11_test", related=["fields", "storages"], context=self.context)
         self.assertEqual(result["result_table_id"], "11_test")
         self.assertEqual(result["bk_biz_id"], 11)

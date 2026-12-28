@@ -91,11 +91,17 @@
               </div>
               <div class="info-item">
                 <span class="info-label">{{ t('场景管理员') }}：</span>
-                <span class="info-value">{{ formatManagers(detailData.managers) }}</span>
+                <span class="info-value">
+                  <audit-user-names :users="detailData.managers" />
+                </span>
               </div>
               <div class="info-item">
                 <span class="info-label">{{ t('场景使用者') }}：</span>
-                <span class="info-value">{{ formatUsers(detailData.users) }}</span>
+                <span class="info-value">
+                  <audit-user-names
+                    empty-text="-"
+                    :users="detailData.users" />
+                </span>
               </div>
               <div class="info-item">
                 <span class="info-label">{{ t('启用状态') }}：</span>
@@ -107,7 +113,11 @@
               </div>
               <div class="info-item">
                 <span class="info-label">{{ t('更新人') }}：</span>
-                <span class="info-value">{{ detailData.updated_by }}</span>
+                <span class="info-value">
+                  <audit-user-display
+                    empty-text=""
+                    :user-id="detailData.updated_by" />
+                </span>
               </div>
               <div class="info-item">
                 <span class="info-label">{{ t('更新时间') }}：</span>
@@ -265,18 +275,6 @@
       });
     },
   });
-  // 格式化管理员显示
-  const formatManagers = (managers: string[]) => {
-    if (!managers || managers.length === 0) return '--';
-    return managers.join('、');
-  };
-
-  // 格式化使用者显示
-  const formatUsers = (users: string[]) => {
-    if (!users || users.length === 0) return '-';
-    return users.join('、');
-  };
-
   // 编辑
   const handleEdit = () => {
     emits('edit', detailData.value);

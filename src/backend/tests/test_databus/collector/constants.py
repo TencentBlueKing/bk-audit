@@ -70,6 +70,8 @@ GET_COLLECTOR_RESULT_DATA = {
     "bk_data_id": None,
     "custom_type": CustomTypeEnum.LOG.value,
     "bkbase_table_id": None,
+    "clean_status": "unconfigured",
+    "clean_status_msg": "",
     "processing_id": None,
     "has_storage": False,
     "description": None,

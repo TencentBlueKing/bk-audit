@@ -78,7 +78,9 @@
             </div>
             <div class="detail-group">
               <span class="detail-label">{{ t('用户名') }}：</span>
-              <span class="detail-value">{{ userInfo.username }}</span>
+              <span class="detail-value">
+                <audit-user-display :user-id="userInfo.username" />
+              </span>
             </div>
           </div>
           <!-- 第2行：微信 | QQ -->

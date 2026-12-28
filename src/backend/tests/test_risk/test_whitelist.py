@@ -75,6 +75,27 @@ def _scope():
     }
 
 
+def _itsm_detail(ticket_id="ticket-1", **kwargs):
+    detail = {
+        "id": ticket_id,
+        "sn": "SN1",
+        "frontend_url": "http://itsm/ticket-1",
+        "status": ITSMV4TicketStatus.FINISHED,
+        "approve_result": True,
+        "current_processors": [],
+        "current_steps": [],
+    }
+    detail.update(kwargs)
+    return detail
+
+
+def _itsm_logs(action="approve", operator="alice", comment=""):
+    item = {"activity_type": "APPROVE_TASK", "action": action, "operator": operator}
+    if comment:
+        item["extra"] = [{"type": "name_value", "name": "审批意见", "value": comment}]
+    return {"items": [item, {"action": "end"}]}
+
+
 class WhitelistCreateTests(SimpleTestCase):
     @patch("services.web.risk.whitelist.service._pass_if_admin")
     @patch("services.web.risk.whitelist.service.create_itsm_ticket")
@@ -639,9 +660,11 @@ class WhitelistCallbackTests(SimpleTestCase):
             itsm_ticket_id="ticket-1",
         )
 
+    @patch("services.web.common.itsm_callback.api.bk_itsm_v4.ticket_logs")
+    @patch("services.web.common.itsm_callback.api.bk_itsm_v4.ticket_detail")
     @patch("services.web.risk.resources.whitelist.apply_whitelist_result")
     @patch("services.web.risk.resources.whitelist.RiskWhitelist.objects.filter")
-    def test_callback_rejects_unknown_token(self, query, apply_result):
+    def test_callback_rejects_unknown_token(self, query, apply_result, ticket_detail, ticket_logs):
         query.return_value.first.return_value = self._rule()
         result = RiskWhitelistCallback().perform_request(
             {
@@ -651,12 +674,28 @@ class WhitelistCallbackTests(SimpleTestCase):
         )
         self.assertFalse(result["result"])
         apply_result.assert_not_called()
+        ticket_detail.assert_not_called()
+        ticket_logs.assert_not_called()
 
+    @patch("services.web.risk.resources.whitelist.can_access_whitelist", return_value=True)
+    @patch("services.web.common.itsm_callback.api.bk_itsm_v4.ticket_logs")
+    @patch("services.web.common.itsm_callback.api.bk_itsm_v4.ticket_detail")
     @patch("services.web.risk.resources.whitelist.apply_whitelist_result")
     @patch("services.web.risk.resources.whitelist.RiskWhitelist.objects.filter")
-    def test_callback_with_stored_token_applies_ticket(self, query, apply_result):
-        rule = self._rule()
+    def test_callback_with_stored_token_applies_ticket(
+        self, query, apply_result, ticket_detail, ticket_logs, _can_access
+    ):
+        rule = _Rule(
+            status=WhitelistStatus.PENDING,
+            callback_token="stored-token",
+            itsm_ticket_id="ticket-1",
+            scene_id=3,
+            updated_by="applicant",
+        )
         query.return_value.first.return_value = rule
+        ticket_detail.return_value = _itsm_detail()
+        ticket_logs.return_value = _itsm_logs()
+        apply_result.side_effect = lambda r, _ticket: setattr(r, "status", WhitelistStatus.ACTIVE) or r
         result = RiskWhitelistCallback().perform_request(
             {
                 "callback_token": "stored-token",
@@ -669,10 +708,16 @@ class WhitelistCallbackTests(SimpleTestCase):
             }
         )
         self.assertTrue(result["result"])
-        apply_result.assert_called_once_with(
-            rule,
-            {"id": "ticket-1", "status": ITSMV4TicketStatus.FINISHED, "approve_result": True, "comment": ""},
-        )
+        self.assertEqual(rule.status, WhitelistStatus.ACTIVE)
+        self.assertEqual(rule.callback_token, "")
+        ticket_detail.assert_called_once_with(id="ticket-1")
+        ticket_logs.assert_called_once_with(ticket_id="ticket-1")
+        apply_result.assert_called_once()
+        ticket = apply_result.call_args.args[1]
+        self.assertEqual(ticket["id"], "ticket-1")
+        self.assertEqual(ticket["status"], ITSMV4TicketStatus.FINISHED)
+        self.assertTrue(ticket["approve_result"])
+        self.assertEqual(ticket["operator"], "alice")
 
 
 class WhitelistDurationTests(SimpleTestCase):
@@ -941,6 +986,9 @@ def _noop_atomic():
 
 
 class WhitelistFlowTests(SimpleTestCase):
+    @patch("services.web.risk.resources.whitelist.can_access_whitelist", return_value=True)
+    @patch("services.web.common.itsm_callback.api.bk_itsm_v4.ticket_logs")
+    @patch("services.web.common.itsm_callback.api.bk_itsm_v4.ticket_detail")
     @patch("services.web.risk.whitelist.service.get_request_username", return_value="")
     @patch("services.web.risk.whitelist.service.refresh_whitelist_nodes")
     @patch("services.web.risk.whitelist.service._find_converged_risk", return_value=None)
@@ -963,7 +1011,12 @@ class WhitelistFlowTests(SimpleTestCase):
         find_risk,
         refresh_nodes,
         _username,
+        ticket_detail,
+        ticket_logs,
+        _can_access,
     ):
+        ticket_detail.return_value = _itsm_detail()
+        ticket_logs.return_value = _itsm_logs()
         manager = _WhitelistManager()
         scene_filter.return_value.exists.return_value = True
 
@@ -1024,12 +1077,18 @@ class WhitelistFlowTests(SimpleTestCase):
             self.assertEqual(hit.risk_id, "")
             self.assertFalse(intercept_whitelist({**event, "operator": "bob"}, {}, 3))
 
-    @patch("services.web.risk.whitelist.service.api.bk_itsm_v4.ticket_detail")
+    @patch("services.web.risk.resources.whitelist.can_access_whitelist", return_value=True)
+    @patch("services.web.common.itsm_callback.api.bk_itsm_v4.ticket_logs")
+    @patch("services.web.common.itsm_callback.api.bk_itsm_v4.ticket_detail")
     @patch("services.web.risk.whitelist.service.refresh_whitelist_nodes")
     @patch("services.web.risk.whitelist.service._close_source_risk")
     @patch("services.web.risk.whitelist.service.transaction.atomic", _noop_atomic)
-    def test_callback_writes_active_from_callback_ticket(self, close_risk, refresh_nodes, ticket_detail):
-        rule = _Rule(status=WhitelistStatus.PENDING, callback_token="token", risk_id="")
+    def test_callback_writes_active_from_callback_ticket(
+        self, close_risk, refresh_nodes, ticket_detail, ticket_logs, _can_access
+    ):
+        ticket_detail.return_value = _itsm_detail()
+        ticket_logs.return_value = _itsm_logs()
+        rule = _Rule(status=WhitelistStatus.PENDING, callback_token="token", risk_id="", scene_id=3)
         rule.itsm_ticket_id = "ticket-1"
         manager = _WhitelistManager()
         manager.rules.append(rule)
@@ -1042,14 +1101,23 @@ class WhitelistFlowTests(SimpleTestCase):
             )
         self.assertTrue(result["result"])
         self.assertEqual(rule.status, WhitelistStatus.ACTIVE)
+        self.assertEqual(rule.callback_token, "")
         close_risk.assert_called_once()
-        ticket_detail.assert_not_called()
+        ticket_detail.assert_called_once_with(id="ticket-1")
+        ticket_logs.assert_called_once_with(ticket_id="ticket-1")
 
+    @patch("services.web.risk.resources.whitelist.can_access_whitelist", return_value=True)
+    @patch("services.web.common.itsm_callback.api.bk_itsm_v4.ticket_logs")
+    @patch("services.web.common.itsm_callback.api.bk_itsm_v4.ticket_detail")
     @patch("services.web.risk.whitelist.service.refresh_whitelist_nodes")
     @patch("services.web.risk.whitelist.service._close_source_risk")
     @patch("services.web.risk.whitelist.service.transaction.atomic", _noop_atomic)
-    def test_callback_before_ticket_id_is_saved_still_writes_active(self, close_risk, refresh_nodes):
-        rule = _Rule(status=WhitelistStatus.PENDING, callback_token="token", risk_id="")
+    def test_callback_before_ticket_id_is_saved_still_writes_active(
+        self, close_risk, refresh_nodes, ticket_detail, ticket_logs, _can_access
+    ):
+        ticket_detail.return_value = _itsm_detail(ticket_id="ticket-9", sn="SN9")
+        ticket_logs.return_value = _itsm_logs()
+        rule = _Rule(status=WhitelistStatus.PENDING, callback_token="token", risk_id="", scene_id=3)
         rule.itsm_ticket_id = ""
         manager = _WhitelistManager()
         manager.rules.append(rule)
@@ -1057,19 +1125,32 @@ class WhitelistFlowTests(SimpleTestCase):
             result = RiskWhitelistCallback().perform_request(
                 {
                     "callback_token": "token",
-                    "ticket": {"id": "ticket-9", "sn": "SN9", "status": "finished", "approve_result": True},
+                    "ticket": {
+                        "id": "ticket-9",
+                        "sn": "FAKE-SN",
+                        "status": "finished",
+                        "approve_result": True,
+                    },
                 }
             )
         self.assertTrue(result["result"])
         self.assertEqual(rule.itsm_ticket_id, "ticket-9")
         self.assertEqual(rule.itsm_sn, "SN9")
         self.assertEqual(rule.status, WhitelistStatus.ACTIVE)
+        self.assertEqual(rule.callback_token, "")
         close_risk.assert_called_once()
 
+    @patch("services.web.risk.resources.whitelist.can_access_whitelist", return_value=True)
+    @patch("services.web.common.itsm_callback.api.bk_itsm_v4.ticket_logs")
+    @patch("services.web.common.itsm_callback.api.bk_itsm_v4.ticket_detail")
     @patch("services.web.risk.resources.whitelist.refresh_whitelist_nodes")
     @patch("services.web.risk.resources.whitelist.apply_whitelist_result")
-    def test_finished_callback_repairs_node_when_already_active(self, apply_result, refresh_nodes):
-        rule = _Rule(status=WhitelistStatus.ACTIVE, callback_token="token", risk_id="risk-1")
+    def test_finished_callback_repairs_node_when_already_active(
+        self, apply_result, refresh_nodes, ticket_detail, ticket_logs, _can_access
+    ):
+        ticket_detail.return_value = _itsm_detail()
+        ticket_logs.return_value = _itsm_logs()
+        rule = _Rule(status=WhitelistStatus.ACTIVE, callback_token="token", risk_id="risk-1", scene_id=3)
         rule.itsm_ticket_id = "ticket-1"
         manager = _WhitelistManager()
         manager.rules.append(rule)
@@ -1078,16 +1159,26 @@ class WhitelistFlowTests(SimpleTestCase):
             result = RiskWhitelistCallback().perform_request({"callback_token": "token", "ticket": ticket})
         self.assertTrue(result["result"])
         self.assertEqual(rule.status, WhitelistStatus.ACTIVE)
+        self.assertEqual(rule.callback_token, "")
         apply_result.assert_not_called()
-        refresh_nodes.assert_called_once_with(rule, ticket)
+        refresh_nodes.assert_called_once()
+        self.assertIs(refresh_nodes.call_args.args[0], rule)
+        self.assertEqual(refresh_nodes.call_args.args[1]["status"], ITSMV4TicketStatus.FINISHED)
+        self.assertTrue(refresh_nodes.call_args.args[1]["approve_result"])
+        self.assertEqual(refresh_nodes.call_args.args[1]["operator"], "alice")
 
-    @patch("services.web.risk.whitelist.service.api.bk_itsm_v4.ticket_logs")
+    @patch("services.web.common.itsm_callback.api.bk_itsm_v4.ticket_logs")
+    @patch("services.web.common.itsm_callback.api.bk_itsm_v4.ticket_detail")
     @patch("services.web.risk.whitelist.service.refresh_whitelist_nodes")
     @patch("services.web.risk.whitelist.service._close_source_risk")
     @patch("services.web.risk.whitelist.service.transaction.atomic", _noop_atomic)
-    def test_finished_without_approve_result_stays_pending(self, close_risk, refresh_nodes, ticket_logs):
+    def test_finished_without_approve_result_stays_pending(self, close_risk, refresh_nodes, ticket_detail, ticket_logs):
         # finished 缺 approve_result：视为未知保持待审批，等日志 / 后续回调补齐结果，
         # 不误落已驳回（落终态后离开待审批、轮询不再覆盖，补到通过也无法激活）
+        ticket_detail.side_effect = [
+            _itsm_detail(approve_result=None),
+            _itsm_detail(approve_result=False),
+        ]
         ticket_logs.return_value = {
             "items": [
                 {
@@ -1096,7 +1187,7 @@ class WhitelistFlowTests(SimpleTestCase):
                 }
             ]
         }
-        rule = _Rule(status=WhitelistStatus.PENDING, callback_token="token", risk_id="risk-1")
+        rule = _Rule(status=WhitelistStatus.PENDING, callback_token="token", risk_id="risk-1", scene_id=3)
         rule.itsm_ticket_id = "ticket-1"
         manager = _WhitelistManager()
         manager.rules.append(rule)
@@ -1110,6 +1201,7 @@ class WhitelistFlowTests(SimpleTestCase):
         # 未知回调不写驳回理由、不改状态
         close_risk.assert_not_called()
         self.assertEqual(rule.reject_reason, "")
+        self.assertEqual(rule.callback_token, "token")
         # 明确驳回仍按原口径落已驳回
         with patch.object(RiskWhitelist, "objects", manager):
             rejected = RiskWhitelistCallback().perform_request(
@@ -1121,39 +1213,42 @@ class WhitelistFlowTests(SimpleTestCase):
         self.assertEqual(rejected["status"], WhitelistStatus.REJECTED)
         self.assertEqual(rule.status, WhitelistStatus.REJECTED)
         self.assertEqual(rule.reject_reason, "不是误报")
-        # 未知回调不落终态、不写驳回理由；明确驳回的日志只补取一次
+        self.assertEqual(rule.callback_token, "")
+        # 每次回调统一验证都回查一次日志
         self.assertEqual(ticket_logs.call_count, 2)
 
-    @patch("services.web.risk.whitelist.service.api.bk_itsm_v4.ticket_logs")
+    @patch("services.web.risk.resources.whitelist.can_access_whitelist", return_value=True)
+    @patch("services.web.common.itsm_callback.api.bk_itsm_v4.ticket_logs")
+    @patch("services.web.common.itsm_callback.api.bk_itsm_v4.ticket_detail")
     @patch("services.web.risk.whitelist.service.refresh_whitelist_nodes")
     @patch("services.web.risk.whitelist.service._close_source_risk")
     @patch("services.web.risk.whitelist.service.transaction.atomic", _noop_atomic)
-    def test_callback_keeps_updated_by_in_terminal_status(self, close_risk, refresh_nodes, ticket_logs):
+    def test_callback_keeps_updated_by_in_terminal_status(
+        self, close_risk, refresh_nodes, ticket_detail, ticket_logs, _can_access
+    ):
         # 回调入口没有登录用户：更新人只能取工单日志里的审批人，绝不能落驳回理由
-        ticket_logs.return_value = {
-            "items": [
-                {
-                    "action": "refuse",
-                    "operator": "reviewer",
-                    "extra": [{"type": "name_value", "name": "审批意见", "value": "不是误报"}],
-                }
-            ]
-        }
         saved = []
         with patch("services.web.risk.whitelist.service.get_request_username", return_value=""):
             for approve_result in (True, False):
+                ticket_detail.return_value = _itsm_detail(approve_result=approve_result)
+                ticket_logs.return_value = (
+                    _itsm_logs(action="approve", operator="reviewer")
+                    if approve_result
+                    else _itsm_logs(action="refuse", operator="reviewer", comment="不是误报")
+                )
                 rule = _Rule(
                     status=WhitelistStatus.PENDING,
                     callback_token="token",
                     risk_id="risk-1",
                     updated_by="applicant",
+                    scene_id=3,
                 )
                 rule.itsm_ticket_id = "ticket-1"
                 rule.save = lambda update_record=True, update_fields=None, _f=saved: _f.append(set(update_fields or []))
                 manager = _WhitelistManager()
                 manager.rules.append(rule)
                 with patch.object(RiskWhitelist, "objects", manager):
-                    RiskWhitelistCallback().perform_request(
+                    result = RiskWhitelistCallback().perform_request(
                         {
                             "callback_token": "token",
                             "ticket": {
@@ -1163,18 +1258,17 @@ class WhitelistFlowTests(SimpleTestCase):
                             },
                         }
                     )
+                self.assertTrue(result["result"])
                 # 终态可能落两次保存（回调先补单号，再写状态），逐次校验都自设更新时间
                 self.assertTrue(saved)
                 for fields in saved:
                     self.assertIn("updated_at", fields)
-                if approve_result:
-                    # 通过：日志里没有审批动作的操作人，完全不更新该列，更新人停在申请人
-                    self.assertEqual(rule.updated_by, "applicant")
-                else:
-                    # 驳回：更新人取日志 refuse 记录的 operator（驳回人展示口径），不是审批意见
-                    self.assertIn("updated_by", saved[-1])
-                    self.assertEqual(rule.updated_by, "reviewer")
+                # 通过 / 驳回都以回查日志里的真实审批人作为更新人/驳回人
+                self.assertIn("updated_by", saved[0])
+                self.assertEqual(rule.updated_by, "reviewer")
+                if not approve_result:
                     self.assertEqual(rule.reject_reason, "不是误报")
+                self.assertEqual(rule.callback_token, "")
                 saved.clear()
             # 轮询入口同样无登录用户，且没有审批意见可退回：只写终态，更新人不动
             rule = _Rule(
@@ -1209,12 +1303,16 @@ class WhitelistFlowTests(SimpleTestCase):
             self.assertEqual(rule.updated_by, "applicant")
             self.assertEqual(rule.status, WhitelistStatus.REJECTED)
 
-    @patch("services.web.risk.whitelist.service.api.bk_itsm_v4.ticket_logs")
+    @patch("services.web.common.itsm_callback.api.bk_itsm_v4.ticket_logs")
+    @patch("services.web.common.itsm_callback.api.bk_itsm_v4.ticket_detail")
     @patch("services.web.risk.whitelist.service.refresh_whitelist_nodes")
     @patch("services.web.risk.whitelist.service._close_source_risk")
     @patch("services.web.risk.whitelist.service.transaction.atomic", _noop_atomic)
-    def test_callback_reject_without_log_operator_keeps_updated_by(self, close_risk, refresh_nodes, ticket_logs):
+    def test_callback_reject_without_log_operator_keeps_updated_by(
+        self, close_risk, refresh_nodes, ticket_detail, ticket_logs
+    ):
         # 日志里没有操作人：更新人不更新（停在申请人），也绝不写驳回理由
+        ticket_detail.return_value = _itsm_detail(approve_result=False)
         ticket_logs.return_value = {
             "items": [{"action": "refuse", "extra": [{"type": "name_value", "name": "审批意见", "value": "不是误报"}]}]
         }
@@ -1227,17 +1325,19 @@ class WhitelistFlowTests(SimpleTestCase):
         with patch("services.web.risk.whitelist.service.get_request_username", return_value=""), patch.object(
             RiskWhitelist, "objects", manager
         ):
-            RiskWhitelistCallback().perform_request(
+            result = RiskWhitelistCallback().perform_request(
                 {
                     "callback_token": "token",
                     "ticket": {"id": "ticket-1", "status": "finished", "approve_result": False},
                 }
             )
+        self.assertTrue(result["result"])
         self.assertTrue(saved)
         for fields in saved:
             self.assertNotIn("updated_by", fields)
         self.assertEqual(rule.updated_by, "applicant")
         self.assertEqual(rule.reject_reason, "不是误报")
+        self.assertEqual(rule.callback_token, "")
 
     @patch("services.web.risk.whitelist.service.refresh_whitelist_nodes")
     @patch("services.web.risk.whitelist.service._close_source_risk")

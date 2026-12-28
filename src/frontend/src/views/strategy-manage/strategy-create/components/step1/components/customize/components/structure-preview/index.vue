@@ -62,13 +62,17 @@
               label-limit
               :label="t('数据管理员')"
               style="width: 250px;">
-              {{ rtMeta.managers?.join('，') || '--' }}
+              <audit-user-names
+                separator="，"
+                :users="rtMeta.managers" />
             </render-info-item>
             <render-info-item
               label-limit
               :label="t('业务运维人员')"
               style="width: 250px;">
-              <edit-tag :data="rtMeta.sensitivity_info?.biz_role_memebers || []" />
+              <edit-tag
+                :data="rtMeta.sensitivity_info?.biz_role_memebers || []"
+                is-user />
             </render-info-item>
           </render-info-block>
           <render-info-block>

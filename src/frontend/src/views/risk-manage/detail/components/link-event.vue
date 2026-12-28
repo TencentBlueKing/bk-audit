@@ -136,6 +136,7 @@
                             <span v-if="basicItem.field_name === 'operator'">
                               <edit-tag
                                 :data="handleShowText(displayValueDict[basicItem.field_name as DisplayValueKeysWithoutEventData]?.value)"
+                                :is-user="!displayValueDict.operator?.isMappings"
                                 :max="99"
                                 :show-copy="hasCopyableValue(displayValueDict[basicItem.field_name as DisplayValueKeysWithoutEventData]?.value)"
                                 style="display: inline-block;"
@@ -185,6 +186,7 @@
                           <edit-tag
                             v-if="basicItem.field_name === 'operator'"
                             :data="handleShowText(displayValueDict[basicItem.field_name as DisplayValueKeysWithoutEventData]?.value)"
+                            :is-user="!displayValueDict.operator?.isMappings"
                             :max="99"
                             :show-copy="hasCopyableValue(displayValueDict[basicItem.field_name as DisplayValueKeysWithoutEventData]?.value)"
                             style="display: inline-block;" />

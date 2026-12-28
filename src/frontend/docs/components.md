@@ -2,7 +2,7 @@
 
 > [← 文档索引](./README.md) ｜ 上一篇：[核心业务流程](./business-flows.md) ｜ 下一篇：[Hooks 与工具函数](./hooks-and-utils.md)
 
-`src/components/` 共 **35** 个顶层目录。下表按可复用封装列出（`auth/` 拆成 5 种形态）。`main.ts` 全局注册 **23** 个组件：本目录 22 个（★）+ `@blueking/date-picker` 的 `DatePicker`。使用 ★ 组件无需 import。
+`src/components/` 共 **36** 个顶层目录。下表按可复用封装列出（`auth/` 拆成 5 种形态）。`main.ts` 全局注册 **24** 个组件：本目录 23 个（★）+ `@blueking/date-picker` 的 `DatePicker`。使用 ★ 组件无需 import。
 
 ## 分类清单
 
@@ -13,7 +13,7 @@
 | 布局与导航 | ★`audit-router-view` · `keep-alive-router-view` · `audit-navigation` · `audit-menu` · ★`smart-action` · `router-back` · ★`scroll-faker` · `statement-sidebar` |
 | 权限 | ★`auth-button` · ★`auth-component` · ★`auth-switch` · ★`auth-option` · ★`auth-router-link` · ★`apply-permission`（全局名 `ApplyPermissionCatch`） |
 | 选择器 | `audit-user-selector` · ★`audit-user-selector-tenant` · `ip-selector`（+`selector-box`）· `scene-system-selector` |
-| 展示与反馈 | ★`audit-icon` · ★`skeleton-loading` · `show-tooltips-text` · `version-log` · `multiple-line-clamp` · ★`render-sensitivity-level` · ★`relation-ship` · ★`audit-popconfirm` · ★`audit-collapse-panel` · ★`audit-sideslider` |
+| 展示与反馈 | ★`audit-icon` · ★`audit-user-display` · ★`skeleton-loading` · `show-tooltips-text` · `version-log` · `multiple-line-clamp` · ★`render-sensitivity-level` · ★`relation-ship` · ★`audit-popconfirm` · ★`audit-collapse-panel` · ★`audit-sideslider` |
 
 ## 表单与编辑类
 
@@ -24,7 +24,7 @@
 | **editor** | Quill 富文本（`content-type="html"`），用于报告与处理意见。粘贴统一走 `DOMPurify.sanitize`，base64 图片先上传再替换为远端 URL；自定义 `report-table-blot` 支持插入表格并识别粘贴网格；`fullscreenScope` 三态（`viewport` / `main` / `parent`）；自动将文本 URL 转超链接；`maxLen` 硬截断。 |
 | **rich-editor** | 代码/富文本编辑器（禁用态展示），props：`default` / `disabled` / `height` / `enableTable`。 |
 | **editor-image-preview** | 编辑器内图片预览（旋转 / 缩放 / 切换）。 |
-| **edit-box/tag.vue** | 标签/数组只读展示，超出折叠 + 一键复制。 |
+| **edit-box/tag.vue** | 标签/数组只读展示，超出折叠 + 一键复制；`isUser` 为真时按多租户可读用户名展示并在 `+N` 悬浮提示随显示名就绪刷新。 |
 | **application-parameter** | 风险处理/通知类「应用参数」编辑器，支持从风险字段插入变量占位符（子件 `rule-index.vue`）。 |
 
 ## 列表与检索类
@@ -73,6 +73,7 @@
 | 组件 | 职责与实现要点 |
 | --- | --- |
 | **audit-icon** ★ | 基于 `@lib/bk-icon` 雪碧图 / SVG symbol（`audit-icon-${type}`）。`type` 必须等于 `lib/bk-icon/iconcool.json` 里的 `icons[].name`（当前约 150 个）。props：`type`（必填）、`svg`。 |
+| **audit-user-display** ★ | 多租户用户名展示统一组件。配合 `main.ts` 非阻塞初始化的 `@blueking/bk-user-display-name` 自动切换为可读姓名；单租户、未就绪或查询失败时回退原账号。props：`userId`、`emptyText`（默认 `'--'`）。 |
 | **skeleton-loading** ★ | 按 `name` 映射的骨架屏，内置 20+ 场景（如 `analysisList`）；props `name` / `loading` / `once` / `fullscreen`，配合 `use-skeleton` 在路由切换时启用。 |
 | **show-tooltips-text** | 文本省略自动 hover 提示（单行 / 多行），基于 tippy。 |
 | **version-log** | 版本日志弹窗：左侧版本列表 + 右侧 markdown 详情。打开时 `fetchVersions`，命中 `show_version` 自动弹窗；选中后 `fetchVersionContent` 取 markdown 渲染。 |

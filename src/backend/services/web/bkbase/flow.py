@@ -12,11 +12,11 @@ from uuid import uuid4
 
 from bk_resource import api
 from bk_resource.exceptions import APIRequestError
-from bk_resource.settings import bk_resource_settings
 from blueapps.utils.logger import logger
 from django.conf import settings
 from django.db import transaction
 
+from api.bk_base_v4.tenant import get_bkbase_v4_platform_username
 from apps.meta.constants import ConfigLevelChoices
 from apps.meta.models import GlobalMetaConfig
 from apps.notice.constants import WEIXIN_UNAVAILABLE_MESSAGE, MsgType
@@ -47,8 +47,12 @@ from services.web.bkbase.common import (
 from services.web.bkbase.constants import (
     BKBASE_V4_ES_ROLLOVER_TIMEZONE,
     BKBASE_V4_FLOW_CONFIG,
+)
+from services.web.bkbase.constants import (
+    BKBASE_V4_FLOW_MAX_POLLS as BKBASE_V4_MAX_POLLS,
+)
+from services.web.bkbase.constants import (
     BKBASE_V4_FLOW_NODE_NAME_MAX_LENGTH,
-    BKBASE_V4_MAX_POLLS,
     BKBASE_V4_NOTIFY_CHANNELS,
     BKBaseVersion,
     TaskState,
@@ -90,26 +94,20 @@ def _has_deployment_cluster(config):
     return isinstance(cluster, str) and bool(cluster.strip())
 
 
-def _new_deployment(kind, profile, namespace):
-    """仅针对目标计算类型取本环境集群，空变量兼容原命名空间配置。"""
+def _new_deployment(kind, namespace):
+    """新建或换型时，只从目标计算类型的环境变量取集群。"""
     key, setting = _FLOW_DEPLOYMENT[kind]
     cluster = getattr(settings, setting).strip()
-    if cluster:
-        config = (
-            {"cluster": cluster, "deploy_mode": "k8s-operator", "deploy_config": None}
-            if kind == "StreamNode"
-            else {"cluster": cluster, "node_deploy_configs": {}}
+    if not cluster:
+        raise BKBaseResourceMappingError(
+            message=f"V4 Flow deployment requires BKAPP_{setting} (audit namespace {namespace})"
         )
-    else:
-        operation = profile.get("operation_config")
-        config = operation.get(key) if isinstance(operation, dict) else None
-        if not _has_deployment_cluster(config):
-            raise BKBaseResourceMappingError(
-                message=f"V4 {'stream' if kind == 'StreamNode' else 'batch'} deployment requires BKAPP_{setting} "
-                f"or {BKBASE_V4_FLOW_CONFIG}.operation_config.{key}.cluster (audit namespace {namespace})"
-            )
     blocks = dict.fromkeys(name for name, _ in _FLOW_DEPLOYMENT.values())
-    blocks[key] = deepcopy(config)
+    blocks[key] = (
+        {"cluster": cluster, "deploy_mode": "k8s-operator", "deploy_config": None}
+        if kind == "StreamNode"
+        else {"cluster": cluster, "node_deploy_configs": {}}
+    )
     return blocks
 
 
@@ -148,12 +146,16 @@ def flow_name(strategy_id):
     return node_name("flow", strategy_id)
 
 
-def validate_graph(nodes):
-    """整图节点名必须唯一且不超过50字符，所有连边都必须存在。"""
+def validate_graph(nodes, *, existing_names=None):
+    """整图节点名必须唯一且连边可达；50 字符限制仅约束新生成的节点名，放行正式图既有旧节点名。"""
+    existing = set(existing_names or ())
     names = [n.get("name") for n in nodes]
     if (
         not names
-        or any(not isinstance(n, str) or not n or len(n) > BKBASE_V4_FLOW_NODE_NAME_MAX_LENGTH for n in names)
+        or any(
+            not isinstance(n, str) or not n or (n not in existing and len(n) > BKBASE_V4_FLOW_NODE_NAME_MAX_LENGTH)
+            for n in names
+        )
         or len(set(names)) != len(names)
     ):
         raise BKBaseResourceMappingError(message="Invalid or duplicate Flow node names")
@@ -190,7 +192,7 @@ def build_rule_flow(strategy, *, rt_metadata, binding_map):
     return {
         "alias": ("Audit " + strategy.strategy_name)[:100],
         "description": "",
-        "maintainers": [bk_resource_settings.PLATFORM_AUTH_ACCESS_USERNAME],
+        "maintainers": [get_bkbase_v4_platform_username()],
         "operation_config": deepcopy(binding_map.get("operation_config", {"start_position": "continue"})),
         "nodes": nodes,
     }
@@ -405,8 +407,18 @@ def _aligned_graph(current, desired):
             node["inputs"] = [names[name] for name in node["inputs"]]
         if node.get("input"):
             node["input"] = names[node["input"]]
-    validate_graph(result["nodes"])
+    validate_graph(result["nodes"], existing_names=old.keys())
     return result
+
+
+def _es_write_alias_target(alias):
+    """提取 ES 写别名的真实物理目标（TimeBased.format 或静态别名），忽略平台扩展元数据字段。"""
+    if isinstance(alias, dict) and isinstance(alias.get("TimeBased"), dict):
+        template = alias["TimeBased"].get("format")
+        if isinstance(template, str):
+            return ("TimeBased", template.replace("{yyyyMMdd}", "%Y%m%d"))
+        return ("TimeBased", template)
+    return alias
 
 
 def _assert_storage_target(previous, desired):
@@ -419,15 +431,8 @@ def _assert_storage_target(previous, desired):
         ):
             raise BKBaseResourceMappingError(message="V4 Flow Doris destination conflicts with its saved target")
     elif desired.get("kind") == "EsStorageNode":
-        before, after = deepcopy(previous.get("write_alias")), deepcopy(desired.get("write_alias"))
-        for alias in (before, after):
-            if isinstance(alias, dict) and isinstance(alias.get("TimeBased"), dict):
-                template = alias["TimeBased"].get("format")
-                if isinstance(template, str):
-                    alias["TimeBased"]["format"] = template.replace("{yyyyMMdd}", "%Y%m%d")
-                # 普通编辑只核物理目标；切日时区由最新正式图原样保留。
-                alias["TimeBased"].pop("timezone", None)
-        if before is not None and after is not None and before != after:
+        before, after = previous.get("write_alias"), desired.get("write_alias")
+        if before is not None and after is not None and _es_write_alias_target(before) != _es_write_alias_target(after):
             raise BKBaseResourceMappingError(message="V4 Flow ES destination conflicts with its saved target")
 
 
@@ -484,7 +489,7 @@ def _merged_spec(old, desired, *, preserve_storage_targets=False):
     old_kind = _compute_kind(old)
     if old_kind is not None and old_kind == _compute_kind(desired):
         _set_deployment_blocks(operation, _deployment_blocks(old.get("operation_config") or {}))
-    validate_graph(nodes)
+    validate_graph(nodes, existing_names=existing.keys())
     return spec
 
 
@@ -494,24 +499,19 @@ def _merge_controller_spec(context, strategy, current, desired):
     old_kind, target_kind = _compute_kind(current), _compute_kind(desired)
     same_kind = old_kind is not None and old_kind == target_kind
     if old_kind and target_kind and not same_kind:
-        _set_deployment_blocks(
-            merged["operation_config"],
-            _new_deployment(target_kind, _flow_profile(strategy.namespace), strategy.namespace),
-        )
+        _set_deployment_blocks(merged["operation_config"], _new_deployment(target_kind, strategy.namespace))
     _validate_batch_deployment(context, merged, preserve_deployment=same_kind)
     return merged
 
 
 def _ensure_create_deployment(strategy, spec):
-    """老的待创建整图可能缺计算配置，写入前按目标类型补齐。"""
+    """续跑保留已登记的部署块；只有缺集群时按目标类型从环境补齐。"""
     kind = _compute_kind(spec)
     if kind:
         operation = spec["operation_config"]
         key, _ = _FLOW_DEPLOYMENT[kind]
         if not _has_deployment_cluster(operation.get(key)):
-            _set_deployment_blocks(
-                operation, _new_deployment(kind, _flow_profile(strategy.namespace), strategy.namespace)
-            )
+            _set_deployment_blocks(operation, _new_deployment(kind, strategy.namespace))
 
 
 def _same_flow_spec(before, after):
@@ -1251,8 +1251,8 @@ def _validate_batch_deployment(context, spec, *, preserve_deployment=False):
             config.get("node_deploy_configs") is not None and not isinstance(config["node_deploy_configs"], dict)
         ):
             raise BKBaseResourceMappingError(
-                message="V4 batch deployment requires cluster and valid node_deploy_configs. "
-                "Configure BKAPP_BKBASE_V4_BATCH_CLUSTER or check the namespace deployment configuration."
+                message="V4 batch deployment requires a cluster and valid node_deploy_configs. "
+                "Set BKAPP_BKBASE_V4_BATCH_CLUSTER for new deployments."
             )
         if config.get("node_deploy_configs") is None:
             config["node_deploy_configs"] = {}
@@ -1497,7 +1497,7 @@ def build_controller_spec(controller, *, context=None):
     blocks = (
         _deployment_blocks(existing.get("operation_config") or {})
         if same_kind
-        else _new_deployment(sql_node["kind"], profile, strategy.namespace)
+        else _new_deployment(sql_node["kind"], strategy.namespace)
     )
     _set_deployment_blocks(operation, blocks)
     operation["start_position"] = BKBASE_FLOW_CONSUMING_MODE
@@ -1830,7 +1830,7 @@ def strategy_deploy_data(strategy):
     target = TaskState.STOPPED if operation == "stop" else TaskState.RUNNING
     if count >= BKBASE_V4_MAX_POLLS and state not in (target, TaskState.FAILED):
         state = TaskState.FAILED
-        observed["message"] = "Flow operation timed out: " + observed.get("message", "")
+        observed["message"] = flow_operation.flow_observation_message("Flow 观察超时，实际结果未确认", observed.get("message"))
     if state == TaskState.FAILED:
         return {
             "status": "failure",
@@ -2051,12 +2051,18 @@ def ensure_unresolved_edit_not_applying(strategy, *, resource_lock_held=False):
 
 
 def retry_unresolved_edit(strategy):
-    """显式重试先核对远端：已生效则直接收敛，仍在应用中则等待，未生效则放行重发整图 PUT。"""
-    receipt = _unresolved_edit(flow_operation.binding(strategy))
-    if not receipt or get_bkbase_version() != BKBaseVersion.V4:
+    """显式重试先核对远端：先清理已确认无在途代次的遗留写锁；已生效收敛，仍在应用等待，未生效放行重发。"""
+    if get_bkbase_version() != BKBaseVersion.V4:
+        return False
+    saved = flow_operation.binding(strategy)
+    receipt = _unresolved_edit(saved)
+    if not receipt:
+        flow_operation.reconcile_stale_write_lock(strategy)
         return False
     recovery = _expired_edit_recovery_allowed(strategy, receipt)
-    if "message" not in receipt and not recovery:
+    # 旧回执没有租约且写标记已清除，沿用旧版本允许显式回读的行为。
+    legacy_without_writer = "claim_expires" not in receipt and not saved.get("flow_write")
+    if "message" not in receipt and not recovery and not legacy_without_writer:
         raise BKBaseFlowOperationPending(message="上一笔 Flow 编辑仍在发送中，请稍后再试")
     context = {**get_bkbase_context(), "operation_id": receipt["operation_id"]}
     try:

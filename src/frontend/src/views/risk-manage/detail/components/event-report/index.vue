@@ -43,7 +43,7 @@
             <render-info-item
               :label="t('更新人')"
               :label-width="labelWidth">
-              {{ data.report?.updated_by || '--' }}
+              <audit-user-display :user-id="data.report?.updated_by" />
             </render-info-item>
           </div>
           <div class="info-field-row">

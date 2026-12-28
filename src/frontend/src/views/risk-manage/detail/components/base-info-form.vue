@@ -136,19 +136,25 @@
                   <edit-tag
                     v-if="operatorsComfig[0]?.typeValue === 'user-selector'"
                     :data="operatorsComfig[0].value || ''"
+                    is-user
                     style="display: inline-block;" />
                   <span v-else> {{ operatorsComfig[0]?.value === '' ? '--' : operatorsComfig[0]?.value }} </span>
                 </span>
                 <edit-tag
                   v-else
                   :data="(typeof data.operator === 'string' ?
-                    handleShowText(data.operator).split(',') : data.operator) || ''" />
+                    handleShowText(data.operator).split(',') : data.operator) || ''"
+                  is-user />
               </template>
               <template v-else-if="fieldItem.field_name === 'current_operator'">
-                <edit-tag :data="(isAddRisk ? processorGroups : data.current_operator) || []" />
+                <edit-tag
+                  :data="(isAddRisk ? processorGroups : data.current_operator) || []"
+                  is-user />
               </template>
               <template v-else-if="fieldItem.field_name === 'notice_users'">
-                <edit-tag :data="(isAddRisk ? noticeGroups : data.notice_users) || []" />
+                <edit-tag
+                  :data="(isAddRisk ? noticeGroups : data.notice_users) || []"
+                  is-user />
               </template>
               <template v-else-if="fieldItem.field_name === 'event_time'">
                 {{ (isAddRisk ? editData?.formData.event_time : data.event_time) === '' ? '--' :

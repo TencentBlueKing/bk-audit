@@ -17,7 +17,7 @@ from tests.base import FastTransactionTestCase
 
 @override_settings(BKBASE_API_VERSION="v4", BKBASE_V4_TENANT="tenant_a", BKBASE_V4_NAMESPACE="audit")
 class FlowConsumptionPositionTests(FastTransactionTestCase):
-    def test_restart_changed_position_updates_cr_instead_of_mcp(self):
+    def test_restart_changed_position_stops_flow_and_records_pending_spec(self):
         """改变消费位置仍走待发布图；只验证停止声明和本地配置登记。"""
         context = {"version": "v4", "tenant": "tenant_a", "namespace": "audit"}
         ref = {"kind": "Flow", "tenant": "tenant_a", "namespace": "audit", "name": "flow_a"}
@@ -33,11 +33,8 @@ class FlowConsumptionPositionTests(FastTransactionTestCase):
         ), mock.patch(
             "services.web.bkbase.flow.api.bk_base_v4.flow_update",
             side_effect=lambda **kw: {"metadata": kw["metadata"], "spec": kw["spec"]},
-        ) as update, mock.patch(
-            "services.web.bkbase.flow.api.bk_base_v4.flow_restart"
-        ) as restart:
+        ) as update:
             flow.operate_rule_flow(context, strategy, action="restart", start_position="from_head")
-            restart.assert_not_called()
             update.assert_called_once()
             sent = update.call_args.kwargs
             self.assertEqual(sent["metadata"]["annotations"]["task_stopped"], "true")
@@ -144,13 +141,13 @@ class LifecycleTests(TestCase):
         )
 
     def test_flow_pending_observation_has_a_bound(self):
-        strategy = SimpleNamespace(backend_data={"bkbase_v4": {"poll_count": 60}})
+        strategy = SimpleNamespace(backend_data={"bkbase_v4": {"poll_count": flow.BKBASE_V4_MAX_POLLS}})
         with mock.patch("services.web.bkbase.flow._save_binding"), mock.patch(
             "services.web.bkbase.flow.advance_rule_flow", return_value={"task_state": None}
         ):
             result = flow.strategy_deploy_data(strategy)
         self.assertEqual(result["status"], "failure")
-        self.assertIn("timed out", result["logs"][0]["message"])
+        self.assertIn("Flow 观察超时", result["logs"][0]["message"])
 
     def test_log_collector_owner_is_protected_before_stopping_logging(self):
         owner = CollectorConfig.objects.create(

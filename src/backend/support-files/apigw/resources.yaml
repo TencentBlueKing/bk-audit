@@ -1777,6 +1777,111 @@ paths:
         disabledStages: []
         descriptionEn: ITSM ticket status callback API. ITSM actively calls this API after approval is completed to update the risk whitelist status and sync risk nodes.
 
+  /risk/sops_task_callback/{token}/:
+    post:
+      operationId: risk_sops_task_callback
+      description: SOPS 任务完成回调接口。SOPS 任务执行完成后主动回调此接口，按回调 token 定位节点并触发状态同步。
+      tags: []
+      parameters:
+        - in: path
+          name: token
+          type: string
+          required: true
+          description: 任务级回调鉴权 token
+        - in: body
+          name: body
+          required: false
+          schema:
+            type: object
+            properties:
+              task_id:
+                type: string
+                description: SOPS 任务实例ID
+      responses:
+        "200":
+          description: 成功
+          schema:
+            type: object
+            properties:
+              result:
+                type: boolean
+                description: 是否成功
+              handled:
+                type: boolean
+                description: 是否已定位到节点并投递同步
+        default:
+          description: ""
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: false
+        matchSubpath: false
+        backend:
+          type: HTTP
+          method: post
+          path: /api/v1/risk/sops_task_callback/{token}/
+          matchSubpath: false
+          timeout: 0
+          upstreams: {}
+          transformHeaders: {}
+        authConfig:
+          appVerifiedRequired: false
+          userVerifiedRequired: false
+        disabledStages: []
+        descriptionEn: SOPS task completion callback API. SOPS calls this API after a task finishes to trigger node state sync.
+
+  /risk_approve_callback/callback/:
+    post:
+      operationId: risk_approve_callback_callback
+      description: ITSM 审批回调接口。ITSM 审批完成后主动回调此接口，按工单/回调 token 定位审批节点并触发状态同步。
+      tags: []
+      parameters:
+        - in: body
+          name: body
+          required: true
+          schema:
+            type: object
+            required:
+              - callback_token
+              - ticket
+            properties:
+              callback_token:
+                type: string
+                description: 回调鉴权Token，用于验证回调来源合法性
+              ticket:
+                type: object
+                description: 工单详情，包含工单ID、状态、审批结果等信息
+      responses:
+        "200":
+          description: 成功
+          schema:
+            type: object
+            properties:
+              result:
+                type: boolean
+                description: 处理结果
+              message:
+                type: string
+                description: 结果消息
+        default:
+          description: ""
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: false
+        matchSubpath: false
+        backend:
+          type: HTTP
+          method: post
+          path: /api/v1/risk_approve_callback/callback/
+          matchSubpath: false
+          timeout: 0
+          upstreams: {}
+          transformHeaders: {}
+        authConfig:
+          appVerifiedRequired: true
+          userVerifiedRequired: false
+        disabledStages: []
+        descriptionEn: ITSM approval callback API. ITSM calls this API after approval finishes to trigger risk ticket node sync.
+
   /{namespace}/tools/{uid}/execute/:
     post:
       operationId: execute_tool

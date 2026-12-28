@@ -80,10 +80,6 @@ class UserDatasetPermissionTests(SimpleTestCase):
                 ],
             )
         )
-        for name in ("user_scopes", "user_result_tables", "user_check"):
-            self.enterContext(
-                mock.patch.object(permissions.api.bk_base_v4, name, side_effect=AssertionError("legacy MCP called"))
-            )
 
     @staticmethod
     def project(name, *, phase="Ok"):

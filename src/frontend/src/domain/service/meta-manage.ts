@@ -22,6 +22,8 @@ import SystemResourceTypeModel from '@model/meta/system-resource-type';
 import SystemResourceTypeTree from '@model/meta/system-resource-type-tree';
 import UserModel from '@model/meta/user';
 
+import { readStoredAuditConfig } from '@utils/feature-toggle';
+
 import MetaManageSource, { type SystemSearchParams } from '../source/meta-manage';
 
 export default {
@@ -292,7 +294,19 @@ export default {
    * @desc 获取用户列表
    * @param { Object } params
    */
-  fetchUserList(params = {}) {
+  fetchUserList(params: { fuzzy_lookups?: string; page?: number; page_size?: number } = {}) {
+    const config = readStoredAuditConfig().tenant_config;
+    const keyword = params.fuzzy_lookups?.trim();
+    if (config?.BKPAAS_MULTI_TENANT_MODE === true) {
+      if (!keyword) {
+        return Promise.resolve({ count: 0, results: [] as UserModel[] });
+      }
+      return MetaManageSource.searchTenantUsers(config, keyword)
+        .then(users => ({
+          count: users.length,
+          results: users.map(UserModel.fromTenantUser),
+        }));
+    }
     return MetaManageSource.getAllUser(params)
       .then(({ data }) => ({
         count: data.count,
@@ -351,6 +365,17 @@ export default {
     lookup_field?: string,
     fields?:string
   }) {
+    const config = readStoredAuditConfig().tenant_config;
+    if (config?.BKPAAS_MULTI_TENANT_MODE === true) {
+      // 展示信息和上级独立读取，任一缺失不影响另一项。
+      return Promise.all([
+        MetaManageSource.lookupTenantUser(config, params.id).catch(() => undefined),
+        MetaManageSource.getRetrieveUser({ id: params.id, fields: 'leader' }).catch(() => undefined),
+      ]).then(([user, response]) => new RetrieveUserModel(response?.data, {
+        name: user?.display_name || user?.login_name || params.id,
+        department: user?.organization_paths?.[0],
+      }));
+    }
     return MetaManageSource.getRetrieveUser(params)
       .then(({ data }) => new RetrieveUserModel(data));
   },

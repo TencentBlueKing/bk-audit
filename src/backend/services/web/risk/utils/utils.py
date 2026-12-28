@@ -18,10 +18,12 @@ to the current version of the project delivered to anyone in the future.
 
 import datetime
 import logging
+import random
 from typing import List, Optional, Set
 
 from bk_resource import api
 from django.conf import settings
+from django.core.cache import cache
 from django.utils import timezone
 from django.utils.translation import gettext_lazy
 from rest_framework.settings import api_settings
@@ -300,3 +302,223 @@ def fill_failure_info(status: dict, task_id: str = "", generic=DEFAULT_FAILURE_H
         if error_message and not hint:
             hint = error_message
     return hint[:FAILURE_HINT_MAX_LEN] if hint else str(generic)
+
+
+def _callback_prefix() -> str:
+    return (settings.BKAUDIT_CALLBACK_URL_PREFIX or "").rstrip("/")
+
+
+def build_sops_task_callback_url(token: str) -> str:
+    return f"{_callback_prefix()}/risk/sops_task_callback/{token}/"
+
+
+def build_itsm_approve_callback_url() -> str:
+    return f"{_callback_prefix()}/risk_approve_callback/callback/"
+
+
+_CALLBACK_PENDING_PREFIX = "risk:callback:pending:"
+_CALLBACK_RETRY_PREFIX = "risk:callback:retry:"
+_CALLBACK_PENDING_TIMEOUT = 300
+
+
+def mark_callback_pending(token: str) -> None:
+    """建单前登记 token，用于处理回调早于 TicketNode 落库的竞态。"""
+
+    if token:
+        cache.set(f"{_CALLBACK_PENDING_PREFIX}{token}", 1, timeout=_CALLBACK_PENDING_TIMEOUT)
+
+
+def is_callback_pending(token: str) -> bool:
+    return bool(token and cache.get(f"{_CALLBACK_PENDING_PREFIX}{token}"))
+
+
+def store_callback_retry(token: str, payload: dict) -> None:
+    if token:
+        cache.set(f"{_CALLBACK_RETRY_PREFIX}{token}", payload, timeout=_CALLBACK_PENDING_TIMEOUT)
+
+
+def flush_pending_callback(token: str, *, source: str) -> Optional[dict]:
+    """节点落库提交后，若此前已有回调到达则补投一次同步。"""
+
+    if not token:
+        return None
+    payload = cache.get(f"{_CALLBACK_RETRY_PREFIX}{token}")
+    if payload is None:
+        # 回调尚未写入 retry 时保留 pending，交给后续回调或 on_commit flush 消费。
+        return None
+    from services.web.risk.models import TicketNode
+
+    node = TicketNode.objects.filter(callback_token=token).order_by("-timestamp").first()
+    if node is None:
+        return None
+    cache.delete(f"{_CALLBACK_RETRY_PREFIX}{token}")
+    cache.delete(f"{_CALLBACK_PENDING_PREFIX}{token}")
+    task_success = None
+    if source == "sops":
+        task_id = str((payload or {}).get("task_id") or "")
+        if task_id and node.sops_task_id and node.sops_task_id != task_id:
+            logger.warning(
+                "[TicketCallback] pending payload task_id mismatch, token=%s task_id=%s node_task_id=%s",
+                token[:8],
+                task_id,
+                node.sops_task_id,
+            )
+            return {"result": True, "handled": False}
+        raw_task_success = (payload or {}).get("task_success")
+        if isinstance(raw_task_success, bool):
+            task_success = raw_task_success
+    elif source == "itsm":
+        ticket_id = str(((payload or {}).get("ticket") or {}).get("id") or "")
+        if ticket_id and node.itsm_ticket_id and node.itsm_ticket_id != ticket_id:
+            logger.warning(
+                "[TicketCallback] pending payload ticket_id mismatch, token=%s ticket_id=%s node_ticket_id=%s",
+                token[:8],
+                ticket_id,
+                node.itsm_ticket_id,
+            )
+            return {"result": True, "handled": False}
+    return dispatch_node_sync(node, source=source, task_success=task_success)
+
+
+CALLBACK_RETRY_GRACE_SECONDS = 30
+
+
+def get_execution_round(process_result: Optional[dict]) -> int:
+    try:
+        return max(int((process_result or {}).get("execution_round") or 1), 1)
+    except (TypeError, ValueError):
+        return 1
+
+
+def get_retry_grace_remaining(process_result: Optional[dict], grace_seconds: int = CALLBACK_RETRY_GRACE_SECONDS) -> int:
+    last_retry_at = (process_result or {}).get("last_retry_at")
+    if last_retry_at is None:
+        return 0
+    try:
+        elapsed = max(timezone.now().timestamp() - float(last_retry_at), 0)
+    except (TypeError, ValueError):
+        return 0
+    return max(int(grace_seconds - elapsed), 0)
+
+
+def is_sops_terminal_state(state: Optional[str]) -> bool:
+    return state in SOPSTaskStatus.get_finished_status()
+
+
+SOP_STATUS_WRITE_APPLY = "apply"
+SOP_STATUS_WRITE_CONFLICT = "conflict"
+SOP_STATUS_WRITE_TERMINAL_KEEP = "terminal_keep"
+SOP_STATUS_WRITE_RETRY_GRACE = "retry_grace"
+SOP_STATUS_WRITE_ROUND_MISMATCH = "round_mismatch"
+
+
+def is_sops_terminal_conflict(existing_status: Optional[dict], incoming_status: Optional[dict]) -> bool:
+    existing_state = (existing_status or {}).get("state")
+    incoming_state = (incoming_status or {}).get("state")
+    if not (is_sops_terminal_state(existing_state) and is_sops_terminal_state(incoming_state)):
+        return False
+    if existing_state == incoming_state:
+        return False
+    # FAILED 可能只是回调暂记，同轮权威查询可将其细化为 REVOKED/EXPIRED；成功终态始终受保护。
+    if existing_state == SOPSTaskStatus.FAILED.value and incoming_state in (
+        SOPSTaskStatus.REVOKED.value,
+        SOPSTaskStatus.EXPIRED.value,
+    ):
+        return False
+    return True
+
+
+def resolve_sops_status_write_decision(
+    process_result: Optional[dict],
+    existing_status: Optional[dict],
+    incoming_status: Optional[dict],
+    *,
+    expected_execution_round: Optional[int] = None,
+) -> str:
+    """统一判定 SOPS 状态是否可写回，避免旧轮次/旧终态覆盖已确认结果。"""
+
+    if expected_execution_round is not None and get_execution_round(process_result) != expected_execution_round:
+        return SOP_STATUS_WRITE_ROUND_MISMATCH
+    existing_state = (existing_status or {}).get("state")
+    incoming_state = (incoming_status or {}).get("state")
+    if is_sops_terminal_conflict(existing_status, incoming_status):
+        return SOP_STATUS_WRITE_CONFLICT
+    if is_sops_terminal_state(existing_state) and not is_sops_terminal_state(incoming_state):
+        return SOP_STATUS_WRITE_TERMINAL_KEEP
+    if incoming_state in SOPSTaskStatus.get_failed_status() and get_retry_grace_remaining(process_result) > 0:
+        return SOP_STATUS_WRITE_RETRY_GRACE
+    return SOP_STATUS_WRITE_APPLY
+
+
+def apply_sops_status_to_node(
+    node,
+    status: dict,
+    *,
+    task_id: str = "",
+    failure_hint: Optional[str] = None,
+    mark_node_status: bool = True,
+) -> None:
+    """统一回填 SOPS 状态及展示字段（failure_hint/duration/sops_start_time/节点状态）。"""
+
+    node.process_result = node.process_result or {}
+    node.process_result["status"] = status
+    if status.get("state") in SOPSTaskStatus.get_failed_status():
+        node.process_result["failure_hint"] = (
+            failure_hint if failure_hint is not None else fill_failure_info(status, task_id=task_id)
+        )
+    else:
+        node.process_result.pop("failure_hint", None)
+    duration = calc_task_duration(status)
+    node.process_result["duration"] = duration
+    node.duration = duration
+    start_ts = calc_task_start_timestamp(status)
+    node.sops_start_time = start_ts if start_ts is not None else (node.sops_start_time or node.timestamp)
+    if mark_node_status:
+        from services.web.risk.constants import TicketNodeStatus
+
+        node.status = (
+            TicketNodeStatus.FINISHED if is_sops_terminal_state(status.get("state")) else TicketNodeStatus.RUNNING
+        )
+
+
+def dispatch_node_sync(node, *, source: str, task_success: Optional[bool] = None) -> dict:
+    """回调只做触发器：定位到节点后异步复用 sync_one_auto_result 拉取最新状态。"""
+
+    from services.web.risk.constants import TicketNodeStatus
+
+    if node is None:
+        logger.warning("[TicketCallback] node not found, source=%s", source)
+        return {"result": True, "handled": False}
+    if node.status == TicketNodeStatus.FINISHED:
+        return {"result": True, "handled": False}
+    execution_round = get_execution_round(getattr(node, "process_result", None))
+    result_key = "query" if task_success is None else str(bool(task_success))
+    dispatch_key = f"risk:callback:dispatch:{source}:{node.id}:{execution_round}:{result_key}"
+    if not cache.add(dispatch_key, 1, timeout=30):
+        logger.info(
+            "[TicketCallback] duplicate callback ignored, source=%s node_id=%s round=%s result=%s",
+            source,
+            node.id,
+            execution_round,
+            result_key,
+        )
+        return {"result": True, "handled": False}
+    if source == "sops" and task_success is not None:
+        from services.web.risk.tasks import apply_sops_task_callback
+
+        apply_sops_task_callback.apply_async(
+            kwargs={
+                "node_id": str(node.id),
+                "callback_success": task_success,
+                "execution_round": execution_round,
+            },
+            countdown=random.uniform(0, 2),
+        )
+        return {"result": True, "handled": True}
+    from services.web.risk.tasks import sync_one_auto_result
+
+    sync_one_auto_result.apply_async(
+        kwargs={"node_id": str(node.id)},
+        countdown=random.uniform(0, 2),
+    )
+    return {"result": True, "handled": True}

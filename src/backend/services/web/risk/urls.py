@@ -17,6 +17,7 @@ to the current version of the project delivered to anyone in the future.
 """
 
 from bk_resource.routers import ResourceRouter
+from blueapps.account.decorators import login_exempt
 from django.conf.urls import include
 from django.urls import path
 
@@ -28,4 +29,7 @@ router.register("mcp_user/risk", mcp_views.MCPUserRiskViewSet)
 router.register("mcp_user/event", mcp_views.MCPUserEventViewSet)
 router.register("mcp_user/analyse_report", mcp_views.MCPUserAnalyseReportViewSet)
 
-urlpatterns = (path("", include(router.urls)),)
+urlpatterns = (
+    path("", include(router.urls)),
+    path("risk/sops_task_callback/<str:token>/", login_exempt(views.SopsTaskCallbackView.as_view())),
+)

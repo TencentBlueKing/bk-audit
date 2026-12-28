@@ -16,6 +16,7 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
+from functools import lru_cache
 from typing import Union
 
 from bk_resource.utils.text import underscore_to_camel
@@ -26,13 +27,15 @@ from apps.exceptions import FeatureNotExist
 from apps.feature.constants import FeatureStatusChoices, FeatureTypeChoices
 from apps.feature.models import FeatureToggle
 from apps.feature.plugins import BaseFeaturePlugin
+from core.tenant import use_multi_tenant_mode
 
 
 class FeatureHandler:
     """特性处理"""
 
-    def __init__(self, feature_id: Union[str, FeatureTypeChoices]) -> None:
+    def __init__(self, feature_id: Union[str, FeatureTypeChoices], skip_db: bool = False) -> None:
         self.feature_id = str(feature_id)
+        self.skip_db = skip_db
         self.feature = self.get_feature()
 
     def check(self) -> bool:
@@ -83,6 +86,11 @@ class FeatureHandler:
     def _get_db_feature(self) -> Union[FeatureToggle, None]:
         """从数据库获取Feature"""
 
+        # skip_db=True 时仅基于 settings 计算，不触发任何数据库查询
+        # 多租户 AI 由部署开关决定，首屏和报告均不读取历史记录。
+        if self.skip_db or (self.feature_id == FeatureTypeChoices.AI_CAPABILITY and use_multi_tenant_mode()):
+            return None
+
         try:
             return FeatureToggle.objects.get(feature_id=self.feature_id)
         except FeatureToggle.DoesNotExist:
@@ -95,3 +103,18 @@ class FeatureHandler:
         except ImportError:
             plugin = BaseFeaturePlugin
         return plugin(feature).feature
+
+
+@lru_cache(maxsize=1)
+def _entry_watermark_enabled() -> bool:
+    handler = FeatureHandler(FeatureTypeChoices.WATERMARK, skip_db=True)
+    return handler.check() and handler.feature.is_enable_view
+
+
+def get_entry_feature_toggle() -> dict:
+    """仅缓存静态水印，单租户 AI 随数据库开关实时更新。"""
+    ai = FeatureHandler(FeatureTypeChoices.AI_CAPABILITY)
+    return {
+        FeatureTypeChoices.WATERMARK.value: _entry_watermark_enabled(),
+        FeatureTypeChoices.AI_CAPABILITY.value: ai.check() and ai.feature.is_enable_view,
+    }

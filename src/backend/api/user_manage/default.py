@@ -19,18 +19,27 @@ to the current version of the project delivered to anyone in the future.
 import abc
 import base64
 import os
+from urllib.parse import quote
 
-from bk_resource import BkApiResource
 from bk_resource.utils.cache import CacheTypeItem
 from django.conf import settings
 from django.utils.translation import gettext_lazy
 
+from api.constants import APIProvider
 from api.domains import USER_MANAGE_URL
+from api.utils import get_endpoint
+from core.bk_api_base import AuditBkApiResource
 
 
-class UserManageResource(BkApiResource, abc.ABC):
-    base_url = USER_MANAGE_URL
+class UserManageResource(AuditBkApiResource, abc.ABC):
     module_name = "user_manage"
+    application_only = True
+
+    @property
+    def base_url(self):
+        if self.use_multi_tenant_mode():
+            return get_endpoint(settings.BK_USER_APIGW_NAME, APIProvider.APIGW, stage="prod")
+        return USER_MANAGE_URL
 
 
 class ListUsers(UserManageResource):
@@ -38,37 +47,183 @@ class ListUsers(UserManageResource):
     method = "GET"
     action = "/list_users/"
 
+    def perform_request(self, validated_request_data):
+        if self.use_multi_tenant_mode():
+            # 多租户由前端通过 bk-user-web 搜索，旧页面请求列表时返回空页。
+            return {"count": 0, "results": []}
+        return super().perform_request(validated_request_data)
+
+
+def _department_with_path(department):
+    names = [item["name"] for item in department.get("ancestors") or []]
+    return {**department, "full_name": "/".join([*names, department["name"]])}
+
+
+class UserDetailResource(UserManageResource, abc.ABC):
+    """V3 在路径中使用用户标识，旧调用方仍传 id。"""
+
+    @property
+    def url_keys(self):
+        return ["bk_username"] if self.use_multi_tenant_mode() else []
+
+    def build_url(self, validated_request_data):
+        if self.use_multi_tenant_mode():
+            username = validated_request_data.pop("id", None) or validated_request_data["bk_username"]
+            validated_request_data["bk_username"] = quote(str(username), safe="")
+        return super().build_url(validated_request_data)
+
+
+class ListUserLeaders(UserDetailResource):
+    name = gettext_lazy("查询用户上级")
+    method = "GET"
+    action = "/api/v3/open/tenant/users/{bk_username}/leaders/"
+
 
 class RetrieveUser(UserManageResource):
     name = gettext_lazy("获取单个用户信息")
     method = "GET"
     action = "/retrieve_user/"
 
+    def perform_request(self, validated_request_data):
+        if not self.use_multi_tenant_mode():
+            return super().perform_request(validated_request_data)
+        # 多租户用户资料由浏览器按登录态查询，后端只取所需关联信息。
+        username = validated_request_data["id"]
+        result = {"username": username}
+        fields = validated_request_data.get("fields")
+        requested = set(fields.split(",")) if fields else {"leader"}
+        if "leader" in requested:
+            leaders = ListUserLeaders().request(id=username)
+            result["leader"] = [{**leader, "username": leader["bk_username"]} for leader in leaders]
+        if "departments" in requested:
+            result["departments"] = ListUserDepartments().request(id=username)
+        return result
 
-class ListUserDepartments(UserManageResource):
+
+class ListUserDepartments(UserDetailResource):
     name = gettext_lazy("查询用户的部门信息 (v2)")
     method = "GET"
-    action = "/list_profile_departments/"
+
+    @property
+    def action(self):
+        if self.use_multi_tenant_mode():
+            return "/api/v3/open/tenant/users/{bk_username}/departments/"
+        return "/list_profile_departments/"
+
+    def perform_request(self, validated_request_data):
+        if not self.use_multi_tenant_mode():
+            return super().perform_request(validated_request_data)
+        data = super().perform_request({**validated_request_data, "with_ancestors": "true"})
+        return [_department_with_path(dept) for dept in data]
+
     cache_type = CacheTypeItem(key="list_profile_departments", timeout=60 * 60, user_related=False)
 
 
 class ListDepartments(UserManageResource):
     name = gettext_lazy("查询部门 (v2)")
     method = "GET"
-    action = "/list_departments/"
+
+    @property
+    def action(self):
+        if self.use_multi_tenant_mode():
+            return "/api/v3/open/tenant/departments/"
+        return "/list_departments/"
+
     cache_type = CacheTypeItem(key="list_departments", timeout=60 * 60, user_related=False)
     platform_authorization = True
+
+    def perform_request(self, validated_request_data):
+        params = validated_request_data
+        if not self.use_multi_tenant_mode() or params.get("lookup_field") != "name" or not params.get("exact_lookups"):
+            return super().perform_request(params)
+
+        # V3 部门列表只有 parent_id；同名部门及其上级可能分布在不同页。
+        departments = {}
+        page = 1
+        while True:
+            data = super().perform_request({"page": page, "page_size": 500})
+            rows = data["results"]
+            previous = len(departments)
+            departments.update((row["id"], row) for row in rows)
+            if len(departments) >= data["count"] or len(departments) == previous:
+                break
+            page += 1
+
+        matches = []
+        for dept in departments.values():
+            if dept["name"] != params["exact_lookups"]:
+                continue
+            names = [dept["name"]]
+            parent = dept["parent_id"]
+            seen = {dept["id"]}
+            while parent:
+                if parent not in departments or parent in seen:
+                    break
+                seen.add(parent)
+                names.append(departments[parent]["name"])
+                parent = departments[parent]["parent_id"]
+            else:
+                matches.append({**dept, "full_name": "/".join(reversed(names))})
+        return {"count": len(matches), "results": matches}
 
 
 class RetrieveDepartment(UserManageResource):
     name = gettext_lazy("查询单个部门信息 (v2)")
     method = "GET"
-    action = "/retrieve_department/"
+
+    @property
+    def action(self):
+        if self.use_multi_tenant_mode():
+            return "/api/v3/open/tenant/departments/{department_id}/"
+        return "/retrieve_department/"
+
+    @property
+    def url_keys(self):
+        if self.use_multi_tenant_mode():
+            return ["department_id"]
+        return []
+
+    def build_url(self, validated_request_data):
+        # 多租户模式下 URL 占位符为 department_id，但调用方（Vision 等）统一使用 id= 传入
+        # 在接口边界按租户模式映射参数键，保持调用方单租户旧路径（id）不变。
+        if (
+            self.use_multi_tenant_mode()
+            and "id" in validated_request_data
+            and "department_id" not in validated_request_data
+        ):
+            validated_request_data["department_id"] = validated_request_data.pop("id")
+        return super().build_url(validated_request_data)
+
     cache_type = CacheTypeItem(key="retrieve_department", timeout=60 * 60, user_related=False)
     platform_authorization = True
 
+    def perform_request(self, validated_request_data):
+        if not self.use_multi_tenant_mode():
+            return super().perform_request(validated_request_data)
+        data = super().perform_request({**validated_request_data, "with_ancestors": "true"})
+        return _department_with_path(data)
+
+
+class BatchLookupVirtualUserResource(UserManageResource):
+    """批量查找虚拟用户（多租户模式下查询 bk_admin 使用）
+
+    设计理由：get_admin_username() 依赖此 API 查询租户内的 bk_admin 虚拟用户。
+    该查询自身不能依赖管理员解析：后台任务没有登录用户，且沿用基类分流会再次
+    调用 get_admin_username()，形成循环。因此多租户下直接以应用凭据出站，既不需要
+    登录态，也不解析 bk_admin；单租户沿用 SDK 原生鉴权，避免其它调用方丢失鉴权信息。
+    """
+
+    name = gettext_lazy("批量查找虚拟用户")
+
+    @property
+    def action(self):
+        if self.use_multi_tenant_mode():
+            return "/api/v3/open/tenant/virtual-users/-/lookup/"
+        return "/batch_lookup_virtual_user/"
+
 
 class GetSnapshotSchema(UserManageResource):
+    application_only = False
     name = gettext_lazy("获取用户快照Schema")
     method = "POST"
     base_url = settings.SNAPSHOT_USERINFO_RESOURCE_URL

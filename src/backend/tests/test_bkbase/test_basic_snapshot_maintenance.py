@@ -439,6 +439,14 @@ class BasicSnapshotMaintenanceTests(TestCase):
         self.assertNotIn("source_replay", self.snapshot.bkbase_v4_resources)
         self.assertEqual(self.requests, [])
 
+    def test_prefilled_basic_rejects_other_tenant(self):
+        self.snapshot.bkbase_v4_resources = deepcopy(self.expected)
+        self.snapshot.bkbase_v4_resources["data_source"]["tenant"] = "other_tenant"
+        self.snapshot.save(update_fields=["bkbase_v4_resources"])
+        self.configure()
+        self.assertNotIn("source_replay", self.snapshot.bkbase_v4_resources)
+        self.assertEqual(self.requests, [])
+
     @override_settings(BKBASE_V4_NAMESPACE="project_v3_1020", BKBASE_V4_DATA_SOURCE_NAMESPACE="default_47")
     def test_saved_provisioning_carries_verified_basic_source_across_project_change(self):
         bound = deepcopy(self.expected)

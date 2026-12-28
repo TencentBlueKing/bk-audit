@@ -33,7 +33,9 @@
     <span
       v-else
       class="user-info">
-      <edit-tag :data="users">
+      <edit-tag
+        :data="users"
+        is-user>
         <template #suffix>
           <audit-icon
             v-if="!saving"

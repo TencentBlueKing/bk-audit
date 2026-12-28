@@ -132,6 +132,7 @@ from apps.meta.serializers import (
     GetResourceTypeSchemaRequestSerializer,
     GetSensitiveObjRequestSerializer,
     GetSensitiveObjResponseSerializer,
+    GetSpacesMineRequestSerializer,
     GetSpacesMineResponseSerializer,
     GlobalMetaConfigInfoSerializer,
     GlobalMetaConfigListSerializer,
@@ -182,6 +183,7 @@ from apps.permission.handlers.resource_types import ResourceEnum
 from core.choices import list_registered_choices
 from core.constants import OrderTypeChoices
 from core.models import get_request_username
+from core.tenant import use_multi_tenant_mode
 from core.utils.cache import CacheMixin
 from core.utils.tools import get_app_info
 from core.utils.url_security import (
@@ -1027,12 +1029,13 @@ class GetSpacesMineResource(Resource):
     name = gettext_lazy("获取空间列表")
     tags = ["Space"]
     many_response_data = True
+    RequestSerializer = GetSpacesMineRequestSerializer
     ResponseSerializer = GetSpacesMineResponseSerializer
 
     def perform_request(self, validated_request_data):
         # V2版本 空间
         if settings.BKLOG_PERMISSION_VERSION == "2":
-            return api.bk_log.get_spaces_mine()
+            return api.bk_log.get_spaces_mine(**validated_request_data)
         # V1版本 业务列表
         data = api.bk_log.bizs_list()
         for biz in data:
@@ -1055,18 +1058,24 @@ class RetrieveUserResource(Meta, CacheMixin, Resource):
     ResponseSerializer = RetrieveUserResponseSerializer
     cache = default_cache
 
-    def generate_cache_key(self, username) -> str:
-        return f"api:{self.__class__.__name__}:{username}"
+    def generate_cache_key(self, username, fields) -> str:
+        key = f"api:{self.__class__.__name__}:{username}"
+        if not use_multi_tenant_mode():
+            return key
+        # V3 详情按需组合上级和部门，精简查询不能覆盖包含关联数据的缓存。
+        relations = {"leader", "departments"}.intersection(fields.split(","))
+        return f"{key}:v3:{','.join(sorted(relations))}"
 
     def perform_request(self, validated_request_data):
-        cache_data = self.get_cache({"username": validated_request_data["id"]})
+        cache_params = {"username": validated_request_data["id"], "fields": validated_request_data["fields"]}
+        cache_data = self.get_cache(cache_params)
         if cache_data is not None:
             return cache_data
         try:
             data = api.user_manage.retrieve_user(validated_request_data)
         except APIRequestError:
             data = {"username": validated_request_data["id"], "display_name": gettext("未知用户")}
-        self.set_cache({"username": validated_request_data["id"]}, data, RETRIEVE_USER_TIMEOUT)
+        self.set_cache(cache_params, data, RETRIEVE_USER_TIMEOUT)
         return data
 
 

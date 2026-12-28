@@ -186,57 +186,12 @@ class ReportExportError(RuntimeError):
 
 
 def build_report_resource_policy(*, allow_remote_images: bool):
-    """构建报告 PDF 导出资源策略，供所有报告渲染入口复用。
-
-    策略基于 xhtml2pdf ResourceAccessPolicy，统一配置：
-    - HTTPS 远程资源与主机白名单；
-    - 单资源/总响应体大小、抓取超时、资源数量与图片像素上限；
-    - 本地路径范围仅包含配置的 PDF 字体目录。
-    """
-    from pathlib import Path
-    from urllib.parse import urlsplit
-
-    from xhtml2pdf.config.resources import ResourceAccessError, ResourceAccessPolicy
-
-    class _ReportResourcePolicy(ResourceAccessPolicy):
-        """资源策略补充 HTTPS 协议约束。"""
-
-        def check_url(self, url: str) -> None:
-            try:
-                scheme = urlsplit(url).scheme.lower()
-            except ValueError:
-                scheme = ""
-            if scheme == "http":
-                raise ResourceAccessError(f"http scheme is not allowed: {url[:120]!r}")
-            super().check_url(url)
-
-    font_roots = tuple(
-        dict.fromkeys(
-            Path(font_path).resolve().parent
-            for font_path in (settings.PDF_CJK_FONT_PATH, settings.PDF_CJK_BOLD_FONT_PATH)
-            if font_path
-        )
+    """按需加载并构建报告 PDF 导出资源策略，供所有报告渲染入口复用。"""
+    from core.exporter.resource_policy import (
+        build_report_resource_policy as _build_policy,
     )
-    allowed_hosts = frozenset(
-        str(host).strip().lower().rstrip(".")
-        for host in (getattr(settings, "REPORT_EXPORT_REMOTE_IMAGE_ALLOWED_HOSTS", frozenset()) or frozenset())
-        if str(host).strip()
-    )
-    allow_remote = bool(allow_remote_images and getattr(settings, "REPORT_EXPORT_REMOTE_IMAGE_ALLOW_REMOTE", True))
-    return _ReportResourcePolicy(
-        allow_remote=allow_remote,
-        allow_private_networks=False,
-        allowed_hosts=allowed_hosts if allow_remote_images else frozenset(),
-        base_dir=None,
-        extra_roots=font_roots,
-        allow_local_outside_base=False,
-        max_resource_bytes=settings.REPORT_EXPORT_REMOTE_IMAGE_MAX_BYTES,
-        max_image_pixels=settings.REPORT_EXPORT_REMOTE_IMAGE_MAX_IMAGE_PIXELS,
-        max_resources=settings.REPORT_EXPORT_REMOTE_IMAGE_MAX_RESOURCES,
-        max_total_bytes=settings.REPORT_EXPORT_REMOTE_IMAGE_MAX_TOTAL_BYTES,
-        max_fetch_seconds=settings.REPORT_EXPORT_REMOTE_IMAGE_MAX_FETCH_SECONDS,
-        allow_remote_pdf_backgrounds=False,
-    )
+
+    return _build_policy(allow_remote_images=allow_remote_images)
 
 
 class ReportDocumentExporter:

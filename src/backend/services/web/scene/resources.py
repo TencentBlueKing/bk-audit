@@ -4,7 +4,6 @@ import uuid
 from collections.abc import Collection
 
 from bk_resource import api, resource
-from bk_resource.settings import bk_resource_settings
 from blueapps.utils.logger import logger
 from django.conf import settings
 from django.db import transaction
@@ -35,18 +34,18 @@ from apps.permission.handlers.actions import ActionEnum
 from apps.permission.handlers.service import PermissionService
 from core.models import get_request_username
 from services.web.common.constants import ScopeType
+from services.web.common.itsm_callback import ItsmCallbackError, verify_itsm_callback
 from services.web.common.scope_permission import ScopeContext, ScopePermission
 from services.web.risk.models import Risk
 from services.web.scene.binding_validation import assert_binding_relation_integrity
 from services.web.scene.constants import (
-    SCENE_PERMISSION_CALLBACK_URL,
     SCENE_PERMISSION_WORKFLOW_KEY,
     ApplicationStatus,
-    ITSMV4TicketStatus,
     ResourceVisibilityType,
     ScenePermissionFormFields,
     SceneRole,
     SceneStatus,
+    get_scene_permission_callback_url,
 )
 from services.web.scene.exceptions import (
     AlreadyHasPermission,
@@ -66,7 +65,6 @@ from services.web.scene.models import (
     SceneSystem,
 )
 from services.web.scene.permission import (
-    _extract_reject_reason_from_logs,
     already_has_role,
     apply_ticket_result,
     parse_itsm_ticket,
@@ -641,7 +639,7 @@ class UpdateSceneInfo(SceneResource):
 
 
 class GetScenePermissionSystems(SceneResource):
-    """获取场景下有权限的系统列表"""
+    """获取场景下有权限的已接入系统列表"""
 
     name = gettext_lazy("获取场景下有权限的系统列表")
     audit_action = ActionEnum.VIEW_SCENE
@@ -657,9 +655,10 @@ class GetScenePermissionSystems(SceneResource):
     def perform_request(self, validated_request_data):
         scene_id = validated_request_data["scene_id"]
 
-        # 通过 SystemListAllResource 的 scope 能力获取当前用户在该场景下有权限的系统列表
+        # 场景信息页通过日志检索接口加载详情，该接口只允许查询已接入系统。
         systems = resource.meta.system_list_all(
             namespace=settings.DEFAULT_NAMESPACE,
+            audit_status__in=SystemAuditStatusEnum.ACCESSED.value,
             scope_type="scene",
             scope_id=str(scene_id),
         )
@@ -757,9 +756,10 @@ class ApplyScenePermission(SceneResource):
         # 6. 生成回调 Token
         callback_token = str(uuid.uuid4())
 
-        # 7. 校验回调地址已配置
-        if not SCENE_PERMISSION_CALLBACK_URL:
-            logger.error("[ApplyScenePermission] BKAPP_BKAUDIT_CALLBACK_URL_PREFIX 未配置，无法创建 ITSM 工单")
+        # 7. 校验回调地址已配置且为合法绝对 http(s) 地址
+        callback_url = get_scene_permission_callback_url()
+        if not callback_url:
+            logger.error("[ApplyScenePermission] BKAPP_BKAUDIT_CALLBACK_URL_PREFIX 未配置或非合法绝对 URL，无法创建 ITSM 工单")
             raise ApproveServiceNotConfigured()
 
         # 8. 建 ITSM V4 单（operator=申请人）
@@ -770,6 +770,7 @@ class ApplyScenePermission(SceneResource):
             reason=reason,
             approvers=approvers,
             callback_token=callback_token,
+            callback_url=callback_url,
         )
 
         # 9. 落库
@@ -807,7 +808,7 @@ class ApplyScenePermission(SceneResource):
             raise
 
     @staticmethod
-    def _create_itsm_ticket(applicant, scene, role, reason, approvers, callback_token) -> dict:
+    def _create_itsm_ticket(applicant, scene, role, reason, approvers, callback_token, callback_url) -> dict:
         """建 ITSM V4 审批单。字段标识见 ScenePermissionFormFields。"""
         role_label = str(dict(SceneRole.choices).get(role, role))
 
@@ -830,8 +831,6 @@ class ApplyScenePermission(SceneResource):
             ScenePermissionFormFields.APPROVER: approvers,
             ScenePermissionFormFields.REASON: reason,
         }
-        # 获取回调 URL
-        callback_url = SCENE_PERMISSION_CALLBACK_URL
         logger.info(
             "[_create_itsm_ticket] workflow_key=%s, operator=%s, callback_url=%s, form_data=%s",
             SCENE_PERMISSION_WORKFLOW_KEY,
@@ -919,8 +918,8 @@ class ScenePermissionApplicationCallback(SceneResource):
         callback_token = validated_request_data.get("callback_token", "")
         ticket_data = validated_request_data.get("ticket", {})
 
-        # 1. 提取工单信息
-        ticket_id = ticket_data.get("id", "")
+        # 1. 提取工单信息（请求体仅用于定位申请单）
+        ticket_id = str(ticket_data.get("id", ""))
 
         if not ticket_id:
             logger.warning("[ScenePermissionApplicationCallback] 回调缺少工单ID")
@@ -933,33 +932,47 @@ class ScenePermissionApplicationCallback(SceneResource):
             logger.warning("[ScenePermissionApplicationCallback] 未找到申请单, ticket_id=%s", ticket_id)
             return {"result": False, "message": "application not found"}
 
-        # 3. 验证 callback_token
-        if not callback_token or application.callback_token != callback_token:
-            logger.warning("[ScenePermissionApplicationCallback] Token验证失败, ticket_id=%s", ticket_id)
-            return {"result": False, "message": "invalid token"}
-
-        # 4. 幂等校验：已终态则跳过
-        if application.is_terminal:
-            return {"result": True, "message": "already processed"}
-
-        # 5. 处理回调
+        # 3. 统一验证：网关认证已由 APIGWViewSet 完成，此处校验常量时间令牌并服务端回查工单真实状态与审批人
         try:
-            # 如果审批被拒绝/终止，需要查日志获取理由
+            verified_ticket = verify_itsm_callback(
+                ticket_id=ticket_id,
+                callback_token=callback_token,
+                stored_token=application.callback_token,
+            )
+        except ItsmCallbackError as err:
+            logger.warning(
+                "[ScenePermissionApplicationCallback] 回调验证失败, ticket_id=%s, reason=%s",
+                ticket_id,
+                err,
+            )
+            return {"result": False, "message": "invalid callback"}
+
+        # 4. 处理回调：只采信回查结果，不再读取请求体中的审批结论
+        try:
+            parsed = parse_itsm_ticket(verified_ticket)
+            approver = str(verified_ticket.get("operator") or "").strip()
             reject_reason = ""
-            parsed = parse_itsm_ticket(ticket_data)
-            if parsed["status"] in (ITSMV4TicketStatus.FINISHED, ITSMV4TicketStatus.TERMINATION):
-                if not parsed["approve_result"]:
-                    logs_data = api.bk_itsm_v4.ticket_logs(ticket_id=ticket_id)
-                    reject_reason = _extract_reject_reason_from_logs(logs_data)
+            if parsed["is_terminal"] and not parsed["approve_result"]:
+                reject_reason = verified_ticket.get("comment") or ""
 
             with transaction.atomic():
                 application = ScenePermissionApplication.objects.select_for_update().get(id=application.id)
                 if application.is_terminal:
+                    if application.callback_token:
+                        application.callback_token = ""
+                        application.updated_at = timezone.now()
+                        application.save(update_record=False, update_fields=["callback_token", "updated_at"])
                     return {"result": True, "message": "already processed"}
 
-                operator = bk_resource_settings.PLATFORM_AUTH_ACCESS_USERNAME
-                apply_ticket_result(application, parsed, operator=operator, reject_reason=reject_reason)
-                application.save()
+                apply_ticket_result(application, parsed, reject_reason=reject_reason)
+                if application.is_terminal:
+                    application.callback_token = ""
+                    if approver:
+                        application.updated_by = approver
+                    application.updated_at = timezone.now()
+                    application.save(update_record=False)
+                else:
+                    application.save()
         except Exception as err:
             logger.exception(
                 "[ScenePermissionApplicationCallback] 处理回调失败, ticket_id=%s, error=%s",

@@ -1,8 +1,11 @@
 # -*- coding: utf-8 -*-
+import json
 from unittest import mock
 
+import requests
 from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.test import override_settings
 
 from apps.meta.constants import ConfigLevelChoices
 from apps.meta.models import GlobalMetaConfig
@@ -409,6 +412,69 @@ class TestRiskEventSubscriptionResource(RiskEventSubscriptionTestMixin, TestCase
             "count_sql": self._expected_count_sql(),
         }
         self.assertEqual(data, expected_response)
+
+    @override_settings(
+        BKPAAS_MULTI_TENANT_MODE=True,
+        BK_TENANT_ID="tenant_review",
+        BK_BASE_APIGW_NAME="bk-base",
+        APP_CODE="review_app",
+        SECRET_KEY="review_secret",
+        OAUTH_COOKIES_PARAMS={"bk_token": "bk_token"},
+        # 多租户独立部署：按部署形态关闭旧平台鉴权
+        BK_RESOURCE={
+            "PLATFORM_AUTH_ENABLED": False,
+            "PLATFORM_AUTH_ACCESS_USERNAME": "",
+            "PLATFORM_AUTH_ACCESS_TOKEN": "",
+            "LOCAL_CACHE_ENABLE": False,
+        },
+    )
+    def test_web_subscription_without_login_uses_platform_identity(self):
+        """订阅网关允许无登录用户：query_sync_bulk 必须以租户管理员身份到达 BKBase。"""
+        sent = []
+
+        def transport(method, url, **kwargs):
+            sent.append({"url": url, "headers": kwargs.get("headers") or {}})
+            response = requests.Response()
+            response.status_code = 200
+            response.url = url
+            response.request = requests.Request(method, url).prepare()
+            response._content = json.dumps(
+                {"result": True, "code": "00", "data": {"list": [], "total_records": 0}}
+            ).encode()
+            return response
+
+        payload = {
+            "token": self.subscription.token,
+            "start_time": self.TIME_RANGE[0],
+            "end_time": self.TIME_RANGE[1],
+            "page": 1,
+            "page_size": 10,
+        }
+        with mock.patch("api.utils.APIGW_URL_FORMAT", "https://{api_name}.invalid/{stage}"), mock.patch(
+            "blueapps.utils.request_provider.get_local_request", return_value=None
+        ), mock.patch("bk_resource.contrib.bk_api.is_backend", return_value=False), mock.patch(
+            "core.bk_api_base.get_admin_username", return_value="fixture_admin"
+        ), mock.patch(
+            "requests.sessions.Session.request", side_effect=transport
+        ):
+            data = self.resource.risk.query_risk_event_subscription(payload)
+
+        self.assertEqual(len(sent), 2)
+        for row in sent:
+            auth = json.loads(row["headers"]["x-bkapi-authorization"])
+            self.assertEqual(
+                auth,
+                {
+                    "bk_app_code": "review_app",
+                    "bk_app_secret": "review_secret",
+                    "bk_username": "fixture_admin",
+                },
+            )
+            self.assertEqual(row["headers"]["X-Bk-Tenant-Id"], "tenant_review")
+            self.assertNotIn("bk_token", auth)
+            self.assertNotIn("access_token", auth)
+        self.assertEqual(data["results"], [])
+        self.assertEqual(data["total"], 0)
 
     def test_query_subscription_with_condition(self):
         """订阅条件应透传到资源层 SQL 中。"""

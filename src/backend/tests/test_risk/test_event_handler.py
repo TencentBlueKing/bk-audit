@@ -1,8 +1,11 @@
+# -*- coding: utf-8 -*-
 from datetime import datetime
+from types import SimpleNamespace
 from unittest import mock
 
 from bk_resource import api
 from django.conf import settings
+from django.db.models import Q
 from django.test import TestCase, override_settings
 from django.urls import resolve
 from rest_framework.test import APIRequestFactory
@@ -25,7 +28,11 @@ from services.web.risk.handlers.risk import RiskHandler
 from services.web.risk.models import ManualEvent, Risk
 from services.web.risk.resources.event import ListEvent
 from services.web.risk.tasks import _sync_manual_event_status
-from services.web.strategy_v2.constants import RiskLevel
+from services.web.strategy_v2.constants import (
+    RiskLevel,
+    StrategyStatusChoices,
+    StrategyType,
+)
 from services.web.strategy_v2.models import Strategy
 from tests.test_query.constants import PLUGIN_DATA
 
@@ -192,6 +199,39 @@ class TestEventHandlerSearch(TestCase):
         self.assertEqual(self.search.call_count, 3)
         self.scroll.assert_not_called()
 
+    def test_model_sync_queries_only_eligible_models_before_event_validation(self):
+        other_model = Strategy.objects.create(strategy_type=StrategyType.MODEL)
+        Strategy.objects.create(strategy_type=StrategyType.RULE)
+        Strategy.objects.create(strategy_type=StrategyType.MODEL, status=StrategyStatusChoices.DISABLED)
+        Strategy.objects.create(strategy_type=StrategyType.MODEL, status=StrategyStatusChoices.DRAFT)
+        self.search.return_value = self.response({"strategy_id": other_model.pk, "raw_event_id": "model-event"})
+
+        with mock.patch.object(RiskHandler, "generate_risk") as generate:
+            RiskHandler().generate_risk_from_event(
+                datetime(2026, 6, 19, 10), datetime(2026, 6, 19, 11), extra_filter=Q(strategy_type=StrategyType.MODEL)
+            )
+
+        generate.assert_called_once()
+        self.assertEqual(generate.call_args.args[0]["raw_event_id"], "model-event")
+        filters = self.search.call_args.kwargs["filter"]
+        self.assertEqual(len(filters), 1)
+        self.assertEqual(filters[0]["field"], "strategy_id")
+        self.assertEqual(filters[0]["operator"], "is one of")
+        self.assertCountEqual(filters[0]["value"], [str(self.strategy.pk), str(other_model.pk)])
+
+    def test_model_sync_without_eligible_models_advances_without_search(self):
+        Strategy.objects.filter(pk=self.strategy.pk).update(strategy_type=StrategyType.RULE)
+        end = datetime(2026, 6, 19, 11)
+        self.search.return_value = self.response()
+
+        RiskHandler().generate_risk_from_event(
+            datetime(2026, 6, 19, 10), end, extra_filter=Q(strategy_type=StrategyType.MODEL)
+        )
+
+        self.search.assert_not_called()
+        self.scroll.assert_not_called()
+        self.assertEqual(GlobalMetaConfig.get(RISK_SYNC_START_TIME_KEY), int(end.timestamp()))
+
     def test_sync_keeps_first_page_target_for_scroll_and_half_open_windows(self):
         first_configuration = self.cluster_id
         self.scroll.side_effect = [self.response({"event_id": "second"}, scroll_id="next-cursor"), self.response()]
@@ -215,6 +255,7 @@ class TestEventHandlerSearch(TestCase):
         self.assertEqual([event["event_id"] for event in page_one + page_two], ["first", "second", "boundary"])
         first_search, second_search = [call.kwargs for call in self.search.call_args_list]
         self.assertEqual(first_search["index_set_id"], self.index_set_id)
+        self.assertEqual(first_search["filter"], [])
         self.assertEqual(first_search["end_time"], second_search["start_time"])
         self.assertIs(first_search["include_end_time"], False)
         self.assertIs(second_search["include_end_time"], False)
@@ -302,3 +343,36 @@ class TestEventHandlerSearch(TestCase):
         sent = self.search.call_args.kwargs
         self.assertEqual(sent["index_set_id"], self.index_set_id)
         self.assertEqual(sent["filter"][0]["value"], [str(manual_event.pk)])
+
+    @override_settings(DEFAULT_NAMESPACE="space_a")
+    def test_update_or_create_rt_uses_only_event_plugin_from_current_space(self):
+        plugins = [
+            SimpleNamespace(namespace="space_a", bkdata_biz_id=7, collector_plugin_name_en="events_a"),
+            SimpleNamespace(namespace="space_b", bkdata_biz_id=8, collector_plugin_name_en="events_b"),
+        ]
+
+        def filter_plugins(**kwargs):
+            selected = next((plugin for plugin in plugins if plugin.namespace == kwargs["namespace"]), None)
+            return SimpleNamespace(first=lambda: selected)
+
+        handler = SimpleNamespace(update_result_table=mock.Mock())
+        with mock.patch("services.web.risk.handlers.event.CollectorPlugin.objects.filter", side_effect=filter_plugins):
+            EventHandler.update_or_create_rt.__wrapped__(handler)
+
+        handler.update_result_table.assert_called_once_with(plugins[0])
+
+    @override_settings(DEFAULT_NAMESPACE="space_a")
+    def test_get_table_id_uses_only_event_plugin_from_current_space(self):
+        plugins = [
+            SimpleNamespace(namespace="space_a", bkdata_biz_id=7, collector_plugin_name_en="events_a"),
+            SimpleNamespace(namespace="space_b", bkdata_biz_id=8, collector_plugin_name_en="events_b"),
+        ]
+
+        def filter_plugins(**kwargs):
+            selected = next((plugin for plugin in plugins if plugin.namespace == kwargs["namespace"]), None)
+            return SimpleNamespace(first=lambda: selected)
+
+        with mock.patch("services.web.risk.handlers.event.CollectorPlugin.objects.filter", side_effect=filter_plugins):
+            result = EventHandler.get_table_id()
+
+        self.assertEqual(result, "7_bklog.events_a")

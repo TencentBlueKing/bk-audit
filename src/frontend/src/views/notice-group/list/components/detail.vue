@@ -27,7 +27,7 @@
           <span
             v-for="item in data.group_member"
             :key="item"
-            class="receiver-item"> {{ item }}</span>
+            class="receiver-item"><audit-user-display :user-id="item" /></span>
         </span>
         <span v-else>
           --

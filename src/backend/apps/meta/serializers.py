@@ -654,6 +654,10 @@ class SystemSearchBaseSerialzier(OptionalScopeQuerySerializer):
         return [i for i in value.split(",") if i]
 
 
+class GetSpacesMineRequestSerializer(serializers.Serializer):
+    has_permission = serializers.BooleanField(label=gettext_lazy("仅返回有查看权限的空间"), required=False)
+
+
 class GetSpacesMineResponseSerializer(serializers.Serializer):
     """获取空间列表响应序列化"""
 

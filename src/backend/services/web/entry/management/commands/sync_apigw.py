@@ -20,13 +20,21 @@ import time
 from blueapps.utils.logger import logger
 from django.conf import settings
 from django.core.management import call_command
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 
 
 class Command(BaseCommand):
-    def handle(self, *args, **kwargs):
+    def add_arguments(self, parser):
+        parser.add_argument("--strict", action="store_true", help="缺少 APIGW 发布配置时返回非零退出码")
+
+    def handle(self, *args, **options):
         if not (settings.BKAUDIT_API_HOST and settings.BKAUDIT_API_STAG_HOST and settings.BKAUDIT_API_RELEASE_STAGES):
-            print("BKAUDIT_API_HOST, BKAUDIT_API_STAG_HOST and BKAUDIT_API_RELEASE_STAGES must be set in settings.py")
+            message = (
+                "BKAUDIT_API_HOST, BKAUDIT_API_STAG_HOST and BKAUDIT_API_RELEASE_STAGES must be set in settings.py"
+            )
+            if options.get("strict"):
+                raise CommandError(message)
+            print(message)
             return
 
         definition_path = "support-files/apigw/definition.yaml"

@@ -16,7 +16,9 @@
 */
 import type ApplyDataModel from '@model/iam/apply-data';
 
-import Request from '@utils/request';
+import Request, {
+  type IRequestPayload,
+} from '@utils/request';
 
 import ModuleBase from './module-base';
 
@@ -27,9 +29,10 @@ class Iam extends ModuleBase {
   }
 
   // 检查当前用户对该动作是否有权限
-  check(params: { action_ids: string, resources?: string }) {
+  check(params: { action_ids: string, resources?: string }, payload?: IRequestPayload) {
     return Request.get<Record<string, boolean>>(`${this.path}/permission/check/`, {
       params,
+      payload,
     });
   }
   // 检查当前用户是否拥有任意权限策略
@@ -39,9 +42,10 @@ class Iam extends ModuleBase {
     });
   }
   // 获取权限申请数据
-  getApplyData(params: { action_ids: string, resources?: string}) {
+  getApplyData(params: { action_ids: string, resources?: string }, payload?: IRequestPayload) {
     return Request.get<ApplyDataModel>(`${this.path}/permission/apply_data/`, {
       params,
+      payload,
     });
   }
 }

@@ -202,7 +202,12 @@ class GetCollectorsResource(CollectorMeta, ModelResource):
     RequestSerializer = GetCollectorsRequestSerializer
     serializer_class = GetCollectorsResponseSerializer
     many_response_data = True
-    view_set_attrs = {"queryset": CollectorConfig.objects.filter(custom_type=CustomTypeEnum.LOG.value)}
+    view_set_attrs = {
+        "queryset": CollectorConfig.objects.filter(
+            custom_type=CustomTypeEnum.LOG.value,
+            source_platform=SourcePlatformChoices.BKLOG.value,
+        )
+    }
 
 
 class GetCollectorResource(CollectorMeta, ModelResource):
@@ -631,7 +636,9 @@ class ToggleJoinDataResource(CollectorMeta):
                     provision = (existing.bkbase_v4_resources or {}).get("source_provision") or {}
                     if not isinstance(provision, dict):
                         raise BKBaseResourceMappingError(message="Invalid Snapshot source provision operation")
-                    if provision.get("clean_step") and not provision.get("completed"):
+                    if not provision.get("completed") and (
+                        provision.get("clean_step") or snapshot_clean_provision.can_resume_before_clean(existing)
+                    ):
                         return snapshot_clean_provision.retry(
                             existing,
                             validated_request_data,
@@ -903,7 +910,15 @@ class DataIdResource(AuditMixinResource, abc.ABC):
     def authorized_source_owner(bk_data_id, *, ref_key, action):
         """按归属系统授权，复核实际读取的绑定字段。"""
         candidate = CollectorConfig.objects.filter(bk_data_id=bk_data_id).first()
-        if not candidate or not (candidate.bkbase_v4_resources or {}).get(ref_key):
+        if not candidate:
+            return None
+        # 普通 BKLog 采集项在首次清洗前尚无 DataId 引用，预览仍须先校验归属系统权限。
+        discover_log = (
+            ref_key == "data_id"
+            and candidate.source_platform == SourcePlatformChoices.BKLOG
+            and candidate.custom_type == CustomTypeEnum.LOG
+        )
+        if not discover_log and not (candidate.bkbase_v4_resources or {}).get(ref_key):
             return None
         request = get_local_request()
         if not getattr(getattr(request, "user", None), "is_authenticated", False):
@@ -918,6 +933,8 @@ class DataIdResource(AuditMixinResource, abc.ABC):
         if (
             not current
             or current.system_id != candidate.system_id
+            or current.source_platform != candidate.source_platform
+            or current.custom_type != candidate.custom_type
             or any(
                 (current.bkbase_v4_resources or {}).get(key) != candidate.bkbase_v4_resources.get(key)
                 for key in binding_fields

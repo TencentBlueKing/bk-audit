@@ -49,17 +49,21 @@
                       class="admin-icon"
                       type="user" />
                     <span class="admin-name">
-                      {{ (item.managers || []).slice(0, 3).join(' , ') }}
+                      <audit-user-names
+                        separator=" , "
+                        :users="(item.managers || []).slice(0, 3)" />
                     </span>
-                    <span
+                    <bk-popover
                       v-if="(item.managers || []).length > 3"
-                      v-bk-tooltips="{
-                        content: (item.managers || []).slice(3).join(' , '),
-                        placement: 'top',
-                      }"
-                      class="admin-more">
-                      +{{ (item.managers || []).length - 3 }}
-                    </span>
+                      placement="top"
+                      theme="dark">
+                      <span class="admin-more">+{{ (item.managers || []).length - 3 }}</span>
+                      <template #content>
+                        <audit-user-names
+                          separator=" , "
+                          :users="(item.managers || []).slice(3)" />
+                      </template>
+                    </bk-popover>
                   </template>
                 </div>
                 <div class="scene-desc">

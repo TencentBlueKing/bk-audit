@@ -147,11 +147,16 @@ class ListAllProcessApplications(ProcessApplicationMeta):
             nodes = TicketNode.objects.filter(action="AutoProcess").filter(
                 risk_id__in=Risk.load_authed_risks(action=ActionEnum.LIST_RISK).values("risk_id")
             )
+            # 清理掉默认排序，避免 DISTINCT 把 timestamp 带入去重维度；有效 pa_id 走索引去重
+            pa_ids = set(nodes.exclude(pa_id__isnull=True).order_by().values_list("pa_id", flat=True).distinct())
+            # 历史遗留的 NULL 脏数据只对自身走规则链路兜底，避免拖累正常记录使用 pa_id 索引
             if nodes.filter(pa_id__isnull=True).exists():
-                pa_ids = {pa.id for pa in process_applications if nodes.filter(_pa_filter_q([pa.id])).exists()}
-            else:
-                # 清掉 TicketNode 默认的 -timestamp 排序，避免 DISTINCT 把 timestamp 带入去重维度
-                pa_ids = set(nodes.order_by().values_list("pa_id", flat=True).distinct())
+                null_nodes = nodes.filter(pa_id__isnull=True)
+                pa_ids |= {
+                    pa.id
+                    for pa in process_applications
+                    if pa.id not in pa_ids and null_nodes.filter(_pa_filter_q([pa.id])).exists()
+                }
             process_applications = (
                 process_applications.filter(id__in=pa_ids)
                 if has_execution_records
@@ -260,10 +265,11 @@ def _filter_execution_nodes_by_scope(nodes, pa_ids, scene_id, risk_id=""):
     pa_ids = list(pa_queryset.values_list("id", flat=True))
     if not pa_ids:
         return nodes.none()
-    # 历史无快照记录尚未回填 pa_id 时保留旧规则链路兜底；完成回填后只走 pa_id 索引。
+    # 非 NULL 记录走 (action, pa_id, sops_start_time) 索引；仅历史 NULL 脏数据回退旧规则链路兜底。
+    indexed_q = Q(pa_id__in=pa_ids)
     if nodes.filter(pa_id__isnull=True).exists():
-        return nodes.filter(_pa_filter_q(pa_ids))
-    return nodes.filter(pa_id__in=pa_ids)
+        return nodes.filter(indexed_q | (Q(pa_id__isnull=True) & _pa_filter_q(pa_ids)))
+    return nodes.filter(indexed_q)
 
 
 class UpdateProcessApplication(ProcessApplicationMeta):

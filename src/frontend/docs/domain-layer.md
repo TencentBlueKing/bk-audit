@@ -62,7 +62,7 @@ version-log/index.vue
 | `iam-manage` | IAM 鉴权（`check` / `checkAny` / `getApplyData`） |
 | `itsm-manage` | ITSM 审批 |
 | `link-data-manage` | 联表 |
-| `meta-manage` | 元数据（全局字典 / 用户 / 系统 / 资源类型 / 标准字段） |
+| `meta-manage` | 元数据（全局字典 / 用户 / 系统 / 资源类型 / 标准字段）。`fetchUserList` 在多租户按关键词搜索时走 BK User Web 用户态搜索，展示 `display_name`、提交 `bk_username`；单租户及无关键词分页仍走审计 `list_users`。 |
 | `notice-group` | 通知组 |
 | `process-application-manage` | 处理套餐 |
 | `report-config` | 报表配置 |

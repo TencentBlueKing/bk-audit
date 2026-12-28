@@ -832,6 +832,24 @@ class TestSceneResource(TestCase):
 
         self.assertEqual(target["system_count"], expected_count)
 
+    @mock.patch("apps.meta.resources.ScopePermission.get_system_ids_for_scope")
+    def test_scene_permission_systems_only_returns_accessed_systems_in_scope(self, get_system_ids):
+        get_system_ids.return_value = ["in_scope", "pending"]
+        for system_id in ["in_scope", "pending", "outside"]:
+            System.objects.create(
+                system_id=system_id,
+                instance_id=system_id,
+                namespace=settings.DEFAULT_NAMESPACE,
+                name=f"系统-{system_id}",
+                audit_status=SystemAuditStatusEnum.PENDING
+                if system_id == "pending"
+                else SystemAuditStatusEnum.ACCESSED,
+            )
+
+        result = self.resource.scene.get_scene_permission_systems.request({"scene_id": self.scene.scene_id})
+
+        self.assertEqual(result, [{"system_id": "in_scope", "system_name": "系统-in_scope"}])
+
     def test_scene_list_ignores_deleted_strategy_binding(self):
         """测试场景列表忽略已删除策略的残留绑定"""
         strategy = self._create_bound_strategy(self.scene, "已删除场景策略")

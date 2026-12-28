@@ -106,6 +106,48 @@ class CleanTests(SimpleTestCase):
             },
         )
 
+    def test_json_string_reads_source_path_and_assigns_standard_field(self):
+        cases = (
+            (BkBaseJsonConfig, "RawDetails", {"use_json_string": True}, None),
+            (JsonConfig, "attributes/RawDetails", {}, CustomTypeEnum.OTLP_LOG.value),
+        )
+        for handler, path, params, custom_type in cases:
+            with self.subTest(path=path):
+                producer = handler.__new__(handler)
+                producer.label_ids = set()
+                producer.etl_params = params
+                producer.join_data_rt = None
+                producer.collector = SimpleNamespace(custom_type=custom_type)
+                producer.fields = [
+                    {
+                        "field_name": "timestamp",
+                        "field_type": FIELD_TYPE_STRING,
+                        "is_time": True,
+                        "option": {"path": "ts"},
+                    },
+                    {"field_name": "extend_data", "field_type": FIELD_TYPE_OBJECT, "option": {"path": path}},
+                ]
+                with mock.patch.object(BkBaseConfig, "assign_other_fields", []), mock.patch.object(
+                    BkBaseConfig, "assign_build_in_fields", []
+                ), mock.patch.object(BkBaseConfig, "build_custom_field_config", return_value=[]), mock.patch(
+                    "services.web.databus.collector.etl.etl_config_handler.base.system_snapshot_table",
+                    return_value=None,
+                ):
+                    rules = clean.convert_rules(producer.json_config)
+                    with self.settings(BKBASE_API_VERSION="v3"):
+                        legacy_rules = clean.convert_rules(producer.json_config)
+
+                for generated in (rules, legacy_rules):
+                    by_output = {rule["output_id"]: rule for rule in generated}
+                    decoder = by_output[by_output["extend_data"]["input_id"]]
+                    self.assertEqual(decoder["operator"]["type"], "json_de")
+                    source = by_output[decoder["input_id"]]
+                    for key in reversed(path.split("/")):
+                        self.assertEqual(source["operator"]["type"], "get")
+                        self.assertEqual(source["operator"]["key_index"], [{"type": "key", "value": key}])
+                        source = by_output[source["input_id"]]
+                self.assertEqual(producer.fields[1]["option"]["path"], path)
+
     def test_normal_dataid_uses_custom_strategy_and_keeps_required_time_validation(self):
         optional_fields = ("instance_data", "instance_origin_data", "extend_data")
         producer = BkBaseJsonConfig.__new__(BkBaseJsonConfig)
@@ -440,6 +482,75 @@ class CleanTests(SimpleTestCase):
             self.assertTrue(payload["spec"]["untouched"])
             self.assertEqual(original["spec"]["config_revision"], 10)
             self.assertIsNone(result["task_state"])
+
+    def test_republish_stopped_clean_clears_stale_flag_until_ready(self):
+        data_ref = {**self.ref, "kind": "DataId", "name": "input_a"}
+        rt_ref = {**self.ref, "kind": "ResultTable", "name": "output_a"}
+        rules = clean.build_clean_spec(
+            {"json_config": self.normal_dataid_config(), "raw_data_id": 11},
+            data_ref=data_ref,
+            logical_id="1_output",
+            rt_owner=False,
+        )
+        stopped_spec = deepcopy(rules)
+        stopped_spec.update(config_revision=10, deploy_revision=10, desired_status="Stopped", current_status="Stopped")
+        stopped = {
+            "kind": "Clean",
+            "metadata": {key: self.ref[key] for key in ("tenant", "namespace", "name")},
+            "spec": stopped_spec,
+            "status": {"phase": "Ok"},
+        }
+        owner = SimpleNamespace(
+            bkbase_v4_resources={
+                "clean": self.ref,
+                "clean_role": "existing",
+                "result_table_id": "1_output",
+                "result_table": rt_ref,
+                "clean_ready": False,
+                "clean_stopped": True,
+                "blocked": False,
+            }
+        )
+
+        def save_binding(instance, patch, *, remove=()):
+            instance.bkbase_v4_resources.update(deepcopy(patch))
+            for key in remove:
+                instance.bkbase_v4_resources.pop(key, None)
+
+        published = {}
+
+        def update_clean(**payload):
+            published.update(payload)
+            return {
+                "metadata": payload["metadata"],
+                "spec": payload["spec"],
+                "status": {"phase": "Pending"},
+            }
+
+        ready = {
+            **deepcopy(stopped),
+            "spec": {**deepcopy(stopped_spec), "desired_status": "Running", "current_status": "Running"},
+        }
+        with mock.patch.object(clean, "resource_lock"), mock.patch.object(
+            clean, "update_owner_binding", side_effect=save_binding
+        ), mock.patch.object(clean, "get_resource_or_none", side_effect=[stopped, ready]), mock.patch.object(
+            clean.api.bk_base_v4, "clean_update", side_effect=update_clean
+        ) as update:
+            result = clean.ensure_clean(self.context, owner, rules=deepcopy(rules), rt_ref=rt_ref)
+            self.assertIsNone(result["task_state"])
+            self.assertEqual(update.call_count, 1)
+            self.assertNotIn("clean_stopped", owner.bkbase_v4_resources)
+            self.assertFalse(owner.bkbase_v4_resources["clean_ready"])
+            self.assertEqual(
+                clean.clean_state(owner),
+                (clean.CLEAN_STATUS_CONFIGURING, ""),
+            )
+
+            result = clean.ensure_clean(self.context, owner, rules=deepcopy(rules), rt_ref=rt_ref)
+            self.assertEqual(result["task_state"], TaskState.RUNNING)
+            self.assertTrue(owner.bkbase_v4_resources["clean_ready"])
+            self.assertEqual(clean.clean_state(owner), (clean.CLEAN_STATUS_READY, ""))
+            self.assertEqual(update.call_count, 1)
 
     def test_branch_fanout_and_json_assignment(self):
         config = {

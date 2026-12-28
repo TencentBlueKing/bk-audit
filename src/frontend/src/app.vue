@@ -116,7 +116,9 @@
         </bk-dropdown>
         <bk-dropdown class="site-top-dropdown-menu">
           <div class="account-info-btn">
-            <span>{{ userInfo.username }}</span>
+            <audit-user-display
+              empty-text=""
+              :user-id="userInfo.username" />
             <audit-icon
               class="logout-btn"
               type="angle-fill-down" />

@@ -49,7 +49,8 @@ class MissingCreateRetryTests(FastTransactionTestCase):
         self.logical = "1_" + "long_input_" * 6
         self.ref = {"kind": "Flow", "tenant": "tenant_a", "namespace": "audit", "name": "original_flow"}
         self.input_ref = {"kind": "ResultTable", "tenant": "tenant_a", "namespace": "inputs", "name": "real_input"}
-        source_name = flow.stable_name("src", self.logical)
+        # 模拟旧版超长节点名（>50字符），验证重构时会收口到 50 字符以内。
+        source_name = f"src_{self.logical}"[:60]
         self.old_spec = {
             "nodes": [
                 {"kind": "StreamSourceNode", "name": source_name, "data": self.input_ref},
@@ -368,3 +369,13 @@ class MissingCreateRetryTests(FastTransactionTestCase):
             self.retry()
         self.assertEqual(self.posts, [])
         self.assertEqual(self.remote["spec"], self.old_spec)
+
+    def test_gateway_http_404_is_not_treated_as_native_missing_flow(self):
+        from bk_resource.exceptions import APIRequestError
+
+        error = APIRequestError(module_name="bk_base_v4", url="/flows/", result="gateway 404")
+        error.http_status = 404
+        with mock.patch("services.web.bkbase.flow_operation.api.bk_base_v4.flow_get", side_effect=error):
+            with self.assertRaises(APIRequestError):
+                flow.retry_failed_pure(self.strategy)
+        self.assertIsNone(getattr(self.strategy, "_bkbase_missing_create_expected", None))

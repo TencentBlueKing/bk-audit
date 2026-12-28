@@ -265,6 +265,32 @@ class FlowUserRetryTests(FastTransactionTestCase):
             flow_delete.reserve(self.strategy)
         self.assertEqual(self.calls.count("PUT"), 0)
 
+    def test_legacy_tenant_write_timestamp_recovers_only_after_expiring_and_checking_flow(self):
+        self.remote["status"].update(history_id=20, start_time=BEFORE_EDIT_START)
+        self.seed_crashed_edit_claim()
+        backend = self.strategy.backend_data
+        writer = backend["bkbase_v4"]["flow_write"]
+        writer["started_at"] = time()
+        self.strategy.save(update_fields=["backend_data"])
+
+        with self.assertRaises(BKBaseFlowOperationPending):
+            flow.retry_unresolved_edit(self.strategy)
+        self.assertEqual(self.calls.count("GET"), 0)
+
+        writer["started_at"] -= flow_operation.BKBASE_V4_WRITE_CLAIM_TTL_SECONDS + 1
+        self.strategy.save(update_fields=["backend_data"])
+        self.remote["status"]["phase"] = "Pending"
+        with self.assertRaises(BKBaseFlowOperationPending):
+            flow.retry_unresolved_edit(self.strategy)
+        self.assertIn("flow_write", self.strategy.backend_data["bkbase_v4"])
+
+        self.remote["status"]["phase"] = "Ok"
+        self.assertFalse(flow.retry_unresolved_edit(self.strategy))
+        self.strategy.refresh_from_db()
+        self.assertNotIn("flow_write", self.strategy.backend_data["bkbase_v4"])
+        self.assertNotIn("edit_receipt", self.strategy.backend_data["bkbase_v4"])
+        self.assertEqual(self.calls.count("PUT"), 0)
+
     def test_concurrent_edit_readback_merges_late_same_generation_start_time(self):
         self.remote["status"].update(history_id=20, start_time=BEFORE_EDIT_START)
         snapshot = self.seed_crashed_edit_claim(expires_at=time() - 1)

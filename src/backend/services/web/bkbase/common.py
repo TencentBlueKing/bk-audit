@@ -12,14 +12,20 @@ from http import HTTPStatus
 
 from bk_resource import api
 from bk_resource.exceptions import APIRequestError
+from blueapps.utils.logger import logger
 from blueapps.utils.request_provider import get_local_request
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured, PermissionDenied
 from django.db import transaction
 
+from api.bk_base_v4.tenant import get_bkbase_v4_tenant
 from core.exceptions import LockError
 from core.utils.lock import RedisLock
-from services.web.bkbase.constants import BKBaseVersion, TaskState
+from services.web.bkbase.constants import (
+    BKBASE_V4_RESOURCE_NAME_MAX_LENGTH,
+    BKBaseVersion,
+    TaskState,
+)
 from services.web.bkbase.exceptions import (
     BKBaseCapabilityNotReady,
     BKBaseResourceMappingError,
@@ -54,7 +60,7 @@ def get_bkbase_context(*, user=None):
     return {
         "version": version,
         "rt_namespaces": namespaces,
-        "tenant": getattr(settings, "BKBASE_V4_TENANT", ""),
+        "tenant": get_bkbase_v4_tenant() if version == BKBaseVersion.V4 else getattr(settings, "BKBASE_V4_TENANT", ""),
         "namespace": getattr(settings, "BKBASE_V4_NAMESPACE", ""),
         "mcp_project_id": getattr(settings, "BKBASE_V4_MCP_PROJECT_ID", ""),
         "user": user,
@@ -75,8 +81,11 @@ def _data_source_namespace(context):
 
 
 def data_source_projects(context):
-    """有序列出当前配置的旧 Flow 项目与新接入项目，合并同项目部署。"""
-    return tuple(dict.fromkeys(name for name in (context["namespace"], _data_source_namespace(context)) if name))
+    """按「审计数据源项目 → 审计 Flow 项目 → 上下文项目」优先级去重列出项目。"""
+    flow_project = (getattr(settings, "BKBASE_V4_NAMESPACE", "") or "").strip()
+    return tuple(
+        dict.fromkeys(name for name in (_data_source_namespace(context), flow_project, context["namespace"]) if name)
+    )
 
 
 def resource_params(context, ref=None, *, kind=None):
@@ -130,12 +139,35 @@ def reference(resource, context, kind):
     return ref
 
 
-def stable_name(prefix, *parts):
+def build_resource_name(readable: str, token: str, *, max_length: int, suffix: str = "") -> str:
+    """保留完整固定标识与后缀，只截短并规范化可读部分。"""
+    if not isinstance(max_length, int) or isinstance(max_length, bool) or max_length <= 0:
+        raise ValueError("max_length must be a positive integer")
+    if not isinstance(readable, str):
+        raise ValueError("readable must be a string")
+    if not isinstance(token, str) or not token or re.fullmatch(r"[A-Za-z0-9_-]+", token) is None:
+        raise ValueError("token must contain only resource name characters")
+    if not isinstance(suffix, str) or re.fullmatch(r"[A-Za-z0-9_-]*", suffix) is None:
+        raise ValueError("suffix must contain only resource name characters")
+
+    readable_length = max_length - 1 - len(token) - len(suffix)
+    if readable_length < 1:
+        raise ValueError("max_length cannot fit a readable part and fixed resource name parts")
+
+    normalized = re.sub(r"[^A-Za-z0-9_-]", "_", readable)
+    if not re.search(r"[A-Za-z0-9]", normalized):
+        normalized = "resource"
+    if normalized.startswith("-"):
+        normalized = "_" + normalized[1:]
+    return f"{normalized[:readable_length]}_{token}{suffix}"
+
+
+def stable_name(prefix, *parts, max_length=BKBASE_V4_RESOURCE_NAME_MAX_LENGTH):
     """稳定资源名保留摘要，截断不会导致不同业务资源同名。"""
     text = "_".join(str(p) for p in parts)
     digest = hashlib.sha256(text.encode()).hexdigest()[:12]
     readable = re.sub(r"[^A-Za-z0-9_-]", "_", text)
-    return f"{prefix}_{readable[:44-len(prefix)]}_{digest}"
+    return build_resource_name(f"{prefix}_{readable}", digest, max_length=max_length)
 
 
 @contextmanager
@@ -176,6 +208,74 @@ def get_resource_or_none(resource, **params):
         return resource(**params)
     except APIRequestError as error:
         if getattr(error, "http_status", None) == HTTPStatus.NOT_FOUND or getattr(error, "resource_not_found", False):
+            return None
+        raise
+
+
+def parse_namespace_rows(payload, tenant: str) -> dict:
+    """统一解析 BKBase Namespace 列表，兼容裸数组与单页 results，跳过单条畸形行。"""
+    if not isinstance(tenant, str) or not tenant:
+        raise BKBaseResourceMappingError(message="Missing project tenant")
+    if isinstance(payload, dict) and isinstance(payload.get("results"), list):
+        next_page = payload.get("next")
+        count = payload.get("count")
+        rows = payload["results"]
+        if next_page or (isinstance(count, int) and count > len(rows)):
+            raise BKBaseResourceMappingError(message="Incomplete paginated BKBase Namespace list")
+    elif isinstance(payload, list):
+        rows = payload
+    else:
+        raise BKBaseResourceMappingError(message="Expected platform Namespace resource array")
+
+    projects = {}
+    valid_count = 0
+    for row in rows:
+        if not isinstance(row, dict):
+            logger.warning("[BKBaseV4] 跳过非对象 Namespace 记录")
+            continue
+        meta, spec = row.get("metadata"), row.get("spec")
+        if isinstance(meta, dict) and meta.get("tenant") not in (None, tenant):
+            raise BKBaseResourceMappingError(message="Invalid platform Namespace tenant scope")
+        if (
+            row.get("kind") != "Namespace"
+            or not isinstance(meta, dict)
+            or meta.get("tenant") != tenant
+            or meta.get("namespace") != "bkbase"
+            or not isinstance(meta.get("name"), str)
+            or not meta["name"].strip()
+            or not isinstance(spec, dict)
+            or spec.get("name") not in (None, meta["name"])
+        ):
+            name_hint = meta.get("name") if isinstance(meta, dict) else None
+            logger.warning("[BKBaseV4] 跳过身份不完整的 Namespace 记录: name=%s", name_hint)
+            continue
+        status = row.get("status")
+        if status is not None and not isinstance(status, dict):
+            logger.warning("[BKBaseV4] 跳过状态字段异常的 Namespace 记录: name=%s", meta["name"])
+            continue
+        valid_count += 1
+        if (status or {}).get("phase") == "Terminating":
+            continue
+        name = meta["name"]
+        alias = spec.get("alias")
+        alias = alias.strip() if isinstance(alias, str) else ""
+        projects[name] = f"{alias}（{name}）" if alias and alias != name else name
+    if rows and valid_count == 0:
+        raise BKBaseResourceMappingError(message="Invalid platform Namespace identity")
+    return projects
+
+
+def get_native_resource_or_none(resource, **params):
+    """仅将平台返回的原生业务不存在（HTTP 200 + resource_not_found）视为缺失；
+    网关 HTTP 404、鉴权、超时或重定向均向外抛出，避免把路由缺失误判为资源不存在。
+    """
+    try:
+        return resource(**params)
+    except APIRequestError as error:
+        if (
+            getattr(error, "resource_not_found", False)
+            and getattr(error, "http_status", HTTPStatus.OK) == HTTPStatus.OK
+        ):
             return None
         raise
 

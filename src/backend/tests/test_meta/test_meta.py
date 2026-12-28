@@ -414,12 +414,26 @@ class MetaTest(TestCase):
         result = ordered_dict_to_json(result)
         self.assertEqual(result, GET_SPACES_MINE_DATA)
 
+    @mock.patch("meta.resources.settings.BKLOG_PERMISSION_VERSION", "2")
     @mock.patch("meta.resources.api.bk_log.get_spaces_mine", mock.Mock(return_value=GET_SPACES_MINE_API_RESP))
     def test_get_spaces_mine_of_v2(self):
         """GetSpacesMineResource"""
         result = self.resource.meta.get_spaces_mine()
         result = ordered_dict_to_json(result)
         self.assertEqual(result, GET_SPACES_MINE_OF_V2_DATA)
+
+    @mock.patch("meta.resources.settings.BKLOG_PERMISSION_VERSION", "2")
+    @mock.patch("meta.resources.api.bk_log.get_spaces_mine", return_value=[])
+    def test_get_spaces_mine_permission_filter(self, get_spaces_mine):
+        for params, expected in [
+            ({}, {}),
+            ({"has_permission": "true"}, {"has_permission": True}),
+            ({"has_permission": "false"}, {"has_permission": False}),
+        ]:
+            with self.subTest(params=params):
+                self.assertEqual(self.resource.meta.get_spaces_mine.request(params), [])
+                get_spaces_mine.assert_called_once_with(**expected)
+                get_spaces_mine.reset_mock()
 
     @mock.patch("meta.resources.api.user_manage.list_users", mock.Mock(return_value=LIST_USERS_API_RESP))
     def test_list_users(self):

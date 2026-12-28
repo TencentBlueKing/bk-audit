@@ -182,7 +182,7 @@
       const userList = await fetchUserList({ fuzzy_lookups: keyword });
       return userList.results.map((u: any) => ({
         id: u.username,
-        name: `${u.username}(${u.display_name})`,
+        name: u.label,
       }));
     }
     return [];

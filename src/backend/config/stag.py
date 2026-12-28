@@ -16,7 +16,7 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
-from config import RUN_VER
+from config import APP_CODE, RUN_VER
 
 if RUN_VER == "open":
     from blueapps.patch.settings_open_saas import *  # noqa
@@ -30,3 +30,6 @@ CSRF_TRUSTED_ORIGINS = [origin for origin in str(os.getenv("BKAPP_CSRF_TRUSTED_O
 
 # 预发布环境
 RUN_MODE = "STAGING"
+
+# 预发布与正式环境可能共用 Cookie 域，单独命名会话，避免交叉访问使另一页的 CSRF 令牌失效。
+SESSION_COOKIE_NAME = f"{APP_CODE}_stag_sessionid"

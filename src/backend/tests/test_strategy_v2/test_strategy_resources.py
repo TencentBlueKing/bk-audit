@@ -303,6 +303,7 @@ class StrategyResourcesTest(TestCase):
         names = [item["tag_name"] for item in tags if item["tag_id"] != HAS_UPDATE_TAG_ID]
         self.assertEqual(names, ["NewTag", "OldTag"])
 
+    @override_settings(BKBASE_API_VERSION="v3")
     @mock.patch("strategy_v2.resources.enhance_rt_fields")
     @mock.patch("strategy_v2.resources.api.bk_base.get_sensitivity_info_via_dataset")
     @mock.patch("strategy_v2.resources.api.bk_base.get_role_users_list")
@@ -477,8 +478,8 @@ class StrategyResourcesTest(TestCase):
         result = ListTables().request({"table_type": "EventLog", "namespace": self.namespace})
         self.assertEqual(result, [])
 
-    @mock.patch("services.web.strategy_v2.resources.api.bk_base.query_sync")
-    @mock.patch("services.web.strategy_v2.resources.api.bk_base.get_result_table")
+    @mock.patch("services.web.strategy_v2.resources.bkbase_query.query_sync")
+    @mock.patch("services.web.strategy_v2.resources.bkbase_metadata.get_result_table")
     @mock.patch("services.web.strategy_v2.resources.is_asset")
     def test_get_rt_last_data_adds_date_filter(self, mock_is_asset, mock_get_result_table, mock_query_sync):
         mock_is_asset.return_value = False

@@ -17,7 +17,7 @@
 <template>
   <div class="risk-content-item">
     <div class="risk-content-title">
-      <span style="color: #63656e;">{{ data.created_by }} {{ t('添加风险总结') }}</span>
+      <span style="color: #63656e;"><audit-user-display :user-id="data.created_by" /> {{ t('添加风险总结') }}</span>
       <span style=" margin-left: 8px;color: #979ba5;">{{ data.created_at }}</span>
       <audit-icon
         v-if="showEditBtn"

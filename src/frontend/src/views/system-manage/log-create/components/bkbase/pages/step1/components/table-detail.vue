@@ -46,11 +46,11 @@
       <render-info-block class="info-block">
         <render-info-item
           :label="t('数据管理员')">
-          {{ rtMeta.created_by || '--' }}
+          <audit-user-display :user-id="rtMeta.created_by" />
         </render-info-item>
         <render-info-item
           :label="t('业务运维人员')">
-          {{ rtMeta.created_by || '--' }}
+          <audit-user-display :user-id="rtMeta.created_by" />
         </render-info-item>
         <render-info-item
           :label="t('表类型')">
