@@ -20,8 +20,10 @@ from datetime import timedelta
 from unittest import mock
 
 from django.conf import settings
+from django.db import connection
 from django.db.models import Q
 from django.test import override_settings
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from pydantic import ValidationError
 
@@ -301,6 +303,32 @@ class TestRiskSearch(TestCase):
             retrieve.assert_not_called()
         self.assertEqual(data["items"], [])
         self.assertEqual(data["total"], 0)
+
+    def test_list_loads_snapshot_only_for_db_event_data(self):
+        for pk in ("A", "B"):
+            self.risk(pk, event_data={"port": 80}, event_evidence="large")
+        filters = [{"field": "port", "display_name": "端口", "operator": "IN", "value": [443]}]
+        matches = [{"risk_id": pk, "__matched_event_data": {"port": 443}} for pk in ("A", "B")]
+        for fields, event_filters, expected_port in (
+            (["risk_id"], [], None),
+            (["event_data"], [], 80),
+            (["risk_id"], filters, None),
+            (["event_data"], filters, 443),
+        ):
+            with self.subTest(fields=fields, event_filters=event_filters), mock.patch(
+                "bk_resource.api.bk_base.query_sync", side_effect=[{"list": [{"count": 2}]}, {"list": matches}]
+            ), CaptureQueriesContext(connection) as queries:
+                result = MCPListRisks().request(fields=fields, event_filters=event_filters, sort=["risk_id"])
+                expected = [{"risk_id": pk} for pk in ("A", "B")]
+                if expected_port:
+                    for item in expected:
+                        item["event_data"] = {"port": expected_port}
+                self.assertEqual(result["items"], expected)
+                # 统计整次请求的快照读取次数，防止延迟字段在渲染时逐行补查。
+                sql = [q["sql"] for q in queries]
+                self.assertFalse(any("`risk_risk`.`event_evidence`" in q for q in sql))
+                snapshots = [q for q in sql if "`risk_risk`.`event_data`" in q]
+                self.assertEqual(len(snapshots), 1 if expected_port == 80 else 0)
 
     def test_event_fields_and_bkbase(self):
         self.risk("A")

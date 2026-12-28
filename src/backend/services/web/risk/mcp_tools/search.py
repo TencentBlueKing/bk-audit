@@ -231,9 +231,14 @@ class ListRisksResponse(BaseModel):
     items: list[RiskListItem]
 
 
-def _retrieve(params, resource, queryset):
+def _retrieve(params, resource, queryset, fields):
     request = SimpleNamespace(query_params={"page": str(params.page), "page_size": str(params.page_size)})
+    # 事件反查使用 BKBase 命中值，只有普通列表显式返回事件数据时才需要主库快照。
+    defer_fields = ["event_evidence"]
+    if params.event_filters or "event_data" not in fields:
+        defer_fields.append("event_data")
     kwargs = {
+        "defer_fields": defer_fields,
         "request": request,
         "order_fields": params.order_fields(),
         "pagination_class": resource.build_pagination_class(params.page_size),
@@ -286,9 +291,8 @@ def _render_rows(params, resource, rows, fields):
         item["event_content_truncated"] = bool(limit and text and len(text) > limit)
         item["event_content"] = text[:limit] if item["event_content_truncated"] else text
         if "event_data" in fields:
-            data, _ = project_event_data(
-                getattr(row, "filtered_event_data", row.event_data), row.strategy, "strategy_display", 0
-            )
+            source = row.filtered_event_data if params.event_filters else row.event_data
+            data, _ = project_event_data(source, row.strategy, "strategy_display", 0)
             if params.event_filters and not params.include_event_data:
                 data = {f.field: data[f.field] for f in params.event_filters if not f.type and f.field in data}
             item["event_data"] = data
@@ -303,11 +307,11 @@ def list_risks(params: ListRisksRequest, username: str, namespace: str) -> dict:
         for status in params.bksec_ticket_statuses:
             condition |= bksec_ticket_status_filter(status)
         queryset = queryset.filter(condition)
+    fields = params.returned_fields()
     try:
-        rows, total = _retrieve(params, resource, queryset)
+        rows, total = _retrieve(params, resource, queryset, fields)
     except NotFound as exc:
         raise ValueError("页码超出可查询范围") from exc
-    fields = params.returned_fields()
     return {
         "page": params.page,
         "page_size": params.page_size,
