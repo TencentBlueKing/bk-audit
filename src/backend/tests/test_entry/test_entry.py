@@ -149,7 +149,36 @@ class EntryTest(TestCase):
         self.assertTrue(cipher.verify(plaintext=random_text, signature=cipher.sign(random_text)))
 
 
-@override_settings(FEATURE_TOGGLE={"watermark": "deny", "ai_capability": "available"})
+class SystemDiagnosisFeatureTest(SimpleTestCase):
+    @override_settings(BKPAAS_MULTI_TENANT_MODE=True)
+    @mock.patch("services.web.entry.handler.entry.resource.permission.check_permission", return_value={})
+    @mock.patch("services.web.entry.handler.entry.GlobalMetaConfig.get")
+    def test_diagnosis_entry_hides_document_when_disabled(self, mock_get, mock_permission):
+        url = "https://docs.example.com/diagnosis"
+        mock_get.side_effect = EntryHandlerTest._get_global_meta_config({"ieg_std_op_doc_url": url})
+        for status, enabled in (("deny", False), ("available", True)):
+            with self.subTest(status=status), override_settings(
+                FEATURE_TOGGLE={"watermark": "deny", "ai_capability": "available", "system_diagnosis": status}
+            ):
+                data = EntryHandler.entry(EntryHandlerTest._build_request())
+                self.assertIs(data["feature_toggle"]["system_diagnosis"], enabled)
+                self.assertEqual(data["system_diagnosis"]["ieg_std_op_doc_url"], url if enabled else "")
+
+    def test_only_explicit_multi_tenant_deny_hides_diagnosis(self):
+        for multi_tenant, status, expected in (
+            (True, "deny", False),
+            (True, "available", True),
+            (False, "deny", True),
+            (False, "available", True),
+        ):
+            with self.subTest(multi_tenant=multi_tenant, status=status), override_settings(
+                BKPAAS_MULTI_TENANT_MODE=multi_tenant,
+                FEATURE_TOGGLE={"system_diagnosis": status},
+            ):
+                self.assertIs(FeatureHandler("system_diagnosis").check(), expected)
+
+
+@override_settings(FEATURE_TOGGLE={"watermark": "deny", "ai_capability": "available", "system_diagnosis": "available"})
 class AiCapabilityFeatureTest(TestCase):
     @override_settings(BKPAAS_MULTI_TENANT_MODE=True, ENVIRONMENT="stag")
     def test_multitenant_ai_requires_explicit_valid_deployment_status(self):
@@ -176,7 +205,9 @@ class AiCapabilityFeatureTest(TestCase):
         FeatureToggle.objects.create(feature_id="watermark", status="available")
         feature = FeatureToggle.objects.create(feature_id="ai_capability", status="deny")
         with self.assertNumQueries(1):
-            self.assertEqual(get_entry_feature_toggle(), {"watermark": False, "ai_capability": False})
+            self.assertEqual(
+                get_entry_feature_toggle(), {"watermark": False, "ai_capability": False, "system_diagnosis": True}
+            )
         self.assertIs(FeatureHandler("ai_capability").check(), False)
         feature.status = "available"
         feature.save()
@@ -186,7 +217,7 @@ class AiCapabilityFeatureTest(TestCase):
     @override_settings(
         BKPAAS_MULTI_TENANT_MODE=False,
         AI_CAPABILITY_FEATURE_OVERRIDE="deny",
-        FEATURE_TOGGLE={"watermark": "deny", "ai_capability": "deny"},
+        FEATURE_TOGGLE={"watermark": "deny", "ai_capability": "deny", "system_diagnosis": "available"},
     )
     def test_single_tenant_ai_respects_explicit_deny(self):
         self.assertIs(get_entry_feature_toggle()["ai_capability"], False)

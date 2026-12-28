@@ -44,3 +44,4 @@ class FeatureTypeChoices(TextChoices):
     CHECK_BKVISION_SHARE_PERMISSION = "check_bkvision_share_permission", gettext_lazy("校验BKVision分享权限")
     AI_CAPABILITY = "ai_capability", gettext_lazy("AI能力")
     BKSEC = "bksec", gettext_lazy("BKSEC安全工单")
+    SYSTEM_DIAGNOSIS = "system_diagnosis", gettext_lazy("系统诊断")

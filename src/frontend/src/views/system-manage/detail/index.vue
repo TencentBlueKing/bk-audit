@@ -87,9 +87,9 @@
   </skeleton-loading>
 </template>
 <script setup lang="ts">
-  import _ from 'lodash';
   import {
     computed,
+    defineAsyncComponent,
     nextTick,
     onMounted,
     ref,
@@ -109,7 +109,6 @@
   import AccessModel from './components/access-model/index.vue';
   import BasicInfo from './components/basic-info/index.vue';
   import DataReport from './components/data-report/index.vue';
-  import SystemDiagnosis from './components/system-diagnosis/index.vue';
   import SystemInfo from './components/system-info/index.vue';
 
   import useRequest from '@/hooks/use-request';
@@ -123,7 +122,7 @@
     basicInfo: BasicInfo,
     accessModel: AccessModel,
     dataReport: DataReport,
-    systemDiagnosis: SystemDiagnosis,
+    systemDiagnosis: defineAsyncComponent(() => import('./components/system-diagnosis/index.vue')),
   };
   const panels = [
     {
@@ -146,14 +145,14 @@
       label: t('系统诊断'),
       describe: t('诊断系统接入状态与数据质量'),
     },
-  ];
+  ].filter(panel => panel.name !== 'systemDiagnosis' || !route.meta.hideSystemDiagnosis);
 
   const contentType = ref<keyof typeof contentComponentMap>('basicInfo');
 
   const { getSearchParams } = useUrlSearch();
   const searchParams = getSearchParams();
   if (searchParams.contentType
-    && _.has(contentComponentMap, searchParams.contentType)) {
+    && panels.some(panel => panel.name === searchParams.contentType)) {
     contentType.value = searchParams.contentType as keyof typeof contentComponentMap;
   }
 

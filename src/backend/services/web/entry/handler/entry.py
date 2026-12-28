@@ -74,6 +74,8 @@ class EntryHandler(object):
             "bkbase_project_rt_lazy_load": get_bkbase_version() == BKBaseVersion.V4,
         }
 
+        show_diagnosis = feature_toggle.get(FeatureTypeChoices.SYSTEM_DIAGNOSIS.value, True)
+
         # 首屏用存储列表权限控制存储管理入口。
         storage_action = ActionEnum.LIST_STORAGE.id
         results = resource.permission.check_permission(action_ids=storage_action)
@@ -123,7 +125,9 @@ class EntryHandler(object):
             # 系统诊断
             "system_diagnosis": {
                 "iam_web_url": GlobalMetaConfig.get(IAM_WEB_URL_KEY, default=""),
-                "ieg_std_op_doc_url": GlobalMetaConfig.get(IEG_STD_OP_DOC_URL_KEY, default=""),
+                "ieg_std_op_doc_url": GlobalMetaConfig.get(IEG_STD_OP_DOC_URL_KEY, default="")
+                if show_diagnosis
+                else "",
             },
             # 工具
             "tool": {"vision_share_permission_url": GlobalMetaConfig.get(VISION_SHARE_PERMISSION_URL_KEY, default="")},

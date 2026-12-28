@@ -52,7 +52,7 @@ import SystemManage from '@views/system-manage/routes'; // 系统列表
 import Tools from '@views/tools/routes'; // 工具广场
 
 import { changeConfirm } from '@utils/assist';
-import { filterAiRoutes } from '@utils/feature-toggle';
+import { filterAiRoutes, filterSystemDiagnosisRoute } from '@utils/feature-toggle';
 
 import { isSystemScopedContextQuery, setActiveSceneSelection } from '@/utils/assist/scene-system-params';
 
@@ -318,7 +318,7 @@ export default (config: ConfigModel) => {
         },
         AttentionManage,
         AnalysisManage,
-        SystemManage,
+        filterSystemDiagnosisRoute(SystemManage, config),
         StrategyManage,
         LinkDataManage,
         EventManage,
@@ -331,7 +331,7 @@ export default (config: ConfigModel) => {
         RuleManage,
         StatementManage,
         Tools,
-        NewSystemManage,
+        filterSystemDiagnosisRoute(NewSystemManage, config),
         PlatformManage,
         SceneResources,
         SceneRiskManage,

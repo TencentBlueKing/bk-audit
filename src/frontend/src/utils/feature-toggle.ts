@@ -34,6 +34,25 @@ export const filterAiRoutes = <T extends { name?: string | symbol }>(
       : routes.filter(route => route.name !== 'secChat')
   );
 
+/** 详情页从父路由继承开关，菜单、直达路由与 Tab 共用同一份首屏配置。 */
+export const filterSystemDiagnosisRoute = <T extends {
+  meta: { sideMenus: Array<{ pathName: string }> };
+  children: Array<{ name: string }>;
+}>(route: T, config?: AuditFeatureConfig | null): T => {
+  if (config?.feature_toggle?.system_diagnosis !== false) {
+    return route;
+  }
+  return {
+    ...route,
+    meta: {
+      ...route.meta,
+      hideSystemDiagnosis: true,
+      sideMenus: route.meta.sideMenus.filter(item => item.pathName !== 'systemDiagnose'),
+    },
+    children: route.children.filter(child => child.name !== 'systemDiagnose'),
+  };
+};
+
 /** 未加载或关闭时都不展示 BKSEC 功能入口。 */
 export const isBksecCapabilityVisible = (loaded: boolean, enabled: boolean) => loaded && enabled;
 

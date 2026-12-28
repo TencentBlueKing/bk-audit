@@ -87,6 +87,15 @@ class AiCapabilityPlugin(BaseFeaturePlugin):
         return self._feature.status
 
 
+class SystemDiagnosisPlugin(BaseFeaturePlugin):
+    """仅目标多租户部署显式关闭系统诊断，单租户保持原有入口。"""
+
+    def _update_status(self):
+        if use_multi_tenant_mode() and self._feature.status == FeatureStatusChoices.DENY.value:
+            return FeatureStatusChoices.DENY.value
+        return FeatureStatusChoices.AVAILABLE.value
+
+
 class BksecPlugin(BaseFeaturePlugin):
     """
     BKSEC 安全工单特性插件

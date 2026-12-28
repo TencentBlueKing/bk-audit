@@ -27,6 +27,12 @@ Chart MR 仅改三处（由 `init.mode: post-deploy` 控制，默认 `legacy` �
 
 多租户只读取 `BKAPP_FEATURE_AI_CAPABILITY`，未配置或值无效时关闭。设为 `available` 开启、`deny` 关闭；`prod` 仅在生产环境开启，`stag` 仅在开发和预发布环境开启。`is_enable_view` 只控制入口显示。
 
+## 系统诊断入口
+
+仅在国内多租户部署的后端环境变量中设置 `BKAPP_FEATURE_SYSTEM_DIAGNOSIS=deny`。其他部署（包括海外多租户）保留默认值 `available`。单租户忽略此开关。该开关不读取数据库覆盖值，不按租户 ID 或域名推断部署区域。
+
+更新配置并重启后端后刷新页面。核对首页接口 `feature_toggle.system_diagnosis` 为 `false`，系统详情不再展示「系统诊断」，旧的诊断 Tab 链接回到系统信息。移除变量或改回 `available` 可恢复入口。此开关不改变诊断报表的权限或后台推送任务。
+
 ## 风险通知和审批链接
 
 在 Helm values 的 `saasUrl.bkAudit` 填用户打开审计页面的前端地址，例如 `https://audit.example.com`。Chart 将它注入为 `BKAPP_BK_AUDIT_SAAS_URL`。后端[优先读取该变量](../apps/meta/utils/saas.py)，为空时才使用服务发现。不要填 API、APIGW 或 Puller 地址。

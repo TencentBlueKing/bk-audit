@@ -102,6 +102,7 @@ flowchart TD
 ```
 
 - 登录用户可自主注册系统，无需平台管理权限。创建者自动成为该系统的管理员。从引导页首次注册成功后，前端刷新角色再进入下一步。已有系统的管理权限保持不变。
+- 首屏配置 `feature_toggle.system_diagnosis` 为 `false` 时，系统详情隐藏「系统诊断」，旧 Tab 链接回到系统信息，独立诊断路由返回 404。字段缺省时保留入口。部署方式见[后端部署说明](../../backend/docs/deploy-init.md)。
 - 日志上报编辑入口有两条路由，复用同一 `log-create/index.vue`：`log-edit/dataid/:bkDataId` 与 `log-edit/collector/:collectorConfigId`。
 - 采集完成后跳转 `collector-complete/:systemId/:collectorConfigId/:taskIdList`。
 - 相关服务：`collector-manage`、`dataid-manage`、`meta-manage`、`storage-manage`。

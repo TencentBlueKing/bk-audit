@@ -87,8 +87,10 @@ class FeatureHandler:
         """从数据库获取Feature"""
 
         # skip_db=True 时仅基于 settings 计算，不触发任何数据库查询
-        # 多租户 AI 由部署开关决定，首屏和报告均不读取历史记录。
-        if self.skip_db or (self.feature_id == FeatureTypeChoices.AI_CAPABILITY and use_multi_tenant_mode()):
+        # 系统诊断入口仅由部署配置控制，首页和特性查询都不读取数据库覆盖值。
+        if self.skip_db or self.feature_id == FeatureTypeChoices.SYSTEM_DIAGNOSIS:
+            return None
+        if self.feature_id == FeatureTypeChoices.AI_CAPABILITY and use_multi_tenant_mode():
             return None
 
         try:
@@ -116,5 +118,6 @@ def get_entry_feature_toggle() -> dict:
     ai = FeatureHandler(FeatureTypeChoices.AI_CAPABILITY)
     return {
         FeatureTypeChoices.WATERMARK.value: _entry_watermark_enabled(),
+        FeatureTypeChoices.SYSTEM_DIAGNOSIS.value: FeatureHandler(FeatureTypeChoices.SYSTEM_DIAGNOSIS).check(),
         FeatureTypeChoices.AI_CAPABILITY.value: ai.check() and ai.feature.is_enable_view,
     }

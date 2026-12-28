@@ -544,6 +544,7 @@ FEATURE_TOGGLE = {
     "check_bkvision_share_permission": os.getenv("BKAPP_FEATURE_CHECK_BKVISION_SHARE_PERMISSION", "on"),
     "ai_capability": "available" if AI_CAPABILITY_FEATURE_OVERRIDE is None else AI_CAPABILITY_FEATURE_OVERRIDE,
     "bksec": os.getenv("BKAPP_FEATURE_BKSEC", "on"),
+    "system_diagnosis": os.getenv("BKAPP_FEATURE_SYSTEM_DIAGNOSIS", "available"),
 }
 
 # BkLog
