@@ -71,4 +71,4 @@ def load_view(params: RiskScope, username: str, view_type: RiskViewType):
     if view_type == RiskViewType.SCENE:
         scene_ids = ScopePermission(username).get_scene_ids(ScopeContext(ScopeType.CROSS_SCENE), ActionEnum.VIEW_SCENE)
         queryset = queryset.filter(scene_id__in=scene_ids).exclude(display_status=RiskDisplayStatus.PENDING_CONFIRM)
-    return resource, resource._filter_queryset_by_scene_ids(queryset, params.scene_ids).order_by().distinct()
+    return resource, resource.filter_by_scene_ids(queryset, params.scene_ids).order_by().distinct()

@@ -32,6 +32,7 @@ from rest_framework.test import APIRequestFactory, force_authenticate
 
 from apps.permission.handlers.actions import ActionEnum
 from core.utils.time import mstimestamp_to_date_string
+from services.web.risk.constants import RiskStatus
 from services.web.risk.mcp_tools.exceptions import (
     InvalidRiskQuery,
     RiskNotAccessible,
@@ -356,6 +357,37 @@ class TestMCPRiskEvents(TestCase):
             self.tool.request(risk_ids=["iam"])
         self.assertEqual(error.exception.STATUS_CODE, 413)
         self.assertEqual(str(error.exception.code), "2928003")
+
+    def test_missing_end_extends_only_open_risk_until_now(self):
+        row = Risk.objects.filter(pk=self.iam.pk)
+        row.update(event_end_time=None)
+        later = self.hit(self.iam, "later", dtEventTimeStamp=millis(self.now))
+        self.query.return_value = response(**{"0": bucket(later)})
+        with patch.object(timezone, "now", return_value=self.now):
+            data = self.tool.request(risk_ids=["iam"])
+            self.assertEqual(data["results"][0]["events"][0]["event_id"], "later")
+            future = self.hit(self.iam, "future", dtEventTimeStamp=millis(self.now) + 1)
+            self.query.return_value = response(**{"0": bucket(future)})
+            with self.assertRaises(RiskQueryFailed):
+                self.tool.request(risk_ids=["iam"])
+        row.update(status=RiskStatus.CLOSED)
+        self.query.return_value = response(**{"0": bucket(later)})
+        with self.assertRaises(RiskQueryFailed):
+            self.tool.request(risk_ids=["iam"])
+        self.query.return_value = response(**{"0": bucket(self.hit(self.iam, "first"))})
+        self.assertEqual(self.tool.request(risk_ids=["iam"])["results"][0]["total"], 1)
+
+    def test_open_competitor_starting_before_query_blocks_ambiguous_event(self):
+        other = self.create_overlapping_risk(is_deleted=True)
+        Risk._objects.filter(pk=other.pk).update(event_end_time=None)
+        start = other.event_time + timedelta(seconds=1)
+        hit = self.hit(self.iam, "later", dtEventTimeStamp=millis(start))
+        self.query.return_value = response(**{"0": bucket(hit)})
+        with self.assertRaises(RiskQueryFailed):
+            self.tool.request(risk_ids=["iam"], start_time=start.isoformat())
+        Risk._objects.filter(pk=other.pk).update(status=RiskStatus.CLOSED)
+        data = self.tool.request(risk_ids=["iam"], start_time=start.isoformat())
+        self.assertEqual(data["results"][0]["events"][0]["event_id"], "later")
 
     def create_overlapping_risk(self, **kwargs):
         return Risk.objects.create(

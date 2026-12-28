@@ -43,26 +43,12 @@ from services.web.risk.constants import (
     bksec_ticket_status_filter,
 )
 from services.web.risk.mcp_tools.base import project_event_data
-from services.web.risk.mcp_tools.overview import (
-    GetRiskOverviewRequest,
-    GetRiskOverviewResponse,
-    get_risk_overview,
-)
 from services.web.risk.mcp_tools.search_common import risk_facts
 from services.web.risk.mcp_tools.search_filters import PositiveID, RiskScope, load_view
 from services.web.risk.models import Risk
 from services.web.risk.serializers import EventFieldFilterItemSerializer
 from services.web.scene.models import Scene
 from services.web.strategy_v2.constants import RiskLevel
-
-__all__ = [
-    "GetRiskOverviewRequest",
-    "GetRiskOverviewResponse",
-    "ListRisksRequest",
-    "ListRisksResponse",
-    "get_risk_overview",
-    "list_risks",
-]
 
 NonBlank = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 # 事件值是查询字面量，裁剪首尾空格会改变等值、包含和集合谓词。
@@ -250,21 +236,21 @@ def _retrieve(params, resource, queryset):
     kwargs = {
         "request": request,
         "order_fields": params.order_fields(),
-        "pagination_class": resource._build_export_pagination_class(params.page_size),
+        "pagination_class": resource.build_pagination_class(params.page_size),
     }
     if params.event_filters:
         filters = [item.model_dump(mode="json", exclude_none=True) for item in params.event_filters]
-        resource._duplicate_event_field_map = {}
-        queryset = resource._filter_queryset_by_event_data_fields(queryset, filters)
+        queryset, duplicate_fields = resource.prepare_event_query(queryset, filters)
         # 空权限域、无匹配策略时不进入外部查询，也不将空条件传给上游。
         if not queryset.exists():
             return [], 0
         rows, page, _ = resource.retrieve_via_bkbase(
             base_queryset=queryset,
             event_filters=filters,
+            duplicate_fields=duplicate_fields,
             # MCP 只统计实际命中事件的风险，不沿用 Web 手工录入中的置顶占位。
             prepend_unsynced=False,
-            thedate_range=resource._extract_thedate_range(params.filters()),
+            thedate_range=resource.event_partition_range(params.filters()),
             **kwargs,
         )
         # BKBase 资产同步可能滞后，按当前权限一次性复核本页，异常时不返回旧授权数据或计数。
@@ -278,7 +264,7 @@ def _retrieve(params, resource, queryset):
 
 def _render_rows(params, resource, rows, fields):
     risk_ids = [row.risk_id for row in rows]
-    experiences = resource._fetch_experiences(risk_ids) if "experience_count" in fields else {}
+    experiences = resource.get_experience_counts(risk_ids) if "experience_count" in fields else {}
     scene_names = {}
     if "scene_name" in fields:
         scene_names = dict(Scene.objects.filter(pk__in={row.scene_id for row in rows}).values_list("pk", "name"))

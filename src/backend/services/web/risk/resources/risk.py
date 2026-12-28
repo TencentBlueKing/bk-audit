@@ -457,8 +457,7 @@ class ListRisk(RiskMeta):
         scope_id = validated_request_data.pop("scope_id", None)
         scene_ids = validated_request_data.pop("scene_id", [])
 
-        self._duplicate_event_field_map: Dict[int, Dict[str, Set[str]]] = {}
-        thedate_range = self._extract_thedate_range(validated_request_data)
+        thedate_range = self.event_partition_range(validated_request_data)
         base_queryset = self.load_risks(validated_request_data)
 
         # 仅在显式传入 scope 时应用场景过滤；个人视图可不传 scope
@@ -475,8 +474,8 @@ class ListRisk(RiskMeta):
             if self.exclude_pending_confirm:
                 base_queryset = base_queryset.exclude(display_status=RiskDisplayStatus.PENDING_CONFIRM)
 
-        base_queryset = self._filter_queryset_by_scene_ids(base_queryset, scene_ids)
-        base_queryset = self._filter_queryset_by_event_data_fields(base_queryset, event_filters)
+        base_queryset = self.filter_by_scene_ids(base_queryset, scene_ids)
+        base_queryset, duplicate_fields = self.prepare_event_query(base_queryset, event_filters)
 
         if use_bkbase:
             paged_risks, page, sql_statements = self.retrieve_via_bkbase(
@@ -485,6 +484,7 @@ class ListRisk(RiskMeta):
                 order_fields=order_fields,
                 event_filters=event_filters,
                 thedate_range=thedate_range,
+                duplicate_fields=duplicate_fields,
             )
             return BkBaseResponseAssembler(self, ListRiskResponseSerializer).build_response(
                 paged_risks, page, sql_statements
@@ -494,7 +494,7 @@ class ListRisk(RiskMeta):
             base_queryset=base_queryset, request=request, order_fields=order_fields
         )
 
-        experiences = self._fetch_experiences(risk_ids)
+        experiences = self.get_experience_counts(risk_ids)
         for risk in paged_risks:
             setattr(risk, "experiences", experiences.get(risk.risk_id, 0))
         response = page.get_paginated_response(
@@ -503,14 +503,14 @@ class ListRisk(RiskMeta):
         response["sql"] = []
         return response
 
-    def _filter_queryset_by_scene_ids(self, queryset: QuerySet, scene_ids: List[str]) -> QuerySet:
+    def filter_by_scene_ids(self, queryset: QuerySet, scene_ids: List[str]) -> QuerySet:
         if not scene_ids:
             return queryset
 
         # 风险场景归属已固化到 Risk.scene_id，直接按模型字段过滤（不再经 ResourceBinding 反查）
         return queryset.filter(scene_id__in=scene_ids)
 
-    def _extract_thedate_range(self, validated_request_data) -> Tuple[str, str]:
+    def event_partition_range(self, validated_request_data) -> Tuple[str, str]:
         end_dt = (
             validated_request_data['event_time__lt'][0]
             if validated_request_data.get('event_time__lt')
@@ -549,7 +549,7 @@ class ListRisk(RiskMeta):
         risk_ids = [risk.risk_id for risk in paged_risks]
         return paged_risks, page, risk_ids
 
-    def _fetch_experiences(self, risk_ids: List[str]) -> Dict[str, int]:
+    def get_experience_counts(self, risk_ids: List[str]) -> Dict[str, int]:
         if not risk_ids:
             return {}
         return {
@@ -560,21 +560,19 @@ class ListRisk(RiskMeta):
             .annotate(count=Count("risk_id"))
         }
 
-    def _filter_queryset_by_event_data_fields(
+    def prepare_event_query(
         self, queryset: QuerySet, event_filters: List[Dict[str, Any]]
-    ) -> QuerySet:
-        if not event_filters:
-            return queryset
-
-        # type = "basic_event_field" 的字段不参与策略配置 gate；
+    ) -> Tuple[QuerySet, Dict[int, Dict[str, Set[str]]]]:
+        """按策略筛选事件字段，并返回本次查询分组去重所需的字段。"""
+        # 基本字段无需匹配策略的扩展字段配置。
         data_filter_items = [item for item in event_filters if item.get("type") != "basic_event_field"]
 
         if not data_filter_items:
-            return queryset
+            return queryset, {}
 
         strategy_ids = list(queryset.values_list("strategy_id", flat=True).distinct())
         if not strategy_ids:
-            return queryset.none()
+            return queryset.none(), {}
 
         # 使用JSONField contains能力在数据库侧完成过滤，避免加载并解析所有配置
         strategy_queryset = Strategy.objects.filter(strategy_id__in=strategy_ids)
@@ -588,10 +586,11 @@ class ListRisk(RiskMeta):
 
         matched_strategy_ids = list(strategy_queryset.values_list("strategy_id", flat=True))
         if not matched_strategy_ids:
-            return queryset.none()
+            return queryset.none(), {}
 
-        self._duplicate_event_field_map = self._collect_duplicate_event_fields(matched_strategy_ids)
-        return queryset.filter(strategy_id__in=matched_strategy_ids)
+        return queryset.filter(strategy_id__in=matched_strategy_ids), self._collect_duplicate_event_fields(
+            matched_strategy_ids
+        )
 
     def _collect_duplicate_event_fields(self, strategy_ids: Sequence[str]) -> Dict[int, Dict[str, Set[str]]]:
         duplicate_map: Dict[int, Dict[str, Set[str]]] = defaultdict(lambda: defaultdict(set))
@@ -640,6 +639,7 @@ class ListRisk(RiskMeta):
         thedate_range: Optional[Tuple[str, str]] = None,
         pagination_class=None,
         *,
+        duplicate_fields=None,
         prepend_unsynced=True,
     ):
         pagination_class = pagination_class or api_settings.DEFAULT_PAGINATION_CLASS
@@ -647,7 +647,8 @@ class ListRisk(RiskMeta):
             base_queryset if prepend_unsynced else None, order_fields, self._apply_ordering
         )
         manual_unsynced_count = manual_helper.count()
-        resolver = BkBaseFieldResolver(order_fields, event_filters, self._duplicate_event_field_map)
+        duplicate_fields = duplicate_fields or {}
+        resolver = BkBaseFieldResolver(order_fields, event_filters, duplicate_fields)
         value_fields = resolver.resolve_value_fields(
             ["risk_id", "strategy_id", "raw_event_id", "event_time", "event_end_time"]
         )
@@ -676,7 +677,7 @@ class ListRisk(RiskMeta):
         base_expression = expression_builder.convert_to_expression(base_sql)
         components_builder = BkBaseQueryComponentsBuilder(
             resolver=resolver,
-            duplicate_field_map=self._duplicate_event_field_map,
+            duplicate_field_map=duplicate_fields,
             thedate_range=thedate_range,
             table_name=self._get_risk_event_table_reference(expression_builder, table_map),
         )
@@ -795,8 +796,7 @@ class ListRisk(RiskMeta):
         scope_id = filter_data.pop("scope_id", None)
         scene_ids = filter_data.pop("scene_id", [])
 
-        self._duplicate_event_field_map = {}
-        thedate_range = self._extract_thedate_range(filter_data)
+        thedate_range = self.event_partition_range(filter_data)
         base_queryset = self.load_risks(filter_data, username=username)
 
         if scope_type:
@@ -811,18 +811,19 @@ class ListRisk(RiskMeta):
             if self.exclude_pending_confirm:
                 base_queryset = base_queryset.exclude(display_status=RiskDisplayStatus.PENDING_CONFIRM)
 
-        base_queryset = self._filter_queryset_by_scene_ids(base_queryset, scene_ids)
-        base_queryset = self._filter_queryset_by_event_data_fields(base_queryset, event_filters)
+        base_queryset = self.filter_by_scene_ids(base_queryset, scene_ids)
+        base_queryset, duplicate_fields = self.prepare_event_query(base_queryset, event_filters)
 
         if use_bkbase:
             request = SimpleNamespace(query_params={"page": "1", "page_size": str(risk_limit)})
-            pagination_class = self._build_export_pagination_class(risk_limit)
+            pagination_class = self.build_pagination_class(risk_limit)
             paged_risks, _, _ = self.retrieve_via_bkbase(
                 base_queryset=base_queryset,
                 request=request,
                 order_fields=order_fields,
                 event_filters=event_filters,
                 thedate_range=thedate_range,
+                duplicate_fields=duplicate_fields,
                 pagination_class=pagination_class,
             )
             return [risk.risk_id for risk in paged_risks]
@@ -845,8 +846,8 @@ class ListRisk(RiskMeta):
         return list(risk_queryset.values_list("risk_id", flat=True)[:risk_limit])
 
     @staticmethod
-    def _build_export_pagination_class(page_size: int) -> Type:
-        """构造导出 ID 解析专用分页器，避免复用列表分页器时被 max_page_size=1000 截断。"""
+    def build_pagination_class(page_size: int) -> Type:
+        """导出与 MCP 已各自校验数量，按调用方指定的每页条数分页。"""
 
         return type(
             "RiskExportPageNumberPagination",

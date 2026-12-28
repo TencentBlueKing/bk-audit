@@ -16,7 +16,14 @@ from core.mcp.base import (
 )
 from core.models import get_request_username
 from services.web.query.ai_assistant.log_tools.errors import has_timeout_in_chain
-from services.web.risk.mcp_tools import details, events, search
+from services.web.risk.mcp_tools import (
+    contexts,
+    details,
+    events,
+    overview,
+    reports,
+    search,
+)
 from services.web.risk.mcp_tools.base import RiskBatchRequest, authorized_risks
 from services.web.risk.mcp_tools.exceptions import (
     InvalidRiskQuery,
@@ -82,13 +89,13 @@ class MCPGetRiskOverview(RiskTool):
     按需探索策略事件字段。零风险场景请查 mcp_list_audit_scenes。"""
 
     name = "MCP 风险概览"
-    query = staticmethod(search.get_risk_overview)
+    query = staticmethod(overview.get_risk_overview)
 
     class RequestSerializer(RiskRequestSerializer):
-        model = search.GetRiskOverviewRequest
+        model = overview.GetRiskOverviewRequest
 
     class ResponseSerializer(MCPResponseSerializer):
-        model = search.GetRiskOverviewResponse
+        model = overview.GetRiskOverviewResponse
 
 
 class MCPListRisks(RiskTool):
@@ -122,13 +129,13 @@ class MCPGetRiskReports(RiskTool):
     """读取已有风险报告。可按大纲章节或字符偏移续读，limit 为 0 时读取余下全文，不触发报告生成。"""
 
     name = "MCP 风险报告"
-    query = staticmethod(details.get_risk_reports)
+    query = staticmethod(reports.get_risk_reports)
 
     class RequestSerializer(RiskRequestSerializer):
-        model = details.GetRiskReportsRequest
+        model = reports.GetRiskReportsRequest
 
     class ResponseSerializer(MCPResponseSerializer):
-        model = details.GetRiskReportsResponse
+        model = reports.GetRiskReportsResponse
 
 
 class MCPListRiskEvents(RiskTool):
@@ -148,10 +155,10 @@ class MCPGetRiskStrategyContexts(RiskTool):
     """按风险 ID 查询风险页的策略摘要、字段释义和工具绑定。通过 risk_strategy_map 对照策略与场景。场景可见的工具可在风险详情页按权限查询，本工具不执行下钻。"""
 
     name = "MCP 风险策略上下文"
-    query = staticmethod(details.get_risk_strategy_contexts)
+    query = staticmethod(contexts.get_risk_strategy_contexts)
 
     class RequestSerializer(RiskRequestSerializer):
-        model = details.GetRiskStrategyContextsRequest
+        model = contexts.GetRiskStrategyContextsRequest
 
     class ResponseSerializer(MCPResponseSerializer):
-        model = details.GetRiskStrategyContextsResponse
+        model = contexts.GetRiskStrategyContextsResponse

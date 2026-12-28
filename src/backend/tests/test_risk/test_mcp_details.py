@@ -30,7 +30,7 @@ from services.web.risk.handlers.ticket import (
     TICKET_NODE_ACTION_LABELS,
     extract_ticket_node_summary,
 )
-from services.web.risk.mcp_tools.details import GetRiskReportsRequest
+from services.web.risk.mcp_tools.reports import GetRiskReportsRequest
 from services.web.risk.models import (
     Risk,
     RiskExperience,
