@@ -591,11 +591,15 @@
         }
         // 不可选系统的页面留给后面的原有兜底，选第一个可用场景
       } else {
-        // URL 指向无权限场景 → 权限申请页
-        router.replace({
-          name: 'permissionsPage',
-          query: buildPermissionsPageQuery(urlMatchId),
-        });
+        // URL 指向无权限场景：有可用场景 ID 才进申请页，否则进引导页
+        if (/^[1-9]\d*$/.test(String(urlMatchId || ''))) {
+          router.replace({
+            name: 'permissionsPage',
+            query: buildPermissionsPageQuery(urlMatchId),
+          });
+        } else {
+          router.replace({ name: 'userLandingPage' });
+        }
         return;
       }
     }
@@ -624,11 +628,9 @@
       }
       // 仍找不到任何可选项（用户当前页面完全无可选资源）
       if (!targetItem) {
-        const hasLockedScene = sceneItems.some(item => isSceneLocked(item));
         router.replace({
-          // 仅有使用权限场景 → 引导页；完全无权限 → 权限申请页
-          name: props.viewSceneBlock && hasLockedScene ? 'userLandingPage' : 'permissionsPage',
-          query: props.viewSceneBlock && hasLockedScene ? {} : buildPermissionsPageQuery(),
+          // 没有可用场景 ID 时不能进申请页，改去无场景配置权限引导页
+          name: 'userLandingPage',
         });
         return;
       }

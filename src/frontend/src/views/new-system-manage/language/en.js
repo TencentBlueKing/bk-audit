@@ -33,5 +33,6 @@ export default {
     接入已有系统: 'Access Existing System',
     适用于已在蓝鲸权限中心注册过但尚未同步注册到审计中心的系统: 'For systems already registered in BlueKing Permission Center but not yet synchronized to Audit Center',
     每个租站点需配置当前租户统一: 'Each tenant site needs consistent configuration for the current tenant',
+    暂未配置新建地址: 'The create URL is not configured',
   },
 };

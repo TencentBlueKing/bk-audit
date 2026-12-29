@@ -650,13 +650,23 @@
     if (isCloneMode && !hasCreatedDraft.value) {
       delete params.strategy_id;
     }
+    // 克隆草稿落库后仍带着源策略 rule_id，更新时必须去掉，否则后端判定规则不属于当前策略
+    if (isCloneMode) {
+      const stripRuleId = (rule?: Record<string, any>) => {
+        if (rule) delete rule.rule_id;
+      };
+      (params.rules || []).forEach(stripRuleId);
+      (params.assign_rules || []).forEach(stripRuleId);
+      stripRuleId(params.default_assign_rule);
+      (params.dispatch_rules || []).forEach(stripRuleId);
+    }
     isSavingDraft.value = isDraft;
     saveDialogOpenedByDoSave.value = true;
     showSaveDialog.value = true;
     const payload = buildStrategyCreatePayload(params, route);
     if (isDraft) {
       payload.is_draft = true;
-    } else if (isDraftStrategyEdit.value) {
+    } else {
       payload.is_draft = false;
     }
     saveStrategy(payload);

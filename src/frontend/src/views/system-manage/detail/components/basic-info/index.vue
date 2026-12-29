@@ -160,7 +160,7 @@
           autofocus
           :clearable="false"
           collapse-tags
-          :has-delete-icon="formData.clients.length > 1"
+          :has-delete-icon="formData.clients.length > 0"
           :list="[]"
           @blur="handleBlur('clients')" />
       </div>
@@ -369,9 +369,12 @@
   // 更新系统字段
   const handleBlur = (key: keyof typeof edits.value) => {
     toggleEdit(key);
+    const value = key === 'clients'
+      ? (formData.value.clients || []).map(item => String(item).trim()).filter(Boolean)
+      : formData.value[key];
     fetchSystemUpdate({
       system_id: props.data.system_id,
-      [key]: formData.value[key],
+      [key]: value,
     });
   };
 

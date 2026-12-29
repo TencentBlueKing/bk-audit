@@ -276,6 +276,55 @@
     const node = nodes.find(node => node.path?.[0] === tableType && node.id === value[value.length - 1]);
     return node?.pathNames?.join(' / ') || tableLabels.value[id] || id;
   };
+  const waitForConfigTypeTable = () => {
+    if (!loading.value && allConfigTypeTable.value.length) {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      const unwatch = watch([loading, allConfigTypeTable], () => {
+        if (!loading.value && allConfigTypeTable.value.length) {
+          unwatch();
+          resolve();
+        }
+      }, { immediate: true });
+    });
+  };
+  // filterable 级联只展示已在树里的节点文本；懒加载回填要把项目和表节点补进列表
+  const ensureEchoPathNodes = (tableType: string, path: string[], rtId: string) => {
+    if (!projectLazyEnabled || path.length !== 3 || tableType === 'EventLog') return;
+    const tableItem = allConfigTypeTable.value.find(item => item.value === tableType);
+    if (!tableItem) return;
+    if (!Array.isArray(tableItem.children)) {
+      tableItem.children = [];
+    }
+    const projectValue = path[1];
+    let project = tableItem.children.find(node => node.value === projectValue);
+    if (!project) {
+      const prefix = `__project__${tableType}__`;
+      const namespace = projectValue.startsWith(prefix) ? projectValue.slice(prefix.length) : projectValue;
+      project = {
+        label: namespace,
+        value: projectValue,
+        namespace,
+        node_type: 'project',
+        leaf: false,
+        loaded: false,
+        children: [],
+      };
+      tableItem.children.push(project);
+    }
+    if (!Array.isArray(project.children)) {
+      project.children = [];
+    }
+    const leafValue = path[2];
+    if (!project.children.some(child => child.value === leafValue)) {
+      project.children.push({
+        label: tableLabels.value[rtId] || rtId,
+        value: leafValue,
+        leaf: true,
+      });
+    }
+  };
   const tableFieldRef = ref();
   const selectVerifyRef = ref();
   const allConfigTypeTable = ref<Array<ConfigTypeTableItem>>([]);
@@ -309,16 +358,29 @@
   );
   const decodeTypeBizId = (tableType: string, value: string | number) => {
     const raw = String(value);
-    const prefix = `${tableType}${BIZ_ID_SEP}`;
-    return raw.startsWith(prefix) ? raw.slice(prefix.length) : raw;
+    if (tableType) {
+      const prefix = `${tableType}${BIZ_ID_SEP}`;
+      if (raw.startsWith(prefix)) return raw.slice(prefix.length);
+    }
+    // 首次选表时 table_type 可能尚未写入，级联值仍带 BizRt__ 这类前缀
+    const sepIndex = raw.indexOf(BIZ_ID_SEP);
+    if (sepIndex > 0) {
+      const encodedType = raw.slice(0, sepIndex);
+      if (/^[A-Za-z][A-Za-z0-9]*$/.test(encodedType)) {
+        return raw.slice(sepIndex + BIZ_ID_SEP.length);
+      }
+    }
+    return raw;
   };
   const getRealRtId = (tableType: string, pathOrId: string | string[]) => {
     if (!pathOrId) return '';
+    const path = Array.isArray(pathOrId) ? pathOrId : [];
     const last = Array.isArray(pathOrId) ? pathOrId[pathOrId.length - 1] : pathOrId;
     if (!last) return '';
-    return tableType === 'EventLog' || tableType === 'LinkTable'
+    const resolvedType = tableType || path[0] || '';
+    return resolvedType === 'EventLog' || resolvedType === 'LinkTable'
       ? String(last)
-      : decodeTypeBizId(tableType, last);
+      : decodeTypeBizId(resolvedType, last);
   };
 
   if (!isEditMode.value) {
@@ -930,18 +992,25 @@
           right_table: { ...link.right_table, rt_id: Array.isArray(link.right_table.rt_id) ? [...link.right_table.rt_id]
             : [link.right_table.table_type, link.right_table.table_type === 'EventLog' ? link.right_table.rt_id : encodeTypeBizId(link.right_table.table_type, link.right_table.rt_id)] },
         }));
-        nextTick(() => { isInit = true; });
-        value.forEach((link, index) => {
-          (['left_table', 'right_table'] as const).forEach(async (side) => {
-            const table = link[side];
-            const id = getRealRtId(table.table_type, table.rt_id);
-            const path = await findFullPath(id, table.table_type);
-            if (sequence !== echoSequence || getRealRtId(links.value[index]?.[side]?.table_type, links.value[index]?.[side]?.rt_id) !== id) return;
-            // 只补充展示元数据；不写 v-model，避免级联 change 清空已配置关联字段。
-            if (!tableLabels.value[id]) tableLabels.value[id] = path.length === 3
-              ? `${decodeTypeBizId(table.table_type, path[1])} / ${id}` : id;
-          });
-        });
+        // 回填期间保持 isInit=false，级联 change 不会清空已配置关联字段。
+        await waitForConfigTypeTable();
+        if (sequence !== echoSequence) return;
+        await Promise.all(value.flatMap((link, index) => (['left_table', 'right_table'] as const).map(async (side) => {
+          const table = link[side];
+          const id = getRealRtId(table.table_type, table.rt_id);
+          const path = await findFullPath(id, table.table_type);
+          if (sequence !== echoSequence || getRealRtId(links.value[index]?.[side]?.table_type, links.value[index]?.[side]?.rt_id) !== id) return;
+          if (!tableLabels.value[id]) tableLabels.value[id] = path.length === 3
+            ? `${decodeTypeBizId(table.table_type, path[1])} / ${id}` : id;
+          if (path.length && links.value[index]?.[side]) {
+            ensureEchoPathNodes(table.table_type, path, id);
+            links.value[index][side].rt_id = [...path];
+          }
+        })));
+        if (sequence === echoSequence) {
+          allConfigTypeTable.value = [...allConfigTypeTable.value];
+          nextTick(() => { isInit = true; });
+        }
         return;
       }
       // 等待allConfigTypeTable有值

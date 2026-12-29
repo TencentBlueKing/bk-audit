@@ -194,11 +194,36 @@
     });
   };
 
+  const stripEncodedTableId = (id: string) => {
+    const sepIndex = id.indexOf('__');
+    if (sepIndex <= 0) return id;
+    const encodedType = id.slice(0, sepIndex);
+    return /^[A-Za-z][A-Za-z0-9]*$/.test(encodedType)
+      ? id.slice(sepIndex + 2)
+      : id;
+  };
+
+  const lastFetchedTableId = {
+    left: '',
+    right: '',
+  };
+
   const getTableFields = (id: string | string[], isLeftTable: boolean) => {
+    const side = isLeftTable ? 'left' : 'right';
     if (id && id.length) {
-      const tableId = Array.isArray(id) ? id[id.length - 1] : id;
+      const rawId = Array.isArray(id) ? id[id.length - 1] : id;
+      const tableId = stripEncodedTableId(String(rawId));
+      // 级联中间节点或仍带类型前缀的值不能拿去查字段
+      if (!tableId || tableId.includes('__') || /^(MineBizRt|BizRt|EventLog|LinkTable)$/.test(tableId)) {
+        return;
+      }
+      if (lastFetchedTableId[side] === tableId) {
+        return;
+      }
+      lastFetchedTableId[side] = tableId;
       fetchTableFields(tableId, isLeftTable);
     } else {
+      lastFetchedTableId[side] = '';
       if (isLeftTable) {
         leftFieldsList.value = [];
       } else {
