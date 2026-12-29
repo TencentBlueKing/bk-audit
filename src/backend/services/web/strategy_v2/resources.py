@@ -1473,7 +1473,7 @@ class ListStrategyAll(StrategyV2Base):
     def perform_request(self, validated_request_data):
         strategies: QuerySet[Strategy] = Strategy.objects.filter(is_deleted=False).exclude(source=StrategySource.SYSTEM)
         strategies = self.filter_queryset_by_scope_relation(strategies, validated_request_data)
-        data = [{"label": s.strategy_name, "value": s.strategy_id} for s in strategies]
+        data = [{"label": s.strategy_name, "value": s.strategy_id, "status": s.status} for s in strategies]
         data.sort(key=lambda s: s["label"])
         return data
 

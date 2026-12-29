@@ -233,7 +233,16 @@ class StrategyResourcesTest(TestCase):
 
         result = self.resource.strategy_v2.list_strategy_all(scope_type="scene", scope_id=str(self.scene.scene_id))
 
-        self.assertEqual(result, [{"label": self.strategy.strategy_name, "value": self.strategy.strategy_id}])
+        self.assertEqual(
+            result,
+            [
+                {
+                    "label": self.strategy.strategy_name,
+                    "value": self.strategy.strategy_id,
+                    "status": self.strategy.status,
+                }
+            ],
+        )
 
     def test_list_strategy_all_returns_all_user_strategies_without_scene_id(self):
         Strategy.objects.create(

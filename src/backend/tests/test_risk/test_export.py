@@ -793,6 +793,8 @@ class TestRiskExport(TestCase):
         data = serializer.data
 
         self.assertEqual(data["scene_id"], self.scene.scene_id)
+        self.assertEqual(data["strategy_status"], strategy.status)
+        self.assertNotIn("status", data)
 
     @mock.patch("services.web.risk.resources.risk.ScopePermission")
     @mock.patch("services.web.risk.resources.risk.ListRisk.load_risks")

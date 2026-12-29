@@ -1799,6 +1799,8 @@ class EventFieldWithVisibilitySerializer(EventFieldSerializer):
 
 
 class RetrieveRiskStrategyInfoResponseSerializer(serializers.ModelSerializer):
+    # Resource 会把已序列化的字典再次作为输入校验，read_only 字段会在这一步被丢弃。
+    strategy_status = serializers.CharField(required=False)
     # web 口径：保留策略配置的全部下钻工具并标注 is_visible/tool_name/tool_type；
     # APIGW/MCP 口径置 False：剔除场景不可见工具的 drill 条目，不输出附加键
     keep_invisible_drill_tools = True
@@ -1836,6 +1838,7 @@ class RetrieveRiskStrategyInfoResponseSerializer(serializers.ModelSerializer):
         fields = [
             "scene_id",
             "strategy_name",
+            "strategy_status",
             "strategy_type",
             "risk_level",
             "risk_hazard",
@@ -1851,6 +1854,7 @@ class RetrieveRiskStrategyInfoResponseSerializer(serializers.ModelSerializer):
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
+        data["strategy_status"] = instance.status
         data["event_data_field_configs"] = merge_select_field_type(instance, data.get("event_data_field_configs", []))
         # 对基础字段描述进行国际化
         event_basic_field_configs = data.get("event_basic_field_configs") or []

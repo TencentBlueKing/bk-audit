@@ -24,7 +24,7 @@ from services.web.scene.constants import (
     SceneStatus,
 )
 from services.web.scene.models import ResourceBinding, Scene
-from services.web.strategy_v2.constants import StrategyType
+from services.web.strategy_v2.constants import StrategyStatusChoices, StrategyType
 from services.web.strategy_v2.models import Strategy
 
 
@@ -32,7 +32,10 @@ class CreateEventResourceTest(TestCase):
     def setUp(self):
         super().setUp()
         self.strategy = Strategy.objects.create(
-            namespace=settings.DEFAULT_NAMESPACE, strategy_name="manual", strategy_type=StrategyType.RULE
+            namespace=settings.DEFAULT_NAMESPACE,
+            strategy_name="manual",
+            strategy_type=StrategyType.RULE,
+            status=StrategyStatusChoices.RUNNING,
         )
         self.scene = Scene.objects.create(name="test-scene", status=SceneStatus.ENABLED)
         ResourceBinding.objects.create(
@@ -72,6 +75,49 @@ class CreateEventResourceTest(TestCase):
             user=SimpleNamespace(username=username, is_authenticated=True, is_superuser=is_superuser),
             COOKIES={},
         )
+
+    def test_strategy_info_keeps_strategy_status_after_resource_validation(self):
+        for status in (StrategyStatusChoices.RUNNING, StrategyStatusChoices.DISABLED):
+            self.strategy.status = status
+            self.strategy.save(update_fields=["status"])
+            result = resource.risk.retrieve_risk_strategy_info(risk_id=self.risk.pk)
+            self.assertEqual(result["strategy_status"], status)
+            self.assertNotIn("status", result)
+
+    def test_inactive_strategy_rejected_before_manual_write(self):
+        request = self._build_request(username="super", is_superuser=True)
+        event = {
+            "strategy_id": self.strategy.pk,
+            "event_time": int(timezone.now().timestamp() * 1000),
+            "event_data": {},
+        }
+        for status, message in [(StrategyStatusChoices.DISABLED, "停用"), (StrategyStatusChoices.DRAFT, "草稿")]:
+            self.strategy.status = status
+            self.strategy.save(update_fields=["status"])
+            for gen_risk in (True, False):
+                with self.subTest(status=status, gen_risk=gen_risk), mock.patch(
+                    "services.web.risk.resources.event.manual_add_event"
+                ) as write:
+                    with self.assertRaisesRegex(serializers.ValidationError, message):
+                        resource.risk.create_event(
+                            events=[event.copy()], gen_risk=gen_risk, risk_id=self.risk.pk, _request=request
+                        )
+                    write.assert_not_called()
+
+    def test_disabled_strategy_rejects_whole_batch(self):
+        disabled = Strategy.objects.create(
+            namespace=settings.DEFAULT_NAMESPACE,
+            strategy_name="disabled",
+            strategy_type=StrategyType.RULE,
+            status=StrategyStatusChoices.DISABLED,
+        )
+        events = [
+            {"strategy_id": strategy.pk, "event_time": int(timezone.now().timestamp() * 1000), "event_data": {}}
+            for strategy in (self.strategy, disabled)
+        ]
+        with self.assertRaisesRegex(serializers.ValidationError, "停用"):
+            resource.risk.create_event(events=events, gen_risk=True, _request=self._build_request("super", True))
+        self.assertFalse(ManualEvent.objects.filter(strategy_id__in=[self.strategy.pk, disabled.pk]).exists())
 
     def test_create_event_uses_manual_task(self):
         event_payload = {

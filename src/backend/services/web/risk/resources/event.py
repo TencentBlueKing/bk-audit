@@ -41,7 +41,7 @@ from services.web.risk.serializers import (
     ListEventResponseSerializer,
 )
 from services.web.risk.tasks import manual_add_event
-from services.web.strategy_v2.constants import StrategyType
+from services.web.strategy_v2.constants import StrategyStatusChoices, StrategyType
 from services.web.strategy_v2.models import Strategy
 
 
@@ -69,12 +69,6 @@ class CreateEvent(EventMeta):
         if not gen_risk:
             bound_risk = self._validate_existing_risk(validated_request_data.get("risk_id"), events)
             self._sync_raw_event_id_with_risk(events, bound_risk)
-            self._ensure_rule_strategy(bound_risk.strategy_id)
-        else:
-            for event in events:
-                self._ensure_rule_strategy(event["strategy_id"])
-        for event in events:
-            self._apply_basic_field_mapping(event)
         req = validated_request_data.get("_request")
         if req and getattr(req, "user", None) and getattr(req.user, "is_authenticated", False):
             GenerateStrategyRiskPermission(req).ensure_allowed(events)
@@ -82,10 +76,18 @@ class CreateEvent(EventMeta):
         else:
             app = get_app_info()
             source = app.bk_app_code
+        # 整批校验、字段映射和风险生成使用同一份策略快照，避免写入后重新过滤导致事件落单。
+        eligible_strategy_ids = {event["strategy_id"] for event in events}
+        strategies = Strategy.objects.only("strategy_type", "status", "event_basic_field_configs").in_bulk(
+            eligible_strategy_ids
+        )
+        for strategy_id in eligible_strategy_ids:
+            self._ensure_rule_strategy(strategies.get(strategy_id))
+        for event in events:
+            self._apply_basic_field_mapping(event, strategies[event["strategy_id"]])
         event_ids = self._create_events(events, source)
         manual_add_event(events)
         risk_ids = []
-        eligible_strategy_ids = RiskHandler.fetch_eligible_strategy_ids()  # 更新 eligible_strategy_ids
         # 一次请求批量建单共用一个计数器，处理完后聚合上报一次，避免逐条投递监控任务
         counter = RiskEventProcessCounter()
         try:
@@ -112,7 +114,7 @@ class CreateEvent(EventMeta):
         tz = timezone.get_current_timezone()
         for event in events:
             strategy_id = event["strategy_id"]
-            if strategy_id and int(strategy_id) != risk.strategy_id:
+            if strategy_id != risk.strategy_id:
                 raise serializers.ValidationError(gettext("事件所属策略与风险不一致"))
 
             if risk.status == RiskStatus.CLOSED:
@@ -127,23 +129,21 @@ class CreateEvent(EventMeta):
         for event in events:
             event["raw_event_id"] = risk.raw_event_id
 
-    def _ensure_rule_strategy(self, strategy_id: int):
-        strategy = Strategy.objects.filter(strategy_id=strategy_id).only("strategy_type").first()
+    def _ensure_rule_strategy(self, strategy: Strategy | None):
         if not strategy:
             raise serializers.ValidationError(gettext("策略不存在"))
         if strategy.strategy_type != StrategyType.RULE:
             raise serializers.ValidationError(gettext("仅支持规则审计策略创建事件"))
+        # 风险生成阶段会跳过停用和草稿策略，必须在写入手工事件之前拒绝整批请求。
+        if strategy.status == StrategyStatusChoices.DISABLED:
+            raise serializers.ValidationError(gettext("该策略已停用，无法创建风险或新增关联事件"))
+        if strategy.status == StrategyStatusChoices.DRAFT:
+            raise serializers.ValidationError(gettext("该策略为草稿，无法创建风险或新增关联事件"))
 
-    def _apply_basic_field_mapping(self, event: dict) -> None:
+    def _apply_basic_field_mapping(self, event: dict, strategy: Strategy) -> None:
         """
         手工创建事件时，按策略基础字段映射补充事件字段
         """
-
-        strategy = (
-            Strategy.objects.filter(strategy_id=event.get("strategy_id")).only("event_basic_field_configs").first()
-        )
-        if not strategy:
-            return
 
         basic_configs = strategy.event_basic_field_configs or []
         if not basic_configs:
