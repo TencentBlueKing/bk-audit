@@ -34,7 +34,7 @@ from celery.schedules import crontab
 from django.conf import settings
 from django.core.cache import cache as _cache
 from django.db import transaction
-from django.db.models import OuterRef, Q, Subquery
+from django.db.models import F, OuterRef, Q, Subquery
 from django.utils import timezone
 from django.utils.translation import gettext
 from django_redis.client import DefaultClient
@@ -2238,6 +2238,39 @@ def expire_risk_whitelists():
 DISPATCH_INSTANCE_BATCH_SIZE = 200
 
 
+def _due_deadline_instances(now: datetime.datetime):
+    """返回到期且需处理的活跃时限实例查询集。
+
+    到期条件（在 SQL 层下推，避免先取前 N 条再判断导致漏扫）：
+    - 催单到期：next_reminder_at <= now 且未达催单次数上限（不限次或已发次数小于上限）；
+    - 升级到期：escalation_at <= now 且尚未发送（escalation_sent_at 为空）。
+    """
+    reminder_due = Q(next_reminder_at__lte=now) & (
+        Q(reminder_max_count__isnull=True) | Q(reminder_sent_count__lt=F("reminder_max_count"))
+    )
+    escalation_due = Q(escalation_at__lte=now) & Q(escalation_sent_at__isnull=True)
+    return RiskDeadlineInstance.objects.filter(
+        status=DeadlineStatus.ACTIVE.value,
+    ).filter(reminder_due | escalation_due)
+
+
+def _iter_due_deadline_instance_ids(now: datetime.datetime):
+    """按 ID 游标分批遍历到期实例，避免固定取前 N 条导致后面的到期实例漏扫。"""
+    last_id = 0
+    while True:
+        ids = list(
+            _due_deadline_instances(now)
+            .filter(id__gt=last_id)
+            .order_by("id")
+            .values_list("id", flat=True)[:DISPATCH_INSTANCE_BATCH_SIZE]
+        )
+        if not ids:
+            return
+        for instance_id in ids:
+            yield instance_id
+        last_id = ids[-1]
+
+
 def _build_escalation_batches(risk: Risk, instance: RiskDeadlineInstance, scene_id: int) -> list:
     """构建升级通知批次：优先走 notice_target_snapshot.escalation；无快照时按升级组现查并固化。"""
     from services.web.risk.notice_target import build_group_snapshot, get_groups_by_ids
@@ -2353,15 +2386,11 @@ def _dispatch_one_instance(instance_id: int, now: datetime.datetime) -> None:
 def dispatch_risk_deadline_notices():
     """时间驱动：扫描到期催单/升级，构造批次并投递 A 的发送入口。
 
-    逐个实例在独立事务内加行锁处理，单条失败不影响其他实例。
+    先按到期条件在 SQL 层过滤，再按 ID 游标分批遍历，避免固定取前 N 条导致后面的
+    到期实例漏扫。逐个实例在独立事务内加行锁处理，单条失败不影响其他实例。
     """
     now = timezone.now()
-    instance_ids = list(
-        RiskDeadlineInstance.objects.filter(status=DeadlineStatus.ACTIVE.value)
-        .order_by("id")
-        .values_list("id", flat=True)[:DISPATCH_INSTANCE_BATCH_SIZE]
-    )
-    for instance_id in instance_ids:
+    for instance_id in _iter_due_deadline_instance_ids(now):
         try:
             _dispatch_one_instance(instance_id, now)
         except Exception as err:  # NOCC:broad-except(单实例失败隔离，不影响其他实例)

@@ -182,6 +182,7 @@ def get_group_references(group_id: int) -> List[Dict[str, Any]]:
     for strategy in Strategy.objects.filter(strategy_id__in=strategy_ids).only("strategy_id", "strategy_name"):
         seen[strategy.strategy_id] = {
             "resource_type": "strategy",
+            "resource_id": strategy.strategy_id,
             "resource_name": strategy.strategy_name,
         }
     return list(seen.values())
