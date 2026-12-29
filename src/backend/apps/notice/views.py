@@ -300,10 +300,17 @@ class PlatformNotificationSettingsView(PlatformNotificationBaseView):
 
 class PlatformNotificationTemplateVariablesView(APIView):
     def get_permissions(self):
-        return get_strategy_related_permissions(
-            strategy_id=self.request.query_params.get("strategy_id"),
-            scene_id=self.request.query_params.get("scene_id"),
-        )
+        data = {
+            key: self.request.query_params.get(key)
+            for key in ("strategy_id", "scene_id", "risk_id")
+            if self.request.query_params.get(key)
+        }
+        if data.get("risk_id"):
+            from services.web.risk.models import Risk
+
+            if not Risk.objects.filter(risk_id=data["risk_id"]).exists():
+                data.pop("risk_id", None)
+        return get_template_permissions(data, write=False)
 
     @extend_schema(
         parameters=[
@@ -330,6 +337,13 @@ class PlatformNotificationTemplateVariablesView(APIView):
                 description="新建策略未保存时用于校验场景权限",
             ),
             OpenApiParameter(
+                name="risk_id",
+                type=str,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                description="真实风险 ID，用于生成变量示例值",
+            ),
+            OpenApiParameter(
                 name="event_fields",
                 type=str,
                 location=OpenApiParameter.QUERY,
@@ -341,7 +355,7 @@ class PlatformNotificationTemplateVariablesView(APIView):
     )
     def get(self, request):
         data = {}
-        for key in ("template_type", "strategy_id"):
+        for key in ("template_type", "strategy_id", "risk_id"):
             if key in request.query_params:
                 data[key] = request.query_params.get(key)
         event_fields = []

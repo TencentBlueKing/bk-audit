@@ -318,10 +318,47 @@ def collect_event_field_variable_definitions(strategy=None, event_fields: Option
     return definitions
 
 
+def _format_sample_value(value) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, ensure_ascii=False, default=str)
+    return str(value)
+
+
+def _resolve_token_sample(token: str, sample_context: Optional[dict]) -> Optional[str]:
+    if not sample_context:
+        return None
+    if token.startswith("risk."):
+        values = sample_context.get("risk") or {}
+        key = token[len("risk.") :]
+        return _format_sample_value(values.get(key)) if key in values else None
+    if token.startswith("deadline."):
+        values = sample_context.get("deadline") or {}
+        key = token[len("deadline.") :]
+        return _format_sample_value(values.get(key)) if key in values else None
+    if token.startswith("event_data["):
+        bucket = sample_context.get("event_data") or {}
+        field_name = token[len("event_data[") : -1].strip().strip('"').strip("'")
+        if field_name in bucket:
+            return _format_sample_value(bucket.get(field_name))
+        return None
+    if token.startswith("event."):
+        values = sample_context.get("event") or {}
+        key = token[len("event.") :]
+        if key in values:
+            return _format_sample_value(values.get(key))
+        if key in (sample_context.get("event_data") or {}):
+            return _format_sample_value((sample_context.get("event_data") or {}).get(key))
+        return None
+    return None
+
+
 def get_notification_template_variables(
     template_type: str,
     strategy=None,
     event_fields: Optional[list] = None,
+    sample_context: Optional[dict] = None,
 ) -> list:
     """返回指定模板类型可用的模板变量定义，按变量分组排序。"""
     extra_definitions = collect_event_field_variable_definitions(strategy=strategy, event_fields=event_fields)
@@ -332,13 +369,14 @@ def get_notification_template_variables(
         definition = extra_definitions.get(token) or VARIABLE_DEFINITIONS.get(
             token, {"label": token, "description": "", "sample": ""}
         )
+        real_sample = _resolve_token_sample(token, sample_context)
         result.append(
             {
                 "group": _variable_group(token),
                 "token": token,
                 "label": definition.get("label", token),
                 "description": definition.get("description", ""),
-                "sample": definition.get("sample", ""),
+                "sample": real_sample if real_sample is not None else definition.get("sample", ""),
             }
         )
     return result
