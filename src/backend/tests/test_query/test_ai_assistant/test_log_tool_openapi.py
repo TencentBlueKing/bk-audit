@@ -323,9 +323,12 @@ class TestMCPUserLogOpenAPI(SimpleTestCase):
         aggregate = self.schema["paths"]["/api/v1/query/namespaces/{namespace}/mcp_user/logs/aggregate/"]["post"]
         aggregate_payload = self._response_payload(aggregate)
         column = self._component(aggregate_payload["properties"]["columns"]["items"])
-        self.assertEqual(
-            self._resolve_enum(column["properties"]["effective_time_interval"]), {"MINUTE", "HOUR", "DAY", "MONTH"}
-        )
+        interval = column["properties"]["effective_time_interval"]
+        self.assertTrue(interval["nullable"])
+        self.assertEqual(self._resolve_enum(interval), {"MINUTE", "HOUR", "DAY", "MONTH", None})
+        validator = jsonschema.Draft7Validator(self._openapi_json_schema(interval))
+        self.assertTrue(validator.is_valid(None))
+        self.assertFalse(validator.is_valid("UNKNOWN"))
         self.assertTrue({"boolean", "number", "scalar"}.issubset(self._resolve_enum(column["properties"]["data_type"])))
         self.assertEqual(
             set(aggregate_payload["required"]), {"columns", "rows", "groups", "query_summary", "data_quality"}
@@ -506,8 +509,6 @@ class TestMCPUserLogOpenAPI(SimpleTestCase):
         result = {key: cls._openapi_json_schema(item) for key, item in deepcopy(value).items() if key != "nullable"}
         if value.get("nullable") and isinstance(result.get("type"), str):
             result["type"] = [result["type"], "null"]
-        if value.get("nullable") and isinstance(result.get("enum"), list):
-            result["enum"] = [*result["enum"], None]
         if result.get("exclusiveMinimum") is True:
             result["exclusiveMinimum"] = result.pop("minimum")
         elif result.get("exclusiveMinimum") is False:
