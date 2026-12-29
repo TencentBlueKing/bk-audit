@@ -77,6 +77,8 @@ from apps.notice.serializers import (
 )
 from apps.notice.template_engine import (
     TemplateValidationError,
+    build_deadline_context,
+    get_sample_context,
     list_platform_templates,
     preview_platform_template,
     restore_platform_template,
@@ -451,10 +453,26 @@ class ListNotificationTemplateVariables(NoticeMeta):
             strategy = Strategy.objects.filter(strategy_id=strategy_id).first()
             if strategy is None:
                 raise ValidationError({"strategy_id": f"策略不存在: {strategy_id}"})
+        sample_context = None
+        risk_id = validated_request_data.get("risk_id")
+        if risk_id:
+            from services.web.risk.models import Risk
+
+            if Risk.objects.filter(risk_id=risk_id).exists():
+                try:
+                    sample_context = get_sample_context(sample_type="risk", risk_id=risk_id)
+                except Exception:
+                    sample_context = None
+                if sample_context is not None:
+                    try:
+                        sample_context["deadline"] = build_deadline_context(risk_id)
+                    except Exception:
+                        pass
         return get_notification_template_variables(
             template_type=validated_request_data.get("template_type") or TemplateType.RISK_PROCESS.value,
             strategy=strategy,
             event_fields=validated_request_data.get("event_fields") or [],
+            sample_context=sample_context,
         )
 
 

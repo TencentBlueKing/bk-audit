@@ -552,6 +552,7 @@ class ListNotificationTemplateVariablesRequestSerializer(serializers.Serializer)
         default=TemplateType.RISK_PROCESS.value,
     )
     strategy_id = serializers.IntegerField(label=gettext_lazy("策略ID"), required=False, allow_null=True)
+    risk_id = serializers.CharField(label=gettext_lazy("风险ID"), required=False, allow_blank=True, allow_null=True)
     event_fields = serializers.ListField(
         label=gettext_lazy("事件字段"),
         child=serializers.CharField(allow_blank=False),
