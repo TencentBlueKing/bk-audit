@@ -75,6 +75,19 @@ class TestEventDorisQuery(TestCase):
         self.assertIn("`thedate`<='20250102'", sql)
         self.assertIn("ORDER BY `dtEventTimeStamp` ASC,`event_id` ASC", sql)
 
+    def test_fractional_start_within_the_final_second(self):
+        start = "2025-01-01T15:59:59.616Z"
+        end = "2025-01-01 23:59:59"
+        for upper, inclusive in ((end, False), (end + ".000", True)):
+            result = self.search(start_time=start, end_time=upper, include_end_time=inclusive)
+            self.assertEqual(result["total"], 0)
+        self.bulk.assert_not_called()
+
+        self.search(start_time=start, end_time=end)
+        self.bulk.assert_called_once()
+        for request in self.bulk.call_args.args[0]:
+            self.assertIn("`dtEventTimeStamp`>=1735747199616 AND `dtEventTimeStamp`<1735747200000", request["sql"])
+
     def test_inclusive_end_preserves_explicit_zero_milliseconds(self):
         for end in (
             "2025-01-02 00:00:00.000",
