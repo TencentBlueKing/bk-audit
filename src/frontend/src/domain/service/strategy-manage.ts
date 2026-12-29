@@ -18,7 +18,9 @@ import SearchModel from '@model/es-query/search';
 import StrategyModel from '@model/strategy/strategy';
 import StrategyFieldEvent from '@model/strategy/strategy-field-event';
 
-import StrategySource from '../source/strategy-manage';
+import StrategySource, { type RtPreviewParams } from '../source/strategy-manage';
+
+export type { RtPreviewParams };
 
 export default {
   /**
@@ -77,6 +79,8 @@ export default {
   fetchAllStrategyList(params: {
     scene_id?: string
     binding_type?: 'platform_binding' | 'scene_binding'
+    scope_type?: 'scene' | 'cross_scene' | 'system' | 'cross_system'
+    scope_id?: string
   }) {
     return StrategySource.getAllStrategyList(params)
       .then(({ data }) => data);
@@ -221,9 +225,7 @@ export default {
   /**
    * @desc 获取表格最后一条数据
    */
-  fetchTableRtLastData(params: {
-    table_id: string
-  }) {
+  fetchTableRtLastData(params: RtPreviewParams) {
     return StrategySource.getTableRtLastData(params)
       .then(({ data }) => data);
   },
@@ -347,7 +349,7 @@ export default {
   * @desc 获取策略事件信息
   * @param { String } id
   */
-  fetchStrategyEvent(params: { id: string }) {
+  fetchStrategyEvent(params: { strategy_id?: string | number } = {}) {
     return StrategySource.getStrategyEvent(params)
       .then(({ data }) => new StrategyFieldEvent(data));
   },

@@ -16,18 +16,38 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
+from functools import wraps
+
 from bk_resource import api, resource
 from bk_resource.exceptions import APIRequestError
 from bk_resource.viewsets import ResourceRoute, ResourceViewSet
 from django.utils.translation import gettext
+from rest_framework.exceptions import ValidationError
 
 from api.bk_log.default import EsQuerySearchResource
 from services.web.query.mcp_views import reject_body_namespace
+from services.web.query.utils.es_search import reject_es_target_query_params
+
+
+def validate_es_query_path(view_func):
+    @wraps(view_func)
+    def wrapper(view, request, *args, **kwargs):
+        namespace = kwargs["namespace"]
+        if any(value != namespace for value in request.query_params.getlist("namespace")):
+            raise ValidationError({"namespace": [gettext("必须与 URL 中的命名空间一致。")]})
+        return view_func(view, request, *args, **kwargs)
+
+    return wrapper
 
 
 class EsQueryViewSet(ResourceViewSet):
     resource_routes = [
-        ResourceRoute("GET", resource.query.search, endpoint="search"),
+        ResourceRoute(
+            "GET",
+            resource.query.search,
+            endpoint="search",
+            decorators=[validate_es_query_path, reject_es_target_query_params],
+        ),
         ResourceRoute("GET", api.bk_log.index_set_operators, endpoint="operators"),
         ResourceRoute("GET", resource.query.field_map, endpoint="field_map"),
     ]

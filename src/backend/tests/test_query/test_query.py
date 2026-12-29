@@ -18,8 +18,10 @@ to the current version of the project delivered to anyone in the future.
 from copy import deepcopy
 from unittest import mock
 
+from apps.meta.models import System
 from core.exceptions import PermissionException, ValidationError
 from services.web.databus.models import CollectorPlugin
+from services.web.query.utils.time_range import parse_log_time
 from tests.base import TestCase
 from tests.test_databus.collector_plugin.constants import PLUGIN_ID
 from tests.test_query.constants import (
@@ -42,7 +44,10 @@ from tests.test_query.constants import (
 
 class EsQueryTest(TestCase):
     def setUp(self) -> None:
-        CollectorPlugin.objects.create(**PLUGIN_DATA)
+        plugin = CollectorPlugin.objects.create(**PLUGIN_DATA)
+        CollectorPlugin.objects.filter(pk=plugin.pk).update(created_at=parse_log_time("2022-01-01 00:00:00"))
+        System.objects.create(namespace=SEARCH_PARAMS["namespace"], system_id=self.system_id, name="Searchable")
+        self.enterContext(mock.patch("django.utils.timezone.now", return_value=parse_log_time("2022-12-30 00:00:00")))
 
     @mock.patch(
         "query.resources.SearchLogPermission.get_scope_auth_systems",

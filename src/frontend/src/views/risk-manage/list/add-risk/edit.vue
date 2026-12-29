@@ -256,10 +256,14 @@
   import CardPartVue from '../../../scene-config/tool-manege/create-tool/components/card-part.vue';
   import RuleConditionDisplay from '../../../strategy-manage/list/components/rule-condition-display.vue';
   import {
+    emptyDeadline,
     getRuleWhere,
     type RuleDisplayItem,
   } from '../../../strategy-manage/list/components/use-strategy-detail-rules';
-  import { parseStrategyDetailToForm } from '../../../strategy-manage/strategy-create/utils/strategy-protocol';
+  import {
+    parseStrategyDetailToForm,
+    pickNoticeGroupIds,
+  } from '../../../strategy-manage/strategy-create/utils/strategy-protocol';
   import { selectManualEventFields } from '../../manual-event-fields';
 
   import fieldCom from './field-components.vue';
@@ -407,6 +411,7 @@
         risk_guidance: rule.risk_guidance ?? strategy.risk_guidance ?? '',
         processor: rule.processor ?? [],
         follower: rule.follower ?? [],
+        deadline: emptyDeadline(),
       };
     });
   };
@@ -433,6 +438,14 @@
       risk_level: selectedRule.value.risk_level,
       risk_hazard: selectedRule.value.risk_hazard,
       risk_guidance: selectedRule.value.risk_guidance,
+      processor_groups: pickNoticeGroupIds(
+        selectedRule.value.processor,
+        selectedRiskValue.value.processor_groups,
+      ),
+      notice_groups: pickNoticeGroupIds(
+        selectedRule.value.follower,
+        selectedRiskValue.value.notice_groups,
+      ),
     };
   };
 

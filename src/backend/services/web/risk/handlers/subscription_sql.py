@@ -126,12 +126,19 @@ class RiskEventSubscriptionSQLBuilder:
         self._strategy_tag_table = Table(
             table_name=self._build_strategy_tag_subquery(),
             alias=self.STRATEGY_TAG_ALIAS,
+            # table_name 是内部构造的派生表（子查询字符串），豁免标识符白名单校验
+            raw_sql=True,
         )
         self._join_tables = self._build_join_tables()
         self._time_condition = self._build_time_condition()
         self._inner_select_fields = self._build_inner_select_fields()
         self._base_subquery = self._build_inner_query()
-        self._outer_table = Table(table_name=self._base_subquery, alias=self.OUTER_ALIAS)
+        self._outer_table = Table(
+            table_name=self._base_subquery,
+            alias=self.OUTER_ALIAS,
+            # table_name 是内部构造的派生表（子查询字符串），豁免标识符白名单校验
+            raw_sql=True,
+        )
         self._select_fields = self._build_outer_select_fields()
         self._where_condition = self._normalize_subscription_condition()
         self._order_by = [

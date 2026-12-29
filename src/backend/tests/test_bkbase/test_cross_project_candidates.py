@@ -16,6 +16,7 @@ from services.web.bkbase import flow, metadata
 from services.web.bkbase.exceptions import BKBaseReadTimeout, BKBaseResourceMappingError
 from services.web.strategy_v2 import resources
 from services.web.strategy_v2.constants import RuleAuditConfigType
+from services.web.strategy_v2.utils import table
 from tests.test_bkbase import test_project_lazy_loading as project_fixtures
 
 
@@ -88,13 +89,14 @@ class CrossProjectCandidateTests(SimpleTestCase):
         }
 
     def transport(self, method, url, **kwargs):
-        self.assertEqual(method, "GET")
         auth = json.loads(kwargs["headers"]["x-bkapi-authorization"])
         self.assertEqual(auth["bk_username"], "synthetic_admin")
         self.assertNotIn("cookie", {key.lower() for key in kwargs["headers"]})
         self.assertEqual(kwargs["headers"]["X-Bk-Tenant-Id"], "default")
         path = urlparse(url).path
-        params = kwargs.get("params", {})
+        raw = path.endswith("/dataset_list_raw/")
+        self.assertEqual(method, "POST" if raw else "GET")
+        params = kwargs.get("json", {}) if raw else kwargs.get("params", {})
         namespace, rt_id = None, None
         if "/v4/result_tables/" in path:
             kind = "formal"
@@ -102,14 +104,29 @@ class CrossProjectCandidateTests(SimpleTestCase):
             data = deepcopy(self.formal[rt_id])
         else:
             namespace = path.split("/dataset/", 1)[1].split("/", 1)[0]
-            if path.endswith("/dataset_list/"):
-                kind = "page"
+            if path.endswith("/dataset_list/") or raw:
+                kind = "raw" if raw else "page"
                 if params.get("dataset_name"):
                     data_rows = [r for r in self.rows["bkbase"] if r["dataset_name"] == params["dataset_name"]]
                 else:
-                    self.assertEqual(namespace, "bkbase")
-                    data_rows = self.rows["bkbase"]
-                data = {"total": 101 if self.page_incomplete else len(data_rows), "list": deepcopy(data_rows)}
+                    data_rows = self.rows.get(namespace, [])
+                if raw:
+                    self.assertEqual(
+                        params,
+                        {"page": 1, "page_size": table.RAW_PAGE_SIZE, "permissions": ["query"]},
+                    )
+                    rows = [
+                        {
+                            "name": row["dataset_name"],
+                            "alias": row["dataset_alias"],
+                            "type": row["storage_type"],
+                            "permission_result": {"query": row["permissions"].get("query") is True},
+                        }
+                        for row in data_rows
+                    ]
+                    data = {"pages_num": int(bool(rows)), "list": rows}
+                else:
+                    data = {"total": 101 if self.page_incomplete else len(data_rows), "list": deepcopy(data_rows)}
             else:
                 kind = "channel" if params.get("storage_type") == "channel" else "detail"
                 rt_id = path.rstrip("/").rsplit("/", 1)[1]
@@ -194,7 +211,7 @@ class CrossProjectCandidateTests(SimpleTestCase):
                 result = endpoint.request(namespace="audit", bkbase_namespace="bkbase", table_type="BizRt")
                 self.assertEqual([r["value"] for r in result], [self.normal])
         self.assertEqual(store, {})
-        self.assertEqual(sum(c["kind"] == "page" for c in self.calls), 2)
+        self.assertEqual(sum(c["kind"] == "raw" for c in self.calls), 2)
         self.assertTrue(warning.called)
         self.assertNotIn(self.sample, str(warning.call_args_list))
         self.assertNotIn("other_tenant", str(warning.call_args_list))
@@ -248,9 +265,12 @@ class CrossProjectCandidateTests(SimpleTestCase):
         with mock.patch("services.web.scene.data_filter.SceneDataFilter.get_table_ids", return_value=[]):
             self.assertEqual(self.select(scene_id=5), [])
         self.assertFalse(any(c["kind"] == "formal" for c in self.calls))
-        self.page_incomplete = True
         self.calls.clear()
-        with self.assertRaises(BKBaseResourceMappingError):
+        with mock.patch.object(
+            table,
+            "list_platform_raw_tables",
+            side_effect=BKBaseResourceMappingError(message="synthetic failure"),
+        ), self.assertRaises(BKBaseResourceMappingError):
             self.select()
         self.assertFalse(any(c["kind"] == "formal" for c in self.calls))
 

@@ -52,6 +52,30 @@
           </div>
           <template v-if="showRuleNoticeGroups">
             <div class="rule-field-row">
+              <span class="rule-field-label">{{ t('风险处理时限') }}：</span>
+              <span class="rule-field-value">
+                <span
+                  v-if="!rule.deadline.enabled"
+                  class="rule-disabled-tag">{{ t('未启用') }}</span>
+                <template v-else>{{ rule.deadline.valueText }}</template>
+              </span>
+            </div>
+            <template v-if="rule.deadline.enabled">
+              <div class="rule-field-row">
+                <span class="rule-field-label">{{ t('超时催单') }}：</span>
+                <span class="rule-field-value">{{ rule.deadline.remindText }}</span>
+              </div>
+              <div class="rule-field-row">
+                <span class="rule-field-label">{{ t('风险升级通知') }}：</span>
+                <span class="rule-field-value">
+                  <span
+                    v-if="!rule.deadline.upgradeEnabled"
+                    class="rule-disabled-tag">{{ t('未启用') }}</span>
+                  <template v-else>{{ upgradeNoticeText(rule) }}</template>
+                </span>
+              </div>
+            </template>
+            <div class="rule-field-row">
               <span class="rule-field-label">{{ t('风险单处理人') }}：</span>
               <div class="rule-field-value notice-group-tags">
                 <template v-if="rule.processorTags.length">
@@ -107,7 +131,9 @@
 
   import RuleConditionDisplay from './rule-condition-display.vue';
   import {
+    emptyDeadline,
     type NoticeGroupOption,
+    readRuleDeadline,
     resolveNoticeGroupTags,
     toNoticeGroupIds,
     useStrategyDetailRules,
@@ -115,6 +141,7 @@
 
   import { getSceneSystemParams } from '@/utils/assist/scene-system-params';
 
+  import { fromDeadlineAndTemplate } from '../../strategy-create/utils/deadline-protocol';
   import { isEmptyDispatchConditions } from '../../strategy-create/utils/strategy-protocol';
   import { getStrategyListScopeParams, isPlatformStrategyRoute } from '../../utils/strategy-routes';
 
@@ -154,11 +181,13 @@
       return {
         processor: [] as Array<string | number>,
         follower: [] as Array<string | number>,
+        deadline: emptyDeadline(),
       };
     }
     return {
       processor: toNoticeGroupIds(rule.processor ?? rule.processors),
       follower: toNoticeGroupIds(rule.follower ?? rule.notice_users),
+      deadline: readRuleDeadline({ deadline: fromDeadlineAndTemplate(rule) }, t),
     };
   };
 
@@ -220,10 +249,18 @@
     const follower = sceneDispatchNotice.value?.follower ?? rule.follower;
     return {
       ...rule,
+      deadline: sceneDispatchNotice.value?.deadline ?? rule.deadline,
       processorTags: resolveNoticeGroupTags(processor, noticeGroupList.value),
       followerTags: resolveNoticeGroupTags(follower, noticeGroupList.value),
     };
   }));
+
+  const upgradeNoticeText = (rule: { deadline: { upgradeLead: string; upgradeGroupIds: Array<string | number> } }) => {
+    const names = resolveNoticeGroupTags(rule.deadline.upgradeGroupIds, noticeGroupList.value)
+      .map(item => item.name)
+      .join('、');
+    return `${rule.deadline.upgradeLead}「${names || '--'}」`;
+  };
 
   const operatorMap = computed(() => (
     commonData.value.rule_audit_condition_operator || []
@@ -341,6 +378,18 @@
     line-height: var(--bk-theme-line-height-sm);
     color: var(--bk-theme-text-inverse);
     border-radius: var(--bk-theme-control-radius);
+  }
+
+  .rule-disabled-tag {
+    display: inline-flex;
+    align-items: center;
+    height: 22px;
+    padding: 0 var(--bk-theme-space-8);
+    font-size: var(--bk-theme-font-size-sm);
+    line-height: var(--bk-theme-line-height-sm);
+    color: var(--bk-theme-text-default);
+    background: var(--bk-theme-surface-soft);
+    border-radius: 2px;
   }
 
   .risk-discovery-rules-empty {

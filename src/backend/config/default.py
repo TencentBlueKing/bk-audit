@@ -28,6 +28,7 @@ from django.utils.translation import gettext_lazy
 from redis.client import Redis
 
 from api.ai_agent_codes import AIAgentCode
+from core.csrf import parse_trusted_dev_hosts, trusted_dev_origin_regexes
 from core.kms import DEFAULT_PLATFORM_AUTH_ACCESS_USERNAME, get_secret, get_secret_json
 from core.log_flow_config import resolve_log_flow_budget
 from core.observability import BKResourceAPIInstrumentor
@@ -62,6 +63,12 @@ INSTALLED_APPS += (
 
 # SEC-012 临时观测请求声明长度，默认开启。
 LOG_LARGE_REQUEST_BODY = os.getenv("BKAPP_LOG_LARGE_REQUEST_BODY", "true").strip().lower() in ("true", "1", "yes", "on")
+TRUSTED_DEV_HOSTS = parse_trusted_dev_hosts(os.getenv("BKAPP_TRUSTED_DEV_HOSTS", ""))
+TRUSTED_DEV_ORIGIN_REGEXES = trusted_dev_origin_regexes(TRUSTED_DEV_HOSTS)
+CORS_ALLOWED_ORIGIN_REGEXES = [
+    *globals().get("CORS_ALLOWED_ORIGIN_REGEXES", ()),
+    *TRUSTED_DEV_ORIGIN_REGEXES,
+]
 
 MIDDLEWARE = (
     "core.middleware.request_size.RequestSizeLoggingMiddleware",
@@ -218,8 +225,12 @@ BKSEC_PLUGIN_CONFIG_API_URL = os.getenv("BKAPP_BKSEC_PLUGIN_CONFIG_API_URL")
 BKSEC_MOCK_ENABLED = strtobool(os.getenv("BKAPP_BKSEC_MOCK_ENABLED", "False"))
 BK_ITSM_APIGW_NAME = os.getenv("BKAPP_BK_ITSM_APIGW_NAME", "bk-itsm")
 BKIAM_APIGW_NAME = os.getenv("BKAPP_BKIAM_APIGW_NAME", "bkiam")
-# IAM V4 API 地址覆盖；默认由 api.domains 解析到预发布网关，本地 dev e2e 可临时指定 dev 地址。
+# IAM V4 业务接口和模型同步命令共用的可选网关覆盖地址。
 BK_IAM_V4_API_URL = os.getenv("BKAPP_BK_IAM_V4_API_URL", "")
+# 尚未切换到 rbac 的 IAM V4 网关可通过环境变量指定旧路由。
+BK_IAM_V4_SYSTEM_DETAIL_ACTION = os.getenv(
+    "BKAPP_BK_IAM_V4_SYSTEM_DETAIL_ACTION", "/api/v1/open/rbac/share/model/systems/{system_id}/"
+)
 BK_ITSM_V4_APIGW_NAME = os.getenv("BKAPP_BK_ITSM_V4_APIGW_NAME", "bk-itsm4")
 # ITSM V4 接入系统标识与系统 token（仅 system_workflow_list 服务列表接口需要）。
 # 二者均为接入系统级凭据，由后端配置读取，前端不感知。
@@ -269,7 +280,7 @@ AI_AGENT_API_TIMEOUT_SECONDS = int(os.getenv("BKAPP_AI_AGENT_API_TIMEOUT_SECONDS
 AI_AUDIT_ANALYSE_APIGW_NAME = os.getenv("BKAPP_AI_AUDIT_ANALYSE_APIGW_NAME", "bp-ai-audit-analyse")
 AI_AUDIT_ANALYSE_API_URL = os.getenv("BKAPP_AI_AUDIT_ANALYSE_API_URL", "")
 ANALYSE_REPORT_RISK_LIMIT = int(os.getenv("BKAPP_ANALYSE_REPORT_RISK_LIMIT", 100))
-ANALYSE_REPORT_APIGW_CHECK_REPORT_OWNER = strtobool(os.getenv("BKAPP_ANALYSE_REPORT_APIGW_CHECK_REPORT_OWNER", "False"))
+ANALYSE_REPORT_APIGW_CHECK_REPORT_OWNER = strtobool(os.getenv("BKAPP_ANALYSE_REPORT_APIGW_CHECK_REPORT_OWNER", "True"))
 
 # AI 助手平台
 # 消息历史接口的默认窗口与最大窗口，限制单次响应的数据量。
@@ -305,6 +316,31 @@ PDF_CJK_FONT_PATH = os.getenv(
 PDF_CJK_BOLD_FONT_PATH = os.getenv(
     "BKAPP_PDF_CJK_BOLD_FONT_PATH",
     os.path.join(BASE_DIR, "support-files", "fonts", "TencentSans-W7.ttf"),
+)
+# 报告导出远程图片资源策略（xhtml2pdf ResourceAccessPolicy）：
+# 外网地址按 DNS 解析结果放行；非外网地址仅精确白名单放行（默认包含 BKRepo 图片上传域名）。
+REPORT_EXPORT_REMOTE_IMAGE_ALLOWED_HOSTS = frozenset(
+    host.strip().lower().rstrip(".")
+    for host in os.getenv("BKAPP_REPORT_EXPORT_REMOTE_IMAGE_ALLOWED_HOSTS", "").split(",")
+    if host.strip()
+)
+# 非外网白名单域名允许解析到的内网 IP/CIDR 范围；空表示不额外限制解析地址段，仅按精确域名白名单放行。
+REPORT_EXPORT_REMOTE_IMAGE_INTERNAL_ALLOWED_CIDRS = tuple(
+    cidr.strip()
+    for cidr in os.getenv("BKAPP_REPORT_EXPORT_REMOTE_IMAGE_INTERNAL_ALLOWED_CIDRS", "").split(",")
+    if cidr.strip()
+)
+REPORT_EXPORT_REMOTE_IMAGE_ALLOW_REMOTE = strtobool(os.getenv("BKAPP_REPORT_EXPORT_REMOTE_IMAGE_ALLOW_REMOTE", "True"))
+REPORT_EXPORT_REMOTE_IMAGE_MAX_BYTES = int(os.getenv("BKAPP_REPORT_EXPORT_REMOTE_IMAGE_MAX_BYTES", 2 * 1024 * 1024))
+REPORT_EXPORT_REMOTE_IMAGE_MAX_FETCH_SECONDS = float(
+    os.getenv("BKAPP_REPORT_EXPORT_REMOTE_IMAGE_MAX_FETCH_SECONDS", "10")
+)
+REPORT_EXPORT_REMOTE_IMAGE_MAX_RESOURCES = int(os.getenv("BKAPP_REPORT_EXPORT_REMOTE_IMAGE_MAX_RESOURCES", 20))
+REPORT_EXPORT_REMOTE_IMAGE_MAX_TOTAL_BYTES = int(
+    os.getenv("BKAPP_REPORT_EXPORT_REMOTE_IMAGE_MAX_TOTAL_BYTES", 20 * 1024 * 1024)
+)
+REPORT_EXPORT_REMOTE_IMAGE_MAX_IMAGE_PIXELS = int(
+    os.getenv("BKAPP_REPORT_EXPORT_REMOTE_IMAGE_MAX_IMAGE_PIXELS", 25_000_000)
 )
 # AI 助手消息或附件反馈说明的最大字符数，环境变量未配置时默认允许 2000 字符。
 AI_ASSISTANT_FEEDBACK_COMMENT_MAX_LENGTH = int(os.getenv("BKAPP_AI_ASSISTANT_FEEDBACK_COMMENT_MAX_LENGTH", 2000))
@@ -431,17 +467,21 @@ HTTP_PULL_REDIS_TIMEOUT = os.getenv("BKAPP_HTTP_PULL_REDIS_TIMEOUT", "360d")
 
 # IAM
 BK_IAM_SYSTEM_ID = os.getenv("BKAPP_IAM_SYSTEM_ID", "bk-audit")
+# 本地内置资产身份与 IAM 后端解耦；仅纯 V4 新装显式使用 iam_v4_bk-audit。
+BUILTIN_ASSET_SYSTEM_ID = os.getenv("BKAPP_BUILTIN_ASSET_SYSTEM_ID", "")
 BK_IAM_SYSTEM_NAME = os.getenv("BKAPP_IAM_SYSTEM_NAME", "审计中心")
 BK_IAM_USE_APIGATEWAY = True
 BK_IAM_APIGATEWAY_URL = os.getenv("BKAPP_BK_IAM_APIGATEWAY_URL")
 BK_IAM_RESOURCE_API_HOST = os.getenv("BKAPP_BK_IAM_RESOURCE_API_HOST")
+# 显式指定完整回调地址时，模型注册和运行时的自有端点校验使用同一配置。
+IAM_V4_CALLBACK_URL = os.getenv("BKAPP_IAM_V4_CALLBACK_URL", "").strip()
 # 权限主链路后端：v3 使用现有 IAM V3 SDK，v4 使用审计中心 IAM V4 兼容层。
 IAM_PERMISSION_BACKEND = os.getenv("BKAPP_IAM_PERMISSION_BACKEND", "v3")
 # V3 主链路下是否额外执行 V4 影子鉴权对比；仅记录差异，不影响线上返回结果。
 IAM_V4_SHADOW_COMPARE = strtobool(os.getenv("BKAPP_IAM_V4_SHADOW_COMPARE", "False"))
 # V4 影子鉴权采样率，取值 0-100；0 表示关闭采样，100 表示全量对比。
 IAM_V4_SHADOW_SAMPLE_RATE = int(os.getenv("BKAPP_IAM_V4_SHADOW_SAMPLE_RATE", "0"))
-# IAM V4 角色授权有效期天数，用于创建者授权和本地用户组同步写入。
+# IAM V4 场景成员授权有效期，接口要求最多 365 天。
 IAM_V4_AUTHORIZATION_EXPIRED_DAYS = int(os.getenv("BKAPP_IAM_V4_AUTHORIZATION_EXPIRED_DAYS", "365"))
 # IAM V4 批量鉴权接口单次请求大小，避免大候选集触发网关/接口 payload 限制。
 IAM_V4_BATCH_AUTH_CHUNK_SIZE = int(os.getenv("BKAPP_IAM_V4_BATCH_AUTH_CHUNK_SIZE", "20"))
@@ -462,6 +502,17 @@ BK_APP_OTEL_ADDTIONAL_INSTRUMENTORS = [BKResourceAPIInstrumentor()]
 
 # TAM
 AEGIS_ID = os.getenv("BKAPP_AEGIS_ID")
+
+# 蓝鲸 RUM。非凭证由 init_system 同步到 GlobalMetaConfig；BKAPP_RUM_TOKEN 只在首页响应中下发。
+try:
+    BKAPP_RUM_ENABLED = strtobool(os.getenv("BKAPP_RUM_ENABLED", "False"))
+except ValueError:
+    BKAPP_RUM_ENABLED = False
+BKAPP_RUM_APPLICATION_NAME = os.getenv("BKAPP_RUM_APPLICATION_NAME", "")
+BKAPP_RUM_ENVIRONMENT = os.getenv("BKAPP_RUM_ENVIRONMENT", "")
+BKAPP_RUM_ENDPOINT = os.getenv("BKAPP_RUM_ENDPOINT", "")
+BKAPP_RUM_SAMPLE_RATE = os.getenv("BKAPP_RUM_SAMPLE_RATE", "")
+BKAPP_RUM_TOKEN = os.getenv("BKAPP_RUM_TOKEN", "")
 
 # FeatureToggle
 FEATURE_TOGGLE = {
@@ -567,6 +618,8 @@ DEFAULT_CACHE_LOCK_TIMEOUT = int(os.getenv("BKAPP_DEFAULT_CACHE_LOCK_TIMEOUT", 6
 # Event 异步上报 Celery Task 的硬时限（秒），只限制 BKM 事件 API 投递任务，
 # 不是产生 Event 的 AI 助手或其他业务任务执行超时。
 MONITOR_EVENT_TASK_TIMEOUT = int(os.getenv("BKAPP_MONITOR_EVENT_TASK_TIMEOUT", 60))
+# Event 异步上报消息过期时间（秒），防止消费异常时过期事件长期堆积默认队列。
+MONITOR_EVENT_TASK_EXPIRES = int(os.getenv("BKAPP_MONITOR_EVENT_TASK_EXPIRES", 600))
 
 # Throttler
 throttler_config = ThrottlerConfig(
@@ -672,8 +725,31 @@ BK_AUDIT_SETTINGS = {
 # 全局配置
 BK_SHARED_RES_URL = os.getenv("BKAPP_BK_SHARED_RES_URL", os.getenv("BKPAAS_SHARED_RES_URL", ""))
 
-# 租户id
-BK_TENANT_ID = os.getenv("BKPAAS_APP_TENANT_ID") or "tencent"
+# 多租户配置
+# 多租户模式总开关（取值 1/true/yes/on 视为开启）
+BKPAAS_MULTI_TENANT_MODE = str(os.getenv("BKPAAS_MULTI_TENANT_MODE", "False")).lower() in ("1", "true", "yes", "on")
+
+# 全租户应用注册所在的租户，与审计实例绑定的租户无关。
+SYSTEM_TENANT_ID = os.getenv("BKAPP_SYSTEM_TENANT_ID", "").strip() or "system"
+
+# 实例绑定租户：由部署控制面注入，只读、非空
+# 多租户开启时必须设置；关闭时可留空（兼容模式）
+AUDIT_INSTANCE_TENANT_ID = os.getenv("BKAPP_AUDIT_INSTANCE_TENANT_ID", "").strip().lower()
+
+# 启动期 fail-fast：多租户模式下实例必须绑定目标租户
+if BKPAAS_MULTI_TENANT_MODE and not AUDIT_INSTANCE_TENANT_ID:
+    raise RuntimeError(
+        "多租户模式已开启（BKPAAS_MULTI_TENANT_MODE=true），但实例绑定租户未设置。"
+        "请在部署控制面注入 BKAPP_AUDIT_INSTANCE_TENANT_ID 后启动，"
+        "禁止回退到应用归属租户或默认值，以免破坏租户隔离。"
+    )
+
+# 外部调用 X-Bk-Tenant-Id Header 取值
+# 多租户模式 = AUDIT_INSTANCE_TENANT_ID（不可为空，已 fail-fast 校验）
+# 非多租户模式保留原有 PaaS 租户及 tencent 缺省值，忽略实例绑定配置。
+BK_TENANT_ID = (
+    AUDIT_INSTANCE_TENANT_ID if BKPAAS_MULTI_TENANT_MODE else (os.getenv("BKPAAS_APP_TENANT_ID") or "tencent")
+)
 
 # CORS 允许的 header
 CORS_ALLOW_HEADERS = [
@@ -817,6 +893,8 @@ ALERT_ACCESS_TOKEN = get_secret("BKAPP_ALERT_ACCESS_TOKEN", "")
 # Metric 异步上报 Celery Task 的硬时限（秒），只限制 BKM 指标 API 投递任务，
 # 不是 Message、Attachment 或其他业务任务的执行超时。
 MONITOR_METRIC_TASK_TIMEOUT = int(os.getenv("BKAPP_MONITOR_METRIC_TASK_TIMEOUT", 60))
+# Metric 异步上报消息过期时间（秒），防止消费抖动时过期点位无限堆积默认队列。
+MONITOR_METRIC_TASK_EXPIRES = int(os.getenv("BKAPP_MONITOR_METRIC_TASK_EXPIRES", 300))
 
 # 共享 BKM 自定义 Metric 数据源 ID。配置名保留历史“日志导出状态”命名，
 # 当前同时供 AI 助手等模块的自定义 Metric 复用；为 0 或 token 为空时 Metric 不投递。

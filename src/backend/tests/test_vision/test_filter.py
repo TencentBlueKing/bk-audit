@@ -35,6 +35,16 @@ class TestVisionFilters(TestCase):
         )
 
     @mock.patch("services.web.vision.handlers.filter.Permission")
+    @mock.patch("services.web.vision.handlers.filter.api.user_manage.list_user_departments")
+    def test_v4_dept_filter_uses_only_own_department(self, departments, permission):
+        departments.return_value = [{"full_name": "DeptB"}]
+        with self.settings(IAM_PERMISSION_BACKEND="v4"), mock.patch.object(
+            DeptFilter, "get_request_username", return_value="tester"
+        ):
+            self.assertEqual(DeptFilter().get_data(), [{"label": "DeptB", "value": "DeptB"}])
+        permission.assert_not_called()
+
+    @mock.patch("services.web.vision.handlers.filter.Permission")
     @mock.patch("services.web.vision.handlers.filter.DeptConvertor.convert")
     @mock.patch("services.web.vision.handlers.filter.api.user_manage.list_user_departments")
     @mock.patch("services.web.vision.handlers.filter.get_local_request")

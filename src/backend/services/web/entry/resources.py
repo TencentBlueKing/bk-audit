@@ -30,6 +30,7 @@ from rest_framework.response import Response
 
 from apps.audit.resources import AuditMixinResource
 from apps.exceptions import LangCodeError
+from core.redacted_log import RedactedRequestLogMixin
 from services.web.entry.handler.entry import EntryHandler, WatermarkFeature
 from services.web.entry.serializers import HomeResponseSerializer
 
@@ -38,7 +39,7 @@ class EntryMeta(AuditMixinResource, abc.ABC):
     tags = ["Entry"]
 
 
-class HomeResource(EntryMeta):
+class HomeResource(RedactedRequestLogMixin, EntryMeta):
     serializer_class = HomeResponseSerializer
 
     def perform_request(self, validated_request_data):

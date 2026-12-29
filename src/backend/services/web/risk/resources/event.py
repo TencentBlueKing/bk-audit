@@ -32,6 +32,7 @@ from services.web.risk.constants import EventMappingFields, RiskStatus
 from services.web.risk.handlers import EventHandler
 from services.web.risk.handlers.risk import RiskHandler
 from services.web.risk.models import Risk
+from services.web.risk.observability import RiskEventProcessCounter
 from services.web.risk.permissions import GenerateStrategyRiskPermission
 from services.web.risk.serializers import (
     CreateEventAPIResponseSerializer,
@@ -85,10 +86,15 @@ class CreateEvent(EventMeta):
         manual_add_event(events)
         risk_ids = []
         eligible_strategy_ids = RiskHandler.fetch_eligible_strategy_ids()  # 更新 eligible_strategy_ids
-        for event in events:
-            risk_id = RiskHandler().generate_risk(event, eligible_strategy_ids, manual=True)
-            if risk_id:
-                risk_ids.append(risk_id)
+        # 一次请求批量建单共用一个计数器，处理完后聚合上报一次，避免逐条投递监控任务
+        counter = RiskEventProcessCounter()
+        try:
+            for event in events:
+                risk_id = RiskHandler().generate_risk(event, eligible_strategy_ids, manual=True, counter=counter)
+                if risk_id:
+                    risk_ids.append(risk_id)
+        finally:
+            counter.flush()
         return {"event_ids": event_ids, "risk_ids": risk_ids}
 
     def _validate_existing_risk(self, risk_id: str, events: List[dict]) -> Risk:

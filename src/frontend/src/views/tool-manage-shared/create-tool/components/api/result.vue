@@ -17,12 +17,13 @@
 <template>
   <bk-sideslider
     v-model:isShow="isShow"
+    ext-cls="api-debug-sideslider"
     quick-close
     :title="t('接口调试')"
     transfer
     :width="600"
     @close="handleClose">
-    <div class="info">
+    <div class="info debug-block">
       <div class="title">
         {{ t('请求信息') }}
       </div>
@@ -73,9 +74,7 @@
         </div>
       </div>
     </div>
-    <div
-
-      class="params">
+    <div class="params debug-block">
       <div
         v-if="isParams"
         class="title">
@@ -156,7 +155,7 @@
         {{ t('调试') }}
       </bk-button>
     </div>
-    <div class="info">
+    <div class="info result-panel">
       <div class="title">
         {{ t('响应结果') }}
       </div>
@@ -168,21 +167,19 @@
           type="alert" />
         <span>{{ t( isNOJson ? '工具目前仅支持解析Json格式的数据' : '工具调试接口失败') }}</span>
       </div>
-      <scroll-faker
-        v-if="isDebug"
-        style="height: 53vh">
-        <div
-          class="result">
-          <pre
-            v-if="result"
-            class="json-result">
-          <json-viewer
-          copyable
-          expand-depth="99"
-          theme="jv-light"
-          :value="JSON.parse(result)" /></pre>
+      <div
+        v-if="isDebug && parsedResult !== undefined"
+        class="json-scroll">
+        <div class="result">
+          <pre class="json-result">
+            <json-viewer
+              copyable
+              :expand-depth="99"
+              theme="jv-light"
+              :value="parsedResult" />
+          </pre>
         </div>
-      </scroll-faker>
+      </div>
       <bk-exception
         v-if="isErr && (!isNoSuccess && !isNOJson)"
         :description="t('数据查询失败')"
@@ -191,7 +188,7 @@
   </bk-sideslider>
 </template>
 <script setup lang="ts">
-  import { ref } from 'vue';
+  import { computed, ref } from 'vue';
   import { useI18n } from 'vue-i18n';
 
   import ToolManageService from '@service/tool-manage';
@@ -248,6 +245,17 @@
   const list = ref<FormItem[]>([]);
 
   const result = ref();
+  // 只在响应字符串变化时解析一次。模板里每次 JSON.parse 都会换成新对象，
+  // json-viewer 会整树重绘，侧栏测高跟着来回跳。
+  const parsedResult = computed(() => {
+    const raw = result.value;
+    if (raw === null || raw === undefined || raw === '') return undefined;
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return undefined;
+    }
+  });
   const MouseEnterTimeRange = ref<string| null>(null);
 
   const getMethodText = (method: string) => props.authList?.find(item => item.id === method)?.name;
@@ -475,6 +483,25 @@
   padding: var(--bk-theme-space-16);
 }
 
+.debug-block {
+  flex: none;
+}
+
+.result-panel {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.json-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
 .result {
   margin-top: var(--bk-theme-space-12);
 
@@ -642,9 +669,57 @@
   }
 }
 </style>
-<style  lang="postcss">
+<style lang="postcss">
 .jv-push {
   .open {
     background-color: transparent;  /* 透明背景 */
-  }}
+  }
+}
+
+/*
+  bk-sideslider 在内容高于视口时会给 .bk-modal-content 写死 height / overflow / scrollbar-gutter。
+  高度一变，ResizeObserver 又按新高度重算，滚动开关来回翻转，JSON 区域就闪并且滚不下去。
+  这里把调试侧栏锁成「标题以下剩余高度」，滚动只发生在 JSON 区域。
+*/
+.api-debug-sideslider .bk-modal-body {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.api-debug-sideslider .bk-modal-header,
+.api-debug-sideslider .bk-modal-footer {
+  flex: none;
+}
+
+.api-debug-sideslider .bk-modal-content {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  height: auto !important;
+  max-height: none !important;
+  min-height: 0;
+  overflow: hidden !important;
+  scrollbar-gutter: auto !important;
+}
+
+.api-debug-sideslider .bk-modal-content > div {
+  display: flex !important;
+  flex: 1 1 auto;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+
+.api-debug-sideslider .bk-sideslider-content {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
 </style>

@@ -290,6 +290,16 @@ export const openAuditConfirm = (options: OpenAuditConfirmOptions): AuditConfirm
     onClose: runDismiss,
   });
 
+  // InfoBox 单例复用遮罩节点，bkui 遮罩栈可能残留 opacity: 0
+  nextTick(() => {
+    setTimeout(() => {
+      if (settled) return;
+      const mask = document.querySelector<HTMLElement>('.bk-infobox.audit-confirm > .bk-modal-mask');
+      if (mask) {
+        mask.style.opacity = '';
+      }
+    });
+  });
   return {
     hide: () => instance.hide(),
     promise,

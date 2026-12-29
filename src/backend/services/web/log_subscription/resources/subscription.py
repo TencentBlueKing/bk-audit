@@ -25,6 +25,7 @@ from core.sql.model import (
     Table,
     WhereCondition,
 )
+from services.web.bkbase import metadata as bkbase_metadata
 from services.web.bkbase import query as bkbase_query
 from services.web.log_subscription.constants import (
     GLOBAL_FIELD_BLACKLIST_SOURCE_ID,
@@ -35,6 +36,7 @@ from services.web.log_subscription.exceptions import (
     DataSourceNotInSubscription,
     FieldNotAllowed,
     LogSubscriptionNotFound,
+    NoAvailableFields,
 )
 from services.web.log_subscription.models import LogDataSource, LogSubscription
 from services.web.log_subscription.serializers import (
@@ -80,6 +82,10 @@ class QueryLogSubscription(LogSubscriptionMeta):
         source_id = validated_request_data["source_id"]
         data_source = self._get_data_source(subscription, source_id)
 
+        # 2.1 读取数据源真实 Schema，作为字段白名单的唯一权威来源。
+        #     读取失败必须拒绝查询（fail-closed），不能降级为跳过校验。
+        schema_fields = self._get_schema_field_names(data_source)
+
         # 3. 组装完整的查询条件
         where_condition = self._build_where_condition(
             data_source=data_source,
@@ -88,6 +94,7 @@ class QueryLogSubscription(LogSubscriptionMeta):
             start_time=validated_request_data["start_time"],
             end_time=validated_request_data["end_time"],
             custom_filters=validated_request_data.get("filters"),
+            schema_fields=schema_fields,
         )
 
         # 4. 构建 SqlConfig
@@ -96,6 +103,7 @@ class QueryLogSubscription(LogSubscriptionMeta):
         select_fields = self._build_select_fields(
             data_source=data_source,
             custom_fields=validated_request_data.get("fields"),
+            schema_fields=schema_fields,
         )
 
         sql_config = SqlConfig(
@@ -242,26 +250,115 @@ class QueryLogSubscription(LogSubscriptionMeta):
         # 多个条件用 OR 连接
         return WhereCondition(connector=FilterConnector.OR, conditions=conditions)
 
-    def _parse_custom_condition(self, filters: Optional[dict]) -> Optional[WhereCondition]:
+    def _get_schema_field_names(self, data_source: LogDataSource) -> set:
+        """
+        读取数据源真实 Schema 字段名，作为字段白名单的唯一权威来源。
+
+        Args:
+            data_source: 数据源对象
+
+        Returns:
+            Schema 字段名集合
+
+        Raises:
+            ValidationError: 读取 Schema 失败时拒绝查询（fail-closed），
+                不降级为跳过校验
+        """
+        try:
+            fields = bkbase_metadata.get_rt_fields(result_table_id=data_source.bkbase_table_id)
+        except Exception as exc:
+            raise ValidationError({"fields": gettext_lazy("读取数据源字段信息失败: {error}").format(error=str(exc))})
+
+        return {field["field_name"] for field in fields if isinstance(field, dict) and field.get("field_name")}
+
+    def _get_blacklist_fields(self, source_id: str) -> set:
+        """
+        读取字段黑名单（全局 + 数据源特定）。
+
+        Args:
+            source_id: 数据源标识
+
+        Returns:
+            需要剔除的字段名集合
+        """
+        blacklist_config = GlobalMetaConfig.get(config_key=LOG_SUBSCRIPTION_FIELD_BLACKLIST_KEY, default={})
+        if not blacklist_config:
+            return set()
+
+        fields_to_remove = set(blacklist_config.get(GLOBAL_FIELD_BLACKLIST_SOURCE_ID, []))
+        fields_to_remove.update(blacklist_config.get(source_id, []))
+        return fields_to_remove
+
+    def _validate_fields_in_schema(
+        self, field_names: List[str], schema_fields: set, data_source: LogDataSource
+    ) -> None:
+        """
+        校验字段名是否都在数据源 Schema 内。
+
+        Args:
+            field_names: 待校验的字段名列表
+            schema_fields: Schema 字段名集合
+            data_source: 数据源对象
+
+        Raises:
+            FieldNotAllowed: 存在不在 Schema 内的字段
+        """
+        invalid_fields = [name for name in field_names if name not in schema_fields]
+        if invalid_fields:
+            raise FieldNotAllowed(
+                fields=invalid_fields,
+                source_id=data_source.source_id,
+                allowed_fields=sorted(schema_fields),
+            )
+
+    def _collect_condition_field_names(self, condition: WhereCondition) -> List[str]:
+        """
+        递归收集 WhereCondition 中所有叶子条件的字段名。
+
+        Args:
+            condition: 条件对象
+
+        Returns:
+            字段名列表
+        """
+        names = []
+        if condition.condition and condition.condition.field:
+            names.append(condition.condition.field.raw_name)
+        for sub_condition in condition.conditions or []:
+            names.extend(self._collect_condition_field_names(sub_condition))
+        return names
+
+    def _parse_custom_condition(
+        self, filters: Optional[dict], schema_fields: Optional[set] = None, data_source: Optional[LogDataSource] = None
+    ) -> Optional[WhereCondition]:
         """
         解析用户传入的自定义筛选条件
 
         Args:
             filters: WhereCondition 格式的字典
+            schema_fields: Schema 字段名集合，传入时校验字段白名单
+            data_source: 数据源对象，用于报错信息
 
         Returns:
             筛选条件对象
 
         Raises:
             ValidationError: 条件格式不正确
+            FieldNotAllowed: 字段不在数据源 Schema 内
         """
         if not filters:
             return None
 
         try:
-            return WhereCondition.model_validate(filters)
+            condition = WhereCondition.model_validate(filters)
         except PydanticValidationError as exc:
             raise ValidationError({"filters": str(exc)})
+
+        # filters 中的字段名与 fields 走同一套 Schema 校验
+        if schema_fields is not None and data_source is not None:
+            self._validate_fields_in_schema(self._collect_condition_field_names(condition), schema_fields, data_source)
+
+        return condition
 
     def _replace_table_name(self, condition: WhereCondition, table_name: str) -> None:
         """
@@ -289,6 +386,7 @@ class QueryLogSubscription(LogSubscriptionMeta):
         start_time: int,
         end_time: int,
         custom_filters: Optional[dict] = None,
+        schema_fields: Optional[set] = None,
     ) -> WhereCondition:
         """
         组装完整的 WHERE 条件
@@ -302,6 +400,7 @@ class QueryLogSubscription(LogSubscriptionMeta):
             start_time: 开始时间（毫秒）
             end_time: 结束时间（毫秒）
             custom_filters: 自定义筛选条件
+            schema_fields: Schema 字段名集合，传入时校验自定义条件字段白名单
 
         Returns:
             完整的查询条件对象
@@ -330,7 +429,7 @@ class QueryLogSubscription(LogSubscriptionMeta):
             conditions.append(subscription_condition)
 
         # 3. 添加自定义筛选条件
-        custom_condition = self._parse_custom_condition(custom_filters)
+        custom_condition = self._parse_custom_condition(custom_filters, schema_fields, data_source)
         if custom_condition:
             conditions.append(custom_condition)
 
@@ -346,27 +445,41 @@ class QueryLogSubscription(LogSubscriptionMeta):
         return final_condition
 
     def _build_select_fields(
-        self, data_source: LogDataSource, custom_fields: Optional[List[str]] = None
+        self,
+        data_source: LogDataSource,
+        custom_fields: Optional[List[str]] = None,
+        schema_fields: Optional[set] = None,
     ) -> List[Field]:
         """
         构建 SELECT 字段列表
 
+        白名单 = Schema ∩ 数据源配置(若配置) - 黑名单。
+        Schema 校验是强制的：数据源未配 fields 是被允许的默认配置，
+        此时不能跳过校验（否则 fields 参数完全无约束）。
+
         Args:
             data_source: 数据源对象
             custom_fields: 自定义字段列表
+            schema_fields: Schema 字段名集合，传入时强制校验字段白名单
 
         Returns:
             Field 对象列表，为空时表示 SELECT *
 
         Raises:
             FieldNotAllowed: 请求字段不在数据源允许的字段范围内
+            NoAvailableFields: 数据源已配置字段限制，但允许字段全部被黑名单过滤
         """
         # 数据源配置的允许字段列表
         allowed_fields = data_source.fields or []
+        blacklist_fields = self._get_blacklist_fields(data_source.source_id)
 
         # 如果用户指定了自定义字段
         if custom_fields:
-            # 如果数据源配置了字段限制，校验用户字段是否在允许范围内
+            # 1) Schema 白名单：不在真实字段内的直接拒绝（此前未配 fields 时整段跳过）
+            if schema_fields is not None:
+                self._validate_fields_in_schema(custom_fields, schema_fields, data_source)
+
+            # 2) 数据源配置的字段限制（额外收窄）
             if allowed_fields:
                 invalid_fields = set(custom_fields) - set(allowed_fields)
                 if invalid_fields:
@@ -375,11 +488,29 @@ class QueryLogSubscription(LogSubscriptionMeta):
                         source_id=data_source.source_id,
                         allowed_fields=allowed_fields,
                     )
+
+            # 3) 黑名单前置：在构造查询前按字段名拦截
+            blocked_fields = set(custom_fields) & blacklist_fields
+            if blocked_fields:
+                raise FieldNotAllowed(
+                    fields=list(blocked_fields),
+                    source_id=data_source.source_id,
+                    allowed_fields=sorted(set(custom_fields) - blacklist_fields),
+                )
+
             # 用户字段校验通过，使用用户指定的字段
             fields_to_select = custom_fields
         else:
-            # 用户未指定字段，使用数据源配置的字段（如果配置了）
-            fields_to_select = allowed_fields if allowed_fields else []
+            # 用户未指定字段：
+            # - 数据源未配置字段限制：返回空列表，保持 SELECT * 语义
+            # - 数据源已配置字段限制：按配置字段剔除黑名单后返回，
+            #   过滤后无可用字段时拒绝查询
+            if not allowed_fields:
+                fields_to_select = []
+            else:
+                fields_to_select = [name for name in allowed_fields if name not in blacklist_fields]
+                if not fields_to_select:
+                    raise NoAvailableFields(source_id=data_source.source_id)
 
         # 如果没有字段列表，返回空（表示 SELECT *）
         if not fields_to_select:
@@ -398,7 +529,10 @@ class QueryLogSubscription(LogSubscriptionMeta):
 
     def _filter_blacklist_fields(self, results: List[dict], source_id: str) -> List[dict]:
         """
-        过滤返回结果中的黑名单字段
+        过滤返回结果中的黑名单字段（兜底）
+
+        黑名单已在 _build_select_fields 中前置拦截；此处保留用于 SELECT * 场景，
+        该场景无法在构造阶段枚举列，仍需按结果列名过滤。
 
         Args:
             results: 查询结果列表
@@ -407,22 +541,7 @@ class QueryLogSubscription(LogSubscriptionMeta):
         Returns:
             过滤后的结果列表
         """
-        # 获取黑名单配置
-        blacklist_config = GlobalMetaConfig.get(config_key=LOG_SUBSCRIPTION_FIELD_BLACKLIST_KEY, default={})
-
-        if not blacklist_config:
-            return results
-
-        # 收集需要过滤的字段
-        fields_to_remove = set()
-
-        # 添加全局黑名单字段
-        global_blacklist = blacklist_config.get(GLOBAL_FIELD_BLACKLIST_SOURCE_ID, [])
-        fields_to_remove.update(global_blacklist)
-
-        # 添加该数据源特定的黑名单字段
-        source_blacklist = blacklist_config.get(source_id, [])
-        fields_to_remove.update(source_blacklist)
+        fields_to_remove = self._get_blacklist_fields(source_id)
 
         if not fields_to_remove:
             return results

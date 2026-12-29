@@ -119,8 +119,16 @@
                     </bk-form>
                   </div>
                   <assign-rule-fields
+                    :ref="(el: unknown) => setAssignFieldsRef(el, index)"
                     :model-value="rule"
                     :scene-options="sceneOptions"
+                    :cite-basic-event-fields="citeBasicEventFields"
+                    :cite-other-event-fields="citeOtherEventFields"
+                    :cite-risk-fields="citeRiskFields"
+                    :event-fields="citeEventFieldNames"
+                    :cite-scene-id="sceneIdForCite"
+                    :strategy-id="strategyIdForCiteFields"
+                    :variable-groups="deadlineVariableGroups"
                     @update:model-value="(val) => { assignRules[index] = { ...assignRules[index], ...val }; }" />
                 </div>
               </div>
@@ -133,7 +141,7 @@
             :class="{ 'is-collapsed': defaultRule.collapsed, 'has-assign-rules': assignRules.length }">
             <div
               class="assign-rule-item-header"
-              @click="defaultRule.collapsed = !defaultRule.collapsed">
+              @click="toggleDefaultCollapse">
               <audit-icon
                 class="collapse-icon"
                 :class="{ 'is-collapsed': defaultRule.collapsed }"
@@ -144,8 +152,16 @@
               v-show="!defaultRule.collapsed"
               class="assign-rule-item-content">
               <assign-rule-fields
+                ref="defaultAssignFieldsRef"
                 v-model="defaultRule"
-                :scene-options="sceneOptions" />
+                :scene-options="sceneOptions"
+                :cite-basic-event-fields="citeBasicEventFields"
+                :cite-other-event-fields="citeOtherEventFields"
+                :cite-risk-fields="citeRiskFields"
+                :event-fields="citeEventFieldNames"
+                :cite-scene-id="sceneIdForCite"
+                :strategy-id="strategyIdForCiteFields"
+                :variable-groups="deadlineVariableGroups" />
             </div>
           </div>
         </div>
@@ -183,23 +199,35 @@
   import Vuedraggable from 'vuedraggable';
 
   import LinkDataManageService from '@service/link-data-manage';
+  import NotificationService from '@service/notification';
   import SceneManageService from '@service/scene-manage';
   import StrategyManageService from '@service/strategy-manage';
 
   import CommonDataModel from '@model/strategy/common-data';
   import DatabaseTableFieldModel from '@model/strategy/database-table-field';
+  import StrategyFieldEvent from '@model/strategy/strategy-field-event';
   import StrategyModel from '@model/strategy/strategy';
 
   import AssignRuleFields from './components/assign-rule-fields.vue';
   import RulesComponent from '../step1/components/customize/components/rules/index.vue';
+  import type { VariableGroup, VariableItem } from '../step-bksec/variable-groups';
 
   import {
     getStrategyRouteNames,
     isStrategyCloneRoute,
     isStrategyEditRoute,
   } from '../../../utils/strategy-routes';
+  import type { NoticeTemplateMap } from '@/components/notification-template/catalog';
+  import {
+    collectEventFieldNames,
+    toNoticeCiteFields,
+    toSelectCiteFields,
+  } from '@/components/notification-template/cite-fields';
+  import { collectNoticeVariableTokens } from '@/components/notification-template/cite-variables';
+  import useMessage from '@/hooks/use-message';
   import useRequest from '@/hooks/use-request';
 
+  import { fromDeadlineAndTemplate } from '../../utils/deadline-protocol';
   import {
     type AssignWhere,
     createEmptyAssignWhere,
@@ -207,11 +235,28 @@
     hasValidAssignCondition,
     isEmptyDispatchConditions,
     toAssignWhere,
+    pickNoticeGroupIds,
     toNoticeGroupIds,
   } from '../../utils/strategy-protocol';
   import { STRATEGY_SHOW_SAVE_DRAFT_KEY } from '../../composables/use-strategy-config-lock';
 
-  import useMessage from '@/hooks/use-message';
+  import { isCustomTemplate, validateRiskHandleTemplates } from '../step-risk-rules/risk-deadline/validate-template';
+
+  interface AssignDeadline {
+    deadlineEnabled: boolean;
+    deadlineValue: string | number;
+    deadlineUnit: string;
+    remindInterval: string | number;
+    remindUnit: string;
+    remindCount: string | number;
+    remindUnlimited: boolean;
+    upgradeEnabled: boolean;
+    upgradeDelay: string | number;
+    upgradeUnit: string;
+    upgradeGroupIds: Array<string | number>;
+    templateMode?: 'default' | 'custom';
+    noticeTemplates?: NoticeTemplateMap;
+  }
 
   interface AssignRuleItem {
     id: number;
@@ -225,7 +270,23 @@
     notice_users: Array<string | number>;
     assign_mode: 'confirm' | 'direct';
     confirmers: Array<string | number>;
+    deadline: AssignDeadline;
   }
+
+  const createEmptyAssignDeadline = (): AssignDeadline => ({
+    deadlineEnabled: false,
+    deadlineValue: 7,
+    deadlineUnit: 'day',
+    remindInterval: 1,
+    remindUnit: 'day',
+    remindCount: 7,
+    remindUnlimited: false,
+    upgradeEnabled: false,
+    upgradeDelay: 14,
+    upgradeUnit: 'day',
+    upgradeGroupIds: [],
+    templateMode: 'default',
+  });
 
   interface IFormData {
     assign_rules: AssignRuleItem[];
@@ -265,9 +326,19 @@
 
   const cloneConditionForm = (form: AssignWhere): AssignWhere => JSON.parse(JSON.stringify(form));
 
+  const normalizeDeadline = (raw?: Partial<AssignDeadline> | null): AssignDeadline => {
+    const upgradeGroupIds = raw?.upgradeGroupIds;
+    return {
+      ...createEmptyAssignDeadline(),
+      ...(raw || {}),
+      upgradeGroupIds: Array.isArray(upgradeGroupIds) ? [...upgradeGroupIds] : [],
+    };
+  };
+
   const createRule = (overrides: Partial<AssignRuleItem> = {}): AssignRuleItem => {
     const id = ruleIdSeq;
     ruleIdSeq += 1;
+    const { deadline: deadlineOverride, ...rest } = overrides;
     return {
       id,
       name: overrides.name ?? `规则${id}`,
@@ -279,7 +350,8 @@
       notice_users: [],
       assign_mode: 'confirm',
       confirmers: [],
-      ...overrides,
+      ...rest,
+      deadline: normalizeDeadline(deadlineOverride),
     };
   };
 
@@ -290,6 +362,7 @@
     notice_users: [] as Array<string | number>,
     assign_mode: 'confirm' as 'confirm' | 'direct',
     confirmers: [] as Array<string | number>,
+    deadline: createEmptyAssignDeadline(),
   });
 
   const normalizeSceneIds = (item: Record<string, any> = {}): Array<string | number> => {
@@ -320,6 +393,80 @@
     const select = props.formData?.configs?.select;
     return Array.isArray(select) ? select : [];
   });
+
+  /** 时限变量：事件字段，不含风险字段（与发现规则一致） */
+  const deadlineVariableGroups = computed<VariableGroup[]>(() => {
+    const eventItems = (expectedResult.value || [])
+      .map((item: DatabaseTableFieldModel): VariableItem | null => {
+        const fieldName = item.display_name || item.raw_name;
+        if (!fieldName) return null;
+        return {
+          token: `event_data["${fieldName}"]`,
+          label: fieldName,
+          sample: '',
+          insertText: `{{ event_data["${fieldName}"] }}`,
+        };
+      })
+      .filter((item): item is VariableItem => !!item);
+    if (!eventItems.length) return [];
+    return [{ key: 'event', label: '事件字段', items: eventItems }];
+  });
+  const strategyIdForCiteFields = computed(() => String(
+    props.editData?.strategy_id || props.formData?.strategy_id || route.params.id || '',
+  ));
+  const sceneIdForCite = computed(() => props.formData?.scene_id || '');
+  const {
+    data: citeFieldConfig,
+    run: fetchCiteFieldConfig,
+  } = useRequest(StrategyManageService.fetchStrategyEvent, {
+    defaultValue: new StrategyFieldEvent(),
+    manual: false,
+  });
+  watch(strategyIdForCiteFields, (id) => {
+    fetchCiteFieldConfig(id ? { strategy_id: id } : {});
+  }, { immediate: true });
+  const citeRiskFields = computed(() => {
+    const fetched = citeFieldConfig.value?.risk_meta_field_config || [];
+    return toNoticeCiteFields(fetched.length ? fetched : props.formData?.risk_meta_field_config);
+  });
+  const citeBasicEventFields = computed(() => {
+    const fetched = citeFieldConfig.value?.event_basic_field_configs || [];
+    return toNoticeCiteFields(fetched.length ? fetched : props.formData?.event_basic_field_configs);
+  });
+  const citeOtherEventFields = computed(() => {
+    const selected = toSelectCiteFields(expectedResult.value);
+    const configuredData = toNoticeCiteFields(props.formData?.event_data_field_configs);
+    const dataFields = selected.length ? selected : configuredData;
+    const fetchedEvidence = citeFieldConfig.value?.event_evidence_field_configs || [];
+    const evidence = toNoticeCiteFields(
+      fetchedEvidence.length ? fetchedEvidence : props.formData?.event_evidence_field_configs,
+    );
+    return [...dataFields, ...evidence];
+  });
+  const citeEventFieldNames = computed(() => collectEventFieldNames({
+    basicEventFields: citeBasicEventFields.value,
+    otherEventFields: citeOtherEventFields.value,
+  }));
+  const {
+    data: templateVariables,
+    run: fetchTemplateVariables,
+  } = useRequest(NotificationService.fetchTemplateVariables, {
+    defaultValue: [],
+    manual: false,
+  });
+  const citeAllowedKeys = computed(() => collectNoticeVariableTokens(templateVariables.value));
+  watch(() => [
+    strategyIdForCiteFields.value,
+    sceneIdForCite.value,
+    citeEventFieldNames.value.join(','),
+  ], () => {
+    fetchTemplateVariables({
+      noticeType: 'risk_handle',
+      strategyId: strategyIdForCiteFields.value,
+      sceneId: strategyIdForCiteFields.value ? '' : sceneIdForCite.value,
+      eventFields: citeEventFieldNames.value,
+    });
+  }, { immediate: true });
   const assignTableFields = computed(() => (
     tableFields.value.length ? tableFields.value : schemaTableFields.value
   ));
@@ -506,8 +653,46 @@
 
   const getSmartActionOffsetTarget = () => document.querySelector('.create-strategy-page');
 
-  const toggleCollapse = (index: number) => {
+  interface AssignFieldsRef {
+    confirmIfTemplateDirty: () => Promise<boolean>;
+    validateUpgradeGroup: () => boolean;
+    validateDeadlineNumbers: () => boolean;
+    hasInvalidPersonnelGroup: () => boolean;
+  }
+  const assignFieldsRefs = ref<Array<AssignFieldsRef | null>>([]);
+  const defaultAssignFieldsRef = ref<AssignFieldsRef | null>(null);
+
+  const setAssignFieldsRef = (el: unknown, index: number) => {
+    assignFieldsRefs.value[index] = el as AssignFieldsRef | null;
+  };
+
+  const confirmAssignTemplateLeave = async (
+    fields: { confirmIfTemplateDirty: () => Promise<boolean> } | null,
+  ) => {
+    if (!fields?.confirmIfTemplateDirty) {
+      return true;
+    }
+    return fields.confirmIfTemplateDirty();
+  };
+
+  const toggleCollapse = async (index: number) => {
+    if (!assignRules.value[index].collapsed) {
+      const allowed = await confirmAssignTemplateLeave(assignFieldsRefs.value[index]);
+      if (!allowed) {
+        return;
+      }
+    }
     assignRules.value[index].collapsed = !assignRules.value[index].collapsed;
+  };
+
+  const toggleDefaultCollapse = async () => {
+    if (!defaultRule.value.collapsed) {
+      const allowed = await confirmAssignTemplateLeave(defaultAssignFieldsRef.value);
+      if (!allowed) {
+        return;
+      }
+    }
+    defaultRule.value.collapsed = !defaultRule.value.collapsed;
   };
 
   const startEditName = (index: number) => {
@@ -545,6 +730,7 @@
       notice_users: [...source.notice_users],
       assign_mode: source.assign_mode,
       confirmers: [...source.confirmers],
+      deadline: normalizeDeadline(source.deadline),
     });
     assignRules.value.splice(index + 1, 0, cloned);
     nextTick(() => {
@@ -565,6 +751,7 @@
       processors: toNoticeGroupIds(rule.processors),
       notice_users: toNoticeGroupIds(rule.notice_users),
       confirmers: toNoticeGroupIds(rule.confirmers),
+      deadline: normalizeDeadline(rule.deadline),
     })),
     default_assign_rule: {
       ...(defaultRule.value.rule_id ? { rule_id: defaultRule.value.rule_id } : {}),
@@ -574,6 +761,7 @@
       notice_users: toNoticeGroupIds(defaultRule.value.notice_users),
       assign_mode: defaultRule.value.assign_mode,
       confirmers: toNoticeGroupIds(defaultRule.value.confirmers),
+      deadline: normalizeDeadline(defaultRule.value.deadline),
     },
     // 兼容旧接口字段
     processor_groups: props.formData?.processor_groups ?? [],
@@ -602,15 +790,54 @@
       return true;
     };
 
-    for (const rule of assignRules.value) {
+    for (const [index, rule] of assignRules.value.entries()) {
       const hasValidCondition = hasValidAssignCondition(rule.conditions);
       if (!hasValidCondition) {
         messageError(t('{label}：命中条件不能为空', { label: rule.name }));
         return false;
       }
       if (!validateOne(rule, rule.name)) return false;
+      if (assignFieldsRefs.value[index]?.hasInvalidPersonnelGroup()) {
+        messageError(t('仅含邮箱成员，不能作为处理人/关注人/确认人引用'));
+        return false;
+      }
+      if (assignFieldsRefs.value[index]?.validateUpgradeGroup() === false) {
+        rule.collapsed = false;
+        return false;
+      }
+      if (assignFieldsRefs.value[index]?.validateDeadlineNumbers() === false) {
+        rule.collapsed = false;
+        return false;
+      }
+      if (isCustomTemplate(rule.deadline?.templateMode)) {
+        const templateError = validateRiskHandleTemplates(rule.deadline.noticeTemplates, t, citeAllowedKeys.value);
+        if (templateError) {
+          messageError(t('{label}：{message}', { label: rule.name, message: templateError }));
+          return false;
+        }
+      }
     }
-    return validateOne(defaultRule.value, t('默认分派规则'));
+    if (!validateOne(defaultRule.value, t('默认分派规则'))) return false;
+    if (defaultAssignFieldsRef.value?.hasInvalidPersonnelGroup()) {
+      messageError(t('仅含邮箱成员，不能作为处理人/关注人/确认人引用'));
+      return false;
+    }
+    if (defaultAssignFieldsRef.value?.validateUpgradeGroup() === false) {
+      defaultRule.value.collapsed = false;
+      return false;
+    }
+    if (defaultAssignFieldsRef.value?.validateDeadlineNumbers() === false) {
+      defaultRule.value.collapsed = false;
+      return false;
+    }
+    if (isCustomTemplate(defaultRule.value.deadline?.templateMode)) {
+      const templateError = validateRiskHandleTemplates(defaultRule.value.deadline.noticeTemplates, t, citeAllowedKeys.value);
+      if (templateError) {
+        messageError(t('{label}：{message}', { label: t('默认分派规则'), message: templateError }));
+        return false;
+      }
+    }
+    return true;
   };
 
   const handlePrevious = () => {
@@ -653,6 +880,7 @@
           notice_users: toNoticeGroupIds(item.notice_users ?? item.follower),
           assign_mode: item.assign_mode || (item.dispatch_mode === 'direct' ? 'direct' : 'confirm'),
           confirmers: toNoticeGroupIds(item.confirmers ?? item.confirmer),
+          deadline: normalizeDeadline(item.deadline || fromDeadlineAndTemplate(item)),
         }));
         applyWhereToComponents();
       }
@@ -668,10 +896,31 @@
             scene_ids: defaultSource.scene_ids
               ?? (defaultSource.target_scene_id !== undefined ? [defaultSource.target_scene_id] : []),
           }),
-          processors: toNoticeGroupIds(defaultSource.processors ?? defaultSource.processor),
-          notice_users: toNoticeGroupIds(defaultSource.notice_users ?? defaultSource.follower),
+          processors: data.dispatch_rules?.length
+            ? pickNoticeGroupIds(defaultSource.processors, defaultSource.processor)
+            : pickNoticeGroupIds(
+              defaultSource.processors,
+              defaultSource.processor,
+              data.processor_groups,
+              data.processor,
+            ),
+          notice_users: data.dispatch_rules?.length
+            ? pickNoticeGroupIds(defaultSource.notice_users, defaultSource.follower)
+            : pickNoticeGroupIds(
+              defaultSource.notice_users,
+              defaultSource.follower,
+              data.notice_groups,
+              data.follower,
+            ),
           confirmers: toNoticeGroupIds(defaultSource.confirmers ?? defaultSource.confirmer),
           assign_mode: defaultSource.assign_mode || (defaultSource.dispatch_mode === 'direct' ? 'direct' : 'confirm'),
+          deadline: normalizeDeadline(defaultSource.deadline || fromDeadlineAndTemplate(defaultSource)),
+        };
+      } else if (data.processor_groups?.length || data.notice_groups?.length) {
+        defaultRule.value = {
+          ...createDefaultRule(),
+          processors: pickNoticeGroupIds(data.processor_groups, data.processor),
+          notice_users: pickNoticeGroupIds(data.notice_groups, data.follower),
         };
       }
     } catch (e) {

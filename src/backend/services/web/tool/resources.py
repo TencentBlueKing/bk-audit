@@ -26,6 +26,7 @@ from typing import List, Tuple
 from bk_resource import Resource, resource
 from bk_resource.utils.common_utils import get_md5
 from blueapps.utils.logger import logger
+from blueapps.utils.request_provider import get_local_request
 from django.db import transaction
 from django.db.models import Count, Exists, OuterRef, Q
 from django.utils.translation import gettext, gettext_lazy
@@ -1440,7 +1441,11 @@ class ExecuteToolAPIGW(ExecuteTool):
         if not tool:
             raise ToolDoesNotExist()
 
-        current_user = "admin"
+        request = get_local_request()
+        user = getattr(request, "user", None)
+        current_user = ""
+        if getattr(user, "is_authenticated", False):
+            current_user = getattr(user, "username", "") or ""
         try:
             recent_tool_usage_manager.record_usage(current_user, uid, for_square=False)
         except Exception as e:  # NOCC:broad-except(需要处理所有错误)
@@ -1601,6 +1606,11 @@ class GetToolDetail(ToolBase):
     name = gettext_lazy("获取工具详情")
     RequestSerializer = ToolRetrieveRequestSerializer
     ResponseSerializer = ToolRetrieveResponseSerializer
+    # 非工具管理员不可见的工具配置字段（SQL/智能页面实现细节与敏感配置）
+    _NON_MANAGER_HIDDEN_CONFIG_FIELDS = {
+        ToolTypeEnum.DATA_SEARCH.value: ("sql", "referenced_tables"),
+        ToolTypeEnum.SMART_PAGE.value: ("data_sources",),
+    }
 
     def validate_response_data(self, response_data):
         return response_data
@@ -1676,12 +1686,18 @@ class GetToolDetail(ToolBase):
             allowed_account_types = self._get_allowed_account_types(tool, scene_id, system_id)
             data["allowed_account_types"] = allowed_account_types
 
-        # 权限判定仅用于 API 配置脱敏：平台工具需平台管理员，场景工具需对应场景管理员
+        # 权限判定用于非工具管理员的配置脱敏：平台工具需平台管理员，场景工具需对应场景管理员
         is_tool_manager = self._is_tool_manager(current_user, tool.uid)
 
-        if not is_tool_manager and tool.tool_type == ToolTypeEnum.API.value:
-            if "config" in data and "api_config" in data["config"]:
-                data["config"]["api_config"] = None
+        if not is_tool_manager:
+            if tool.tool_type == ToolTypeEnum.API.value:
+                if "config" in data and "api_config" in data["config"]:
+                    data["config"]["api_config"] = None
+            else:
+                config_data = data.get("config")
+                if isinstance(config_data, dict):
+                    for field_name in self._NON_MANAGER_HIDDEN_CONFIG_FIELDS.get(tool.tool_type, ()):
+                        config_data.pop(field_name, None)
 
         return data
 

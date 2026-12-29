@@ -110,9 +110,11 @@
                       :value="item.id">
                       <div style="display: flex;">
                         <span>{{ item.name }}({{ item.id }})</span>
+                        <!-- bk-tag 会拦截点击，点标签时选项收不到事件，下拉关掉但不选中 -->
                         <bk-tag
                           :style="{
                             'margin-left': '12px',
+                            'pointer-events': 'none',
                             'background': item.space_type_id !== 'bkcc' ? '#f0f1f5' : ''
                           }"
                           theme="danger">
@@ -203,6 +205,11 @@
   interface Emits {
     (e: 'next', step?: number): void;
     (e: 'previous', step?: number): void;
+  }
+  interface SpaceCreatePermission {
+    hasCreatePermission?: boolean;
+    permissionReady?: boolean;
+    disabled?: boolean;
   }
 
   const props = defineProps<Props>();
@@ -365,14 +372,14 @@
       }
     })).then((results) => {
       spaces.forEach((item, index) => {
-        const biz = item as Record<string, any>;
+        const biz = item as BizModel & SpaceCreatePermission;
         const allowed = results[index];
         biz.permissionReady = true;
         biz.hasCreatePermission = allowed;
         biz.disabled = !allowed;
       });
-      const allowedList = spaces.filter(item => (item as Record<string, any>).hasCreatePermission);
-      const deniedList = spaces.filter(item => !(item as Record<string, any>).hasCreatePermission);
+      const allowedList = spaces.filter(item => (item as BizModel & SpaceCreatePermission).hasCreatePermission);
+      const deniedList = spaces.filter(item => !(item as BizModel & SpaceCreatePermission).hasCreatePermission);
       bizList.value = allowedList.concat(deniedList);
       initBizList.value = _.cloneDeep(bizList.value);
     }).finally(() => {
@@ -418,7 +425,9 @@
   // 切换业务时需要重置采集目标数据
   let lastValidBizId = localFormData.value.bk_biz_id;
   const handleBizIdChange = () => {
-    const selected = bizList.value.find(item => item.id === localFormData.value.bk_biz_id) as Record<string, any> | undefined;
+    const selected = bizList.value.find(item => item.id === localFormData.value.bk_biz_id) as
+      | (BizModel & SpaceCreatePermission)
+      | undefined;
     // 校验未返回，或 check 确认无权时，不保留这次选择
     if (selected && (!selected.permissionReady || !selected.hasCreatePermission)) {
       localFormData.value.bk_biz_id = lastValidBizId;

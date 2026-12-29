@@ -659,10 +659,11 @@
   margin-bottom: var(--bk-theme-form-item-gap);
 }
 
-/* 库把 .bk-form-label 的字号写死 14px，不走 --font-size-base。
-   表单规范默认 label 与输入文字都是 12。水平表单的 32px 行高是用来和控件对齐的，这里不改。 */
+/* 库把 .bk-form-label 的字号写死 14px、颜色写死 #63656e。
+   表单规范默认 label 与输入文字都是 12 / text-default。水平表单的 32px 行高是用来和控件对齐的，这里不改。 */
 .bk-form-label {
   font-size: var(--bk-theme-font-size-sm);
+  color: var(--bk-theme-text-default);
 }
 
 .bk-form--vertical .bk-form-label,

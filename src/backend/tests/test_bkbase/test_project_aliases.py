@@ -94,4 +94,4 @@ class ProjectAliasTests(SimpleTestCase):
                     namespace='default', table_type='MineBizRt', bkbase_namespace='中文项目（project_999）'
                 )
             self.assertEqual(len(self.calls), before)
-        self.assertEqual([c['kind'] for c in self.calls], ['UserNamespacesList', 'UserDatasetList'])
+        self.assertEqual([c['kind'] for c in self.calls], ['UserNamespacesList', 'UserDatasetListRaw'])

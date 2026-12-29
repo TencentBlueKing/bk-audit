@@ -7,6 +7,11 @@ import { buildBksecConfig, readBksecFormState } from '@model/bksec/config';
 
 import { getStrategyBindingScope } from '../../utils/strategy-routes';
 
+import {
+  attachNoticeProtocol,
+  fromDeadlineAndTemplate,
+} from './deadline-protocol';
+
 import { getSceneSystemParams } from '@/utils/assist/scene-system-params';
 
 type FlatCondition = {
@@ -111,6 +116,16 @@ export const createEmptyAssignWhere = (): AssignWhere => ({
 });
 
 /** 通知组字段统一成 ID 列表（兼容对象 / 单值 / 字符串数字） */
+export const pickNoticeGroupIds = (...candidates: unknown[]): Array<string | number> => {
+  for (const candidate of candidates) {
+    const ids = toNoticeGroupIds(candidate);
+    if (ids.length) {
+      return ids;
+    }
+  }
+  return [];
+};
+
 export const toNoticeGroupIds = (value: unknown): Array<string | number> => {
   if (value === undefined || value === null || value === '') {
     return [];
@@ -1026,6 +1041,7 @@ const toDispatchRule = (rule: Record<string, any>, isDefault: boolean, isEdit = 
     follower: toNoticeGroupIds(rule.follower ?? rule.notice_users),
     confirmer: toNoticeGroupIds(rule.confirmer ?? rule.confirmers),
     dispatch_mode: rule.dispatch_mode || mapAssignModeToDispatch(rule.assign_mode),
+    ...attachNoticeProtocol(rule),
   };
 };
 
@@ -1367,6 +1383,7 @@ const buildRules = (params: Record<string, any>, isScene: boolean) => {
       risk_guidance: rule.risk_guidance ?? '',
       processor,
       follower,
+      ...attachNoticeProtocol(rule),
     };
   });
 };
@@ -1454,8 +1471,39 @@ export const buildStrategyCreatePayload = (
 
   delete next.assign_rules;
   delete next.default_assign_rule;
-  delete next.processor_groups;
-  delete next.notice_groups;
+  if (isRuleStrategy) {
+    delete next.processor_groups;
+    delete next.notice_groups;
+  } else {
+    const firstRule = next.rules?.[0] || {};
+    const defaultDispatch = (next.dispatch_rules || []).find((rule: Record<string, any>) => (
+      isEmptyDispatchConditions(rule?.conditions)
+    )) || (next.dispatch_rules || [])[0];
+    if (isScene) {
+      next.processor_groups = pickNoticeGroupIds(
+        firstRule.processor,
+        firstRule.processors,
+        next.processor_groups,
+      );
+      next.notice_groups = pickNoticeGroupIds(
+        firstRule.follower,
+        firstRule.notice_users,
+        next.notice_groups,
+      );
+    } else {
+      next.processor_groups = pickNoticeGroupIds(
+        defaultDispatch?.processor,
+        defaultDispatch?.processors,
+        next.processor_groups,
+      );
+      next.notice_groups = pickNoticeGroupIds(
+        defaultDispatch?.follower,
+        defaultDispatch?.notice_users,
+        next.notice_groups,
+      );
+    }
+    delete next.rules;
+  }
   delete next.visibility_type;
   delete next.scene_ids;
   delete next.system_ids;
@@ -1493,6 +1541,7 @@ const fromDispatchRuleToForm = (rule: Record<string, any> = {}) => ({
   notice_users: toNoticeGroupIds(rule.follower ?? rule.notice_users),
   assign_mode: mapDispatchModeToAssign(rule.dispatch_mode || rule.assign_mode),
   confirmers: toNoticeGroupIds(rule.confirmer ?? rule.confirmers),
+  deadline: fromDeadlineAndTemplate(rule),
 });
 
 /** 详情回填：新协议字段转回向导内部结构 */
@@ -1515,6 +1564,22 @@ export const parseStrategyDetailToForm = (d: Record<string, any>) => {
       assignRules = d.assign_rules;
       defaultAssignRule = d.default_assign_rule;
     }
+  } else {
+    defaultAssignRule = {
+      ...(defaultAssignRule || {}),
+      processors: pickNoticeGroupIds(
+        defaultAssignRule?.processors,
+        defaultAssignRule?.processor,
+        d.processor_groups,
+        d.processor,
+      ),
+      notice_users: pickNoticeGroupIds(
+        defaultAssignRule?.notice_users,
+        defaultAssignRule?.follower,
+        d.notice_groups,
+        d.follower,
+      ),
+    };
   }
 
   const rules = (d.rules?.length ? d.rules : null)?.map((rule: Record<string, any>, index: number) => ({
@@ -1526,8 +1591,19 @@ export const parseStrategyDetailToForm = (d: Record<string, any>) => {
     risk_level: rule.risk_level ?? d.risk_level ?? 'HIGH',
     risk_hazard: rule.risk_hazard ?? d.risk_hazard ?? '',
     risk_guidance: rule.risk_guidance ?? d.risk_guidance ?? '',
-    processor: toNoticeGroupIds(rule.processor ?? rule.processors),
-    follower: toNoticeGroupIds(rule.follower ?? rule.notice_users),
+    processor: pickNoticeGroupIds(
+      rule.processor,
+      rule.processors,
+      index === 0 ? d.processor_groups : [],
+      index === 0 ? d.processor : [],
+    ),
+    follower: pickNoticeGroupIds(
+      rule.follower,
+      rule.notice_users,
+      index === 0 ? d.notice_groups : [],
+      index === 0 ? d.follower : [],
+    ),
+    deadline: fromDeadlineAndTemplate(rule),
     conditions: {
       where: rule.conditions?.where ?? rule.configs?.where ?? (index === 0 ? d.configs?.where : null),
       having: rule.conditions?.having ?? rule.configs?.having ?? (index === 0 ? d.configs?.having : null),
@@ -1538,12 +1614,14 @@ export const parseStrategyDetailToForm = (d: Record<string, any>) => {
       where: rule.conditions?.where ?? rule.configs?.where ?? (index === 0 ? d.configs?.where : undefined),
       having: rule.conditions?.having ?? rule.configs?.having ?? (index === 0 ? d.configs?.having : undefined),
     },
-  })) ?? (d.configs?.where || d.risk_title ? [{
+  })) ?? (d.configs?.where || d.risk_title || d.processor_groups?.length || d.notice_groups?.length ? [{
     name: '规则1',
     risk_title: d.risk_title ?? '',
     risk_level: d.risk_level ?? 'HIGH',
     risk_hazard: d.risk_hazard ?? '',
     risk_guidance: d.risk_guidance ?? '',
+    processor: pickNoticeGroupIds(d.processor_groups, d.processor),
+    follower: pickNoticeGroupIds(d.notice_groups, d.follower),
     conditions: {
       where: d.configs?.where ?? null,
       having: d.configs?.having ?? null,

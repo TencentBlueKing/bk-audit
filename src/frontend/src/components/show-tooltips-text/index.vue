@@ -125,6 +125,7 @@
 
   const measureTextWidth = (span: Element) => {
     const clone = span.cloneNode(true) as HTMLElement;
+    const style = window.getComputedStyle(span);
     clone.style.position = 'fixed';
     clone.style.left = '-9999px';
     clone.style.top = '0';
@@ -133,6 +134,8 @@
     clone.style.width = 'auto';
     clone.style.maxWidth = 'none';
     clone.style.whiteSpace = 'nowrap';
+    clone.style.font = style.font;
+    clone.style.letterSpacing = style.letterSpacing;
     document.body.appendChild(clone);
     const width = clone.getBoundingClientRect().width;
     clone.remove();

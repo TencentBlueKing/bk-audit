@@ -12,8 +12,8 @@
 | `handle-manage` | `/handle-manage` | 待我处理 | 待当前用户处理的风险工单 | 列表缓存、风险详情、处置入口（根路由默认首页） |
 | `link-data-manage` | `/link-data-manage` | 联表管理 | 策略可用的联表（Join）数据模型 | 列表、新建/编辑字段映射、详情反查关联策略 |
 | `new-system-manage` | `/nwe-system-manage/:id?` | 系统接入（新版） | 接入引导、系统信息、系统诊断 | 引导页、四步接入向导、完成页 |
-| `notice-group` | `/notice-group` | 通知组 | 场景内通知组（人员/渠道）管理 | 列表、用户变量选择 |
-| `platform-manage` | `/platform` | 平台管理 | 平台级全局配置 | 场景管理、全局报表、全局工具 |
+| `notice-group` | `/notice-group` | 用户组 | 场景内用户组（成员、个人渠道、企微群表单）管理 | 列表、只读查看、克隆、用户变量选择 |
+| `platform-manage` | `/platform` | 平台管理 | 平台级全局配置 | 场景管理、全局报表、全局工具、通知设置 |
 | `process-application-manage` | `/application-manage` | 处理套餐 | 风险处置套餐（绑定 SOPS 模板） | 新建/编辑/克隆、执行动作、ITSM 审批配置 |
 | `processed-manage` | `/processed-manage` | 处理历史 | 已处理风险归档查询 | 列表缓存、风险详情 |
 | `risk-manage` | `/risk-manage` | 所有风险 | 风险单主模块 | 列表、自然语言搜索、AI 分析/报告、风险详情与处置面板、新增风险 |

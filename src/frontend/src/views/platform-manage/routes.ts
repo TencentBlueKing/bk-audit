@@ -120,6 +120,15 @@ export default {
       },
     },
     {
+      path: 'notification-setting',
+      component: () => import('@views/platform-manage/notification-setting/index.vue'),
+      name: 'platformNotificationSetting',
+      meta: {
+        title: '通知设置',
+        nodeSideContent: false,
+      },
+    },
+    {
       path: 'platform-strategy-upgrade/:strategyId/:controlId',
       component: () => import('@views/strategy-manage/strategy-create/upgrade/index.vue'),
       name: 'platformStrategyUpgrade',

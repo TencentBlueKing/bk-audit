@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+import json
 from unittest import mock
 
 from django.conf import settings
@@ -8,6 +9,7 @@ from django.test.utils import override_settings
 from api.bk_base.constants import AUTH_DIMENSION_BIZ, UserAuthActionEnum
 from api.bk_base.default import (
     CreateFlowNode,
+    DatabusCleansPost,
     DeleteFlowNode,
     GetBizsList,
     ProjectDataBatchAdd,
@@ -251,3 +253,35 @@ class TestGetBizsListResource(SimpleTestCase):
         self.assertEqual(kwargs["params"]["action_id"], UserAuthActionEnum.RT_QUERY)
         self.assertEqual(kwargs["params"]["dimension"], AUTH_DIMENSION_BIZ)
         self.assertTrue(resource.session.get.call_args.args[0].endswith("/v3/auth/users/scope_dimensions/"))
+
+
+class TestDatabusCleansPostPlatformIdentity(SimpleTestCase):
+    @mock.patch("bk_resource.contrib.bk_api.is_backend", return_value=True)
+    @mock.patch("blueapps.utils.request_provider.get_local_request", return_value=None)
+    def test_http_request_uses_platform_identity_without_login_user(self, _local_request, _is_backend):
+        """无登录用户调用即使入参带 admin，HTTP 请求体与鉴权头也必须使用平台账号。"""
+        resource = DatabusCleansPost()
+        mock_response = mock.MagicMock()
+        mock_response.json.return_value = {
+            "result": True,
+            "data": {"result_table_id": "2_rt_a", "processing_id": "2_proc_a"},
+            "code": "1500200",
+            "message": "ok",
+            "errors": None,
+        }
+        mock_response.raise_for_status.return_value = None
+        mock_response.request.url = "http://bkbase.test"
+        resource.session.request = mock.Mock(return_value=mock_response)
+
+        with mock.patch("api.bk_base.default.bk_resource_settings.PLATFORM_AUTH_ENABLED", True), mock.patch(
+            "api.bk_base.default.bk_resource_settings.PLATFORM_AUTH_ACCESS_USERNAME", "platform_operator"
+        ), mock.patch("api.bk_base.default.bk_resource_settings.PLATFORM_AUTH_ACCESS_TOKEN", None):
+            result = resource.request({"bk_biz_id": 2, "raw_data_id": 10, "bk_username": "admin"})
+
+        self.assertEqual(result, {"result_table_id": "2_rt_a", "processing_id": "2_proc_a"})
+        kwargs = resource.session.request.call_args.kwargs
+        self.assertEqual(kwargs["json"]["bk_username"], "platform_operator")
+        self.assertNotEqual(kwargs["json"]["bk_username"], "admin")
+        auth = json.loads(kwargs["headers"]["x-bkapi-authorization"])
+        self.assertEqual(auth["bk_username"], "platform_operator")
+        self.assertNotEqual(auth["bk_username"], "admin")

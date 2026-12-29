@@ -45,22 +45,21 @@ class DatasetAndPullConfirmedTests(SimpleTestCase):
                 }
             ],
         }
+
+        def raw_row(name, storage):
+            return {"name": name, "alias": name, "type": storage, "permission_result": {"query": True}}
+
         self.pages = [
             {
                 "pages_num": 2,
                 "total": 101,
-                "list": [
-                    {"dataset_name": "11_test", "storage_type": "doris"},
-                    {"dataset_name": "11_test_suffix", "storage_type": "hdfs"},
-                ]
-                + [{"dataset_name": f"11_test_suffix_{index}", "storage_type": "hdfs"} for index in range(98)],
+                "list": [raw_row("11_test", "doris"), raw_row("11_test_suffix", "hdfs")]
+                + [raw_row(f"11_test_suffix_{index}", "hdfs") for index in range(98)],
             },
             {
                 "pages_num": 2,
                 "total": 101,
-                "list": [
-                    {"dataset_name": "11_test", "storage_type": "channel"},
-                ],
+                "list": [raw_row("11_test", "channel")],
             },
         ]
 
@@ -68,7 +67,7 @@ class DatasetAndPullConfirmedTests(SimpleTestCase):
         with mock.patch.object(
             metadata.api.bk_base_v4, "dataset_detail", return_value=self.detail
         ) as detail, mock.patch.object(
-            metadata.api.bk_base_v4, "dataset_list", side_effect=self.pages
+            metadata.api.bk_base_v4, "dataset_list_raw", side_effect=self.pages
         ) as listing, mock.patch.object(
             metadata.api.bk_base_v4, "result_table", side_effect=AssertionError("mcp called")
         ):

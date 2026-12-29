@@ -77,6 +77,7 @@
   import useRequest from '@/hooks/use-request';
 
   import { openAuditConfirm } from '@utils/assist/audit-confirm';
+  import { readRouteSystemId } from '@utils/assist';
 
   interface Props {
     canEditSystem: boolean;
@@ -186,7 +187,7 @@
   onMounted(() => {
     dropdownWidth.value = popoverTagRef.value?.offsetWidth ?? 'auto';
     fetchSystemDetail({
-      id: route.params.id,
+      id: readRouteSystemId(route),
     });
   });
 

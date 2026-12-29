@@ -27,12 +27,24 @@ from kafka import KafkaConsumer
 from core.kafka import KafkaRecordConsumer
 from services.web.analyze.constants import AUDIT_EVENT_QUEUE_TOPIC_PATTERN
 from services.web.risk.handlers.risk import RiskHandler
+from services.web.risk.observability import RiskEventProcessCounter
 
 
 class AuditEventKafkaRecordConsumer(KafkaRecordConsumer):
     def __init__(self, consumer: KafkaConsumer, timeout_ms: int, max_records: int, sleep_time: float, sleep_wait=True):
         super().__init__(consumer, timeout_ms, max_records, sleep_time, sleep_wait)
         self.eligible_strategy_ids = RiskHandler.fetch_eligible_strategy_ids()
+        self._process_counter = None
+
+    def process_poll_data(self, data: dict):
+        # 同一次 poll 的所有分区共享同一个计数器，处理完全部分区后统一上报一次
+        counter = RiskEventProcessCounter()
+        self._process_counter = counter
+        try:
+            super().process_poll_data(data)
+        finally:
+            self._process_counter = None
+            counter.flush()
 
     def process_records(self, records: list):
         if records:
@@ -47,7 +59,17 @@ class AuditEventKafkaRecordConsumer(KafkaRecordConsumer):
                 records[-1].offset,
             )
         self.eligible_strategy_ids = RiskHandler.fetch_eligible_strategy_ids()  # 更新 eligible_strategy_ids
-        super().process_records(records)
+        own_counter = self._process_counter is None
+        if own_counter:
+            # 未经过 poll 批次直接调用时，按本次记录列表单独聚合上报
+            self._process_counter = RiskEventProcessCounter()
+        counter = self._process_counter
+        try:
+            super().process_records(records)
+        finally:
+            if own_counter:
+                self._process_counter = None
+                counter.flush()
 
     def process_record(self, record):
         key_present = record.key is not None
@@ -73,7 +95,7 @@ class AuditEventKafkaRecordConsumer(KafkaRecordConsumer):
         )
         if isinstance(value, dict) and value.get('manual_event_id'):
             return
-        RiskHandler().generate_risk(value, self.eligible_strategy_ids)
+        RiskHandler().generate_risk(value, self.eligible_strategy_ids, counter=self._process_counter)
 
 
 class Command(BaseCommand):

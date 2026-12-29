@@ -15,6 +15,7 @@ from rest_framework.test import APIRequestFactory, force_authenticate
 from api.bk_base_v4.default import BkBaseV4Resource, CleanCreateRejected
 from apps.meta.models import System
 from apps.meta.utils.fields import STANDARD_FIELDS
+from apps.permission.handlers.actions import ActionEnum
 from services.web.bkbase import clean
 from services.web.bkbase.constants import BKBASE_V4_MAX_POLLS
 from services.web.bkbase.exceptions import BKBaseResourceMappingError
@@ -142,6 +143,18 @@ class CollectorCleanHttpRetryTests(TestCase):
         self.calls = []
         shared_table = ("47_shared", self.ref("ResultTable", "shared_rt"))
         self.enterContext(mock.patch.object(clean, "_shared_plugin_table", return_value=shared_table))
+        self.enterContext(mock.patch("apps.permission.handlers.drf.PermissionService.is_allowed", return_value=True))
+        self.enterContext(
+            mock.patch(
+                "services.web.databus.collector.views.resource.permission.batch_is_allowed",
+                return_value={
+                    str(self.collector.collector_config_id): {
+                        ActionEnum.VIEW_COLLECTION_BK_LOG.id: True,
+                        ActionEnum.MANAGE_COLLECTION_BK_LOG.id: True,
+                    }
+                },
+            )
+        )
         self.enterContext(mock.patch.object(BkBaseV4Resource, "build_header", return_value={}))
         self.enterContext(mock.patch.object(config_base, "system_snapshot_table", return_value=None))
         self.enterContext(mock.patch("requests.sessions.Session.request", side_effect=self.transport))

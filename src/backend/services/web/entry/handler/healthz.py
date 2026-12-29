@@ -26,6 +26,7 @@ from django.conf import settings
 from redis import StrictRedis
 
 from apps.exceptions import HealthzCheckFailed
+from apps.permission.handlers.backends import is_iam_v4_backend
 from services.web.bkbase import clean as bkbase_clean
 from services.web.databus.models import RedisConfig
 
@@ -142,7 +143,9 @@ class HealthzHandler(object):
             # 检查bk_cmsi
             self._check_api(api.bk_cmsi.get_msg_type),
             # 检查bk_iam
-            self._check_api(api.bk_iam.get_systems),
+            self._check_api(api.bk_iam_v4.list_system, page=1, page_size=1)
+            if is_iam_v4_backend()
+            else self._check_api(api.bk_iam.get_systems),
             # 检查bk_log
             self._check_api(api.bk_log.get_spaces_mine),
             # 检查bk_monitor
@@ -155,7 +158,7 @@ class HealthzHandler(object):
             self._check_api(api.user_manage.list_users),
         ]
         # 等待任务结束
-        loop.run_until_complete(asyncio.wait(tasks))
+        loop.run_until_complete(asyncio.gather(*tasks))
         loop.close()
 
     async def _check_api(self, func: callable, *args, **kwargs) -> None:

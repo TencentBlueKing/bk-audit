@@ -154,6 +154,7 @@
   import useRequest from '@/hooks/use-request';
 
   import { openAuditConfirm } from '@utils/assist/audit-confirm';
+  import { readRouteSystemId } from '@utils/assist';
 
   interface FormData {
     name: string;
@@ -240,7 +241,7 @@
           step: 2,
         },
         params: {
-          id: route.query.systemId as string,
+          id: readRouteSystemId(route),
         },
       });
     },
@@ -296,7 +297,7 @@
           if ('systemId' in route.query) {
             fetchSystemAuditStatusUpdate({
               ...formData,
-              system_id: route.query.systemId,
+              system_id: readRouteSystemId(route),
             });
           } else {
             if ('fromStep' in route.query) {
@@ -410,9 +411,8 @@
   watch(() => route, () => {
     window.changeConfirm = true;
 
-    const rawSystemId = route.query.systemId || route.params.id;
-    const systemId = Array.isArray(rawSystemId) ? rawSystemId[0] : rawSystemId;
-    if (systemId && systemId !== 'true') {
+    const systemId = readRouteSystemId(route);
+    if (systemId) {
       fetchSystemDetail({
         id: systemId,
       });

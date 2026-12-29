@@ -59,3 +59,5 @@ python manage.py celery worker -O fair -l info -Q celery,default -P gevent -c 4 
 | `BKAPP_CSRF_TRUSTED_ORIGINS` | 允许哪些跨源 Web 页面发起受 CSRF 保护的会话请求，Django 仍会校验令牌 |
 
 两项都用逗号分隔的完整 Origin，包括协议、主机和非默认端口，例如 `https://web.example.com,https://dev.example.com:8082`。跨源发起会话请求的 Web 入口应同时出现在两项配置中。正式环境只配置实际使用的 Web 来源，联调环境可额外配置本地调试来源。
+
+联调环境可单独设置 `BKAPP_TRUSTED_DEV_HOSTS=dev.example.com,local.example.com`。只填写可信的完整主机名，使用英文逗号分隔，不支持通配符或 IP。指定主机的 HTTPS 来源可使用任意端口（1–65535），同时适用于 CORS 和 DRF 会话接口的 CSRF Origin 校验。请确保这些端口上的服务均可信。Token 校验和 Django Admin 的 CSRF 策略保持不变。该配置默认关闭，正式环境请留空。

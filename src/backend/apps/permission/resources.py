@@ -18,14 +18,14 @@ to the current version of the project delivered to anyone in the future.
 
 from bk_resource import api
 from django.conf import settings
-from django.utils.translation import gettext, gettext_lazy
+from django.utils.translation import gettext_lazy
 
 from apps.audit.resources import AuditMixinResource
 from apps.meta.models import System
 from apps.permission.constants import IAMSystems
-from apps.permission.exceptions import GetSystemInfoError
 from apps.permission.handlers.actions import ActionEnum
 from apps.permission.handlers.auth import AuthHandler
+from apps.permission.handlers.backends import is_iam_v4_backend
 from apps.permission.handlers.permission import Permission
 from apps.permission.handlers.service import PermissionService
 from apps.permission.serializers import (
@@ -45,11 +45,16 @@ class SystemResource(IAM):
     name = gettext_lazy("获取IAM系统配置")
 
     def perform_request(self, validated_request_data: dict) -> any:
-        iam_client = Permission().get_iam_client()
-        ok, message, data = iam_client._client.query(settings.BK_IAM_SYSTEM_ID)
-        if not ok:
-            raise GetSystemInfoError(gettext("获取系统信息错误：%(message)s") % {"message": message})
-        return data
+        if not is_iam_v4_backend():
+            return Permission().get_system_info()
+
+        # 只查询公开模型字段，不能把 system_info 中的回调凭据透传给浏览器。
+        data = api.bk_iam_v4.retrieve_system(system_id=settings.BK_IAM_SYSTEM_ID, fields="resource_types,actions")
+        return {
+            "base_info": {"id": settings.BK_IAM_SYSTEM_ID, "name": settings.BK_IAM_SYSTEM_NAME},
+            "resource_types": data["resource_types"],
+            "actions": data["actions"],
+        }
 
 
 class CheckPermissionResource(IAM):

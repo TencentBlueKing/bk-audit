@@ -29,8 +29,9 @@
           v-model="localValue.processors"
           :check-result-map="checkResultMap"
           :disabled="!selectedSceneId"
-          :group-list="groupList"
-          :loading="isGroupLoading"
+          :group-list="personnelGroupList"
+          :name-list="groupList"
+          :loading="isPersonnelGroupLoading"
           :scene-id="selectedSceneId"
           @refresh="refreshGroupList" />
       </div>
@@ -42,8 +43,9 @@
           v-model="localValue.notice_users"
           :check-result-map="checkResultMap"
           :disabled="!selectedSceneId"
-          :group-list="groupList"
-          :loading="isGroupLoading"
+          :group-list="personnelGroupList"
+          :name-list="groupList"
+          :loading="isPersonnelGroupLoading"
           :scene-id="selectedSceneId"
           @refresh="refreshGroupList" />
       </div>
@@ -73,9 +75,31 @@
         v-model="localValue.confirmers"
         :check-result-map="checkResultMap"
         :disabled="!selectedSceneId"
+        :group-list="personnelGroupList"
+        :name-list="groupList"
+        :loading="isPersonnelGroupLoading"
+        :scene-id="selectedSceneId"
+        @refresh="refreshGroupList" />
+    </div>
+
+    <!-- 全局策略：处理时限挂在分派规则；场景配置仍在发现规则第二步 -->
+    <div class="form-section">
+      <risk-deadline
+        ref="deadlineRef"
+        v-model="deadlineValue"
+        :check-result-map="checkResultMap"
+        :group-disabled="!selectedSceneId"
         :group-list="groupList"
         :loading="isGroupLoading"
         :scene-id="selectedSceneId"
+        :cite-scene-id="citeSceneId"
+        :cite-basic-event-fields="citeBasicEventFields"
+        :cite-other-event-fields="citeOtherEventFields"
+        :cite-risk-fields="citeRiskFields"
+        :event-fields="eventFields"
+        :strategy-id="strategyId"
+        :upgrade-group-name="upgradeGroupName"
+        :variable-groups="variableGroups"
         @refresh="refreshGroupList" />
     </div>
   </div>
@@ -89,7 +113,28 @@
 
   import useRequest from '@/hooks/use-request';
 
+  import type { NoticeTemplateMap } from '@/components/notification-template/catalog';
+
+  import type { NoticeCiteField } from '@/components/notification-template/cite-fields';
+  import type { VariableGroup } from '../../step-bksec/variable-groups';
+  import RiskDeadline from '../../step-risk-rules/risk-deadline/index.vue';
   import NoticeGroupSelect from './notice-group-select.vue';
+
+  interface AssignDeadline {
+    deadlineEnabled: boolean;
+    deadlineValue: string | number;
+    deadlineUnit: string;
+    remindInterval: string | number;
+    remindUnit: string;
+    remindCount: string | number;
+    remindUnlimited: boolean;
+    upgradeEnabled: boolean;
+    upgradeDelay: string | number;
+    upgradeUnit: string;
+    upgradeGroupIds: Array<string | number>;
+    templateMode?: 'default' | 'custom';
+    noticeTemplates?: NoticeTemplateMap;
+  }
 
   interface RuleFields {
     scene_ids: Array<string | number>;
@@ -97,24 +142,112 @@
     notice_users: Array<string | number>;
     assign_mode: 'confirm' | 'direct';
     confirmers: Array<string | number>;
+    deadline?: AssignDeadline;
   }
 
   interface Props {
     modelValue: RuleFields;
     sceneOptions: Array<{ id: string | number; name: string }>;
+    variableGroups?: VariableGroup[];
+    citeRiskFields?: NoticeCiteField[];
+    citeBasicEventFields?: NoticeCiteField[];
+    citeOtherEventFields?: NoticeCiteField[];
+    strategyId?: string | number;
+    citeSceneId?: string | number;
+    eventFields?: string[];
   }
 
   interface Emits {
     (e: 'update:modelValue', value: RuleFields): void;
   }
 
-  const props = defineProps<Props>();
+  const deadlineRef = ref<{
+    confirmIfTemplateDirty: () => Promise<boolean>;
+    validateUpgradeGroup: () => boolean;
+    validateDeadlineNumbers: () => boolean;
+  } | null>(null);
+
+  const validateUpgradeGroup = () => deadlineRef.value?.validateUpgradeGroup() ?? true;
+  const validateDeadlineNumbers = () => deadlineRef.value?.validateDeadlineNumbers() ?? true;
+  const hasInvalidPersonnelGroup = () => {
+    const personnelIds = new Set((personnelGroupList.value || []).map(item => String(item.id)));
+    const allGroupIds = new Set((groupList.value || []).map(item => String(item.id)));
+    if (!personnelIds.size || !allGroupIds.size) {
+      return false;
+    }
+    const selected = [
+      ...(props.modelValue.processors || []),
+      ...(props.modelValue.notice_users || []),
+      ...(props.modelValue.confirmers || []),
+    ];
+    return selected.some(id => id !== '' && id !== null && id !== undefined
+      && allGroupIds.has(String(id))
+      && !personnelIds.has(String(id)));
+  };
+
+  const confirmIfTemplateDirty = async () => {
+    if (!deadlineRef.value?.confirmIfTemplateDirty) {
+      return true;
+    }
+    return deadlineRef.value.confirmIfTemplateDirty();
+  };
+
+  defineExpose({
+    confirmIfTemplateDirty,
+    validateUpgradeGroup,
+    validateDeadlineNumbers,
+    hasInvalidPersonnelGroup,
+  });
+
+  const emptyDeadline = (): AssignDeadline => ({
+    deadlineEnabled: false,
+    deadlineValue: 7,
+    deadlineUnit: 'day',
+    remindInterval: 1,
+    remindUnit: 'day',
+    remindCount: 7,
+    remindUnlimited: false,
+    upgradeEnabled: false,
+    upgradeDelay: 14,
+    upgradeUnit: 'day',
+    upgradeGroupIds: [],
+    templateMode: 'default',
+  });
+
+  const props = withDefaults(defineProps<Props>(), {
+    variableGroups: () => [],
+    citeRiskFields: () => [],
+    citeBasicEventFields: () => [],
+    citeOtherEventFields: () => [],
+    strategyId: '',
+    citeSceneId: '',
+    eventFields: () => [],
+  });
   const emits = defineEmits<Emits>();
   const { t } = useI18n();
 
   const localValue = computed({
     get: () => props.modelValue,
     set: value => emits('update:modelValue', value),
+  });
+
+  const deadlineValue = computed({
+    get: () => props.modelValue.deadline ?? emptyDeadline(),
+    set: (deadline: AssignDeadline) => {
+      emits('update:modelValue', {
+        ...props.modelValue,
+        deadline,
+      });
+    },
+  });
+
+  const upgradeGroupName = computed(() => {
+    const ids = deadlineValue.value.upgradeGroupIds ?? [];
+    if (!ids.length) return '';
+    return ids
+      .map(id => groupList.value.find((item: { id: string | number }) => String(item.id) === String(id))?.name)
+      .filter(Boolean)
+      .join('、');
   });
 
   const selectedSceneId = computed({
@@ -138,6 +271,14 @@
   });
 
   const {
+    loading: isPersonnelGroupLoading,
+    data: personnelGroupList,
+    run: fetchPersonnelGroupList,
+  } = useRequest(NoticeManageService.fetchGroupSelectList, {
+    defaultValue: [],
+  });
+
+  const {
     run: fetchPermissionCheck,
   } = useRequest(IamManageService.check, {
     defaultValue: {},
@@ -153,10 +294,12 @@
   const loadSceneRelatedData = (sceneId: string | number | '') => {
     if (!hasSceneId(sceneId)) {
       groupList.value = [];
+      personnelGroupList.value = [];
       checkResultMap.value = {};
       return;
     }
     fetchGroupList({ scene_id: sceneId });
+    fetchPersonnelGroupList({ scene_id: sceneId, exclude_email_only: true });
     fetchPermissionCheck({
       action_ids: 'list_notice_group_v2,create_notice_group_v2',
       resources: sceneId,
@@ -166,7 +309,23 @@
   const refreshGroupList = () => {
     if (!selectedSceneId.value) return;
     groupList.value = [];
+    personnelGroupList.value = [];
     fetchGroupList({ scene_id: selectedSceneId.value });
+    fetchPersonnelGroupList({ scene_id: selectedSceneId.value, exclude_email_only: true });
+  };
+
+  const clearSceneDependentFields = () => {
+    const deadline = {
+      ...(props.modelValue.deadline ?? emptyDeadline()),
+      upgradeGroupIds: [] as Array<string | number>,
+    };
+    emits('update:modelValue', {
+      ...props.modelValue,
+      processors: [],
+      notice_users: [],
+      confirmers: [],
+      deadline,
+    });
   };
 
   watch(
@@ -174,15 +333,11 @@
     (sceneId, prevSceneId) => {
       if (!hasSceneId(sceneId)) {
         groupList.value = [];
+        personnelGroupList.value = [];
         checkResultMap.value = {};
         // 用户清空场景时，通知组一并清空；编辑回填（prev 为空）不能清
         if (hasSceneId(prevSceneId)) {
-          emits('update:modelValue', {
-            ...props.modelValue,
-            processors: [],
-            notice_users: [],
-            confirmers: [],
-          });
+          clearSceneDependentFields();
         }
         return;
       }
@@ -192,12 +347,7 @@
         return;
       }
       if (`${sceneId}` !== `${prevSceneId}`) {
-        emits('update:modelValue', {
-          ...props.modelValue,
-          processors: [],
-          notice_users: [],
-          confirmers: [],
-        });
+        clearSceneDependentFields();
       }
     },
     { immediate: true },

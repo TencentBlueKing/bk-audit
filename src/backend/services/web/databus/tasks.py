@@ -42,6 +42,7 @@ from api.bk_monitor.constants import BKMONITOR_METRIC_MAX_BATCH_SIZE
 from apps.exceptions import CoreException
 from apps.meta.constants import ConfigLevelChoices
 from apps.meta.models import GlobalMetaConfig, ResourceType, System
+from apps.meta.utils.builtin_assets import get_builtin_asset_system_id
 from apps.notice.handlers import ErrorMsgHandler
 from apps.permission.handlers.resource_types import ResourceEnum, ResourceTypeMeta
 from core.lock import lock
@@ -435,7 +436,11 @@ def create_api_push_etl(collector_config_id: int):
             logger.info("[CreateApiPushEtlSuccess] Retry => %s; Collector => %s", retry, collector.collector_config_id)
         except Exception as err:  # NOCC:broad-except(需要处理所有错误)
             logger.exception(
-                "[CreateApiPushEtlError] Retry => %s; Error => %s; Detail %s;", retry, str(err), traceback.format_exc()
+                "[CreateApiPushEtlError] Collector => %s; Retry => %s; Error => %s; Detail %s;",
+                collector.collector_config_id,
+                retry,
+                str(err),
+                traceback.format_exc(),
             )
             if isinstance(err, APIRequestError):
                 time.sleep(API_PUSH_ETL_RETRY_WAIT_TIME)
@@ -726,7 +731,7 @@ def sync_asset_bkbase_rt_ids():
 
         snapshot: Optional[Snapshot] = (
             Snapshot.objects.filter(
-                system_id=resource_cls.system_id,
+                system_id=get_builtin_asset_system_id(),
                 resource_type_id=resource_cls.id,
                 status=SnapshotRunningStatus.RUNNING.value,
                 bkbase_data_id__isnull=False,
@@ -927,7 +932,7 @@ def report_asset_sync_count():
                 "target": f"{stat.system_id}_{stat.resource_type_id}",
                 "metrics": {
                     "asset_sync_check_failed": 0 if stat.result else 1,
-                    "http_pull_count": stat.http_pull_count,
+                    "asset_sync_check_pull_count": stat.http_pull_count,
                 },
                 "dimension": {
                     "system_id": stat.system_id,

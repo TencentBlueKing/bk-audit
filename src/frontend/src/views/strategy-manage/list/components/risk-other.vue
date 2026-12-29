@@ -80,6 +80,30 @@
               <span v-else>--</span>
             </div>
           </div>
+          <div class="rule-field-row">
+            <span class="rule-field-label">{{ t('风险处理时限') }}:</span>
+            <span class="rule-field-value">
+              <span
+                v-if="!rule.deadline.enabled"
+                class="rule-disabled-tag">{{ t('未启用') }}</span>
+              <template v-else>{{ rule.deadline.valueText }}</template>
+            </span>
+          </div>
+          <template v-if="rule.deadline.enabled">
+            <div class="rule-field-row">
+              <span class="rule-field-label">{{ t('超时催单') }}:</span>
+              <span class="rule-field-value">{{ rule.deadline.remindText }}</span>
+            </div>
+            <div class="rule-field-row">
+              <span class="rule-field-label">{{ t('风险升级通知') }}:</span>
+              <span class="rule-field-value">
+                <span
+                  v-if="!rule.deadline.upgradeEnabled"
+                  class="rule-disabled-tag">{{ t('未启用') }}</span>
+                <template v-else>{{ rule.upgradeText }}</template>
+              </span>
+            </div>
+          </template>
         </div>
       </div>
     </template>
@@ -174,12 +198,18 @@
     noticeGroupNameMap.value = map;
   };
 
-  const displayRulesWithTags = computed(() => displayRules.value.map(rule => ({
-    ...rule,
-    processorTags: resolveNoticeGroupTags(rule.processors, noticeGroupNameMap.value),
-    followerTags: resolveNoticeGroupTags(rule.followers, noticeGroupNameMap.value),
-    confirmerTags: resolveNoticeGroupTags(rule.confirmers, noticeGroupNameMap.value),
-  })));
+  const displayRulesWithTags = computed(() => displayRules.value.map((rule) => {
+    const upgradeNames = resolveNoticeGroupTags(rule.deadline.upgradeGroupIds, noticeGroupNameMap.value)
+      .map(item => item.name)
+      .join('、');
+    return {
+      ...rule,
+      processorTags: resolveNoticeGroupTags(rule.processors, noticeGroupNameMap.value),
+      followerTags: resolveNoticeGroupTags(rule.followers, noticeGroupNameMap.value),
+      confirmerTags: resolveNoticeGroupTags(rule.confirmers, noticeGroupNameMap.value),
+      upgradeText: `${rule.deadline.upgradeLead}「${upgradeNames || '--'}」`,
+    };
+  }));
 
   watch(displayRules, loadNoticeGroupNames, { immediate: true, deep: true });
 
@@ -257,6 +287,18 @@
 
   .notice-group-tag {
     margin: 0 var(--bk-theme-space-4) var(--bk-theme-space-4) 0;
+  }
+
+  .rule-disabled-tag {
+    display: inline-flex;
+    align-items: center;
+    height: 22px;
+    padding: 0 var(--bk-theme-space-8);
+    font-size: var(--bk-theme-font-size-sm);
+    line-height: var(--bk-theme-line-height-sm);
+    color: var(--bk-theme-text-default);
+    background: var(--bk-theme-surface-soft);
+    border-radius: var(--bk-theme-tag-radius);
   }
 
   .risk-dispatch-rules-empty {

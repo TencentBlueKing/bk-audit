@@ -28,6 +28,7 @@ from django.db.models import QuerySet
 
 from apps.meta.models import System, Tag
 from apps.permission.handlers.actions import ActionEnum, ActionMeta, get_action_by_id
+from apps.permission.handlers.backends import is_iam_v4_backend
 from apps.permission.handlers.permission import Permission
 from apps.permission.handlers.resource_types import ResourceEnum
 from apps.permission.handlers.service import PermissionService
@@ -98,17 +99,17 @@ class DeptFilter(DataFilter):
             if departments:
                 authed_dept.add(departments[0]["full_name"])
 
-        # [V3-only] VIEW_PANEL + bk_usermgr:department 跨系统资源暂不支持 V4，
-        # 等待 IAM V4 跨系统资源方案后迁移。
-        permission = Permission(username)
-        request = permission.make_request(action=get_action_by_id(ActionEnum.VIEW_PANEL), resources=[])
-        policies = permission.iam_client._do_policy_query(request)
-        if policies:
-            try:
-                result = DeptConvertor().convert(policies)
-                authed_dept = authed_dept.union(set(result.value))
-            except VisionPermissionInvalid as err:
-                logger.warning("[%s] %s", str(err), policies)
+        # V4 暂不支持跨系统部门策略，只保留用户所属部门。
+        if not is_iam_v4_backend():
+            permission = Permission(username)
+            request = permission.make_request(action=get_action_by_id(ActionEnum.VIEW_PANEL), resources=[])
+            policies = permission.iam_client._do_policy_query(request)
+            if policies:
+                try:
+                    result = DeptConvertor().convert(policies)
+                    authed_dept = authed_dept.union(set(result.value))
+                except VisionPermissionInvalid as err:
+                    logger.warning("[%s] %s", str(err), policies)
 
         data = [{"label": dept, "value": dept} for dept in authed_dept]
         data.sort(key=lambda item: item["label"])

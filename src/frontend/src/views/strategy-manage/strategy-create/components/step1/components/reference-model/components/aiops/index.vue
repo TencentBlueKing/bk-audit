@@ -62,7 +62,7 @@
       </collapse-panel>
 
       <collapse-panel
-        v-if="stepMode === 'rules'"
+        v-if="stepMode === 'rules' || stepMode === 'rules-only'"
         :is-active="isActive"
         :label="t('方案参数')"
         style="margin-bottom: 14px;">
@@ -180,7 +180,7 @@
   interface Props {
     controlDetail: ControlModel;
     triggerError?: boolean,
-    stepMode?: 'basic' | 'rules',
+    stepMode?: 'basic' | 'rules' | 'rules-only',
   }
 
   const props = withDefaults(defineProps<Props>(), {
@@ -340,7 +340,8 @@
       if (props.stepMode === 'basic') {
         return comRef.value?.getValue?.() ?? Promise.resolve();
       }
-      if (!props.controlDetail.variable_config.parameter.length) {
+      const parameters = props.controlDetail?.variable_config?.parameter || [];
+      if (!parameters.length || !paramenterRef.value?.getValue) {
         return Promise.resolve();
       }
       return paramenterRef.value.getValue();
@@ -368,7 +369,8 @@
       return comRef.value.getFields();
     },
     getParamenterFields() {
-      if (!props.controlDetail.variable_config.parameter.length) {
+      const parameters = props.controlDetail?.variable_config?.parameter || [];
+      if (!parameters.length || !paramenterRef.value?.getFields) {
         return [];
       }
       return paramenterRef.value.getFields();

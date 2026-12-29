@@ -25,6 +25,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from core.observability import start_observation_span
+from services.web.risk.handlers.event_provider_sql import RiskEventAggregateSqlBuilder
 from services.web.risk.report.providers import (
     EventProvider,
     Provider,
@@ -42,6 +43,21 @@ from .constants import (
     SIMPLE_TEMPLATE,
     TEST_TEMPLATE,
 )
+
+# 事件结果表 ID 由全局配置读取，测试库未配置时为空；表名需满足标识符白名单，
+# 故此处提供符合真实形态的结果表 ID（查询接口本身由 mock 接管）。
+MOCK_EVENT_RT_ID = "591_bkaudit_event.doris"
+
+
+def _start_event_rt_id_patch():
+    """固定事件结果表 ID，返回已启动的 patcher（由调用方 addCleanup 停止）。"""
+    patcher = mock.patch.object(
+        RiskEventAggregateSqlBuilder,
+        "get_rt_id",
+        return_value=MOCK_EVENT_RT_ID,
+    )
+    patcher.start()
+    return patcher
 
 
 def create_event_provider_with_mock_api(
@@ -159,6 +175,10 @@ def mock_bkbase_query(events: list[dict]):
 
 class TestEventProviderWithMockAPI(TestCase):
     """测试 EventProvider（使用 mock API）"""
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(_start_event_rt_id_patch().stop)
 
     @mock.patch("services.web.risk.report.providers.api.bk_base.query_sync")
     def test_first_aggregation(self, mock_query):
@@ -420,6 +440,10 @@ class TestTemplateParser(TestCase):
 class TestRenderTemplate(TestCase):
     """测试render_template函数"""
 
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(_start_event_rt_id_patch().stop)
+
     def test_render_simple_variables(self):
         """测试渲染简单变量（无Provider调用）"""
         from services.web.risk.report.renderer import _render_template
@@ -565,6 +589,64 @@ class TestRenderTemplate(TestCase):
         self.assertIn("OK", result)
         self.assertIn("RETRY_OK", result)
         self.assertEqual(calls["ok"], 1)
+        self.assertEqual(calls["retry"], 2)
+
+    def test_render_template_checkpoint_version_mismatch_invalidates_cache(self):
+        """checkpoint_version 变化时应丢弃旧断点并重新执行所有变量。"""
+        from uuid import uuid4
+
+        from django.core.cache import cache
+
+        from api.bk_plugins_ai_agent.exceptions import AgentRateLimited
+        from api.constants import AIAgentCode
+        from services.web.risk.report.providers import AIProvider
+        from services.web.risk.report.renderer import _checkpoint_cache_key
+
+        calls = {"ok": 0, "retry": 0}
+
+        def ai_executor(prompt: str) -> str:
+            if "PROMPT_OK" in prompt:
+                calls["ok"] += 1
+                return f"OK_{calls['ok']}"
+            calls["retry"] += 1
+            if calls["retry"] == 1:
+                raise AgentRateLimited(AIAgentCode.AUDIT_REPORT)
+            return "RETRY_OK"
+
+        provider = AIProvider(
+            context={"risk_id": MOCK_RISK["risk_id"]},
+            ai_variables_config=[
+                {"name": "ai.ok", "prompt_template": "PROMPT_OK"},
+                {"name": "ai.retry", "prompt_template": "PROMPT_RETRY"},
+            ],
+            ai_executor=ai_executor,
+            enable_cache=False,
+        )
+        checkpoint_key = f"test-render-ver-{uuid4().hex}"
+        self.addCleanup(cache.delete, _checkpoint_cache_key(checkpoint_key))
+
+        with self.assertRaises(AgentRateLimited):
+            _render_template(
+                template="{{ ai.ok }}|{{ ai.retry }}",
+                providers=[provider],
+                variables={},
+                checkpoint_key=checkpoint_key,
+                checkpoint_version="v1",
+            )
+
+        # 版本号变更后应重跑 ai.ok 而非复用 OK_1
+        result = _render_template(
+            template="{{ ai.ok }}|{{ ai.retry }}",
+            providers=[provider],
+            variables={},
+            checkpoint_key=checkpoint_key,
+            checkpoint_version="v2",
+        )
+
+        self.assertIn("OK_2", result)
+        self.assertNotIn("OK_1", result)
+        self.assertIn("RETRY_OK", result)
+        self.assertEqual(calls["ok"], 2)
         self.assertEqual(calls["retry"], 2)
 
     def test_render_provider_thread_pool_preserves_otel_context(self):

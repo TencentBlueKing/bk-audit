@@ -69,3 +69,24 @@ class AIAgentTaskTest(SimpleTestCase):
             rate_limited_agent.pop_request()
 
         retry.assert_not_called()
+
+    @override_settings(
+        AI_AGENT_TASK_MAX_RETRIES=2,
+        AI_AGENT_TASK_RETRY_BASE_SECONDS=2,
+        AI_AGENT_TASK_RETRY_MAX_SECONDS=30,
+        AI_AGENT_TASK_RETRY_JITTER_SECONDS=0,
+        AI_AGENT_TASK_RETRY_DEADLINE_SECONDS=120,
+    )
+    def test_rate_limit_uses_independent_count_header_when_present(self):
+        """存在 ai_agent_retry_count 时不受其他业务重试推高的 request.retries 影响。"""
+        rate_limited_agent.push_request(id="task-id", retries=3, headers={"ai_agent_retry_count": 0})
+        try:
+            with mock.patch.object(rate_limited_agent, "retry", side_effect=Retry()) as retry:
+                with self.assertRaises(Retry):
+                    rate_limited_agent()
+        finally:
+            rate_limited_agent.pop_request()
+
+        self.assertEqual(retry.call_args.kwargs["countdown"], 2.0)
+        self.assertEqual(retry.call_args.kwargs["max_retries"], 4)
+        self.assertEqual(retry.call_args.kwargs["headers"]["ai_agent_retry_count"], 1)

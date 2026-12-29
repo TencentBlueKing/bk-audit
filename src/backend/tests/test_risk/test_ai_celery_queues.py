@@ -41,7 +41,6 @@ class TestAICeleryWorkloadRouting(TestCase):
             execute_system_selection,
             execute_log_search,
             generate_field_statistics,
-            render_risk_report,
         ):
             with self.subTest(task=task.name):
                 self.assertIn(getattr(task, "queue", None), {None, "celery", "default"})
@@ -54,6 +53,7 @@ class TestAICeleryWorkloadRouting(TestCase):
             generate_conversation_title,
             generate_log_analysis_title,
             render_ai_variable,
+            render_template,
             execute_log_analysis,
             generate_ai_statistics,
         ):
@@ -62,11 +62,12 @@ class TestAICeleryWorkloadRouting(TestCase):
                 self.assertIsNone(task.rate_limit)
                 self.assertIsInstance(task, AIAgentTask)
 
-    def test_single_risk_report_keeps_legacy_queue_and_rate_limit(self):
-        self.assertEqual(render_template.queue, AIWorkloadQueue.RISK_SINGLE)
-        self.assertEqual(render_template.rate_limit, settings.RISK_SINGLE_ANALYSE_TASK_RATE_LIMIT)
-        self.assertIsInstance(render_template, AIAgentTask)
-        self.assertNotEqual(generate_analyse_report.queue, render_template.queue)
+    def test_single_risk_auto_report_uses_dedicated_queue_and_rate_limit(self):
+        self.assertEqual(render_risk_report.queue, AIWorkloadQueue.RISK_SINGLE)
+        self.assertEqual(render_risk_report.rate_limit, settings.RISK_SINGLE_ANALYSE_TASK_RATE_LIMIT)
+        self.assertIsInstance(render_risk_report, AIAgentTask)
+        self.assertNotEqual(render_risk_report.queue, render_template.queue)
+        self.assertNotEqual(generate_analyse_report.queue, render_risk_report.queue)
 
     def test_app_desc_workers_consume_workload_queues(self):
         desc = yaml.safe_load(APP_DESC.read_text())

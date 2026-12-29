@@ -29,7 +29,8 @@ from iam.contrib.django.dispatcher.exceptions import KeywordTooShortException
 from iam.resource.utils import get_filter_obj, get_page_obj
 
 from apps.permission.constants import RESOURCE_PRECHECK_HEADER
-from apps.permission.handlers.backends import is_iam_v4_backend
+from apps.permission.handlers.backends import CallbackAuthUnavailable, is_iam_v4_backend
+from core.tenant import get_bk_tenant_id, normalize_tenant_id, use_multi_tenant_mode
 
 RESOURCE_CALLBACK_PROTOCOL_V3 = "v3"
 RESOURCE_CALLBACK_PROTOCOL_V4 = "v4"
@@ -122,48 +123,53 @@ class BkAuditResourceApiDispatcher(DjangoBasicResourceApiDispatcher):
 
         protocol = self._get_protocol()
 
-        # auth check
         auth = request.META.get("HTTP_AUTHORIZATION", "")
-        auth_allowed = self.iam.is_basic_auth_allowed(self.system, auth)
-
+        try:
+            auth_allowed = self.iam.is_resource_callback_auth_allowed(self.system, auth)
+        except CallbackAuthUnavailable:
+            logger.error("resource request(%s) could not load IAM callback credentials", request_id)
+            return self._fail_response(503, "IAM callback authentication unavailable", request_id, protocol)
         if not auth_allowed:
-            logger.error("resource request(%s) auth failed with auth param: %s", request_id, auth)
+            logger.error("resource request(%s) basic auth failed", request_id)
             return self._fail_response(401, "basic auth failed", request_id, protocol)
 
+        if (
+            protocol == RESOURCE_CALLBACK_PROTOCOL_V4
+            and use_multi_tenant_mode()
+            and normalize_tenant_id(request.META.get("HTTP_X_BK_TENANT_ID", "")) != get_bk_tenant_id()
+        ):
+            logger.warning("resource request(%s) rejected because tenant header does not match instance", request_id)
+            return self._fail_response(403, "tenant header does not match instance", request_id, protocol)
+
         if data is None:
-            logger.error("resource request(%s) failed with invalid body: %s", request_id, request.body)
+            logger.error("resource request(%s) failed with invalid body", request_id)
             return self._fail_response(400, "reqeust body is not a valid json", request_id, protocol)
 
         # check basic params
         method = data.get("method")
         resource_type = self._normalize_resource_type(data)
         if not (method and resource_type):
-            logger.error(
-                "resource request(%s) failed with invalid data: %s. method and resource type required",
-                request_id,
-                data,
-            )
+            logger.error("resource request(%s) missing method or resource type", request_id)
             return self._fail_response(400, "method and resource type is required field", request_id, protocol)
 
         # check resource type
         if resource_type not in self._provider:
-            logger.error("resource request(%s) failed with unsupported resource type: %s", request_id, resource_type)
+            logger.error("resource request(%s) failed with unsupported resource type", request_id)
             return self._fail_response(404, "unsupported resource type: {}".format(resource_type), request_id, protocol)
 
         data["type"] = resource_type
         try:
             data = self._normalize_request_data(data, protocol)
         except (TypeError, ValueError) as e:
-            logger.error("resource request(%s) failed with invalid page: %s", request_id, data.get("page"))
+            logger.error("resource request(%s) failed with invalid page", request_id)
             return self._fail_response(400, "invalid page: {}".format(e), request_id, protocol)
 
         # check method and process
         processor = getattr(self, "_dispatch_{}".format(method), None)
         if not processor:
-            logger.error("resource request(%s) failed with unsupported method: %s", request_id, method)
+            logger.error("resource request(%s) failed with unsupported method", request_id)
             return self._fail_response(404, "unsupported method: {}".format(method), request_id, protocol)
 
-        logger.info("resource request(%s) with filter: %s, page: %s", request_id, data.get("filter"), data.get("page"))
         request._bk_audit_fetch_precheck = (
             method == "fetch_instance_list" and request.headers.get(RESOURCE_PRECHECK_HEADER) == "1"
         )
@@ -174,15 +180,19 @@ class BkAuditResourceApiDispatcher(DjangoBasicResourceApiDispatcher):
         except KeywordTooShortException as e:
             response = fail_response(406, str(e), request_id)
         except Exception as e:  # NOCC:broad-except(需要处理所有错误)
-            logger.exception("resource request(%s) failed with exception: %s", request_id, e)
+            logger.error("resource request(%s) failed: %s", request_id, type(e).__name__)
             response = fail_response(500, str(e), request_id)
 
         response = self._format_response(response, protocol)
 
+        # 回调含系统凭据和用户资源信息，仅记录路由及处理结果。
         logger.info(
-            f"[IAMResource] RequestData => {data}; "
-            f"ResponseData => {response.content.decode('utf-8')}; "
-            f"RequestID => {request_id}"
+            "[IAMResource] request_id=%s protocol=%s method=%s resource_type=%s status=%s",
+            request_id,
+            protocol,
+            method,
+            resource_type,
+            response.status_code,
         )
         return response
 

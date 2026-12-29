@@ -77,6 +77,33 @@
       </div>
     </div>
 
+    <!-- 平台设置 -->
+    <div class="side-group">
+      <div
+        class="side-group-header"
+        @click="toggleGroup('platformSetting')">
+        <audit-icon
+          class="side-group-icon"
+          type="setting" />
+        <span class="side-group-name">{{ t('平台设置') }}</span>
+        <audit-icon
+          class="side-group-arrow"
+          :class="{ expanded: expandedGroups.includes('platformSetting') }"
+          type="angle-line-down" />
+      </div>
+      <div
+        v-show="expandedGroups.includes('platformSetting')"
+        class="side-group-children">
+        <audit-menu-item
+          :class="{ active: currentRoute === 'platformNotificationSetting' }"
+          index="platformNotificationSetting"
+          @click="handleMenuClick('platformNotificationSetting')">
+          <span class="side-child-dot" />
+          {{ t('通知设置') }}
+        </audit-menu-item>
+      </div>
+    </div>
+
     <!-- 数据管理 -->
     <div class="side-group">
       <div
@@ -121,7 +148,7 @@
   const currentRoute = computed(() => route.name as string);
 
   // 展开的分组列表
-  const expandedGroups = ref<string[]>(['resourceManage', 'dataManage']);
+  const expandedGroups = ref<string[]>(['resourceManage', 'dataManage', 'platformSetting']);
 
   // 切换分组展开/收起
   const toggleGroup = (groupId: string) => {
@@ -151,6 +178,7 @@
     platformStrategyUpgrade: 'resourceManage',
     storageManage: 'dataManage',
     storageList: 'dataManage',
+    platformNotificationSetting: 'platformSetting',
   };
 
   // 监听路由变化，自动展开对应分组

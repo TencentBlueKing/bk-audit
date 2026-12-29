@@ -98,6 +98,21 @@ class DatasetListRequestSerializer(serializers.Serializer):
     dataset_name = serializers.CharField(required=False)
 
 
+class DatasetListRawRequestSerializer(serializers.Serializer):
+    """项目原始数据集读取；page/page_size 任一非空开启分页，permissions 非空附带操作判断结果。"""
+
+    tenant = serializers.CharField()
+    namespace = serializers.CharField()
+    page = serializers.IntegerField(min_value=1, required=False, allow_null=True, default=None)
+    page_size = serializers.IntegerField(min_value=1, allow_null=True, required=False, default=None)
+    permissions = serializers.ListField(child=serializers.CharField(), required=False, allow_null=True, default=None)
+
+    def to_internal_value(self, data):
+        """剔除未设置的 None 字段，避免发出 page/page_size/permissions: null；显式空列表仍保留。"""
+        validated = super().to_internal_value(data)
+        return {key: value for key, value in validated.items() if value is not None}
+
+
 class PayloadResponseSerializer(ObjectResponseSerializer):
     """部分MCP及列表API直接返回数组；不猜测未定义包装字段。"""
 

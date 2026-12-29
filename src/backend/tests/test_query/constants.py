@@ -30,7 +30,6 @@ from apps.permission.handlers.actions import ActionMeta
 from services.web.common.constants import ScopeType
 from services.web.query.constants import COLLECT_SEARCH_CONFIG, DATE_FORMAT
 from services.web.query.constants import DEFAULT_TIMEDELTA as _DEFAULT_TIMEDELTA
-from tests.test_databus.collector_plugin.constants import INDEX_SET_ID as _INDEX_SET_ID
 from tests.test_databus.collector_plugin.constants import PLUGIN_DATA as _PLUGIN_DATA
 from tests.test_databus.collector_plugin.constants import PLUGIN_RESULT_TABLE
 
@@ -74,7 +73,6 @@ SEARCH_PARAMS = {
     "sort_list": "",
     "page": PAGE,
     "page_size": PAGE_SIZE,
-    "index_set_id": _INDEX_SET_ID,
 }
 SEARCH_DATA = {
     "page": PAGE,

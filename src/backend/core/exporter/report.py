@@ -185,6 +185,15 @@ class ReportExportError(RuntimeError):
     """报告 PDF 渲染失败；业务层负责映射自己的错误码。"""
 
 
+def build_report_resource_policy(*, allow_remote_images: bool):
+    """按需加载并构建报告 PDF 导出资源策略，供所有报告渲染入口复用。"""
+    from core.exporter.resource_policy import (
+        build_report_resource_policy as _build_policy,
+    )
+
+    return _build_policy(allow_remote_images=allow_remote_images)
+
+
 class ReportDocumentExporter:
     """统一字体、段落、表格和资源策略的报告导出器，不写文件或改正文。"""
 
@@ -260,16 +269,24 @@ pre {{ white-space: pre; }}
         """按需加载 PDF 排版依赖，普通接口和 Markdown 下载不初始化渲染库。"""
         from core.exporter.pdf import render_report_pdf
 
-        return render_report_pdf(html_document, self._resolve_pdf_resource)
+        return render_report_pdf(
+            html_document,
+            self._resolve_pdf_resource,
+            resource_policy=build_report_resource_policy(allow_remote_images=self.allow_remote_images),
+        )
 
     def _resolve_pdf_resource(self, uri: str, rel: str | None) -> str:
-        """只读配置字体和有效内嵌图片；风险报告显式保留既有远程图片能力。"""
+        """只读配置字体和有效内嵌图片；远程图片仅允许 HTTPS，由渲染资源策略统一管控。"""
         uri = uri or ""
         font_paths = [settings.PDF_CJK_FONT_PATH, settings.PDF_CJK_BOLD_FONT_PATH]
         for path in filter(None, font_paths):
             if os.path.realpath(uri) == os.path.realpath(path):
                 return path if os.path.isfile(path) else self._BLOCKED_PDF_RESOURCE_URI
-        if self.allow_remote_images and urlparse(uri).scheme in {"http", "https"}:
+        try:
+            scheme = urlparse(uri).scheme.lower()
+        except ValueError:
+            scheme = ""
+        if self.allow_remote_images and scheme == "https":
             return uri
         match = _DATA_IMAGE_PATTERN.fullmatch(uri)
         if match:

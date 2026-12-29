@@ -2176,10 +2176,13 @@ class AIOPSConfigSerializer(serializers.Serializer):
 class ListTablesRequestSerializer(serializers.Serializer):
     """
     List Tables
+
+    V4 直接返回结果表；bkbase_namespace 作为 dataset_list_raw 的路径项目名，bk_biz_id 已不参与业务层级。
     """
 
     table_type = serializers.ChoiceField(label=gettext_lazy("Table Type"), choices=ListTableType.choices)
     namespace = serializers.CharField(label=gettext_lazy("Namespace"), required=False)
+    bkbase_namespace = serializers.RegexField(r"^[A-Za-z0-9_-]+$", required=False)
     scene_id = serializers.CharField(
         label=gettext_lazy("Scene ID"),
         required=False,
@@ -2222,12 +2225,34 @@ class GetRTMetaRequestSerializer(serializers.Serializer):
 
 
 class GetRTLastDataRequestSerializer(serializers.Serializer):
-    """
-    Get RT Last Data
-    """
+    namespace = serializers.CharField(max_length=32)
+    table_id = serializers.RegexField(r"\A[A-Za-z0-9_]+\Z", max_length=255, label=gettext_lazy("Table ID"))
+    limit = serializers.IntegerField(label=gettext_lazy("Limit"), required=False, default=5, min_value=1, max_value=100)
+    preview_context = serializers.ChoiceField(choices=["strategy", "link_table"])
+    binding_type = serializers.ChoiceField(choices=[BindingType.SCENE_BINDING, BindingType.PLATFORM_BINDING])
+    scene_id = serializers.IntegerField(required=False, min_value=1)
+    strategy_id = serializers.IntegerField(required=False, min_value=1)
+    # 联表和权限绑定按原始字符串存储 UID，仅校验格式，避免 UUID 转字符串时补入连字符。
+    link_table_uid = serializers.CharField(
+        required=False, max_length=64, validators=[serializers.UUIDField().run_validation]
+    )
+    link_table_version = serializers.IntegerField(required=False, min_value=1)
+    table_type = serializers.ChoiceField(choices=LinkTableTableType.choices)
+    system_ids = serializers.CharField(required=False, max_length=8192)
 
-    table_id = serializers.CharField(label=gettext_lazy("Table ID"))
-    limit = serializers.IntegerField(label=gettext_lazy("Limit"), required=False, default=5)
+    def validate(self, attrs):
+        platform = attrs["binding_type"] == BindingType.PLATFORM_BINDING
+        strategy = attrs["preview_context"] == "strategy"
+        link_uid = attrs.get("link_table_uid")
+        link_version = attrs.get("link_table_version")
+        if platform and (not strategy or attrs.get("scene_id")):
+            raise serializers.ValidationError(gettext_lazy("Invalid platform preview context"))
+        if not strategy and (attrs.get("strategy_id") or link_version):
+            raise serializers.ValidationError(gettext_lazy("Invalid link table preview context"))
+        if strategy and bool(link_uid) != bool(link_version):
+            raise serializers.ValidationError(gettext_lazy("Link table preview requires both UID and version"))
+        attrs["system_ids"] = attrs["system_ids"].split(",") if "system_ids" in attrs else []
+        return attrs
 
 
 class BulkGetRTFieldsRequestSerializer(serializers.Serializer):

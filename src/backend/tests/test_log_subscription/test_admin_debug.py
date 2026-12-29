@@ -3,7 +3,8 @@
 日志订阅 Admin 调试界面测试
 """
 
-from django.test import TestCase
+from django.template.loader import get_template
+from django.test import SimpleTestCase, TestCase
 from django.urls import reverse
 
 from services.web.log_subscription.models import (
@@ -155,3 +156,16 @@ class LogSubscriptionAdminDebugTest(TestCase):
 
         self.assertIn("condition", str(context.exception))
         self.assertIn("必须筛选字段", str(context.exception))
+
+
+class LogSubscriptionPreviewRenderingTest(SimpleTestCase):
+    """调试页的提示信息和查询结果按文本展示，不拼接成 HTML
+
+    列名、单元格和错误信息的内容来自外部数据，页面脚本不能把它们当作 HTML 解析。
+    测试环境没有 JS 引擎，这里检查模板源码里没有 innerHTML；实际显示由手动验证覆盖。
+    """
+
+    def test_page_script_does_not_use_inner_html(self):
+        """测试：调试页脚本不使用 innerHTML，动态内容只能按文本显示"""
+        source = get_template("admin/log_subscription/preview_sql.html").template.source
+        self.assertNotIn("innerHTML", source)

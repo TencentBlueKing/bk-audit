@@ -19,6 +19,8 @@ from typing import Any
 
 from pypika.queries import QueryBuilder, Table
 
+from core.sql.builder.identifiers import validate_table_name
+
 
 class BKBaseQueryBuilder(QueryBuilder):
     """
@@ -31,9 +33,21 @@ class BKBaseQueryBuilder(QueryBuilder):
 class BkBaseTable(Table):
     """
     数据平台表
+
+    表名裸拼进入 FROM 子句（quote_char=None），因此必须白名单校验。
+    内部构造的派生表（子查询字符串）须显式声明 raw_sql=True 豁免，
+    该开关不暴露给任何请求参数。
     """
 
+    def __init__(self, name: str, *args: Any, raw_sql: bool = False, **kwargs: Any) -> None:
+        super().__init__(name, *args, **kwargs)
+        self._raw_sql = raw_sql
+
     def get_sql(self, **kwargs: Any) -> str:
+        # 注意：Table.name 是 pypika 的属性代理（返回 Field 对象），
+        # 真实表名在 _table_name，必须用它校验。
+        if not self._raw_sql:
+            validate_table_name(self._table_name)
         kwargs["quote_char"] = None
         kwargs["alias_quote_char"] = "`"
         return super().get_sql(**kwargs)

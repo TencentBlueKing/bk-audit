@@ -301,6 +301,9 @@
     activeItemId.value = activeItemId.value === id ? '' : id;
     router.push({
       name: 'systemAccessSteps',
+      params: {
+        id,
+      },
       query: {
         step: '1',
         showModelType: 'false',

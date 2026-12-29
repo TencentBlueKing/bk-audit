@@ -8,7 +8,14 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import SpanKind, StatusCode
 
-from core.monitor import Event, Metric, MetricDimension, MetricField
+from core.monitor import (
+    Event,
+    Metric,
+    MetricDimension,
+    MetricField,
+    report_event_to_bk_monitor,
+    report_metric_to_bk_monitor,
+)
 from core.observability import (
     OBSERVATION_METRIC_STATUS_SUCCESS,
     BKResourceAPIInstrumentor,
@@ -116,6 +123,23 @@ class TestMonitorPayloads(SimpleTestCase):
 
         self.assertIsNone(event.async_report())
         mock_delay.assert_called_once()
+
+    def test_monitor_tasks_ignore_result_and_inject_default_expires(self):
+        from celery import Task
+        from django.conf import settings
+
+        self.assertTrue(report_event_to_bk_monitor.ignore_result)
+        self.assertTrue(report_metric_to_bk_monitor.ignore_result)
+
+        with mock.patch.object(Task, "apply_async") as mock_super_apply:
+            report_event_to_bk_monitor.delay({"data": []})
+            self.assertEqual(mock_super_apply.call_args.kwargs["expires"], settings.MONITOR_EVENT_TASK_EXPIRES)
+
+            report_metric_to_bk_monitor.delay({"data": []})
+            self.assertEqual(mock_super_apply.call_args.kwargs["expires"], settings.MONITOR_METRIC_TASK_EXPIRES)
+
+            report_metric_to_bk_monitor.apply_async(args=({"data": []},), expires=42)
+            self.assertEqual(mock_super_apply.call_args.kwargs["expires"], 42)
 
 
 class TestObservationMetric(SimpleTestCase):

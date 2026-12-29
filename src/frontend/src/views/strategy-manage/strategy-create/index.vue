@@ -417,6 +417,8 @@
             risk_level: protocolForm.risk_level ?? 'HIGH',
             risk_hazard: protocolForm.risk_hazard ?? '',
             risk_guidance: protocolForm.risk_guidance ?? '',
+            processor: Array.isArray(d.processor_groups) ? [...d.processor_groups] : [],
+            follower: Array.isArray(d.notice_groups) ? [...d.notice_groups] : [],
           }],
         assign_rules: _.cloneDeep(protocolForm.assign_rules ?? []),
         default_assign_rule: _.cloneDeep(protocolForm.default_assign_rule ?? {}),

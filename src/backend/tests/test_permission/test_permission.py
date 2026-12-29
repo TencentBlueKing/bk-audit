@@ -99,5 +99,5 @@ class PermissionTest(TestCase):
         mock_list.assert_called_once_with(
             system_id="bk-audit",
             subject={"type": "user", "id": "admin"},
-            action_id=ActionEnum.LIST_RISK.id,
+            action_id=ActionEnum.VIEW_SCENE.id,
         )

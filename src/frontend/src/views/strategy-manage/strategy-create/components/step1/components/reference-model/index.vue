@@ -116,7 +116,7 @@
   }
   interface Props {
     editData: StrategyModel,
-    stepMode?: 'basic' | 'rules',
+    stepMode?: 'basic' | 'rules' | 'rules-only',
     parentFormData?: Record<string, any>,
   }
 
@@ -346,7 +346,7 @@
   watch(
     () => props.parentFormData,
     async (data) => {
-      if (props.stepMode !== 'rules' || !data?.control_id || !controlList.value.length) {
+      if (props.stepMode === 'basic' || !data?.control_id || !controlList.value.length) {
         return;
       }
       const controlItem = controlMap.value[data.control_id];
@@ -372,8 +372,11 @@
   defineExpose<Expose>({
     controlTypeId,
     getValue() {
-      const tastQueue = [planSelectRef.value.getValue()];
-      if (controlTypeId.value && controlTypeId.value !== 'BKM') {
+      const tastQueue = [];
+      if (planSelectRef.value?.getValue) {
+        tastQueue.push(planSelectRef.value.getValue());
+      }
+      if (controlTypeId.value && controlTypeId.value !== 'BKM' && comRef.value?.getValue) {
         tastQueue.push(comRef.value.getValue());
       }
       return Promise.all(tastQueue).then(() => Promise.resolve());
@@ -398,11 +401,11 @@
               fields,
             };
           }
-        } else {
+        } else if (comRef.value?.getParamenterFields) {
           params.configs.variable_config = comRef.value.getParamenterFields();
         }
       } else {
-        if (props.stepMode === 'rules') {
+        if (props.stepMode !== 'basic') {
           params.configs.algorithms = [formData.value.configs.algorithms];
           params.configs.agg_interval = aggInterval.value;
         }

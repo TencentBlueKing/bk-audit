@@ -131,12 +131,14 @@ class TestPermissionService(SimpleTestCase):
 
     @override_settings(IAM_PERMISSION_BACKEND="v4")
     @mock.patch("apps.permission.handlers.iam_v4.IAMV4Permission")
-    def test_v4_grant_creator_action_raises_by_default(self, mock_v4):
-        resource = mock.MagicMock()
-
-        PermissionService(username="admin").grant_creator_action(resource)
-
-        mock_v4.return_value.grant_creator_action.assert_called_once_with(resource, raise_exception=True)
+    @mock.patch("apps.permission.handlers.permission.Permission")
+    def test_v4_creation_does_not_grant_scene_admin(self, mock_v3, mock_v4):
+        service = PermissionService(username="creator")
+        for kind in ("strategy", "link_table", "notice_group"):
+            with self.subTest(kind=kind):
+                self.assertIsNone(service.grant_creator_action(Resource("bk-audit", kind, "200", {})))
+        mock_v3.assert_not_called()
+        mock_v4.assert_not_called()
 
 
 class TestPermissionServiceShadowResourceIds(SimpleTestCase):

@@ -16,6 +16,7 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 import uuid
+from unittest.mock import patch
 
 from django.test import TestCase
 
@@ -33,12 +34,38 @@ from services.web.log_subscription.models import (
 from services.web.log_subscription.resources.subscription import QueryLogSubscription
 from services.web.query.constants import TIMESTAMP_PARTITION_FIELD
 
+# Schema 白名单是 fail-closed 的：查询前必须读取数据源真实字段，
+# 单测不依赖 BKBase 远程调用，统一 mock 为覆盖测试用到的字段名。
+MOCK_SCHEMA_FIELDS = [
+    "dtEventTimeStamp",
+    "namespace",
+    "system_id",
+    "action_id",
+    "username",
+    "result_code",
+    "strategy_id",
+    "event_id",
+]
+
+
+def mock_schema_fields(*args, **kwargs):
+    """模拟 bkbase_metadata.get_rt_fields 返回值。"""
+    return [{"field_name": name} for name in MOCK_SCHEMA_FIELDS]
+
 
 class TestQueryLogSubscription(TestCase):
     """测试日志订阅查询"""
 
     def setUp(self):
         """准备测试数据"""
+        # Schema 白名单读取是 fail-closed 的，单测统一 mock 掉 BKBase 远程调用
+        self._schema_patcher = patch(
+            "services.web.log_subscription.resources.subscription.bkbase_metadata.get_rt_fields",
+            side_effect=mock_schema_fields,
+        )
+        self._schema_patcher.start()
+        self.addCleanup(self._schema_patcher.stop)
+
         # 创建数据源1：审计日志
         self.data_source_audit_log = LogDataSource.objects.create(
             source_id="audit_log",

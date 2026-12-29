@@ -27,8 +27,12 @@ from django.utils.translation import gettext_lazy
 from apps.bk_crypto.crypto import asymmetric_cipher
 from apps.exceptions import InitSystemDisabled, ParamsNotValid
 from apps.itsm.utils import is_itsm_v4_enabled
-from apps.meta.models import Field, GlobalMetaConfig
+from apps.meta.models import Field, GlobalMetaConfig, ResourceType, System
 from apps.meta.tasks import sync_iam_systems
+from apps.meta.utils.builtin_assets import (
+    BUILTIN_ASSET_RESOURCE_TYPES,
+    get_builtin_asset_system_id,
+)
 from apps.meta.utils.fields import STANDARD_FIELDS
 from apps.permission.handlers.resource_types import ResourceEnum, ResourceTypeMeta
 from core.kms import (
@@ -74,6 +78,7 @@ from services.web.entry.constants import (
     INIT_SNAPSHOT_FINISHED_KEY,
     INIT_SYSTEM_FINISHED_KEY,
     INIT_SYSTEM_RULE_AUDIT_FINISHED_KEY,
+    RUM_CONFIG_KEY,
     SDK_CONFIG_KEY,
     get_manual_event_strategy_config,
 )
@@ -329,6 +334,7 @@ class SystemInitHandler:
         self.init_doc_config()
         self.init_sdk_config()
         self.init_agent_config()
+        self.init_rum_config()
 
     def init_sdk_config(self):
         """
@@ -391,11 +397,66 @@ class SystemInitHandler:
         GlobalMetaConfig.set(AGENT_AUTH_KEY, serializer.validated_data)
         self.post_init(INIT_AGENT_CONFIG_FINISHED_KEY)
 
+    def init_rum_config(self):
+        """
+        每次初始化都覆盖 rum_config。
+
+        不写完成标记，这样重新执行可以更新采样率和地址，也能把已开启的环境切回关闭。
+        配置不完整或格式非法时写入 enabled=false，不中断 init_system。token 只留在环境变量里。
+        """
+        from services.web.entry.handler.entry import EntryHandler
+        from services.web.entry.rum import build_rum_meta_config
+
+        try:
+            config, notes = build_rum_meta_config(version=EntryHandler.get_version())
+        except Exception as err:  # NOCC:broad-except(配置构建失败时降级为关闭，避免阻断发布)
+            print(f"[InitRumConfig] BuildFailed type={type(err).__name__}")
+            config = {"enabled": False}
+            notes = ["build_failed"]
+        GlobalMetaConfig.set(RUM_CONFIG_KEY, config)
+        token_configured = bool(str(getattr(settings, "BKAPP_RUM_TOKEN", "") or "").strip())
+        print(
+            "[InitRumConfig] enabled={} token_configured={} notes={}".format(
+                config.get("enabled"), token_configured, ",".join(notes)
+            )
+        )
+
     def create_or_update_plugin_etl(self):
         """创建或更新采集入库"""
         print("[CreateOrUpdatePluginEtl] Start")
         create_or_update_plugin_etl()
         print("[CreateOrUpdatePluginEtl] Stop")
+
+    def _precheck_builtin_assets(self, system_id: str) -> None:
+        """切换本地资产身份前阻止自动迁移，并确认六类本地元数据已同步。"""
+        if system_id == settings.BK_IAM_SYSTEM_ID:
+            return
+        resource_type_ids = {asset.id for asset in BUILTIN_ASSET_RESOURCE_TYPES}
+        legacy_assets = list(
+            Snapshot.objects.filter(
+                system_id=settings.BK_IAM_SYSTEM_ID,
+                resource_type_id__in=resource_type_ids,
+                join_data_type=JoinDataType.ASSET.value,
+            ).values_list("resource_type_id", flat=True)
+        )
+        if legacy_assets:
+            raise ParamsNotValid(
+                message=(
+                    f"内置资产系统 ID 切换冲突：{settings.BK_IAM_SYSTEM_ID} 已登记资产 "
+                    f"{', '.join(sorted(legacy_assets))}，保留原快照和 RT；不自动迁移到 {system_id}"
+                )
+            )
+        if not System.objects.filter(system_id=system_id).exists():
+            raise ParamsNotValid(message=f"内置资产本地 System 缺失：{system_id}，请等待元数据同步后重试")
+        available = set(
+            ResourceType.objects.filter(system_id=system_id, resource_type_id__in=resource_type_ids).values_list(
+                "resource_type_id", flat=True
+            )
+        )
+        if missing := resource_type_ids - available:
+            raise ParamsNotValid(
+                message=f"内置资产本地 ResourceType 缺失：{system_id} [{', '.join(sorted(missing))}]，请等待元数据同步后重试"
+            )
 
     def init_asset(self):
         """
@@ -403,6 +464,8 @@ class SystemInitHandler:
         """
 
         print("[InitAsset] Start")
+        system_id = get_builtin_asset_system_id()
+        self._precheck_builtin_assets(system_id)
         status_map = GlobalMetaConfig.get(INIT_ASSET_FINISHED_KEY, default={})
         assets: Dict[Type[ResourceTypeMeta], Dict] = {
             ResourceEnum.RISK: {},
@@ -420,7 +483,7 @@ class SystemInitHandler:
             },
         }
         for asset, config in assets.items():
-            system_id, resource_type_id = asset.system_id, asset.id
+            resource_type_id = asset.id
             map_key = f"{system_id}-{resource_type_id}"
             if status_map.get(map_key):
                 continue
@@ -532,7 +595,7 @@ class SystemInitHandler:
         print("[InitSystemRuleAudit] Start")
         snapshot = (
             Snapshot.objects.filter(
-                system_id=ResourceEnum.MANUAL_EVENT.system_id,
+                system_id=get_builtin_asset_system_id(),
                 resource_type_id=ResourceEnum.MANUAL_EVENT.id,
                 bkbase_table_id__isnull=False,
                 join_data_type=JoinDataType.ASSET.value,

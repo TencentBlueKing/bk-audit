@@ -78,3 +78,16 @@ class FieldNotAllowed(LogSubscriptionException):
             allowed_fields=", ".join(allowed_fields),
         )
         super().__init__(message=message, *args, **kwargs)
+
+
+class NoAvailableFields(LogSubscriptionException):
+    """数据源允许返回的字段全部被黑名单过滤，无可用字段"""
+
+    MESSAGE = gettext_lazy("数据源 {source_id} 的允许字段均已被黑名单过滤，无可用字段")
+    STATUS_CODE = 400
+    ERROR_CODE = "005"
+
+    def __init__(self, source_id: str, *args, **kwargs):
+        self.source_id = source_id
+        message = self.MESSAGE.format(source_id=source_id)
+        super().__init__(message=message, *args, **kwargs)

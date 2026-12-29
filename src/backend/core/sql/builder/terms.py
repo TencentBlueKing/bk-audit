@@ -25,6 +25,7 @@ from pypika.terms import Field as _PypikaField
 from pypika.terms import Function, NodeT, Term, ValueWrapper
 from pypika.utils import builder, format_alias_sql, format_quotes
 
+from core.sql.builder.identifiers import quote_identifier, validate_identifier
 from core.sql.constants import DORIS_FIELD_KEY_QUOTE, FieldType
 from core.sql.model import Field, Table
 
@@ -32,7 +33,8 @@ from core.sql.model import Field, Table
 class PypikaField(_PypikaField):
     @classmethod
     def get_field(cls, table: Table, field: Field, *args, **kwargs) -> "PypikaField":
-        return cls(name=field.raw_name, table=table)
+        # raw_name 直接作为 SQL 标识符，必须白名单校验后才允许拼入
+        return cls(name=validate_identifier(field.raw_name), table=table)
 
 
 class MatchAllCriterion(Criterion):
@@ -85,7 +87,8 @@ class DorisField(PypikaField):
 
     @classmethod
     def get_field(cls, table: Table, field: Field, *args, **kwargs) -> "DorisField":
-        return cls(name=field.raw_name, table=field.table)
+        # raw_name 直接作为 SQL 标识符，必须白名单校验后才允许拼入
+        return cls(name=validate_identifier(field.raw_name), table=field.table)
 
     def match_all(self, arg: Union[list, tuple, set]) -> "MatchAllCriterion":
         return MatchAllCriterion(self, arg)
@@ -159,7 +162,8 @@ class DorisVariantField(DorisField):
         with_namespace = kwargs.pop("with_namespace", False)
         quote_char = kwargs.pop("quote_char", None)
 
-        field_sql = format_quotes(self.name, quote_char) + self.format_keys_quote()
+        # self.name 直接进入 SQL，须校验并转义（get_field 未覆盖直接构造的场景）
+        field_sql = quote_identifier(self.name, quote_char) + self.format_keys_quote()
 
         # Need to add namespace if the table has an alias
         if self.table and (with_namespace or self.table.alias):

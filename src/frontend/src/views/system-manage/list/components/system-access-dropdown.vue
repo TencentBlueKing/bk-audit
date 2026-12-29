@@ -264,6 +264,7 @@
       name: 'systemAccessSteps',
       // 从系统列表进入：保留侧栏，非全屏
       params: {
+        id: item.id,
         isShowSideBar: 'true',
       },
       query: {

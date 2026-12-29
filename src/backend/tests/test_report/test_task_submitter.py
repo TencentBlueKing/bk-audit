@@ -229,3 +229,29 @@ class TestSubmitRenderTask(TestCase):
         call_kwargs = mock_task.delay.call_args[1]
         ai_provider = next(p for p in call_kwargs["providers"] if isinstance(p, AIProvider))
         self.assertTrue(ai_provider.enable_cache)
+
+    @patch("services.web.risk.report.task_submitter._render_template")
+    def test_render_risk_report_content_calls_inline_renderer(self, mock_render_template):
+        """测试 render_risk_report_content 进程内直调 _render_template 并透传 checkpoint_key"""
+        from services.web.risk.report.task_submitter import render_risk_report_content
+
+        mock_render_template.return_value = "rendered report"
+        report_config = ReportConfig(
+            template="{{ ai.summary }}",
+            ai_variables=[AIVariableConfig(name="ai.summary", prompt_template="请总结风险")],
+        )
+
+        result = render_risk_report_content(
+            risk=self.risk,
+            report_config=report_config,
+            enable_cache=False,
+            checkpoint_key="ckpt-001",
+        )
+
+        self.assertEqual(result, "rendered report")
+        mock_render_template.assert_called_once()
+        call_kwargs = mock_render_template.call_args.kwargs
+        self.assertEqual(call_kwargs["template"], "{{ ai.summary }}")
+        self.assertEqual(call_kwargs["checkpoint_key"], "ckpt-001")
+        ai_provider = next(p for p in call_kwargs["providers"] if isinstance(p, AIProvider))
+        self.assertFalse(ai_provider.enable_cache)

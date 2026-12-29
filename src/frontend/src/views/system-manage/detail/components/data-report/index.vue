@@ -77,14 +77,14 @@
                       class="operation-icon">
                       <auth-component
                         action-id="edit_system"
-                        :resource="route.params.id">
+                        :resource="routeSystemId">
                         <audit-icon
                           :type="isHide?'view':'hide'"
                           @click.stop="() => isHide = !isHide" />
                       </auth-component>
                       <auth-component
                         action-id="edit_system"
-                        :resource="route.params.id">
+                        :resource="routeSystemId">
                         <audit-icon
                           v-bk-tooltips="t('复制')"
                          
@@ -362,6 +362,7 @@
   import {
     execCopy,
     getOffset,
+    readRouteSystemId,
   } from '@utils/assist';
 
   import ApiPushRenderOperation from './components/api-push-render-operation/index.vue';
@@ -396,6 +397,7 @@
   const { t } = useI18n();
   const router = useRouter();
   const route = useRoute();
+  const routeSystemId = computed(() => readRouteSystemId(route));
 
   const listRef = ref();
   const logCreateRef = ref();
@@ -445,7 +447,10 @@
     const url = router.resolve({
       name: 'logCreate',
       params: {
-        systemId: route.params.id,
+        systemId: routeSystemId.value,
+      },
+      query: {
+        type: getCreateType(),
       },
       query: {
         type: getCreateType(),
@@ -494,7 +499,7 @@
       router.push({
         name: 'logDataIdEdit',
         params: {
-          systemId: route.params.id,
+          systemId: routeSystemId.value,
           bkDataId,
         },
         query: {
@@ -519,7 +524,7 @@
       router.push({
         name: 'logCollectorEdit',
         params: {
-          systemId: route.params.id,
+          systemId: routeSystemId.value,
           collectorConfigId,
         },
         query: {
@@ -535,13 +540,13 @@
 
   const handleFetchLists = () => {
     fetchList({
-      system_id: route.params.id,
+      system_id: routeSystemId.value,
     });
   };
 
   const handleDataIdList = () => {
     fetchSystemDataIdList({
-      system_id: route.params.id,
+      system_id: routeSystemId.value,
     });
   };
 
@@ -554,7 +559,7 @@
     onSuccess: () => {
       // 获取apipush最新数据用于判断状态
       fetchApiPushTailLog({
-        system_id: route.params.id,
+        system_id: routeSystemId.value,
       });
     },
   });
@@ -569,7 +574,7 @@
       hosts: [],
     },
     defaultParams: {
-      system_id: route.params.id,
+      system_id: routeSystemId.value,
     },
   });
 
@@ -579,7 +584,7 @@
     // data: apiPushTailLogData,
   } = useRequest(CollectorManageService.fetchApiPushTailLog, {
     defaultParams: {
-      system_id: route.params.id,
+      system_id: routeSystemId.value,
     },
     defaultValue: [],
     onSuccess: (data) => {
@@ -654,7 +659,7 @@
   });
 
   const fetchAllData = () => {
-    const systemId = route.params.id;
+    const systemId = routeSystemId.value;
     const apiPushPromise = fetchApiPush({
       system_id: systemId,
     });

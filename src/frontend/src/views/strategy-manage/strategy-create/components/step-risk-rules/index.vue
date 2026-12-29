@@ -264,8 +264,9 @@
                       <notice-group-select
                         v-model="rule.processor"
                         :check-result-map="checkResultMap"
-                        :group-list="groupList"
-                        :loading="isGroupLoading"
+                        :group-list="personnelGroupList"
+                        :name-list="groupList"
+                        :loading="isPersonnelGroupLoading"
                         @refresh="refreshGroupList" />
                     </div>
                   </div>
@@ -277,45 +278,67 @@
                       <notice-group-select
                         v-model="rule.follower"
                         :check-result-map="checkResultMap"
-                        :group-list="groupList"
-                        :loading="isGroupLoading"
+                        :group-list="personnelGroupList"
+                        :name-list="groupList"
+                        :loading="isPersonnelGroupLoading"
                         @refresh="refreshGroupList" />
                     </div>
                   </div>
                 </div>
 
-                <div class="rule-section rule-section-two-col">
-                  <div class="rule-section-col">
-                    <div class="rule-section-label">
-                      {{ t('风险危害') }}
+                  <div class="rule-section rule-section-two-col">
+                    <div class="rule-section-col">
+                      <div class="rule-section-label">
+                        {{ t('风险危害') }}
+                      </div>
+                      <div class="rule-section-body">
+                        <bk-input
+                          v-model="rule.risk_hazard"
+                          class="rule-text-count"
+                          :maxlength="2000"
+                          :placeholder="t('请输入')"
+                          :rows="2"
+                          show-word-limit
+                          type="textarea" />
+                      </div>
                     </div>
-                    <div class="rule-section-body">
-                      <bk-input
-                        v-model="rule.risk_hazard"
-                        class="rule-text-count"
-                        :maxlength="100"
-                        :placeholder="t('请输入')"
-                        :rows="2"
-                        show-word-limit
-                        type="textarea" />
+                    <div class="rule-section-col">
+                      <div class="rule-section-label">
+                        {{ t('处理指引') }}
+                      </div>
+                      <div class="rule-section-body">
+                        <bk-input
+                          v-model="rule.risk_guidance"
+                          class="rule-text-count"
+                          :maxlength="2000"
+                          :placeholder="t('请输入')"
+                          :rows="2"
+                          show-word-limit
+                          type="textarea" />
+                      </div>
                     </div>
                   </div>
-                  <div class="rule-section-col">
-                    <div class="rule-section-label">
-                      {{ t('处理指引') }}
-                    </div>
-                    <div class="rule-section-body">
-                      <bk-input
-                        v-model="rule.risk_guidance"
-                        class="rule-text-count"
-                        :maxlength="100"
-                        :placeholder="t('请输入')"
-                        :rows="2"
-                        show-word-limit
-                        type="textarea" />
-                    </div>
+
+                  <!-- 审计策略：处理时限在发现规则；全局策略改到分派规则（第 5 步） -->
+                  <div
+                    v-if="showRuleNoticeGroups"
+                    class="rule-section">
+                    <risk-deadline
+                      :ref="(el: unknown) => setDeadlineRef(el, index)"
+                      v-model="rule.deadline"
+                      :variable-groups="deadlineVariableGroups"
+                      :cite-basic-event-fields="citeBasicEventFields"
+                      :cite-other-event-fields="citeOtherEventFields"
+                      :cite-risk-fields="citeRiskFields"
+                      :event-fields="citeEventFieldNames"
+                      :cite-scene-id="sceneIdForCite"
+                      :strategy-id="strategyIdForFields"
+                      :group-list="groupList"
+                      :check-result-map="checkResultMap"
+                      :loading="isGroupLoading"
+                      :upgrade-group-name="getDeadlineGroupName(rule.deadline)"
+                      @refresh="refreshGroupList" />
                   </div>
-                </div>
               </div>
             </div>
           </template>
@@ -374,12 +397,14 @@
 
   import IamManageService from '@service/iam-manage';
   import NoticeManageService from '@service/notice-group';
+  import NotificationService from '@service/notification';
   import StrategyManageService from '@service/strategy-manage';
 
   import DatabaseTableFieldModel from '@model/strategy/database-table-field';
   import StrategyFieldEvent from '@model/strategy/strategy-field-event';
   import StrategyModel from '@model/strategy/strategy';
 
+  import type { NoticeTemplateMap } from '@/components/notification-template/catalog';
   import useMessage from '@/hooks/use-message';
   import useRequest from '@/hooks/use-request';
   import { getSceneSystemParams } from '@/utils/assist/scene-system-params';
@@ -390,8 +415,16 @@
   import Customize from '../step1/components/customize/index.vue';
   import ReferenceModel from '../step1/components/reference-model/index.vue';
   import NoticeGroupSelect from '../step3/components/notice-group-select.vue';
+  import RiskDeadline from './risk-deadline/index.vue';
+  import { isCustomTemplate, validateRiskHandleTemplates } from './risk-deadline/validate-template';
   import VariablePopover from '../step-bksec/variable-popover.vue';
   import type { VariableGroup, VariableItem } from '../step-bksec/variable-groups';
+  import {
+    collectEventFieldNames,
+    toNoticeCiteFields,
+    toSelectCiteFields,
+  } from '@/components/notification-template/cite-fields';
+  import { collectNoticeVariableTokens } from '@/components/notification-template/cite-variables';
 
   import {
     getStrategyRouteNames,
@@ -399,11 +432,13 @@
     isStrategyCloneRoute,
     isStrategyEditRoute,
   } from '../../../utils/strategy-routes';
+  import { fromDeadlineAndTemplate } from '../../utils/deadline-protocol';
   import {
     applyScheduleConfigForSubmit,
     excludeHavingFromWhere,
     hasFilledWhereConditions,
     normalizeWhereHaving,
+    pickNoticeGroupIds,
     toNoticeGroupIds,
   } from '../../utils/strategy-protocol';
   import { STRATEGY_SHOW_SAVE_DRAFT_KEY } from '../../composables/use-strategy-config-lock';
@@ -427,6 +462,21 @@
     follower?: Array<string | number>;
     conditions?: Record<string, any>;
     formData: Record<string, any>;
+    deadline: {
+      deadlineEnabled: boolean;
+      deadlineValue: string | number;
+      deadlineUnit: string;
+      remindInterval: string | number;
+      remindUnit: string;
+      remindCount: string | number;
+      remindUnlimited: boolean;
+      upgradeEnabled: boolean;
+      upgradeDelay: string | number;
+      upgradeUnit: string;
+      upgradeGroupIds: Array<string | number>;
+      templateMode?: 'default' | 'custom';
+      noticeTemplates?: NoticeTemplateMap;
+    };
   }
 
   interface Props {
@@ -484,9 +534,23 @@
     manual: showRuleNoticeGroups,
   });
 
+  const {
+    loading: isPersonnelGroupLoading,
+    data: personnelGroupList,
+    run: fetchPersonnelGroupList,
+  } = useRequest(NoticeManageService.fetchGroupSelectList, {
+    defaultValue: [],
+    defaultParams: {
+      exclude_email_only: true,
+    },
+    manual: showRuleNoticeGroups,
+  });
+
   const refreshGroupList = () => {
     groupList.value = [];
+    personnelGroupList.value = [];
     fetchGroupList();
+    fetchPersonnelGroupList({ exclude_email_only: true });
   };
 
   const strategyWayComMap: Record<string, any> = {
@@ -518,6 +582,9 @@
   const selectFields = computed(() => props.select ?? parentFormData.value.configs?.select ?? []);
   const strategyIdForFields = computed(() => String(
     props.editData?.strategy_id || props.formData?.strategy_id || '',
+  ));
+  const sceneIdForCite = computed(() => (
+    props.formData?.scene_id || getSceneSystemParams().scope_id || ''
   ));
 
   const { data: strategyEvent, run: fetchTitleEventFields } = useRequest(StrategyManageService.fetchStrategyEvent, {
@@ -574,11 +641,88 @@
     fetchTitleEventFields({ strategy_id: id });
   }, { immediate: true });
 
+  /** 时限变量范围：事件字段 + AI 变量，不含风险字段（risk.*） */
+  const deadlineVariableGroups = computed<VariableGroup[]>(() => {
+    const groups = titleVariableGroups.value.filter(group => group.key !== 'risk') as VariableGroup[];
+    return groups.map(group => ({ ...group }));
+  });
+
+  const citeRiskFields = computed(() => {
+    const fetched = strategyEvent.value?.risk_meta_field_config || [];
+    return toNoticeCiteFields(fetched.length ? fetched : props.formData?.risk_meta_field_config);
+  });
+  const citeBasicEventFields = computed(() => {
+    const fetched = strategyEvent.value?.event_basic_field_configs || [];
+    return toNoticeCiteFields(fetched.length ? fetched : props.formData?.event_basic_field_configs);
+  });
+  const citeOtherEventFields = computed(() => {
+    const selected = toSelectCiteFields(selectFields.value);
+    const configuredData = toNoticeCiteFields(props.formData?.event_data_field_configs);
+    const fetchedData = toNoticeCiteFields(strategyEvent.value?.event_data_field_configs);
+    const dataFields = selected.length ? selected : (configuredData.length ? configuredData : fetchedData);
+    const evidence = toNoticeCiteFields(
+      (props.formData?.event_evidence_field_configs || []).length
+        ? props.formData.event_evidence_field_configs
+        : strategyEvent.value?.event_evidence_field_configs,
+    );
+    return [...dataFields, ...evidence];
+  });
+  const citeEventFieldNames = computed(() => collectEventFieldNames({
+    basicEventFields: citeBasicEventFields.value,
+    otherEventFields: citeOtherEventFields.value,
+  }));
+  const {
+    data: templateVariables,
+    run: fetchTemplateVariables,
+  } = useRequest(NotificationService.fetchTemplateVariables, {
+    defaultValue: [],
+    manual: false,
+  });
+  const citeAllowedKeys = computed(() => collectNoticeVariableTokens(templateVariables.value));
+  watch(() => [
+    strategyIdForFields.value,
+    sceneIdForCite.value,
+    citeEventFieldNames.value.join(','),
+  ], () => {
+    fetchTemplateVariables({
+      noticeType: 'risk_handle',
+      strategyId: strategyIdForFields.value,
+      sceneId: strategyIdForFields.value ? '' : sceneIdForCite.value,
+      eventFields: citeEventFieldNames.value,
+    });
+  }, { immediate: true });
+
+  const getDeadlineGroupName = (deadline: RuleItem['deadline']) => {
+    const ids = deadline?.upgradeGroupIds ?? [];
+    if (!ids.length) return '';
+    return ids
+      .map(id => groupList.value.find((item: { id: string | number }) => String(item.id) === String(id))?.name)
+      .filter(Boolean)
+      .join('、');
+  };
+
   let ruleIdSeq = 1;
+
+  const createEmptyDeadline = (): RuleItem['deadline'] => ({
+    deadlineEnabled: false,
+    deadlineValue: 7,
+    deadlineUnit: 'day',
+    remindInterval: 1,
+    remindUnit: 'day',
+    remindCount: 7,
+    remindUnlimited: false,
+    upgradeEnabled: false,
+    upgradeDelay: 14,
+    upgradeUnit: 'day',
+    upgradeGroupIds: [],
+    templateMode: 'default',
+  });
 
   const createRule = (overrides: Partial<RuleItem> = {}): RuleItem => {
     const id = ruleIdSeq;
     ruleIdSeq += 1;
+    const { deadline: deadlineOverride, ...rest } = overrides;
+    const overrideGroupIds = deadlineOverride?.upgradeGroupIds;
     return {
       id,
       name: overrides.name ?? `规则${id}`,
@@ -596,7 +740,14 @@
       processor: [],
       follower: [],
       formData: {},
-      ...overrides,
+      ...rest,
+      deadline: {
+        ...createEmptyDeadline(),
+        ...(deadlineOverride || {}),
+        upgradeGroupIds: Array.isArray(overrideGroupIds)
+          ? [...overrideGroupIds]
+          : [],
+      },
     };
   };
 
@@ -605,11 +756,29 @@
   const draftRulesSynced = ref(false);
 
   const comRefs = ref<Array<any>>([]);
+  interface DeadlineRef {
+    confirmIfTemplateDirty: () => Promise<boolean>;
+    validateUpgradeGroup: () => boolean;
+    validateDeadlineNumbers: () => boolean;
+  }
+  const deadlineRefs = ref<Array<DeadlineRef | null>>([]);
   const titleInputRefs = ref<Array<HTMLInputElement | null>>([]);
   const titleCarets = ref<number[]>([]);
 
   const setComRef = (el: any, index: number) => {
     comRefs.value[index] = el;
+  };
+
+  const setDeadlineRef = (el: unknown, index: number) => {
+    deadlineRefs.value[index] = el as DeadlineRef | null;
+  };
+
+  const confirmDeadlineLeave = async (index: number) => {
+    const deadline = deadlineRefs.value[index];
+    if (!deadline?.confirmIfTemplateDirty) {
+      return true;
+    }
+    return deadline.confirmIfTemplateDirty();
   };
 
   const setFormRef = (el: any, index: number) => {
@@ -651,12 +820,28 @@
 
   const getSmartActionOffsetTarget = () => document.querySelector('.create-strategy-page');
 
-  const toggleCollapse = (index: number) => {
+  const toggleCollapse = async (index: number) => {
+    if (!ruleItems.value[index].collapsed) {
+      const allowed = await confirmDeadlineLeave(index);
+      if (!allowed) {
+        return;
+      }
+    }
     ruleItems.value[index].collapsed = !ruleItems.value[index].collapsed;
   };
 
-  const handleToggleAllCollapse = () => {
+  const handleToggleAllCollapse = async () => {
     const shouldCollapse = !allCollapsed.value;
+    if (shouldCollapse) {
+      for (let i = 0; i < ruleItems.value.length; i += 1) {
+        if (!ruleItems.value[i].collapsed) {
+          const allowed = await confirmDeadlineLeave(i);
+          if (!allowed) {
+            return;
+          }
+        }
+      }
+    }
     ruleItems.value.forEach((_, i) => {
       ruleItems.value[i].collapsed = shouldCollapse;
     });
@@ -693,6 +878,7 @@
       risk_guidance: source.risk_guidance,
       processor: [...(source.processor ?? [])],
       follower: [...(source.follower ?? [])],
+      deadline: _.cloneDeep(source.deadline),
       conditions: {
         where: _.cloneDeep(configs.where),
         having: _.cloneDeep(configs.having),
@@ -959,6 +1145,7 @@
         risk_guidance: rule.risk_guidance,
         processor: toNoticeGroupIds(rule.processor ?? []),
         follower: toNoticeGroupIds(rule.follower ?? []),
+        deadline: _.cloneDeep(rule.deadline),
         conditions: {
           where,
           having,
@@ -1075,8 +1262,19 @@
           risk_level: r.risk_level || 'HIGH',
           risk_hazard: r.risk_hazard || '',
           risk_guidance: r.risk_guidance || '',
-          processor: toNoticeGroupIds(r.processor ?? r.processors),
-          follower: toNoticeGroupIds(r.follower ?? r.notice_users),
+          processor: pickNoticeGroupIds(
+            r.processor,
+            r.processors,
+            i === 0 ? data.processor_groups : [],
+            i === 0 ? data.processor : [],
+          ),
+          follower: pickNoticeGroupIds(
+            r.follower,
+            r.notice_users,
+            i === 0 ? data.notice_groups : [],
+            i === 0 ? data.follower : [],
+          ),
+          deadline: r.deadline || fromDeadlineAndTemplate(r),
           conditions: {
             where: configs.where,
             having: configs.having,
@@ -1091,6 +1289,8 @@
         risk_level: data.risk_level || 'HIGH',
         risk_hazard: data.risk_hazard || '',
         risk_guidance: data.risk_guidance || '',
+        processor: pickNoticeGroupIds(data.processor, data.processor_groups),
+        follower: pickNoticeGroupIds(data.follower, data.notice_groups),
       })];
     }
     ruleIdSeq = Math.max(...ruleItems.value.map(item => item.id), 0) + 1;
@@ -1246,6 +1446,40 @@
           return;
         }
       }
+      for (const [index, rule] of ruleItems.value.entries()) {
+        const deadline = deadlineRefs.value[index];
+        if (deadline && !deadline.validateUpgradeGroup()) {
+          rule.collapsed = false;
+          return;
+        }
+        if (deadline && !deadline.validateDeadlineNumbers()) {
+          rule.collapsed = false;
+          return;
+        }
+      }
+      const personnelIds = new Set((personnelGroupList.value || []).map((item: { id: string | number }) => String(item.id)));
+      const allGroupIds = new Set((groupList.value || []).map((item: { id: string | number }) => String(item.id)));
+      if (personnelIds.size && allGroupIds.size) {
+        for (const rule of ruleItems.value) {
+          const invalidId = [...(rule.processor || []), ...(rule.follower || [])]
+            .find(id => id !== '' && id !== null && id !== undefined
+              && allGroupIds.has(String(id))
+              && !personnelIds.has(String(id)));
+          if (invalidId !== undefined) {
+            messageError(t('仅含邮箱成员，不能作为处理人/关注人/确认人引用'));
+            return;
+          }
+        }
+      }
+    }
+    for (const rule of ruleItems.value) {
+      if (!isCustomTemplate(rule.deadline?.templateMode)) continue;
+      const templateError = validateRiskHandleTemplates(rule.deadline.noticeTemplates, t, citeAllowedKeys.value);
+      if (templateError) {
+        rule.collapsed = false;
+        messageError(t('{label}：{message}', { label: rule.name, message: templateError }));
+        return;
+      }
     }
     // 验证所有规则的命中条件
     try {
@@ -1269,13 +1503,15 @@
         }
       }
       const params = buildStepParams();
-      const missingWhere = params.rules.find((rule: Record<string, any>) => (
-        !hasConditionGroups(rule?.conditions?.where)
-        && !hasConditionGroups(rule?.conditions?.having)
-      ));
-      if (missingWhere) {
-        messageError(t('{label}缺少where过滤条件（规则where必填）', { label: missingWhere.name || missingWhere.rule_name }));
-        return;
+      if (stepFormData.value.strategy_type !== 'model') {
+        const missingWhere = params.rules.find((rule: Record<string, any>) => (
+          !hasConditionGroups(rule?.conditions?.where)
+          && !hasConditionGroups(rule?.conditions?.having)
+        ));
+        if (missingWhere) {
+          messageError(t('{label}缺少where过滤条件（规则where必填）', { label: missingWhere.name || missingWhere.rule_name }));
+          return;
+        }
       }
       emits('nextStep', 3, params);
     } catch {

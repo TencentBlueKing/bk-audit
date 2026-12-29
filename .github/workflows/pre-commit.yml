@@ -18,6 +18,10 @@ on:
       - ".github/scripts/backend-pre-commit.test.cjs"
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   pre-commit:
     name: Backend pre-commit

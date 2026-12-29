@@ -174,6 +174,7 @@
   import RiskManageService from '@service/risk-manage';
   import StrategyManageService from '@service/strategy-manage';
 
+  import { isEmailMember } from '@model/notice/notice-protocol';
   import type RiskManageModel from '@model/risk/risk';
   import type StrategyInfo from '@model/risk/strategy-info';
 
@@ -262,8 +263,23 @@
   const normalFieldNames = ref([]);
 
   // 获取通知组
+  const expandPersonnelMembers = (
+    groups: Array<Record<string, any>>,
+    groupIds: Array<string | number> = [],
+  ) => {
+    const idSet = new Set((groupIds || []).map(id => String(id)));
+    return [...new Set(
+      groups
+        .filter(item => idSet.has(String(item.group_id)))
+        .flatMap(item => item.group_member || [])
+        .map((member: unknown) => String(member || '').trim())
+        .filter(member => member && !isEmailMember(member)),
+    )];
+  };
+
   const {
     data: groupList,
+    run: fetchGroupList,
   } = useRequest(NoticeManageService.fetchGroupList, {
     defaultValue: {
       page: 1,
@@ -274,13 +290,8 @@
     manual: true,
     onSuccess: () => {
       const { notice_groups, processor_groups, event_basic_field_configs } = props.editData.selectedRiskValue;
-      // eslint-disable-next-line max-len, camelcase
-      const noticeGroupsArr =  groupList.value.results.filter((item: Record<string, any>) => notice_groups.includes(item.group_id));
-      noticeGroups.value = [...new Set(noticeGroupsArr.flatMap((item: Record<string, any>) => item.group_member))];
-      // eslint-disable-next-line max-len, camelcase
-      const processorGroupsArr =  groupList.value.results.filter((item: Record<string, any>) => processor_groups.includes(item.group_id));
-      // eslint-disable-next-line max-len
-      processorGroups.value = [...new Set(processorGroupsArr.flatMap((item: Record<string, any>) => item.group_member))];
+      noticeGroups.value = expandPersonnelMembers(groupList.value.results, notice_groups);
+      processorGroups.value = expandPersonnelMembers(groupList.value.results, processor_groups);
       // 事件配置处理
       const eventConfigs = [
         { fieldName: 'operator', configRef: operatorsComfig, label: '责任人' },
@@ -346,6 +357,11 @@
       normalFieldNames.value = data.selectedRiskValue?.risk_meta_field_config
         .filter((item: Record<string, any>) => !item.is_priority);
       fetchRiskStatusCommon();
+      fetchGroupList({
+        page: 1,
+        page_size: 9999,
+        scene_id: null,
+      });
     },
   });
 </script>

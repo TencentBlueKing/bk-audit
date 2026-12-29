@@ -366,6 +366,8 @@
 
   import useRequest from '@/hooks/use-request';
 
+  import { readRouteSystemId } from '@utils/assist';
+
   interface Exposes {
     handlerFormData: () => void,
     previousStep: () => void,
@@ -547,7 +549,7 @@
         type,
       },
       params: {
-        id: route.params.id,
+        id: readRouteSystemId(route),
       },
     });
   };

@@ -9,14 +9,14 @@
     <bk-select
       v-model="localValue"
       class="bk-select"
-      collapse-tags
+      :collapse-tags="multiple"
       :disabled="disabled"
       display-key="name"
       filterable
       id-key="id"
       :input-search="false"
-      multiple
-      multiple-mode="tag"
+      :multiple="multiple"
+      :multiple-mode="multiple ? 'tag' : 'default'"
       :placeholder="placeholderText"
       :popover-options="{
         zIndex: 1000,
@@ -39,7 +39,7 @@
             <audit-icon
               style="font-size: 14px;color: #3a84ff;"
               type="plus-circle" />
-            {{ t('新增通知组') }}
+            {{ t('新增用户组') }}
           </auth-router-link>
         </div>
         <div
@@ -60,16 +60,20 @@
   </bk-loading>
 </template>
 <script setup lang="ts">
-  import { computed } from 'vue';
+  import { computed, ref, watch } from 'vue';
   import { useI18n } from 'vue-i18n';
+
+  import NoticeManageService from '@service/notice-group';
 
   interface Props {
     modelValue: Array<string | number>;
     groupList: Array<{ id: string | number; name: string }>;
+    nameList?: Array<{ id: string | number; name: string }>;
     checkResultMap: Record<string, boolean>;
     sceneId?: string | number | '';
     loading?: boolean;
     disabled?: boolean;
+    multiple?: boolean;
   }
 
   interface Emits {
@@ -81,6 +85,8 @@
     loading: false,
     disabled: false,
     sceneId: '',
+    multiple: true,
+    nameList: () => [],
   });
   const emits = defineEmits<Emits>();
   const { t } = useI18n();
@@ -97,6 +103,40 @@
     id: normalizeGroupId(item.id) as string | number,
     name: item.name,
   })));
+  const resolvedNames = ref<Record<string, string>>({});
+
+  watch(
+    () => [
+      props.modelValue,
+      props.groupList,
+      props.nameList,
+    ],
+    async () => {
+      const known = new Set([
+        ...(props.groupList || []).map(item => String(item.id)),
+        ...(props.nameList || []).map(item => String(item.id)),
+      ]);
+      const missing = (props.modelValue || []).filter(id => (
+        id !== '' && id !== null && id !== undefined
+        && !known.has(String(id))
+        && !resolvedNames.value[String(id)]
+      ));
+      await Promise.all(missing.map(async (id) => {
+        try {
+          const detail = await NoticeManageService.getGroupDetail({ group_id: String(id) });
+          if (detail?.group_name) {
+            resolvedNames.value = {
+              ...resolvedNames.value,
+              [String(id)]: detail.group_name,
+            };
+          }
+        } catch {
+          // 详情失败时继续用数字 ID 展示
+        }
+      }));
+    },
+    { immediate: true, deep: true },
+  );
 
   const displayGroupList = computed(() => {
     const optionMap = new Map<string, { id: string | number; name: string }>();
@@ -106,9 +146,10 @@
     (props.modelValue || []).forEach((id) => {
       const key = String(id);
       if (!optionMap.has(key)) {
+        const named = (props.nameList || []).find(item => String(item.id) === key);
         optionMap.set(key, {
           id: normalizeGroupId(id) as string | number,
-          name: key,
+          name: named?.name || resolvedNames.value[key] || key,
         });
       }
     });
@@ -116,7 +157,10 @@
   });
 
   const localValue = computed({
-    get: () => (props.modelValue || []).map(id => normalizeGroupId(id)).filter(id => id !== ''),
+    get: () => {
+      const list = (props.modelValue || []).map(id => normalizeGroupId(id)).filter(id => id !== '');
+      return props.multiple ? list : (list[0] ?? '');
+    },
     set: (value: Array<string | number> | string | number) => {
       const list = Array.isArray(value) ? value : [value];
       emits('update:modelValue', list
@@ -126,7 +170,7 @@
   });
 
   const placeholderText = computed(() => (
-    props.disabled ? t('请先选择分派场景空间') : t('请选择通知组')
+    props.disabled ? t('请先选择分派场景空间') : t('请选择用户组')
   ));
 
   const createNoticeGroupRoute = computed(() => ({

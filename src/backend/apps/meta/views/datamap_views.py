@@ -19,8 +19,17 @@ to the current version of the project delivered to anyone in the future.
 from bk_resource import resource
 from bk_resource.viewsets import ResourceRoute, ResourceViewSet
 
+from apps.permission.handlers.actions import ActionEnum
+from apps.permission.handlers.drf import IAMPermission
+
 
 class DataMapViewSet(ResourceViewSet):
     resource_routes = [
         ResourceRoute("POST", resource.meta.upload_data_map_file, "upload_file"),
     ]
+
+    def get_permissions(self):
+        permissions = super().get_permissions()
+        if self.action == "upload_file":
+            permissions.append(IAMPermission(actions=[ActionEnum.MANAGE_PLATFORM]))
+        return permissions

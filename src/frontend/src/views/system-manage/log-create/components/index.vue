@@ -164,6 +164,8 @@
 
   import useRequest from '@/hooks/use-request';
 
+  import { readRouteSystemId } from '@utils/assist';
+
   interface Props {
     showFormActions?: boolean;
   }
@@ -180,6 +182,8 @@
   const route = useRoute();
   const router = useRouter();
   const { feature: showBkbase } = useFeature('bkbase_data_source');
+  // 新建页是 params.systemId，详情页是 params.id，接入步骤是 query.systemId
+  const systemId = readRouteSystemId(route);
 
   const formData = ref({
     logType: 'collector',
@@ -265,8 +269,7 @@
       hosts: [],
     },
     defaultParams: {
-      // 新建日志上报 系统叫systemId 在params中
-      system_id: route.params.systemId,
+      system_id: systemId,
     },
     manual: true,
   });
@@ -280,7 +283,7 @@
     router.push({
       name: 'systemDetail',
       params: {
-        id: route.params.systemId,
+        id: systemId,
       },
       query: {
         contentType: 'dataReport',

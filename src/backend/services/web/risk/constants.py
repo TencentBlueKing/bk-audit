@@ -88,6 +88,8 @@ RISK_SHOW_FIELDS = [
 RISK_RENDER_LOCK_KEY = "risk:render:lock:{risk_id}"
 # 风险事件最新时间
 RISK_EVENT_LATEST_TIME_KEY = "risk:event:latest:{risk_id}"
+# 风险报告最近一次成功落库任务的起始水位（防止旧退避任务覆盖较新报告）
+RISK_RENDER_LAST_SUCCESS_TIME_KEY = "risk:render:last_success:{risk_id}"
 
 
 @dataclass
