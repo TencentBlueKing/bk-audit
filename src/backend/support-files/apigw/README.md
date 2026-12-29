@@ -55,9 +55,9 @@
 
 概览未指定起止时间时，按首次发现时间统计最近六个自然月的滚动窗口，起点含、终点不含。指定任一端时只使用传入的边界。列表的默认时间范围保持不变，需要对齐时将概览返回的 `applied_filters` 传给列表。
 
-升级至网关 0.0.32 后，请刷新工具定义。概览只保留当前视图的 `summary.total_risks` 和可选的 `summary.view_counts` 及其说明。只查当前视图可传 `include_view_counts=false`。原有报告数量、时间极值、各项分布和排行已移除，旧参数 `top_n` 不再生效。需要按条件统计时可使用列表工具的 `total`。
+升级至网关 0.0.33 后，请刷新工具定义。概览只保留当前视图的 `summary.total_risks` 和可选的 `summary.view_counts` 及其说明。只查当前视图可传 `include_view_counts=false`。概览不再接受 `top_n`，也不返回报告数量、时间极值、分布和排行。需要按条件统计时可使用列表工具的 `total`。
 
-报告从 `offset=0` 开始，默认每份读取 12000 个字符，`limit=0` 读取剩余全文，仍受响应大小限制。按每份报告的 `next_offset` 分别续读，读至末尾时该值为 `null`。详情的 `include_report_outline` 和报告的 `include_outline` 默认关闭。旧 Markdown 大纲和 `section_indices` 仅供兼容，按章节读取时不能同时指定字符范围。
+报告从 `offset=0` 开始，默认每份读取 12000 个字符，`limit=0` 读取剩余全文，仍受响应大小限制。按每份报告的 `next_offset` 分别续读，读至末尾时该值为 `null`。详情只返回报告状态和原文长度。报告按原文读取，不解析标题或章节。请移除 `include_report_outline`、`include_outline` 和 `section_indices`，响应中已删除 `outline`。
 
 截断标记用于判断是否需要续读。字段长度、时间线条数、枚举映射数和报告读取长度可传 0 关闭相应截断。业务数据默认最多 3 MiB，可用 Django 设置 `MCP_MAX_RESPONSE_BYTES` 调整。发生 413 时减少页大小、风险数或展开字段。
 

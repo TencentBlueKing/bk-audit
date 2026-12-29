@@ -54,7 +54,6 @@ class GetRiskDetailsRequest(RiskBatchRequest):
     include_ticket_history: StrictBool = Field(True, description="是否包含流转时间线")
     ticket_history_limit: int = Field(20, strict=True, ge=0, description="每条风险最近的流转节点数，按时间正序展示，0 返回全部")
     include_experiences: StrictBool = Field(True, description="是否包含处理经验")
-    include_report_outline: StrictBool = Field(False, description="已弃用。仅兼容旧 Markdown 标题大纲")
 
 
 class HistoryItem(BaseModel):
@@ -190,7 +189,7 @@ def get_risk_details(params: GetRiskDetailsRequest, risks: list[Risk]) -> dict:
     limit = params.ticket_history_limit
     history = _load_history(ids, limit) if params.include_ticket_history else {}
     experiences = _load_experiences(ids) if params.include_experiences else {}
-    reports = load_reports(risks, params.include_report_outline)
+    reports = load_reports(risks)
     # 关联数据先按整批 ID 取回。按风险组装时只查内存映射，避免为每条风险重复查询。
     items = []
     for risk in risks:
