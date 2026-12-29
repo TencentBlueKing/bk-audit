@@ -211,6 +211,9 @@ def _send_wecom_group(receivers: List[Any], body: str) -> ChannelSendResult:
             for attempt in range(3):
                 try:
                     ensure_wecom_sender_registered(bot_key)
+                    if attempt:
+                        # 发件人登记存在传播延迟，重试时注册后稍等再发送
+                        time.sleep(1)
                     response = api.bk_cmsi.send_wecom_robot(
                         sender=bot_key,
                         group_receiver=[chat_id],
@@ -221,7 +224,6 @@ def _send_wecom_group(receivers: List[Any], body: str) -> ChannelSendResult:
                 except Exception as error:
                     if attempt < 2 and _is_wecom_sender_unregistered(error):
                         _clear_sender_registration_cache(bot_key)
-                        time.sleep(1)
                         continue
                     raise
             debug_info.append(response)
@@ -229,6 +231,8 @@ def _send_wecom_group(receivers: List[Any], body: str) -> ChannelSendResult:
             message = _mask_error(error, [bot_key])
             failed.append(receiver)
             errors.append(message)
+            if _is_wecom_sender_unregistered(error):
+                _clear_sender_registration_cache(bot_key)
             if _is_retryable_error(error):
                 retryable = True
             _record_wecom_group_error(group_id, chat_id, message)
