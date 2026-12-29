@@ -9,6 +9,8 @@ from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter
 from rest_framework import serializers as drf_serializers
 
+from core.mcp.schema_adapter import describe_enums, inline_schema
+
 
 def error_envelope_schema(*, code_description: str = "平台错误码", errors_description: str = "可选的错误诊断信息。") -> Dict[str, Any]:
     """声明 Web 和 MCP 共用的 APIRenderer 错误信封，领域说明由各入口提供。"""
@@ -298,6 +300,9 @@ class MCPToolAutoSchema(BKResourceAutoSchema):
     """
 
     _OPERATION_IDS: Dict[str, str] = {}
+    _ENUM_DESCRIPTIONS: dict = {}
+    _EXCLUDE_UNSET = False
+    _JSON_ONLY = False
     _PYDANTIC_MODELS: Dict[str, tuple] = {}
     _ERROR_STATUS_CODES: tuple = ()
     _ERROR_CODE_DESCRIPTION: str = ""
@@ -323,8 +328,16 @@ class MCPToolAutoSchema(BKResourceAutoSchema):
         request_model, response_model = models
         request_schema = self._inline_pydantic_schema(request_model.model_json_schema(mode="validation"))
         response_schema = self._inline_pydantic_schema(response_model.model_json_schema(mode="serialization"))
-        self._mark_model_dump_fields_required(response_schema)
-        operation["requestBody"]["content"]["application/json"]["schema"] = request_schema
+        # 新工具按投影省略未选字段，存量工具保留完整 model_dump 契约。
+        if not self._EXCLUDE_UNSET:
+            self._mark_model_dump_fields_required(response_schema)
+        if self._ENUM_DESCRIPTIONS:
+            describe_enums(request_schema, self._ENUM_DESCRIPTIONS)
+            describe_enums(response_schema, self._ENUM_DESCRIPTIONS)
+        if self._JSON_ONLY:
+            operation["requestBody"] = {"required": True, "content": {"application/json": {"schema": request_schema}}}
+        else:
+            operation["requestBody"]["content"]["application/json"]["schema"] = request_schema
         operation["responses"]["200"]["content"]["application/json"]["schema"] = self._envelope_schema(response_schema)
         for status_code in self._ERROR_STATUS_CODES:
             operation["responses"][str(status_code)] = {
@@ -340,52 +353,7 @@ class MCPToolAutoSchema(BKResourceAutoSchema):
             }
         return operation
 
-    @classmethod
-    def _inline_pydantic_schema(
-        cls, schema: Dict[str, Any], definitions: Dict[str, Any] | None = None
-    ) -> Dict[str, Any]:
-        """将工具的 Pydantic JSON Schema 转成 OpenAPI 3.0 Schema。"""
-        definitions = definitions or schema.get("$defs", {})
-        if "$ref" in schema:
-            result = cls._inline_pydantic_schema(definitions[schema["$ref"].rsplit("/", 1)[-1]], definitions)
-            siblings = {key: value for key, value in schema.items() if key != "$ref"}
-            result.update(cls._inline_pydantic_schema(siblings, definitions))
-            return result
-
-        result: Dict[str, Any] = {}
-        for key, value in schema.items():
-            if key == "$defs":
-                continue
-            if key == "const":
-                result["enum"] = [value]
-                continue
-            if (
-                key in {"exclusiveMinimum", "exclusiveMaximum"}
-                and isinstance(value, (int, float))
-                and not isinstance(value, bool)
-            ):
-                result["minimum" if key == "exclusiveMinimum" else "maximum"] = value
-                result[key] = True
-                continue
-            if key == "anyOf":
-                non_null = [item for item in value if item.get("type") != "null"]
-                if len(non_null) == 1 and len(non_null) != len(value):
-                    result.update(cls._inline_pydantic_schema(non_null[0], definitions))
-                    result["nullable"] = True
-                else:
-                    # anyOf 的分支可能重叠，例如整数同时属于 JSON Schema 的 integer
-                    # 和 number；改成 oneOf 会让 OpenAPI 拒绝 Pydantic 接受的合法值。
-                    result["anyOf"] = [cls._inline_pydantic_schema(item, definitions) for item in value]
-                continue
-            if isinstance(value, dict):
-                result[key] = cls._inline_pydantic_schema(value, definitions)
-            elif isinstance(value, list):
-                result[key] = [
-                    cls._inline_pydantic_schema(item, definitions) if isinstance(item, dict) else item for item in value
-                ]
-            else:
-                result[key] = value
-        return result
+    _inline_pydantic_schema = staticmethod(inline_schema)
 
     @staticmethod
     def _envelope_schema(data_schema: Dict[str, Any]) -> Dict[str, Any]:
