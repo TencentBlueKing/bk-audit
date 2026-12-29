@@ -32,6 +32,7 @@
           <link-event-timeline
             v-if="linkEventList.length > 0"
             :active-index="active"
+            :add-disabled-tip="addDisabledTip"
             :events="linkEventList"
             :has-more="hasMoreTimelineEvents"
             :loading-more="isLoadingMore"
@@ -43,6 +44,8 @@
             v-else-if="data.status !== 'closed'"
             class="timeline-empty-action">
             <span
+              v-bk-tooltips="{ content: addDisabledTip, disabled: !addDisabledTip }"
+              :aria-disabled="Boolean(addDisabledTip)"
               class="add-event"
               @click="handleAddEvent">
               <audit-icon
@@ -485,6 +488,7 @@
   import { execCopy } from '@utils/assist';
   import { formatStrategyNameWithId, findStrategyLabel } from '@utils/format-strategy-name';
 
+  import { getAddEventDisabledReason } from '../../manual-strategy';
   import addEvent from '../add-event/index.vue';
 
   import LinkEventTimeline from './link-event-timeline.vue';
@@ -1197,7 +1201,15 @@
     };
   };
 
+  const addDisabledTip = computed(() => {
+    const reason = getAddEventDisabledReason(props.data.strategy_status);
+    return reason ? t(reason) : '';
+  });
+
   const handleAddEvent = () => {
+    if (props.data.status === 'closed' || addDisabledTip.value) {
+      return;
+    }
     addEventRef.value?.show();
   };
 
@@ -1327,6 +1339,11 @@
     line-height: 20px;
     color: var(--bk-theme-color-brand-2);
     cursor: pointer;
+
+    &[aria-disabled="true"] {
+      color: var(--bk-theme-text-disabled);
+      cursor: not-allowed;
+    }
 
     .add-fill-event {
       margin-right: var(--bk-theme-space-4);

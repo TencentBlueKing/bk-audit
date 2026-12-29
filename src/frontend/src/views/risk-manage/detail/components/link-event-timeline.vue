@@ -89,8 +89,10 @@
 
         <span
           v-if="showAdd"
+          v-bk-tooltips="{ content: addDisabledTip, disabled: !addDisabledTip }"
+          :aria-disabled="Boolean(addDisabledTip)"
           class="add-event"
-          @click="emits('add')">
+          @click="!addDisabledTip && emits('add')">
           <audit-icon
             class="add-icon-event"
             type="add" />
@@ -118,6 +120,7 @@
     events: EventModel[];
     activeIndex: number;
     showAdd?: boolean;
+    addDisabledTip?: string;
     hasMore?: boolean;
     loadingMore?: boolean;
   }
@@ -134,6 +137,7 @@
 
   const props = withDefaults(defineProps<Props>(), {
     showAdd: true,
+    addDisabledTip: '',
     hasMore: false,
     loadingMore: false,
   });
@@ -497,6 +501,11 @@
   color: var(--bk-theme-color-brand-2);
   white-space: nowrap;
   cursor: pointer;
+
+  &[aria-disabled="true"] {
+    color: var(--bk-theme-text-disabled);
+    cursor: not-allowed;
+  }
 
   .add-icon-event {
     display: inline-flex;

@@ -106,7 +106,8 @@ class Strategy extends ModuleBase {
   }) {
     return Request.get<Array<{
       label: string,
-      value: number
+      value: number,
+      status?: string,
     }>>(`${this.path}/strategy/all/`, { params });
   }
   // 获取权限下所有策略下拉列表

@@ -61,7 +61,7 @@
                       </div>
                       <template #content>
                         <div>
-                          {{ t('该策略已停用，暂不支持创建风险单') }}
+                          {{ item.status === 'disabled' ? t('该策略已停用，暂不支持创建风险单') : t('策略未运行或状态未知，暂不支持创建风险单') }}
                         </div>
                       </template>
                     </bk-popover>
@@ -261,6 +261,7 @@
   } from '../../../strategy-manage/list/components/use-strategy-detail-rules';
   import { parseStrategyDetailToForm } from '../../../strategy-manage/strategy-create/utils/strategy-protocol';
   import { selectManualEventFields } from '../../manual-event-fields';
+  import { toManualStrategyOption } from '../../manual-strategy';
 
   import fieldCom from './field-components.vue';
 
@@ -512,11 +513,7 @@
     try {
       if (props.useAllStrategyList) {
         const data = await StrategyManageService.fetchAllStrategyList({});
-        strategyResults.value = (data || []).map((item: { label: string; value: number; status?: string }) => ({
-          strategy_id: item.value,
-          strategy_name: item.label,
-          status: item.status || 'running',
-        }));
+        strategyResults.value = (data || []).map(toManualStrategyOption);
         return;
       }
       const data = await StrategyManageService.fetchStrategyList({
