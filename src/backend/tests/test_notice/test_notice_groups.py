@@ -473,6 +473,45 @@ class NoticeBatchTests(SimpleTestCase):
         batches = self._build(risk)
         self.assertEqual(batches[0]["receivers"], ["bob"])
 
+    def test_transfer_operator_replaces_explicit_user_with_new_operator(self):
+        # 处理组显式指定 A，转单给 B 后 current_operator=B，催单/升级应发给 B 而非 A。
+        risk = _notice_risk(current_operator=["bob"])
+        risk.notice_target_snapshot = {
+            "processor": [
+                {
+                    "group_id": 1,
+                    "members": [{"type": "user", "value": "alice"}],
+                    "raw_members": [{"type": "user", "value": "alice"}],
+                    "channels": [{"msg_type": "mail"}],
+                }
+            ]
+        }
+        self.assertTrue(sync_processor_snapshot(risk, operators=["bob"]))
+        values = [item["value"] for item in risk.notice_target_snapshot["processor"][0]["members"]]
+        self.assertEqual(values, ["bob"])
+        # 发送期：催单批次收件人应为当前处理人 bob，而非显式成员 alice
+        batches = self._build(risk, "processor", operators=["bob"])
+        self.assertEqual(batches[0]["receivers"], ["bob"])
+
+    def test_transfer_operator_replaces_email_member_with_new_operator(self):
+        # 处理组含 email 成员，转单给 B 后，email 也替换为当前处理人 B（处理人通知对象统一为当前处理人）
+        risk = _notice_risk(current_operator=["bob"])
+        risk.notice_target_snapshot = {
+            "processor": [
+                {
+                    "group_id": 1,
+                    "members": [{"type": "email", "value": "a@example.com"}],
+                    "raw_members": [{"type": "email", "value": "a@example.com"}],
+                    "channels": [{"msg_type": "mail"}],
+                }
+            ]
+        }
+        self.assertTrue(sync_processor_snapshot(risk, operators=["bob"]))
+        values = [item["value"] for item in risk.notice_target_snapshot["processor"][0]["members"]]
+        self.assertEqual(values, ["bob"])
+        batches = self._build(risk, "processor", operators=["bob"])
+        self.assertEqual(batches[0]["receivers"], ["bob"])
+
     def test_sync_processor_snapshot_recomputes_legacy_role_snapshot(self):
         risk = _notice_risk(current_operator=["bob"])
         risk.notice_target_snapshot = {
@@ -493,7 +532,8 @@ class NoticeBatchTests(SimpleTestCase):
             changed = sync_processor_snapshot(risk)
         self.assertTrue(changed)
         values = [item["value"] for item in risk.notice_target_snapshot["processor"][0]["members"]]
-        self.assertEqual(set(values), {"keep", "bob", "leader-bob"})
+        # 显式 user「keep」视为处理人，转单后替换为当前处理人 bob；责任人上级展开为 leader-bob
+        self.assertEqual(set(values), {"bob", "leader-bob"})
 
     def test_multi_role_batches_dedupe_processor_over_follower(self):
         risk = _notice_risk(
@@ -532,6 +572,56 @@ class NoticeBatchTests(SimpleTestCase):
         self.assertEqual(by_channel["mail"]["receivers"], ["alice", "carol"])
         chat_ids = [item["chat_id"] for item in by_channel["wecom_group"]["receivers"]]
         self.assertEqual(chat_ids, ["chat-1", "chat-2"])
+
+    def test_channel_members_not_cross_combined_between_groups(self):
+        # 甲组只有 A 且仅邮件，乙组只有 B 且仅短信：邮件只发 A，短信只发 B，不交叉。
+        risk = _notice_risk(
+            current_operator=["a", "b"],
+            notice_target_snapshot={
+                "processor": [
+                    {
+                        "group_id": 1,
+                        "members": [{"type": "user", "value": "a"}],
+                        "channels": [{"msg_type": "mail"}],
+                    },
+                    {
+                        "group_id": 2,
+                        "members": [{"type": "user", "value": "b"}],
+                        "channels": [{"msg_type": "sms"}],
+                    },
+                ]
+            },
+        )
+        batches = self._build(risk, "processor")
+        by_channel = {batch["channel"]: batch for batch in batches}
+        self.assertEqual(set(by_channel), {"mail", "sms"})
+        self.assertEqual(by_channel["mail"]["receivers"], ["a"])
+        self.assertEqual(by_channel["sms"]["receivers"], ["b"])
+
+    def test_same_person_same_channel_deduped_across_groups(self):
+        # 同一人在两个组都声明邮件渠道：邮件批次只保留一份，不重复发送。
+        risk = _notice_risk(
+            current_operator=["a"],
+            notice_target_snapshot={
+                "processor": [
+                    {
+                        "group_id": 1,
+                        "members": [{"type": "user", "value": "a"}],
+                        "channels": [{"msg_type": "mail"}],
+                    },
+                    {
+                        "group_id": 2,
+                        "members": [{"type": "user", "value": "a"}],
+                        "channels": [{"msg_type": "mail"}, {"msg_type": "sms"}],
+                    },
+                ]
+            },
+        )
+        batches = self._build(risk, "processor")
+        by_channel = {batch["channel"]: batch for batch in batches}
+        self.assertEqual(set(by_channel), {"mail", "sms"})
+        self.assertEqual(by_channel["mail"]["receivers"], ["a"])
+        self.assertEqual(by_channel["sms"]["receivers"], ["a"])
 
 
 class _NoopAtomic:
@@ -1122,3 +1212,123 @@ class DispatchOneInstanceTests(SimpleTestCase):
         self.assertEqual(batch_channels, {"rtx"})
         self.assertEqual(risk.notice_target_snapshot["escalation"][0]["group_id"], 2)
         risk.save.assert_called()
+
+
+class DeadlineDispatchScanTests(SimpleTestCase):
+    """到期实例扫描：先按到期条件过滤，再按 ID 游标分批，避免固定取前 N 条漏扫后面的到期实例。"""
+
+    def test_cursor_iteration_does_not_skip_instances_beyond_first_batch(self):
+        # 模拟 201 条到期实例：旧逻辑固定取前 200 条会漏掉第 201 条；游标分批应全部遍历。
+        all_ids = list(range(1, 202))
+        from services.web.risk import tasks as t
+
+        # 直接验证游标遍历：_iter_due_deadline_instance_ids 依赖 DB，这里用 mock 的 _due_deadline_instances
+        collected = []
+        with mock.patch.object(
+            t,
+            "_due_deadline_instances",
+            return_value=_IterableQueryset(all_ids, page_size=t.DISPATCH_INSTANCE_BATCH_SIZE),
+        ):
+            collected = list(t._iter_due_deadline_instance_ids(datetime.datetime(2020, 1, 1)))
+        self.assertEqual(collected, all_ids)
+        self.assertEqual(len(collected), 201)
+
+
+class _IterableQueryset:
+    """按 id__gt 游标 + 分页模拟的假 QuerySet，用于验证游标遍历不遗漏。"""
+
+    def __init__(self, ids, page_size):
+        self._ids = list(ids)
+        self._page_size = page_size
+
+    def filter(self, **kwargs):
+        gt = kwargs.get("id__gt", 0)
+        filtered = [i for i in self._ids if i > gt]
+        return _IterableQueryset(filtered, self._page_size)
+
+    def order_by(self, *args):
+        return self
+
+    def values_list(self, *args, **kwargs):
+        return list(self._ids[: self._page_size])
+
+
+class NoticeGroupReferenceOrderingTests(SimpleTestCase):
+    """通知组列表按引用数 reference_count 排序。"""
+
+    def _group(self, group_id):
+        return NoticeGroup(group_id=group_id, group_name=f"g{group_id}", group_member=[], notice_config=[])
+
+    def test_order_by_reference_count_ascending(self):
+        from apps.notice.resources import ListNoticeGroup
+
+        groups = [self._group(1), self._group(2), self._group(3)]
+        ref_map = {1: [{"resource_id": 11}], 2: [{"resource_id": 21}, {"resource_id": 22}], 3: []}
+        captured = {}
+
+        class _QS:
+            def __iter__(self):
+                return iter(groups)
+
+            def none(self):
+                return self
+
+            def filter(self, **kwargs):
+                captured["filter_ids"] = list(kwargs.get("group_id__in", []))
+                return self
+
+            def order_by(self, *args):
+                captured["order_by"] = args
+                return self
+
+        with mock.patch("apps.notice.resources.get_group_references", side_effect=lambda gid: ref_map.get(gid, [])):
+            ListNoticeGroup._order_by_reference_count(_QS(), descending=False)
+        # 按引用数升序：3(0) -> 1(1) -> 2(2)，filter 的 group_id__in 顺序反映排序结果
+        self.assertEqual(captured["filter_ids"], [3, 1, 2])
+
+
+class NoticeGroupReferenceIdTests(SimpleTestCase):
+    """get_group_references 返回策略 ID（resource_id）。"""
+
+    def test_references_include_resource_id(self):
+        from apps.notice.utils import get_group_references
+
+        def chain(values):
+            # 模拟 .filter(...).filter(...).values_list(...) 链式调用
+            obj = SimpleNamespace()
+            obj.filter = lambda *a, **kw: chain(values)
+            obj.values_list = lambda *a, **k: list(values)
+            return obj
+
+        fake_rule_qs = chain([])
+        fake_dispatch_qs = chain([])
+        fake_strategy = SimpleNamespace(strategy_id=11, strategy_name="s1")
+
+        # Strategy.objects 需要同时支持：values_list 收集 ID，以及 filter().only() 迭代对象
+        class _StrategyObjects:
+            def filter(self, *a, **kw):
+                if "strategy_id__in" in kw:
+                    return _OnlyIterable([fake_strategy])
+                return self
+
+            def values_list(self, *a, **k):
+                return [11]
+
+        class _OnlyIterable:
+            def __init__(self, items):
+                self._items = items
+
+            def only(self, *a):
+                return self
+
+            def __iter__(self):
+                return iter(self._items)
+
+        with mock.patch("services.web.strategy_v2.models.StrategyRule.objects", new=fake_rule_qs), mock.patch(
+            "services.web.strategy_v2.models.DispatchRule.objects", new=fake_dispatch_qs
+        ), mock.patch("services.web.strategy_v2.models.Strategy.objects", new=_StrategyObjects()):
+            refs = get_group_references(1)
+        self.assertEqual(
+            refs,
+            [{"resource_type": "strategy", "resource_id": 11, "resource_name": "s1"}],
+        )

@@ -22,7 +22,7 @@ from bk_resource import api
 from blueapps.utils.logger import logger
 from blueapps.utils.request_provider import get_request_username
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Case, Q, When
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.translation import gettext, gettext_lazy
@@ -185,10 +185,28 @@ class ListNoticeGroup(NoticeMeta):
         # 排序
         order_field = validated_request_data.get("order_field")
         if order_field:
-            notice_groups = notice_groups.order_by(order_field)
+            if order_field.lstrip("-") == "reference_count":
+                # 引用数为计算字段，无法在数据库层排序：先取全量计算引用数，
+                # 再按结果用 Case/When 保持有序 QuerySet（保留分页与模型序列化语义）。
+                notice_groups = self._order_by_reference_count(notice_groups, descending=order_field.startswith("-"))
+            else:
+                notice_groups = notice_groups.order_by(order_field)
         # 引用信息由 ListNoticeGroupResponseSerializer 注入；保持返回 QuerySet，
         # 以便 bk_resource 走模型序列化分支（返回 list 会触发 dict 反校验而报错）
         return notice_groups
+
+    @staticmethod
+    def _order_by_reference_count(queryset, descending: bool):
+        """按引用数排序：引用数为计算字段，需在 Python 层排序后用 Case/When 重建有序 QuerySet。"""
+        groups = list(queryset)
+        for group in groups:
+            group.reference_count = len(get_group_references(group.group_id))
+        groups.sort(key=lambda group: group.reference_count, reverse=descending)
+        ordered_ids = [group.group_id for group in groups]
+        if not ordered_ids:
+            return queryset.none()
+        preserved = Case(*[When(group_id=pk, then=pos) for pos, pk in enumerate(ordered_ids)])
+        return queryset.filter(group_id__in=ordered_ids).order_by(preserved)
 
     @staticmethod
     def _group_ids_referenced_by_strategy(strategy_id: int) -> set:

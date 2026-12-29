@@ -15,7 +15,7 @@ specific language governing permissions and limitations under the License.
 We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
-from typing import Dict, Iterable, List, Optional, Tuple, Union
+from typing import Dict, Iterable, List, Optional, Union
 
 from bk_resource import resource
 from blueapps.utils.logger import logger
@@ -214,6 +214,7 @@ def _recompute_group_members(
     snapshot: dict,
     risk: Optional[Risk],
     operators: Optional[List[str]],
+    replace_explicit_users: bool = False,
 ) -> List[Dict[str, str]]:
     """
     按原始成员模板 + 最新处理人重建快照组成员。
@@ -221,9 +222,49 @@ def _recompute_group_members(
     - 显式 user / email 成员原样保留；
     - role 成员按传入 operators 展开（operators 为空时 role 展开为空，不误发）；
     - 无法解析的成员忽略。
+
+    replace_explicit_users=True（仅处理人角色）时：所有成员都视为「处理人通知对象」，
+    转单后用当前处理人 operators 替换（含显式 user 与 email，避免催单/升级仍发给转单前的旧对象）；
+    role 成员（责任人/责任人上级）随 operators 自动更新，场景类角色（场景管理员等）为固定成员不受影响。
     """
     template = _snapshot_template_members(snapshot)
-    return _normalize_snapshot_members(template, risk=risk, operators=operators or [])
+    if not replace_explicit_users:
+        return _normalize_snapshot_members(template, risk=risk, operators=operators or [])
+    operator_list = list(operators or [])
+    result: List[Dict[str, str]] = []
+    seen = set()
+    for raw in template:
+        try:
+            member = normalize_group_member(raw)
+        except Exception:  # NOCC:broad-except
+            continue
+        if member["type"] == MemberType.ROLE.value:
+            for item in _role_members(member["value"], risk, operator_list):
+                key = (MemberType.USER.value, item)
+                if item and key not in seen:
+                    seen.add(key)
+                    result.append({"type": MemberType.USER.value, "value": item})
+            continue
+        # 显式 user / email 均视为处理人通知对象，转单后替换为当前处理人
+        if member["type"] in (MemberType.USER.value, MemberType.EMAIL.value):
+            if operator_list:
+                for item in operator_list:
+                    key = (MemberType.USER.value, item)
+                    if item and key not in seen:
+                        seen.add(key)
+                        result.append({"type": MemberType.USER.value, "value": item})
+            else:
+                # 当前处理人尚未产生（建单瞬间），保留成员，避免误清空
+                key = (member["type"], member["value"])
+                if key not in seen:
+                    seen.add(key)
+                    result.append(member)
+            continue
+        key = (member["type"], member["value"])
+        if key not in seen:
+            seen.add(key)
+            result.append(member)
+    return result
 
 
 def _materialize_members(groups_snapshot: List[dict]) -> List[Dict[str, str]]:
@@ -255,6 +296,7 @@ def _recomputed_groups(
     groups_snapshot: List[dict],
     risk: Optional[Risk],
     operators: List[str],
+    replace_explicit_users: bool = False,
 ) -> List[dict]:
     """
     按最新处理人重算快照成员：基于 raw_members 原始模板（含 role token）重建 members，
@@ -263,14 +305,19 @@ def _recomputed_groups(
     用于：
     - 同步处理器快照（sync_processor_snapshot）；
     - 发送期按最新处理人解析（build_notice_batches）。
+
+    replace_explicit_users=True（处理人角色）时，即使组内无 role 模板（纯显式成员），
+    也会按当前处理人重建，避免转单后催单/升级仍发给旧处理人。
     """
     recomputed: List[dict] = []
     for snapshot in groups_snapshot or []:
-        if not _has_role_template(snapshot):
+        if not _has_role_template(snapshot) and not replace_explicit_users:
             recomputed.append(dict(snapshot))
             continue
         updated = dict(snapshot)
-        updated["members"] = _recompute_group_members(snapshot, risk, operators)
+        updated["members"] = _recompute_group_members(
+            snapshot, risk, operators, replace_explicit_users=replace_explicit_users
+        )
         recomputed.append(updated)
     return recomputed
 
@@ -390,37 +437,80 @@ def _filter_members_for_channel(
     return [member for member in members if member.get("type") != EMAIL_MEMBER_TYPE]
 
 
-def _resolve_role_members_and_channels(
+def _resolve_role_groups(
     risk: Risk,
     role: str,
     operators: Optional[List[str]],
-) -> Tuple[List[Dict[str, str]], List[str]]:
+) -> List[dict]:
     """
-    确定某角色用于构建批次的成员与个人渠道。
+    确定某角色用于构建批次的组列表（每个组含 members 与 channels，保留组归属）。
 
     快照组存在时基于原始成员模板（raw_members）按最新处理人重建；解析后为空时
     回退旧字段（处理人取 current_operator，确认人取 confirmer），避免空快照吞掉通知。
+    回退场景用单个合成组（channels=mail）表达，保证下游按组内渠道过滤仍能工作。
     """
     snapshot = risk.notice_target_snapshot or {}
     groups_snapshot = snapshot.get(role) or []
     resolved_operators = list(operators) if operators is not None else list(risk.current_operator or [])
     if groups_snapshot:
+        # 发送期按原始成员模板 + 最新处理人重建（role 成员展开）；显式 user 成员由
+        # sync_processor_snapshot 在转单时替换为当前处理人，此处信任快照、不再二次替换。
         groups = _recomputed_groups(groups_snapshot, risk, resolved_operators)
-        members = resolve_members(groups, risk=risk, operators=resolved_operators)
-        if members:
-            return members, _personal_channels(groups_snapshot, risk_id=risk.risk_id)
+        groups = _recomputed_groups(groups_snapshot, risk, resolved_operators)
+        if resolve_members(groups, risk=risk, operators=resolved_operators):
+            return groups
         # 角色成员展开为空（如处理人尚未产生）时，仍保留显式成员，避免整组被吞；
         # 若显式成员也为空再回退旧字段（邮件渠道）。
         explicit_members = _materialize_members(groups_snapshot)
         if explicit_members:
-            return explicit_members, _personal_channels(groups_snapshot, risk_id=risk.risk_id)
+            return [
+                {
+                    "members": explicit_members,
+                    "channels": _personal_channels(groups_snapshot, risk_id=risk.risk_id),
+                }
+            ]
 
     members = [
         {"type": MemberType.USER.value, "value": recipient}
         for recipient in resolve_from_snapshot_or_legacy(risk, role, operators=resolved_operators)
         if recipient
     ]
-    return members, ["mail"]
+    return [{"members": members, "channels": [{"msg_type": NoticeChannel.MAIL.value}]}]
+
+
+def _resolve_channel_members_map(groups: List[dict], external_email_enabled: bool) -> Dict[str, List[Dict[str, str]]]:
+    """
+    按「组内渠道」构建 渠道 -> 成员 映射，避免不同组的成员与渠道被交叉组合。
+
+    每个渠道只包含「声明了该渠道的组」内的成员；邮箱成员按渠道与外部邮箱开关过滤；
+    跨组同渠道成员按 (type, value) 去重。
+    """
+    result: Dict[str, List[Dict[str, str]]] = {}
+    unsupported_channels = set()
+    for group in groups or []:
+        group_members = group.get("members") or []
+        for channel_item in group.get("channels") or []:
+            channel = channel_item.get("msg_type") if isinstance(channel_item, dict) else channel_item
+            if not channel or channel == NoticeChannel.WECOM_GROUP.value:
+                continue
+            # 历史 V3 配置中的 weixin 等不属于新链路渠道，跳过并记录日志（与 _personal_channels 一致），
+            # 不能阻断同组其他合法渠道。
+            if channel not in NoticeChannel.values:
+                if channel not in unsupported_channels:
+                    unsupported_channels.add(channel)
+                    logger.warning("[NoticeTarget] skip unsupported notice channel channel=%s", channel)
+                continue
+            channel_members = _filter_members_for_channel(group_members, channel, external_email_enabled)
+            if not channel_members:
+                continue
+            bucket = result.setdefault(channel, [])
+            seen = {(member["type"], member["value"]) for member in bucket}
+            for member in channel_members:
+                key = (member["type"], member["value"])
+                if key not in seen:
+                    seen.add(key)
+                    bucket.append(member)
+    return result
 
 
 def _merge_follower_batches(processor_batches: List[dict], follower_batches: List[dict]) -> List[dict]:
@@ -489,15 +579,13 @@ def build_notice_batches(
     snapshot = risk.notice_target_snapshot or {}
     operators = list(operators) if operators is not None else list(risk.current_operator or [])
 
-    members, personal_channels = _resolve_role_members_and_channels(risk, primary_role, operators)
+    groups = _resolve_role_groups(risk, primary_role, operators)
     groups_snapshot = snapshot.get(primary_role) or []
     external_email_enabled = is_external_email_enabled()
 
     batches: List[dict] = []
-    for channel in personal_channels:
-        channel_members = _filter_members_for_channel(members, channel, external_email_enabled)
-        if not channel_members:
-            continue
+    # 按「组内渠道」构建批次：每个渠道只包含声明了该渠道的组成员，避免交叉组合
+    for channel, channel_members in _resolve_channel_members_map(groups, external_email_enabled).items():
         receivers = [member["value"] for member in channel_members]
         batches.append(
             {
@@ -555,15 +643,15 @@ def sync_processor_snapshot(
     处理人变更后（转单/重开/确认/审批回退/关闭等）同步 notice_target_snapshot.processor。
 
     基于原始成员模板（raw_members，含 role token）按最新处理人重建 members；
-    显式 user/email 成员原样保留。无 processor 快照时由发送期回退 current_operator。
-    返回是否发生变更。
+    显式 user 成员视为「处理人」，随 current_operator 更新，email 成员（纯通知）原样保留。
+    无 processor 快照时由发送期回退 current_operator。返回是否发生变更。
     """
     snapshot = risk.notice_target_snapshot or {}
     processor_groups = snapshot.get("processor") or []
     if not processor_groups:
         return False
     operators = list(operators) if operators is not None else list(risk.current_operator or [])
-    updated_groups = _recomputed_groups(processor_groups, risk, operators)
+    updated_groups = _recomputed_groups(processor_groups, risk, operators, replace_explicit_users=True)
     if updated_groups == processor_groups:
         return False
     updated_snapshot = dict(snapshot)
