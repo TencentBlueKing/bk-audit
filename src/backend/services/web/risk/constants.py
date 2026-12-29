@@ -127,6 +127,15 @@ class EventSourceTypeChoices(TextChoices):
 # 原始事件ID 备注
 RAW_EVENT_ID_REMARK = gettext_lazy("系统会将原始事件ID相同的事件，关联至同一个未关闭的风险单据")
 
+# 风险查看权只覆盖风险页的策略摘要与字段配置，不包含策略管理侧的说明和发现规则。
+RISK_STRATEGY_SUMMARY_FIELDS = ("strategy_name", "strategy_type", "risk_level", "risk_hazard", "risk_guidance")
+RISK_STRATEGY_FIELD_GROUPS = (
+    "event_basic_field_configs",
+    "event_data_field_configs",
+    "event_evidence_field_configs",
+    "risk_meta_field_config",
+)
+
 
 class EventMappingFields:
     """
@@ -1088,3 +1097,67 @@ class RiskEventDropReason(TextChoices):
 RISK_EVENT_INVALID_FIELD_PREFIX = "invalid_field."
 # 事件里取不到策略 ID 时，指标维度的填充值
 RISK_EVENT_UNKNOWN_STRATEGY = "unknown"
+
+
+class BkSecTicketStatus(TextChoices):
+    """风险单当前的 BKSEC 推送结果及工单办结状态。"""
+
+    NOT_PUSHED = "not_pushed", gettext_lazy("未推送")
+    PUSH_FAILED = "push_failed", gettext_lazy("推送失败")
+    PUSHED_OPEN = "pushed_open", gettext_lazy("已推送-处理中")
+    PUSHED_FINISHED = "pushed_finished", gettext_lazy("已推送-已办结")
+    PUSHED_UNKNOWN = "pushed_unknown", gettext_lazy("已推送-存量状态未知")
+
+
+# 未成功推送时忽略历史工单的办结标记；推送成功后的未知状态须与未办结区分。
+_BKSEC_TICKET_STATES = {
+    BkSecTicketStatus.NOT_PUSHED: (BkSecPushStatus.NOT_PUSHED, None),
+    BkSecTicketStatus.PUSH_FAILED: (BkSecPushStatus.FAILED, None),
+    BkSecTicketStatus.PUSHED_OPEN: (BkSecPushStatus.SUCCESS, False),
+    BkSecTicketStatus.PUSHED_FINISHED: (BkSecPushStatus.SUCCESS, True),
+    BkSecTicketStatus.PUSHED_UNKNOWN: (BkSecPushStatus.SUCCESS, None),
+}
+_BKSEC_TICKET_BY_STATE = {state: status for status, state in _BKSEC_TICKET_STATES.items()}
+
+
+def resolve_bksec_ticket_status(push_status: str, ticket_finished: bool | None) -> BkSecTicketStatus:
+    return _BKSEC_TICKET_BY_STATE[push_status, ticket_finished if push_status == BkSecPushStatus.SUCCESS else None]
+
+
+def bksec_ticket_status_filter(status: BkSecTicketStatus) -> Q:
+    push_status, finished = _BKSEC_TICKET_STATES[status]
+    query = Q(bksec_push_status=push_status)
+    if push_status == BkSecPushStatus.SUCCESS:
+        query &= Q(bksec_ticket_finished=finished)
+    return query
+
+
+RISK_VIEW_TYPE_DESCRIPTIONS = {
+    RiskViewType.ALL: "仅包含 IAM 授权可列出的风险，本地分派请查个人视图",
+    RiskViewType.SCENE: "场景查看权限与 IAM 风险列表权限的交集，排除待确认",
+    RiskViewType.TODO: "当前处理人包含本人且持有处理人票据，排除待确认",
+    RiskViewType.CONFIRM: "待确认且确认人包含本人",
+    RiskViewType.WATCH: "关注人包含本人且持有关注人票据，排除待确认",
+    RiskViewType.PROCESSED: "本人有非测试操作记录（含记录经验）且已非当前处理人，排除待确认",
+}
+RISK_DISPLAY_STATUS_DESCRIPTIONS = {
+    RiskDisplayStatus.STAND_BY: "手工创建后尚未同步",
+    RiskDisplayStatus.NEW: "新建后尚未完成分派",
+    RiskDisplayStatus.PENDING_CONFIRM: "等待确认人研判",
+    RiskDisplayStatus.AWAIT_PROCESS: "等待人工处理",
+    RiskDisplayStatus.PROCESSING: "已进入人工处理流程",
+    RiskDisplayStatus.FOR_APPROVE: "处理套餐等待审批",
+    RiskDisplayStatus.AUTO_PROCESS: "正在执行处理套餐",
+    RiskDisplayStatus.CLOSED: "单据已关闭，是否误报另看风险标记",
+}
+RISK_LABEL_DESCRIPTIONS = {
+    RiskLabel.NORMAL: "未标记为误报",
+    RiskLabel.MISREPORT: "已标记为误报，单据可能尚未关闭",
+}
+BKSEC_TICKET_STATUS_DESCRIPTIONS = {
+    BkSecTicketStatus.NOT_PUSHED: "尚未推送至 BKSEC",
+    BkSecTicketStatus.PUSH_FAILED: "本次推送未成功",
+    BkSecTicketStatus.PUSHED_OPEN: "已推送成功且工单未办结",
+    BkSecTicketStatus.PUSHED_FINISHED: "已推送成功且工单已办结",
+    BkSecTicketStatus.PUSHED_UNKNOWN: "已推送成功但无办结记录，不能推断为未办结",
+}

@@ -77,6 +77,10 @@ from services.web.risk.utils import (
     mark_callback_pending,
     resolve_sops_status_write_decision,
 )
+from services.web.risk.whitelist.constants import (
+    WHITELIST_NODE_ACTION,
+    WHITELIST_NODE_ACTION_LABEL,
+)
 from services.web.strategy_v2.constants import StrategyType
 from services.web.strategy_v2.models import Strategy
 
@@ -1738,3 +1742,45 @@ class ConfirmAsMisReport(RiskFlowBaseHandler):
 
 # 自动流转 dispatcher 的固定遍历顺序，handler 的 match 决定当前步骤是否适用。
 AUTO_FLOW_HANDLERS = (NewRisk, ForApprove, AutoProcess)
+
+
+# 展示语义与流转执行解耦，历史节点仍按写入时的类名识别。
+TICKET_NODE_ACTION_LABELS = {
+    NewRisk.__name__: gettext_lazy("新建风险"),
+    ConfirmRisk.__name__: gettext_lazy("确认风险"),
+    ConfirmAsMisReport.__name__: gettext_lazy("确认为误报"),
+    ForApprove.__name__: gettext_lazy("自动处理审批"),
+    AutoProcess.__name__: gettext_lazy("自动套餐处理"),
+    CustomProcess.__name__: gettext_lazy("人工处理"),
+    TransOperator.__name__: gettext_lazy("转单"),
+    CloseRisk.__name__: gettext_lazy("关单"),
+    MisReport.__name__: gettext_lazy("标记误报"),
+    ReOpen.__name__: gettext_lazy("重开风险"),
+    ReOpenMisReport.__name__: gettext_lazy("解除误报"),
+    OperateFailed.__name__: gettext_lazy("自动处理异常"),
+    WHITELIST_NODE_ACTION: WHITELIST_NODE_ACTION_LABEL,
+}
+
+
+def extract_ticket_node_summary(node: TicketNode) -> dict:
+    """只读业务说明，禁止将任务参数、审批表单和回调数据整体返回。"""
+    extra = node.extra or {}
+    if node.action == WHITELIST_NODE_ACTION:
+        source = extra.get("whitelist") or {}
+        keys = ("whitelist_type", "validity_text", "reason", "itsm_status_display", "reject_reason", "rejector")
+    elif node.action in TICKET_NODE_ACTION_LABELS:
+        source = extra
+        keys = ("description",)
+    else:
+        return {}
+    summary = {key: source[key] for key in keys if isinstance(source.get(key), str) and source[key]}
+    operators = extra.get("new_operators")
+    if isinstance(operators, list) and all(isinstance(user, str) for user in operators):
+        summary["new_operators"] = operators
+    status = (node.process_result or {}).get("status")
+    if isinstance(status, dict):
+        if node.action == ForApprove.__name__ and isinstance(status.get("approve_result"), bool):
+            summary["approve_result"] = status["approve_result"]
+        if node.action == AutoProcess.__name__ and isinstance(status.get("state"), str):
+            summary["state"] = status["state"]
+    return summary
