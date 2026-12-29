@@ -326,7 +326,7 @@ class TestMCPUserAPIGWConfig(SimpleTestCase):
     def test_resource_change_advances_release_version(self):
         definition = self._load_definition()
 
-        self.assertEqual(definition["release"]["version"], "0.0.32")
+        self.assertEqual(definition["release"]["version"], "0.0.33")
         self.assertEqual(definition["release"]["title"], definition["release"]["version"])
         self.assertIn("风险只读分析", definition["release"]["comment"])
 

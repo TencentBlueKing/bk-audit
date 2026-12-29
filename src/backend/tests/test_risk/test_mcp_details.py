@@ -25,7 +25,7 @@ from django.utils import timezone
 from pydantic import ValidationError
 
 from apps.permission.handlers.actions import ActionEnum
-from services.web.risk.constants import RISK_RENDER_LOCK_KEY
+from services.web.risk.constants import RISK_RENDER_LOCK_KEY, RiskReportStatus
 from services.web.risk.handlers.ticket import (
     TICKET_NODE_ACTION_LABELS,
     extract_ticket_node_summary,
@@ -203,8 +203,7 @@ class TestMCPRiskDetails(TestCase):
         node = TicketNode(action="ForApprove", process_result={"status": {"approve_result": False, "ticket_url": "内部"}})
         self.assertEqual(extract_ticket_node_summary(node), {"approve_result": False})
 
-    @patch("services.web.risk.mcp_tools.reports.report_outline", side_effect=AssertionError)
-    def test_default_report_reads_preserve_raw_characters(self, parse_outline):
+    def test_report_reads_preserve_raw_characters(self):
         originals = {"first": "<h1>中文😀</h1>\r\nEnglish", "second": "# 标题\r\n正文", "empty": ""}
         for risk_id, content in originals.items():
             risk = self.risk if risk_id == "first" else self.create_risk(risk_id)
@@ -216,8 +215,9 @@ class TestMCPRiskDetails(TestCase):
         for detail in details:
             summary = detail["report_summary"]
             self.assertTrue(summary["has_report"])
+            self.assertEqual(summary["status"], RiskReportStatus.AUTO)
             self.assertEqual(summary["total_length"], len(originals[detail["risk_id"]]))
-            self.assertEqual(summary["outline"], [])
+            self.assertNotIn("outline", summary)
             self.assertNotIn("content", summary)
 
         pages = MCPGetRiskReports().request(risk_ids=list(originals), limit=2)["items"]
@@ -228,7 +228,7 @@ class TestMCPRiskDetails(TestCase):
             self.assertEqual(page["content"], original[:2])
             self.assertEqual(page["total_length"], len(original))
             self.assertEqual(page["returned_length"], len(original[:2]))
-            self.assertEqual(page["outline"], [])
+            self.assertNotIn("outline", page)
             self.assertEqual(page["truncated"], bool(original))
             self.assertEqual(page["next_offset"], 2 if original else None)
             if original:
@@ -236,48 +236,44 @@ class TestMCPRiskDetails(TestCase):
                 self.assertEqual(page["content"] + rest["content"], original)
                 self.assertFalse(rest["truncated"])
                 self.assertIsNone(rest["next_offset"])
-        end = MCPGetRiskReports().request(risk_ids=["first"], offset=len(originals["first"]))["items"][0]
-        self.assertEqual(end["content"], "")
-        self.assertIsNone(end["next_offset"])
-        parse_outline.assert_not_called()
 
-    def test_legacy_markdown_outline_and_character_slices(self):
+        for offset in (len(originals["first"]), len(originals["first"]) + 1):
+            with self.subTest(offset=offset):
+                end = MCPGetRiskReports().request(risk_ids=["first"], offset=offset)["items"][0]
+                self.assertEqual(end["content"], "")
+                self.assertEqual(end["returned_length"], 0)
+                self.assertFalse(end["truncated"])
+                self.assertIsNone(end["next_offset"])
+
+    def test_default_report_limit_and_pending_report(self):
         self.create_risk("second")
-        body = "# 摘要\r\n" + "字" * 12000 + "\n````py\n# 伪标题\n```\n# 仍在代码内\n````\n~~~\n# 伪标题\n~~~\n"
-        ending = "## 结论 ##\n正文"
-        RiskReport.objects.create(risk=self.risk, content=body + ending)
+        original = "字" * 11999 + "😀\r\n" + "文" * 12000
+        RiskReport.objects.create(risk=self.risk, content=original, status=RiskReportStatus.MANUAL)
         self.locks.return_value = {RISK_RENDER_LOCK_KEY.format(risk_id="second"): "running"}
-        page, missing = MCPGetRiskReports().request(risk_ids=["first", "second"], include_outline=True)["items"]
-        self.assertEqual(page["content"], body[:12000])
+        page, missing = MCPGetRiskReports().request(risk_ids=["first", "second"])["items"]
+        self.assertEqual(page["status"], RiskReportStatus.MANUAL)
+        self.assertFalse(page["report_generating"])
+        self.assertEqual(page["content"], original[:12000])
+        self.assertEqual(page["returned_length"], 12000)
         self.assertEqual(page["next_offset"], 12000)
         self.assertTrue(page["truncated"])
-        self.assertEqual([h["title"] for h in page["outline"]], ["摘要", "结论"])
-        self.assertEqual(page["outline"][1]["offset"], len(body))
-        self.assertTrue(missing["report_generating"])
-        self.assertFalse(missing["has_report"])
-        self.assertEqual(missing["content"], "")
-        section = MCPGetRiskReports().request(risk_ids=["first"], section_indices=[1], include_outline=False)["items"][
-            0
-        ]
-        self.assertEqual(section["content"], ending)
-        self.assertEqual(section["outline"], [])
-        rest = MCPGetRiskReports().request(risk_ids=["first"], offset=12000, limit=0)["items"][0]
-        self.assertEqual(page["content"] + rest["content"], body + ending)
+        rest = MCPGetRiskReports().request(risk_ids=["first"], offset=page["next_offset"], limit=0)["items"][0]
+        self.assertEqual(page["content"] + rest["content"], original)
         self.assertFalse(rest["truncated"])
         self.assertIsNone(rest["next_offset"])
-        detail = MCPGetRiskDetails().request(risk_ids=["first"], include_report_outline=True)["items"][0]
-        self.assertEqual(detail["report_summary"]["outline"], page["outline"])
-        self.assertNotIn("content", detail["report_summary"])
-        summary = MCPGetRiskDetails().request(risk_ids=["first"], include_report_outline=False)["items"][0][
-            "report_summary"
-        ]
-        self.assertEqual(summary["outline"], [])
-        self.assertEqual(summary["total_length"], len(body + ending))
 
-    def test_invalid_section_selection(self):
-        for extra in ({"limit": 12000}, {"offset": 0}, {"section_indices": []}, {"section_indices": [False]}):
-            with self.subTest(extra=extra), self.assertRaises(ValidationError):
-                GetRiskReportsRequest.model_validate({"risk_ids": ["first"], "section_indices": [0], **extra})
+        self.assertTrue(missing["report_generating"])
+        self.assertFalse(missing["has_report"])
+        self.assertIsNone(missing["status"])
+        self.assertEqual(missing["content"], "")
+        self.assertEqual(missing["total_length"], 0)
+        self.assertIsNone(missing["next_offset"])
+
+    def test_invalid_report_ranges(self):
+        for field in ("offset", "limit"):
+            for value in (-1, False, "1", 1.5):
+                with self.subTest(field=field, value=value), self.assertRaises(ValidationError):
+                    GetRiskReportsRequest.model_validate({"risk_ids": ["first"], field: value})
 
     def test_scene_filtered_contexts_even_when_hidden_fields_requested(self):
         scene = Scene.objects.create(name="下钻场景")
