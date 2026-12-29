@@ -12,7 +12,9 @@
             class="tips-icon"
             type="tishi" />
         </div>
-        <span class="updater">--</span>
+        <span
+          v-if="updater"
+          class="updater">{{ updater }}</span>
       </div>
       <bk-button
         theme="primary"
@@ -263,6 +265,7 @@
   interface Props {
     rules: ConvergenceRule[];
     proxy: ProxyMap;
+    updater?: string;
   }
   interface Emits {
     (event: 'update:rules', value: ConvergenceRule[]): void;
@@ -325,7 +328,7 @@
       && rule.types.includes(typeId));
     return hit?.name || '';
   };
-  const occupiedTip = (typeId: string) => t('该通知类型已在收敛规则 {name}中存在，不可重复添加。', {
+  const occupiedTip = (typeId: string) => t('该通知类型已在收敛规则「{name}」中存在，不可重复添加。', {
     name: occupiedName(typeId),
   });
   const raiseOccupyTip = () => {

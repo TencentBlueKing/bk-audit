@@ -79,6 +79,8 @@ export default {
   fetchAllStrategyList(params: {
     scene_id?: string
     binding_type?: 'platform_binding' | 'scene_binding'
+    scope_type?: 'scene' | 'cross_scene' | 'system' | 'cross_system'
+    scope_id?: string
   }) {
     return StrategySource.getAllStrategyList(params)
       .then(({ data }) => data);
@@ -347,7 +349,7 @@ export default {
   * @desc 获取策略事件信息
   * @param { String } id
   */
-  fetchStrategyEvent(params: { id: string }) {
+  fetchStrategyEvent(params: { strategy_id?: string | number } = {}) {
     return StrategySource.getStrategyEvent(params)
       .then(({ data }) => new StrategyFieldEvent(data));
   },

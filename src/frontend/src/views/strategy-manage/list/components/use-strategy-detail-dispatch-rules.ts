@@ -3,11 +3,14 @@ import { useI18n } from 'vue-i18n';
 
 import type StrategyModel from '@model/strategy/strategy';
 
+import { fromDeadlineAndTemplate } from '../../strategy-create/utils/deadline-protocol';
 import { formatHitConditionFieldLabel, isEmptyDispatchConditions, parseStrategyDetailToForm } from '../../strategy-create/utils/strategy-protocol';
 
 import {
   dispatchConditionsToWhere,
   emptyWhere,
+  readRuleDeadline,
+  type RuleDeadlineDisplay,
   type RuleWhereDisplay,
 } from './use-strategy-detail-rules';
 
@@ -20,6 +23,7 @@ export interface DispatchRuleDisplayItem {
   followers: Array<string | number>;
   dispatchMode: string;
   confirmers: Array<string | number>;
+  deadline: RuleDeadlineDisplay;
 }
 
 const toStrategyRecord = (data: StrategyModel | Record<string, any>): Record<string, any> => {
@@ -97,6 +101,7 @@ export const useStrategyDetailDispatchRules = (data: ComputedRef<StrategyModel> 
         followers: rule.notice_users ?? rule.follower ?? [],
         dispatchMode: resolveDispatchMode(rule),
         confirmers: rule.confirmers ?? rule.confirmer ?? [],
+        deadline: readRuleDeadline(rule, t),
       });
     });
 
@@ -121,6 +126,7 @@ export const useStrategyDetailDispatchRules = (data: ComputedRef<StrategyModel> 
         followers: defaultRule.notice_users ?? defaultRule.follower ?? [],
         dispatchMode: resolveDispatchMode(defaultRule),
         confirmers: defaultRule.confirmers ?? defaultRule.confirmer ?? [],
+        deadline: readRuleDeadline(defaultRule, t),
       });
     }
 
@@ -138,6 +144,7 @@ export const useStrategyDetailDispatchRules = (data: ComputedRef<StrategyModel> 
           followers: rule.follower ?? rule.notice_users ?? [],
           dispatchMode: resolveDispatchMode(rule),
           confirmers: rule.confirmer ?? rule.confirmers ?? [],
+          deadline: readRuleDeadline({ deadline: fromDeadlineAndTemplate(rule) }, t),
         };
       });
       return mapped.filter((rule: DispatchRuleDisplayItem, index: number, list: DispatchRuleDisplayItem[]) => (

@@ -103,6 +103,8 @@ class Strategy extends ModuleBase {
   getAllStrategyList(params: {
     scene_id?: string
     binding_type?: 'platform_binding' | 'scene_binding'
+    scope_type?: 'scene' | 'cross_scene' | 'system' | 'cross_system'
+    scope_id?: string
   }) {
     return Request.get<Array<{
       label: string,
@@ -398,7 +400,7 @@ class Strategy extends ModuleBase {
     return Request.get<AiopsDetailModel>(`${this.path}/strategies/${params.id}/aiops_detail/`, { params });
   }
   // 获取aiops策略详情
-  getStrategyEvent(params: { id: string }) {
+  getStrategyEvent(params: { strategy_id?: string | number } = {}) {
     return Request.get<StrategyFieldEvent>(`${this.path}/strategy_fields/fields_config/`, { params });
   }
   // 获取风险单风险等级

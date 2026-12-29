@@ -264,8 +264,9 @@
                       <notice-group-select
                         v-model="rule.processor"
                         :check-result-map="checkResultMap"
-                        :group-list="groupList"
-                        :loading="isGroupLoading"
+                        :group-list="personnelGroupList"
+                        :name-list="groupList"
+                        :loading="isPersonnelGroupLoading"
                         @refresh="refreshGroupList" />
                     </div>
                   </div>
@@ -277,8 +278,9 @@
                       <notice-group-select
                         v-model="rule.follower"
                         :check-result-map="checkResultMap"
-                        :group-list="groupList"
-                        :loading="isGroupLoading"
+                        :group-list="personnelGroupList"
+                        :name-list="groupList"
+                        :loading="isPersonnelGroupLoading"
                         @refresh="refreshGroupList" />
                     </div>
                   </div>
@@ -325,11 +327,17 @@
                       :ref="(el: unknown) => setDeadlineRef(el, index)"
                       v-model="rule.deadline"
                       :variable-groups="deadlineVariableGroups"
-                      :template-event-fields="templateEventFields"
+                      :cite-basic-event-fields="citeBasicEventFields"
+                      :cite-other-event-fields="citeOtherEventFields"
+                      :cite-risk-fields="citeRiskFields"
+                      :event-fields="citeEventFieldNames"
+                      :cite-scene-id="sceneIdForCite"
+                      :strategy-id="strategyIdForFields"
                       :group-list="groupList"
                       :check-result-map="checkResultMap"
                       :loading="isGroupLoading"
-                      :upgrade-group-name="getDeadlineGroupName(rule.deadline)" />
+                      :upgrade-group-name="getDeadlineGroupName(rule.deadline)"
+                      @refresh="refreshGroupList" />
                   </div>
               </div>
             </div>
@@ -389,6 +397,7 @@
 
   import IamManageService from '@service/iam-manage';
   import NoticeManageService from '@service/notice-group';
+  import NotificationService from '@service/notification';
   import StrategyManageService from '@service/strategy-manage';
 
   import DatabaseTableFieldModel from '@model/strategy/database-table-field';
@@ -410,7 +419,12 @@
   import { isCustomTemplate, validateRiskHandleTemplates } from './risk-deadline/validate-template';
   import VariablePopover from '../step-bksec/variable-popover.vue';
   import type { VariableGroup, VariableItem } from '../step-bksec/variable-groups';
-  import type { TemplateEventField } from '@/components/notification-template/cite-aggregate';
+  import {
+    collectEventFieldNames,
+    toNoticeCiteFields,
+    toSelectCiteFields,
+  } from '@/components/notification-template/cite-fields';
+  import { collectNoticeVariableTokens } from '@/components/notification-template/cite-variables';
 
   import {
     getStrategyRouteNames,
@@ -418,11 +432,13 @@
     isStrategyCloneRoute,
     isStrategyEditRoute,
   } from '../../../utils/strategy-routes';
+  import { fromDeadlineAndTemplate } from '../../utils/deadline-protocol';
   import {
     applyScheduleConfigForSubmit,
     excludeHavingFromWhere,
     hasFilledWhereConditions,
     normalizeWhereHaving,
+    pickNoticeGroupIds,
     toNoticeGroupIds,
   } from '../../utils/strategy-protocol';
   import { STRATEGY_SHOW_SAVE_DRAFT_KEY } from '../../composables/use-strategy-config-lock';
@@ -518,9 +534,23 @@
     manual: showRuleNoticeGroups,
   });
 
+  const {
+    loading: isPersonnelGroupLoading,
+    data: personnelGroupList,
+    run: fetchPersonnelGroupList,
+  } = useRequest(NoticeManageService.fetchGroupSelectList, {
+    defaultValue: [],
+    defaultParams: {
+      exclude_email_only: true,
+    },
+    manual: showRuleNoticeGroups,
+  });
+
   const refreshGroupList = () => {
     groupList.value = [];
+    personnelGroupList.value = [];
     fetchGroupList();
+    fetchPersonnelGroupList({ exclude_email_only: true });
   };
 
   const strategyWayComMap: Record<string, any> = {
@@ -552,6 +582,9 @@
   const selectFields = computed(() => props.select ?? parentFormData.value.configs?.select ?? []);
   const strategyIdForFields = computed(() => String(
     props.editData?.strategy_id || props.formData?.strategy_id || '',
+  ));
+  const sceneIdForCite = computed(() => (
+    props.formData?.scene_id || getSceneSystemParams().scope_id || ''
   ));
 
   const { data: strategyEvent, run: fetchTitleEventFields } = useRequest(StrategyManageService.fetchStrategyEvent, {
@@ -614,34 +647,50 @@
     return groups.map(group => ({ ...group }));
   });
 
-  const templateEventFields = computed<TemplateEventField[]>(() => {
-    const configuredBasic = props.formData?.event_basic_field_configs || [];
-    const basicSource = configuredBasic.length
-      ? configuredBasic
-      : (strategyEvent.value?.event_basic_field_configs || []);
-    const basicItems = basicSource
-      .map((item: { field_name?: string; display_name?: string }) => {
-        const fieldName = item.field_name || '';
-        if (!fieldName) return null;
-        return {
-          fieldName,
-          label: item.display_name || fieldName,
-        };
-      })
-      .filter((item: TemplateEventField | null): item is TemplateEventField => !!item);
-    const eventItems = (selectFields.value || [])
-      .map((item: DatabaseTableFieldModel) => {
-        const fieldName = item.raw_name || item.display_name;
-        if (!fieldName) return null;
-        return {
-          fieldName,
-          label: item.display_name || fieldName,
-          fieldType: item.field_type,
-        };
-      })
-      .filter((item: TemplateEventField | null): item is TemplateEventField => !!item);
-    return [...basicItems, ...eventItems];
+  const citeRiskFields = computed(() => {
+    const fetched = strategyEvent.value?.risk_meta_field_config || [];
+    return toNoticeCiteFields(fetched.length ? fetched : props.formData?.risk_meta_field_config);
   });
+  const citeBasicEventFields = computed(() => {
+    const fetched = strategyEvent.value?.event_basic_field_configs || [];
+    return toNoticeCiteFields(fetched.length ? fetched : props.formData?.event_basic_field_configs);
+  });
+  const citeOtherEventFields = computed(() => {
+    const selected = toSelectCiteFields(selectFields.value);
+    const configuredData = toNoticeCiteFields(props.formData?.event_data_field_configs);
+    const fetchedData = toNoticeCiteFields(strategyEvent.value?.event_data_field_configs);
+    const dataFields = selected.length ? selected : (configuredData.length ? configuredData : fetchedData);
+    const evidence = toNoticeCiteFields(
+      (props.formData?.event_evidence_field_configs || []).length
+        ? props.formData.event_evidence_field_configs
+        : strategyEvent.value?.event_evidence_field_configs,
+    );
+    return [...dataFields, ...evidence];
+  });
+  const citeEventFieldNames = computed(() => collectEventFieldNames({
+    basicEventFields: citeBasicEventFields.value,
+    otherEventFields: citeOtherEventFields.value,
+  }));
+  const {
+    data: templateVariables,
+    run: fetchTemplateVariables,
+  } = useRequest(NotificationService.fetchTemplateVariables, {
+    defaultValue: [],
+    manual: false,
+  });
+  const citeAllowedKeys = computed(() => collectNoticeVariableTokens(templateVariables.value));
+  watch(() => [
+    strategyIdForFields.value,
+    sceneIdForCite.value,
+    citeEventFieldNames.value.join(','),
+  ], () => {
+    fetchTemplateVariables({
+      noticeType: 'risk_handle',
+      strategyId: strategyIdForFields.value,
+      sceneId: strategyIdForFields.value ? '' : sceneIdForCite.value,
+      eventFields: citeEventFieldNames.value,
+    });
+  }, { immediate: true });
 
   const getDeadlineGroupName = (deadline: RuleItem['deadline']) => {
     const ids = deadline?.upgradeGroupIds ?? [];
@@ -707,7 +756,12 @@
   const draftRulesSynced = ref(false);
 
   const comRefs = ref<Array<any>>([]);
-  const deadlineRefs = ref<Array<{ confirmIfTemplateDirty: () => Promise<boolean> } | null>>([]);
+  interface DeadlineRef {
+    confirmIfTemplateDirty: () => Promise<boolean>;
+    validateUpgradeGroup: () => boolean;
+    validateDeadlineNumbers: () => boolean;
+  }
+  const deadlineRefs = ref<Array<DeadlineRef | null>>([]);
   const titleInputRefs = ref<Array<HTMLInputElement | null>>([]);
   const titleCarets = ref<number[]>([]);
 
@@ -716,7 +770,7 @@
   };
 
   const setDeadlineRef = (el: unknown, index: number) => {
-    deadlineRefs.value[index] = el as { confirmIfTemplateDirty: () => Promise<boolean> } | null;
+    deadlineRefs.value[index] = el as DeadlineRef | null;
   };
 
   const confirmDeadlineLeave = async (index: number) => {
@@ -1208,9 +1262,19 @@
           risk_level: r.risk_level || 'HIGH',
           risk_hazard: r.risk_hazard || '',
           risk_guidance: r.risk_guidance || '',
-          processor: toNoticeGroupIds(r.processor ?? r.processors),
-          follower: toNoticeGroupIds(r.follower ?? r.notice_users),
-          deadline: r.deadline,
+          processor: pickNoticeGroupIds(
+            r.processor,
+            r.processors,
+            i === 0 ? data.processor_groups : [],
+            i === 0 ? data.processor : [],
+          ),
+          follower: pickNoticeGroupIds(
+            r.follower,
+            r.notice_users,
+            i === 0 ? data.notice_groups : [],
+            i === 0 ? data.follower : [],
+          ),
+          deadline: r.deadline || fromDeadlineAndTemplate(r),
           conditions: {
             where: configs.where,
             having: configs.having,
@@ -1225,6 +1289,8 @@
         risk_level: data.risk_level || 'HIGH',
         risk_hazard: data.risk_hazard || '',
         risk_guidance: data.risk_guidance || '',
+        processor: pickNoticeGroupIds(data.processor, data.processor_groups),
+        follower: pickNoticeGroupIds(data.follower, data.notice_groups),
       })];
     }
     ruleIdSeq = Math.max(...ruleItems.value.map(item => item.id), 0) + 1;
@@ -1380,10 +1446,35 @@
           return;
         }
       }
+      for (const [index, rule] of ruleItems.value.entries()) {
+        const deadline = deadlineRefs.value[index];
+        if (deadline && !deadline.validateUpgradeGroup()) {
+          rule.collapsed = false;
+          return;
+        }
+        if (deadline && !deadline.validateDeadlineNumbers()) {
+          rule.collapsed = false;
+          return;
+        }
+      }
+      const personnelIds = new Set((personnelGroupList.value || []).map((item: { id: string | number }) => String(item.id)));
+      const allGroupIds = new Set((groupList.value || []).map((item: { id: string | number }) => String(item.id)));
+      if (personnelIds.size && allGroupIds.size) {
+        for (const rule of ruleItems.value) {
+          const invalidId = [...(rule.processor || []), ...(rule.follower || [])]
+            .find(id => id !== '' && id !== null && id !== undefined
+              && allGroupIds.has(String(id))
+              && !personnelIds.has(String(id)));
+          if (invalidId !== undefined) {
+            messageError(t('仅含邮箱成员，不能作为处理人/关注人/确认人引用'));
+            return;
+          }
+        }
+      }
     }
     for (const rule of ruleItems.value) {
       if (!isCustomTemplate(rule.deadline?.templateMode)) continue;
-      const templateError = validateRiskHandleTemplates(rule.deadline.noticeTemplates, t);
+      const templateError = validateRiskHandleTemplates(rule.deadline.noticeTemplates, t, citeAllowedKeys.value);
       if (templateError) {
         rule.collapsed = false;
         messageError(t('{label}：{message}', { label: rule.name, message: templateError }));
@@ -1412,13 +1503,15 @@
         }
       }
       const params = buildStepParams();
-      const missingWhere = params.rules.find((rule: Record<string, any>) => (
-        !hasConditionGroups(rule?.conditions?.where)
-        && !hasConditionGroups(rule?.conditions?.having)
-      ));
-      if (missingWhere) {
-        messageError(t('{label}缺少where过滤条件（规则where必填）', { label: missingWhere.name || missingWhere.rule_name }));
-        return;
+      if (stepFormData.value.strategy_type !== 'model') {
+        const missingWhere = params.rules.find((rule: Record<string, any>) => (
+          !hasConditionGroups(rule?.conditions?.where)
+          && !hasConditionGroups(rule?.conditions?.having)
+        ));
+        if (missingWhere) {
+          messageError(t('{label}缺少where过滤条件（规则where必填）', { label: missingWhere.name || missingWhere.rule_name }));
+          return;
+        }
       }
       emits('nextStep', 3, params);
     } catch {

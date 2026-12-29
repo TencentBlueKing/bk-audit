@@ -144,6 +144,7 @@
     noticeAggregationOptions,
     type NoticeAggregateOption,
   } from '@/components/notification-template/cite-aggregate';
+  import { noticeEventFieldName } from '@/components/notification-template/cite-variables';
 
   import {
     type AggregationFunctionOption,
@@ -249,9 +250,7 @@
   const aggregateOptionName = (option: AggregationFunctionOption | NoticeAggregateOption) => (
     noticeAggregation.value ? t(option.name) : `${option.name}(${option.id})`
   );
-  const eventFieldName = (item: VariableItem) => (
-    item.token.startsWith('event.') ? item.token.slice('event.'.length) : item.token
-  );
+  const eventFieldName = (item: VariableItem) => noticeEventFieldName(item.token);
   const selectionKey = (item: VariableItem) => `${activeKey.value}:${item.token}`;
   const selectedAggregate = (item: VariableItem) => {
     const options = aggregationOptions(item);

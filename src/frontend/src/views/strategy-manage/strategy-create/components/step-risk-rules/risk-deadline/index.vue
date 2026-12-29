@@ -28,6 +28,7 @@
     <!-- 勾选后展开的配置块 -->
     <div
       v-if="modelValue.deadlineEnabled"
+      ref="deadlinePanelRef"
       class="deadline-panel">
       <div class="deadline-alert">
         <audit-icon
@@ -38,11 +39,21 @@
 
       <div class="deadline-line">
         <span class="deadline-text">{{ t('完成时限为') }}</span>
-        <variable-number-input
-          :groups="variableGroups"
-          :model-value="modelValue.deadlineValue"
-          :popover-width="popoverWidth"
-          @update:model-value="update('deadlineValue', $event)" />
+        <div
+          class="deadline-number-field"
+          :class="{ 'is-error': invalidNumberField === 'deadlineValue' }">
+          <variable-number-input
+            :groups="variableGroups"
+            :model-value="modelValue.deadlineValue"
+            :popover-width="popoverWidth"
+            @update:model-value="update('deadlineValue', $event)" />
+          <span
+            v-if="invalidNumberField === 'deadlineValue'"
+            class="deadline-field-error"
+            role="alert">
+            {{ t('请输入大于 0 的整数，或引用事件字段') }}
+          </span>
+        </div>
         <bk-select
           class="deadline-unit-select"
           :clearable="false"
@@ -58,11 +69,21 @@
 
       <div class="deadline-line">
         <span class="deadline-text">{{ t('超时催单为每') }}</span>
-        <variable-number-input
-          :groups="variableGroups"
-          :model-value="modelValue.remindInterval"
-          :popover-width="popoverWidth"
-          @update:model-value="update('remindInterval', $event)" />
+        <div
+          class="deadline-number-field"
+          :class="{ 'is-error': invalidNumberField === 'remindInterval' }">
+          <variable-number-input
+            :groups="variableGroups"
+            :model-value="modelValue.remindInterval"
+            :popover-width="popoverWidth"
+            @update:model-value="update('remindInterval', $event)" />
+          <span
+            v-if="invalidNumberField === 'remindInterval'"
+            class="deadline-field-error"
+            role="alert">
+            {{ t('请输入大于 0 的整数，或引用事件字段') }}
+          </span>
+        </div>
         <bk-select
           class="deadline-unit-select"
           :clearable="false"
@@ -76,11 +97,21 @@
         </bk-select>
         <template v-if="!modelValue.remindUnlimited">
           <span class="deadline-text">{{ t('提醒一次，最多提醒') }}</span>
-          <variable-number-input
-            :groups="variableGroups"
-            :model-value="modelValue.remindCount"
-            :popover-width="popoverWidth"
-            @update:model-value="update('remindCount', $event)" />
+          <div
+            class="deadline-number-field"
+            :class="{ 'is-error': invalidNumberField === 'remindCount' }">
+            <variable-number-input
+              :groups="variableGroups"
+              :model-value="modelValue.remindCount"
+              :popover-width="popoverWidth"
+              @update:model-value="update('remindCount', $event)" />
+            <span
+              v-if="invalidNumberField === 'remindCount'"
+              class="deadline-field-error"
+              role="alert">
+              {{ t('请输入大于 0 的整数，或引用事件字段') }}
+            </span>
+          </div>
           <span class="deadline-text">{{ t('次。更改为') }}</span>
           <button
             class="deadline-link"
@@ -124,11 +155,21 @@
           v-if="modelValue.upgradeEnabled"
           class="deadline-line deadline-upgrade-line">
           <span class="deadline-text">{{ t('超过处理时限') }}</span>
-          <variable-number-input
-            :groups="variableGroups"
-            :model-value="modelValue.upgradeDelay"
-            :popover-width="popoverWidth"
-            @update:model-value="update('upgradeDelay', $event)" />
+          <div
+            class="deadline-number-field"
+            :class="{ 'is-error': invalidNumberField === 'upgradeDelay' }">
+            <variable-number-input
+              :groups="variableGroups"
+              :model-value="modelValue.upgradeDelay"
+              :popover-width="popoverWidth"
+              @update:model-value="update('upgradeDelay', $event)" />
+            <span
+              v-if="invalidNumberField === 'upgradeDelay'"
+              class="deadline-field-error"
+              role="alert">
+              {{ t('请输入大于 0 的整数，或引用事件字段') }}
+            </span>
+          </div>
           <bk-select
             class="deadline-unit-select"
             :clearable="false"
@@ -141,16 +182,27 @@
               :name="unit.label" />
           </bk-select>
           <span class="deadline-text">{{ t('后，通知') }}</span>
-          <div class="deadline-group-select">
+          <div
+            ref="upgradeGroupRef"
+            class="deadline-group-select"
+            :class="{ 'is-error': upgradeGroupError }"
+            data-testid="deadline-upgrade-group">
             <notice-group-select
               :check-result-map="checkResultMap"
               :disabled="groupDisabled"
               :group-list="groupList"
               :loading="loading"
               :model-value="modelValue.upgradeGroupIds"
+              :multiple="false"
               :scene-id="sceneId"
               @refresh="emits('refresh')"
               @update:model-value="update('upgradeGroupIds', $event)" />
+            <span
+              v-if="upgradeGroupError"
+              class="deadline-group-error"
+              role="alert">
+              {{ t('升级用户组不能为空') }}
+            </span>
           </div>
         </div>
       </div>
@@ -209,11 +261,17 @@
           v-if="templateVisible"
           ref="templateRef"
           channel-tabs
-          :cite-event-fields="templateEventFields"
+          :cite-basic-event-fields="citeBasicEventFields"
+          :cite-other-event-fields="citeOtherEventFields"
+          :cite-risk-fields="citeRiskFields"
+          :event-fields="eventFields"
           :mode="templateMode"
           :model-value="currentTemplates"
           notice-type="risk_handle"
+          :preview-ready="templatesReady"
+          :scene-id="citeSceneId || sceneId"
           :show-restore-default="isCustom"
+          :strategy-id="strategyId"
           @request-preview="templateMode = 'preview'"
           @restore-default="openRestoreConfirm"
           @update:dirty="templateDirty = $event"
@@ -223,8 +281,10 @@
   </div>
 </template>
 <script setup lang="ts">
-  import { computed, ref, watch } from 'vue';
+  import { computed, nextTick, onMounted, ref, watch } from 'vue';
   import { useI18n } from 'vue-i18n';
+
+  import NotificationService from '@service/notification';
 
   import { openAuditConfirm } from '@utils/assist/audit-confirm';
 
@@ -233,11 +293,13 @@
     createBuiltinTemplates,
     type NoticeTemplateMap,
   } from '@/components/notification-template/catalog';
-  import type { TemplateEventField } from '@/components/notification-template/cite-aggregate';
+  import { templatesFromApi } from '@/components/notification-template/protocol-map';
+  import type { NoticeCiteField } from '@/components/notification-template/cite-fields';
   import NotificationTemplate from '@/components/notification-template/index.vue';
 
   import NoticeGroupSelect from '../../step3/components/notice-group-select.vue';
   import type { VariableGroup } from '../../step-bksec/variable-groups';
+  import { findInvalidDeadlineNumber } from '../../../utils/deadline-protocol';
   import { isCustomTemplate, type TemplateMode } from './validate-template';
   import VariableNumberInput from './variable-number-input.vue';
 
@@ -265,11 +327,16 @@
     loading?: boolean;
     upgradeGroupName?: string;
     sceneId?: string | number | '';
+    citeSceneId?: string | number | '';
     /** 分派场景未选时禁用升级通知组 */
     groupDisabled?: boolean;
     /** 字段引用面板宽度，字段名与表达式同一行 */
     popoverWidth?: number | string;
-    templateEventFields?: TemplateEventField[];
+    citeRiskFields?: NoticeCiteField[];
+    citeBasicEventFields?: NoticeCiteField[];
+    citeOtherEventFields?: NoticeCiteField[];
+    strategyId?: string | number;
+    eventFields?: string[];
   }
 
   interface Emits {
@@ -288,9 +355,14 @@
     loading: false,
     upgradeGroupName: '',
     sceneId: '',
+    citeSceneId: '',
     groupDisabled: false,
     popoverWidth: 640,
-    templateEventFields: () => [],
+    citeRiskFields: () => [],
+    citeBasicEventFields: () => [],
+    citeOtherEventFields: () => [],
+    strategyId: '',
+    eventFields: () => [],
   });
   const emits = defineEmits<Emits>();
   const { t } = useI18n();
@@ -304,6 +376,17 @@
     revert: () => void;
   } | null>(null);
   const platformTemplates = ref(createBuiltinTemplates());
+  const templatesReady = ref(false);
+  onMounted(async () => {
+    try {
+      const list = await NotificationService.fetchTemplates();
+      platformTemplates.value = templatesFromApi(list);
+    } catch {
+      platformTemplates.value = createBuiltinTemplates();
+    } finally {
+      templatesReady.value = true;
+    }
+  });
   const isCustom = computed(() => isCustomTemplate(props.modelValue.templateMode));
   const templateRowText = computed(() => (
     isCustom.value
@@ -465,8 +548,56 @@
     });
   };
 
+  const upgradeGroupRef = ref<HTMLElement | null>(null);
+  const upgradeGroupError = ref(false);
+  const isUpgradeGroupMissing = computed(() => {
+    const { deadlineEnabled, upgradeEnabled, upgradeGroupIds } = props.modelValue;
+    if (!deadlineEnabled || !upgradeEnabled) return false;
+    return !(upgradeGroupIds || []).some(id => id !== '' && id !== null && id !== undefined);
+  });
+  watch(isUpgradeGroupMissing, (missing) => {
+    if (!missing) {
+      upgradeGroupError.value = false;
+    }
+  });
+  const validateUpgradeGroup = () => {
+    upgradeGroupError.value = isUpgradeGroupMissing.value;
+    if (upgradeGroupError.value) {
+      nextTick(() => upgradeGroupRef.value?.scrollIntoView({ block: 'center', behavior: 'smooth' }));
+    }
+    return !upgradeGroupError.value;
+  };
+
+  const deadlinePanelRef = ref<HTMLElement | null>(null);
+  const invalidNumberField = ref('');
+  const validateDeadlineNumbers = () => {
+    invalidNumberField.value = findInvalidDeadlineNumber(props.modelValue);
+    if (invalidNumberField.value) {
+      nextTick(() => {
+        deadlinePanelRef.value?.querySelector('.deadline-number-field.is-error')
+          ?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      });
+    }
+    return !invalidNumberField.value;
+  };
+  watch(() => [
+    props.modelValue.deadlineEnabled,
+    props.modelValue.deadlineValue,
+    props.modelValue.remindInterval,
+    props.modelValue.remindCount,
+    props.modelValue.remindUnlimited,
+    props.modelValue.upgradeEnabled,
+    props.modelValue.upgradeDelay,
+  ], () => {
+    if (invalidNumberField.value) {
+      validateDeadlineNumbers();
+    }
+  });
+
   defineExpose({
     confirmIfTemplateDirty,
+    validateUpgradeGroup,
+    validateDeadlineNumbers,
   });
 </script>
 <style scoped lang="postcss">
@@ -561,9 +692,44 @@
   }
 
   .deadline-group-select {
+    position: relative;
     width: 280px;
     min-width: 0;
     flex: 0 0 280px;
+
+    &.is-error :deep(.bk-input) {
+      border-color: var(--bk-theme-color-danger-2);
+    }
+  }
+
+  .deadline-number-field {
+    position: relative;
+    display: flex;
+    flex: none;
+
+    &.is-error :deep(.variable-number-input) {
+      border-color: var(--bk-theme-color-danger-2);
+    }
+  }
+
+  .deadline-field-error {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    font-size: var(--bk-theme-font-size-sm);
+    line-height: var(--bk-theme-line-height-sm);
+    color: var(--bk-theme-color-danger-2);
+    white-space: nowrap;
+  }
+
+  .deadline-group-error {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    font-size: var(--bk-theme-font-size-sm);
+    line-height: var(--bk-theme-line-height-sm);
+    color: var(--bk-theme-color-danger-2);
+    white-space: nowrap;
   }
 }
 

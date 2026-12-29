@@ -1,9 +1,25 @@
+const VARIABLE_PATTERN = /\{\{\s*([\s\S]+?)\s*\}\}/g;
+
+const parseVariable = (inner: string) => {
+  const splitAt = inner.indexOf('|');
+  const token = (splitAt >= 0 ? inner.slice(0, splitAt) : inner).trim();
+  const filters = splitAt >= 0 ? inner.slice(splitAt + 1) : '';
+  const fallback = filters.match(/default\(\s*(['"])(.*?)\1\s*\)/);
+  return {
+    token,
+    fallback: fallback ? fallback[2] : '',
+  };
+};
+
 export function collectVariables(content: string) {
   const keys: string[] = [];
-  const pattern = /\{\{\s*([a-zA-Z0-9_.]+)\s*\}\}/g;
+  const pattern = new RegExp(VARIABLE_PATTERN.source, 'g');
   let matched = pattern.exec(content);
   while (matched) {
-    keys.push(matched[1]);
+    const { token } = parseVariable(matched[1]);
+    if (token) {
+      keys.push(token);
+    }
     matched = pattern.exec(content);
   }
   return keys;
@@ -13,12 +29,25 @@ export function unknownVariables(content: string, allowed: Set<string>) {
   return [...new Set(collectVariables(content).filter(key => !allowed.has(key)))];
 }
 
-export function renderTemplate(content: string, samples: Record<string, string>, allowed: Set<string>) {
-  const rendered = content.replace(/\{\{\s*([a-zA-Z0-9_.]+)\s*\}\}/g, (_all, key: string) => {
-    if (!allowed.has(key)) {
-      return '';
+export function hasUnclosedVariable(content: string) {
+  let start = content.indexOf('{{');
+  while (start >= 0) {
+    const end = content.indexOf('}}', start + 2);
+    if (end < 0) {
+      return true;
     }
-    return samples[key] ?? '';
+    start = content.indexOf('{{', end + 2);
+  }
+  return false;
+}
+
+export function renderTemplate(content: string, samples: Record<string, string>, allowed: Set<string>) {
+  const rendered = content.replace(new RegExp(VARIABLE_PATTERN.source, 'g'), (_all, inner: string) => {
+    const { token, fallback } = parseVariable(inner);
+    if (!allowed.has(token)) {
+      return fallback || '';
+    }
+    return samples[token] || fallback || '';
   });
   return rendered
     .split('\n')
@@ -34,45 +63,6 @@ export function renderTemplate(content: string, samples: Record<string, string>,
 
 export function textLength(content: string) {
   return Array.from(content).length;
-}
-
-export interface PreviewPiece {
-  type: 'title' | 'field' | 'text' | 'action';
-  label: string;
-  value: string;
-  color: string;
-}
-
-export function parsePreview(body: string): PreviewPiece[] {
-  const pieces: PreviewPiece[] = [];
-  body.split('\n').forEach((raw) => {
-    const line = raw.trim();
-    if (!line) {
-      return;
-    }
-    const title = line.match(/^\*\*(.+)\*\*$/);
-    if (title) {
-      pieces.push({ type: 'title', label: '', value: title[1].replace(/<[^>]+>/g, ''), color: '' });
-      return;
-    }
-    const field = line.match(/^>([^：:]+)[：:]\s*(?:<font\s+color=["']([^"']+)["']>)?(.*?)(?:<\/font>)?$/);
-    if (field) {
-      pieces.push({
-        type: 'field',
-        label: `${field[1]}：`,
-        value: field[3].replace(/<[^>]+>/g, ''),
-        color: field[2] || '',
-      });
-      return;
-    }
-    const action = line.match(/^\[([^\]]+)\]\((.+)\)$/);
-    if (action) {
-      pieces.push({ type: 'action', label: action[1], value: action[2], color: '' });
-      return;
-    }
-    pieces.push({ type: 'text', label: '', value: line.replace(/<[^>]+>/g, ''), color: '' });
-  });
-  return pieces;
 }
 
 export function smsBilling(content: string) {

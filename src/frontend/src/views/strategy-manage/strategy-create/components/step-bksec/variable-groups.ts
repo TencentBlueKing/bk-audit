@@ -32,7 +32,7 @@ export interface VariableItem {
 }
 
 export interface VariableGroup {
-  key: 'risk' | 'event' | 'ai';
+  key: 'risk' | 'event' | 'event-basic' | 'event-other' | 'deadline' | 'convergence' | 'ai';
   label: string;
   items: VariableItem[];
   /** 分组默认值。行上的 showSample 优先。 */

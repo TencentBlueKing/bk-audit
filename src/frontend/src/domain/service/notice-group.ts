@@ -17,6 +17,11 @@
 
 
 import NoticeGroupsModel from '@model/notice/notice-group';
+import {
+  toNoticeMember,
+  type NoticeMember,
+  type WecomGroupBinding,
+} from '@model/notice/notice-protocol';
 
 import NoticeGroupSource from '../source/notice-group';
 
@@ -38,6 +43,15 @@ export default {
     page?: number,
     page_size?: number,
     scene_id?: string | number | null;
+    keyword?: string;
+    group_id?: string | number;
+    group_name?: string;
+    member?: string;
+    notice_config?: string;
+    strategy_id?: string | number;
+    updated_by?: string;
+    order_field?: string;
+    order_type?: string;
   }) {
     return NoticeGroupSource.getGroupList(
       params,
@@ -47,6 +61,7 @@ export default {
     )
       .then(({ data }) =>  ({
         ...data,
+        total: data.total ?? (data as { count?: number }).count ?? 0,
         results: data.results.map(item => new NoticeGroupsModel(item)),
       }));
   },
@@ -55,20 +70,25 @@ export default {
    */
   addGroup(params: {
     group_name: string;
-    group_member: Array<string>,
+    group_member: Array<string | NoticeMember>,
     notice_config: Array<{
       msg_type: string;
     }>;
     description: string;
     scene_id: string | number;
+    wecom_groups?: WecomGroupBinding[];
   }) {
-    return NoticeGroupSource.addGroup({ ...params, scene_id: getSceneSystemParams().scope_id })
+    return NoticeGroupSource.addGroup({
+      ...params,
+      group_member: (params.group_member || []).map(item => toNoticeMember(item)),
+      scene_id: getSceneSystemParams().scope_id,
+    })
       .then(({ data }) => data);
   },
   /**
    * @desc 获取通知组下拉列表
    */
-  fetchGroupSelectList(params?: { scene_id?: string | number }) {
+  fetchGroupSelectList(params?: { scene_id?: string | number; exclude_email_only?: boolean }) {
     return NoticeGroupSource.getGroupSelectList(params)
       .then(({ data }) => (data || []).map(item => ({
         id: item.id,
@@ -83,13 +103,23 @@ export default {
     group_id :string
   }) {
     return NoticeGroupSource.getGroupDetail(params)
-      .then(({ data }) => data);
+      .then(({ data }) => new NoticeGroupsModel(data));
   },
   /**
    * @desc 获取通知组下拉列表
    */
-  updateGroup(params: NoticeGroupsModel) {
-    return NoticeGroupSource.updateGroup(params)
+  updateGroup(params: {
+    group_id: number | string;
+    group_name: string;
+    group_member: Array<string | NoticeMember>;
+    notice_config: Array<{ msg_type: string }>;
+    description: string;
+    wecom_groups?: WecomGroupBinding[];
+  }) {
+    return NoticeGroupSource.updateGroup({
+      ...params,
+      group_member: (params.group_member || []).map(item => toNoticeMember(item)),
+    })
       .then(({ data }) => data);
   },
 

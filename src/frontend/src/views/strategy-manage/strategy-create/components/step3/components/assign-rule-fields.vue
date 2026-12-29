@@ -29,8 +29,9 @@
           v-model="localValue.processors"
           :check-result-map="checkResultMap"
           :disabled="!selectedSceneId"
-          :group-list="groupList"
-          :loading="isGroupLoading"
+          :group-list="personnelGroupList"
+          :name-list="groupList"
+          :loading="isPersonnelGroupLoading"
           :scene-id="selectedSceneId"
           @refresh="refreshGroupList" />
       </div>
@@ -42,8 +43,9 @@
           v-model="localValue.notice_users"
           :check-result-map="checkResultMap"
           :disabled="!selectedSceneId"
-          :group-list="groupList"
-          :loading="isGroupLoading"
+          :group-list="personnelGroupList"
+          :name-list="groupList"
+          :loading="isPersonnelGroupLoading"
           :scene-id="selectedSceneId"
           @refresh="refreshGroupList" />
       </div>
@@ -73,8 +75,9 @@
         v-model="localValue.confirmers"
         :check-result-map="checkResultMap"
         :disabled="!selectedSceneId"
-        :group-list="groupList"
-        :loading="isGroupLoading"
+        :group-list="personnelGroupList"
+        :name-list="groupList"
+        :loading="isPersonnelGroupLoading"
         :scene-id="selectedSceneId"
         @refresh="refreshGroupList" />
     </div>
@@ -89,7 +92,12 @@
         :group-list="groupList"
         :loading="isGroupLoading"
         :scene-id="selectedSceneId"
-        :template-event-fields="templateEventFields"
+        :cite-scene-id="citeSceneId"
+        :cite-basic-event-fields="citeBasicEventFields"
+        :cite-other-event-fields="citeOtherEventFields"
+        :cite-risk-fields="citeRiskFields"
+        :event-fields="eventFields"
+        :strategy-id="strategyId"
         :upgrade-group-name="upgradeGroupName"
         :variable-groups="variableGroups"
         @refresh="refreshGroupList" />
@@ -107,7 +115,7 @@
 
   import type { NoticeTemplateMap } from '@/components/notification-template/catalog';
 
-  import type { TemplateEventField } from '@/components/notification-template/cite-aggregate';
+  import type { NoticeCiteField } from '@/components/notification-template/cite-fields';
   import type { VariableGroup } from '../../step-bksec/variable-groups';
   import RiskDeadline from '../../step-risk-rules/risk-deadline/index.vue';
   import NoticeGroupSelect from './notice-group-select.vue';
@@ -141,14 +149,41 @@
     modelValue: RuleFields;
     sceneOptions: Array<{ id: string | number; name: string }>;
     variableGroups?: VariableGroup[];
-    templateEventFields?: TemplateEventField[];
+    citeRiskFields?: NoticeCiteField[];
+    citeBasicEventFields?: NoticeCiteField[];
+    citeOtherEventFields?: NoticeCiteField[];
+    strategyId?: string | number;
+    citeSceneId?: string | number;
+    eventFields?: string[];
   }
 
   interface Emits {
     (e: 'update:modelValue', value: RuleFields): void;
   }
 
-  const deadlineRef = ref<{ confirmIfTemplateDirty: () => Promise<boolean> } | null>(null);
+  const deadlineRef = ref<{
+    confirmIfTemplateDirty: () => Promise<boolean>;
+    validateUpgradeGroup: () => boolean;
+    validateDeadlineNumbers: () => boolean;
+  } | null>(null);
+
+  const validateUpgradeGroup = () => deadlineRef.value?.validateUpgradeGroup() ?? true;
+  const validateDeadlineNumbers = () => deadlineRef.value?.validateDeadlineNumbers() ?? true;
+  const hasInvalidPersonnelGroup = () => {
+    const personnelIds = new Set((personnelGroupList.value || []).map(item => String(item.id)));
+    const allGroupIds = new Set((groupList.value || []).map(item => String(item.id)));
+    if (!personnelIds.size || !allGroupIds.size) {
+      return false;
+    }
+    const selected = [
+      ...(props.modelValue.processors || []),
+      ...(props.modelValue.notice_users || []),
+      ...(props.modelValue.confirmers || []),
+    ];
+    return selected.some(id => id !== '' && id !== null && id !== undefined
+      && allGroupIds.has(String(id))
+      && !personnelIds.has(String(id)));
+  };
 
   const confirmIfTemplateDirty = async () => {
     if (!deadlineRef.value?.confirmIfTemplateDirty) {
@@ -159,6 +194,9 @@
 
   defineExpose({
     confirmIfTemplateDirty,
+    validateUpgradeGroup,
+    validateDeadlineNumbers,
+    hasInvalidPersonnelGroup,
   });
 
   const emptyDeadline = (): AssignDeadline => ({
@@ -178,7 +216,12 @@
 
   const props = withDefaults(defineProps<Props>(), {
     variableGroups: () => [],
-    templateEventFields: () => [],
+    citeRiskFields: () => [],
+    citeBasicEventFields: () => [],
+    citeOtherEventFields: () => [],
+    strategyId: '',
+    citeSceneId: '',
+    eventFields: () => [],
   });
   const emits = defineEmits<Emits>();
   const { t } = useI18n();
@@ -228,6 +271,14 @@
   });
 
   const {
+    loading: isPersonnelGroupLoading,
+    data: personnelGroupList,
+    run: fetchPersonnelGroupList,
+  } = useRequest(NoticeManageService.fetchGroupSelectList, {
+    defaultValue: [],
+  });
+
+  const {
     run: fetchPermissionCheck,
   } = useRequest(IamManageService.check, {
     defaultValue: {},
@@ -243,10 +294,12 @@
   const loadSceneRelatedData = (sceneId: string | number | '') => {
     if (!hasSceneId(sceneId)) {
       groupList.value = [];
+      personnelGroupList.value = [];
       checkResultMap.value = {};
       return;
     }
     fetchGroupList({ scene_id: sceneId });
+    fetchPersonnelGroupList({ scene_id: sceneId, exclude_email_only: true });
     fetchPermissionCheck({
       action_ids: 'list_notice_group_v2,create_notice_group_v2',
       resources: sceneId,
@@ -256,7 +309,9 @@
   const refreshGroupList = () => {
     if (!selectedSceneId.value) return;
     groupList.value = [];
+    personnelGroupList.value = [];
     fetchGroupList({ scene_id: selectedSceneId.value });
+    fetchPersonnelGroupList({ scene_id: selectedSceneId.value, exclude_email_only: true });
   };
 
   const clearSceneDependentFields = () => {
@@ -278,6 +333,7 @@
     (sceneId, prevSceneId) => {
       if (!hasSceneId(sceneId)) {
         groupList.value = [];
+        personnelGroupList.value = [];
         checkResultMap.value = {};
         // 用户清空场景时，通知组一并清空；编辑回填（prev 为空）不能清
         if (hasSceneId(prevSceneId)) {

@@ -50,38 +50,31 @@
               <span class="pre-line-text">{{ rule.risk_guidance || '--' }}</span>
             </span>
           </div>
-          <div class="rule-field-row">
-            <span class="rule-field-label">{{ t('风险处理时限') }}：</span>
-            <span class="rule-field-value">
-              <span
-                v-if="!rule.deadline.enabled"
-                class="rule-disabled-tag">{{ t('未启用') }}</span>
-              <template v-else>{{ rule.deadline.valueText }}</template>
-            </span>
-          </div>
-          <template v-if="rule.deadline.enabled">
+          <template v-if="showRuleNoticeGroups">
             <div class="rule-field-row">
-              <span class="rule-field-label">{{ t('超时催单') }}：</span>
-              <span class="rule-field-value">{{ rule.deadline.remindText }}</span>
-            </div>
-            <div class="rule-field-row">
-              <span class="rule-field-label">{{ t('风险升级通知') }}：</span>
+              <span class="rule-field-label">{{ t('风险处理时限') }}：</span>
               <span class="rule-field-value">
                 <span
-                  v-if="!rule.deadline.upgradeEnabled"
+                  v-if="!rule.deadline.enabled"
                   class="rule-disabled-tag">{{ t('未启用') }}</span>
-                <template v-else>{{ upgradeNoticeText(rule) }}</template>
+                <template v-else>{{ rule.deadline.valueText }}</template>
               </span>
             </div>
-          </template>
-          <div class="rule-field-row">
-            <span class="rule-field-label">{{ t('通知模板') }}：</span>
-            <span class="rule-field-value">
-              <template v-if="rule.deadline.templateCustom">{{ t('【已自定义】仅用于当前规则') }}</template>
-              <template v-else>{{ t('【平台默认模板】') }}</template>
-            </span>
-          </div>
-          <template v-if="showRuleNoticeGroups">
+            <template v-if="rule.deadline.enabled">
+              <div class="rule-field-row">
+                <span class="rule-field-label">{{ t('超时催单') }}：</span>
+                <span class="rule-field-value">{{ rule.deadline.remindText }}</span>
+              </div>
+              <div class="rule-field-row">
+                <span class="rule-field-label">{{ t('风险升级通知') }}：</span>
+                <span class="rule-field-value">
+                  <span
+                    v-if="!rule.deadline.upgradeEnabled"
+                    class="rule-disabled-tag">{{ t('未启用') }}</span>
+                  <template v-else>{{ upgradeNoticeText(rule) }}</template>
+                </span>
+              </div>
+            </template>
             <div class="rule-field-row">
               <span class="rule-field-label">{{ t('风险单处理人') }}：</span>
               <div class="rule-field-value notice-group-tags">
@@ -138,7 +131,9 @@
 
   import RuleConditionDisplay from './rule-condition-display.vue';
   import {
+    emptyDeadline,
     type NoticeGroupOption,
+    readRuleDeadline,
     resolveNoticeGroupTags,
     toNoticeGroupIds,
     useStrategyDetailRules,
@@ -146,6 +141,7 @@
 
   import { getSceneSystemParams } from '@/utils/assist/scene-system-params';
 
+  import { fromDeadlineAndTemplate } from '../../strategy-create/utils/deadline-protocol';
   import { isEmptyDispatchConditions } from '../../strategy-create/utils/strategy-protocol';
   import { getStrategyListScopeParams, isPlatformStrategyRoute } from '../../utils/strategy-routes';
 
@@ -185,11 +181,13 @@
       return {
         processor: [] as Array<string | number>,
         follower: [] as Array<string | number>,
+        deadline: emptyDeadline(),
       };
     }
     return {
       processor: toNoticeGroupIds(rule.processor ?? rule.processors),
       follower: toNoticeGroupIds(rule.follower ?? rule.notice_users),
+      deadline: readRuleDeadline({ deadline: fromDeadlineAndTemplate(rule) }, t),
     };
   };
 
@@ -251,6 +249,7 @@
     const follower = sceneDispatchNotice.value?.follower ?? rule.follower;
     return {
       ...rule,
+      deadline: sceneDispatchNotice.value?.deadline ?? rule.deadline,
       processorTags: resolveNoticeGroupTags(processor, noticeGroupList.value),
       followerTags: resolveNoticeGroupTags(follower, noticeGroupList.value),
     };

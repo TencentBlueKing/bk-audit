@@ -18,6 +18,7 @@
   <audit-sideslider
     ref="sidesliderRef"
     v-model:isShow="showCreate"
+    :before-close="beforeSidesliderClose"
     :show-footer="false"
     :title="isEditMode ? t('编辑用户组') : t('新建用户组')"
     :width="960">
@@ -38,7 +39,7 @@
               :placeholder="t('请输入用户组名称')" />
           </bk-form-item>
           <bk-form-item
-            class="is-required"
+            :class="{ 'is-required': !wecomEnabled }"
             :label="t('组内成员')"
             property="group_member">
             <audit-user-selector-tenant
@@ -53,14 +54,21 @@
               theme="info"
               :title="t('仅通过邮件通知，且无法登录审计中心')"
               style="margin-top: var(--bk-theme-space-8)" />
+            <bk-alert
+              v-if="hasEmailMember && !externalEmailEnabled"
+              theme="warning"
+              :title="t('外部邮箱通知未启用')"
+              style="margin-top: var(--bk-theme-space-8)" />
           </bk-form-item>
           <bk-form-item
             class="is-required"
             :label="t('通知方式')"
             property="notice_config">
-            <div class="channel-table">
+            <div
+              class="channel-table"
+              :class="{ 'channel-table-fill': !wecomEnabled }">
               <div
-                v-for="item in msgType"
+                v-for="item in personalMsgType"
                 :key="item.id"
                 class="channel-col">
                 <div class="channel-head">
@@ -72,10 +80,20 @@
                   <span>{{ channelTitle(item) }}</span>
                 </div>
                 <div class="channel-body">
-                  <bk-checkbox v-model="formData.notice_config[item.id]" />
+                  <span
+                    v-bk-tooltips="{
+                      content: channelDisabledTip(item.id),
+                      disabled: !channelDisabled(item.id),
+                    }">
+                    <bk-checkbox
+                      v-model="formData.notice_config[item.id]"
+                      :disabled="channelDisabled(item.id)" />
+                  </span>
                 </div>
               </div>
-              <div class="channel-col channel-col-group">
+              <div
+                v-if="wecomEnabled"
+                class="channel-col channel-col-group">
                 <div class="channel-head">
                   <img
                     alt=""
@@ -85,26 +103,34 @@
                   <span>{{ t('企微群') }}</span>
                 </div>
                 <div class="channel-body wecom-actions">
-                  <bk-popover
-                    v-if="boundCount"
-                    :content="boundTip"
-                    placement="top">
+                  <span
+                    v-bk-tooltips="{
+                      content: t('含邮箱成员时不能绑定企微群'),
+                      disabled: !hasEmailMember,
+                    }">
+                    <bk-popover
+                      v-if="boundCount"
+                      :content="boundTip"
+                      placement="top">
+                      <bk-button
+                        :disabled="hasEmailMember"
+                        text
+                        theme="primary"
+                        @click="openBind">
+                        <audit-icon type="link" />
+                        {{ t('已绑定 {count} 个群', { count: boundCount }) }}
+                      </bk-button>
+                    </bk-popover>
                     <bk-button
+                      v-else
+                      :disabled="hasEmailMember"
                       text
                       theme="primary"
                       @click="openBind">
                       <audit-icon type="link" />
-                      {{ t('已绑定 {count} 个群', { count: boundCount }) }}
+                      {{ t('绑定已有群') }}
                     </bk-button>
-                  </bk-popover>
-                  <bk-button
-                    v-else
-                    text
-                    theme="primary"
-                    @click="openBind">
-                    <audit-icon type="link" />
-                    {{ t('绑定已有群') }}
-                  </bk-button>
+                  </span>
                   <span class="wecom-divider" />
                   <bk-popover
                     :content="t('功能开发中')"
@@ -252,11 +278,16 @@
   import NoticeManageService from '@service/notice-group';
 
   import NoticeGroupsModel from '@model/notice/notice-group';
+  import {
+    BOT_KEY_MASK,
+    noticeMemberValues,
+  } from '@model/notice/notice-protocol';
 
   import useMessage from '@hooks/use-message';
   import useRequest from '@hooks/use-request';
 
   import { changeConfirm } from '@utils/assist';
+  import { openAuditConfirm } from '@utils/assist/audit-confirm';
 
   import getAssetsFile from '@/utils/getAssetsFile';
 
@@ -277,7 +308,9 @@
   }
   const MAIL_CHANNEL_IDS = ['mail', 'email'];
   const emits = defineEmits<Emits>();
-  const { messageSuccess } = useMessage();
+  const { messageSuccess, messageError } = useMessage();
+  const wecomEnabled = ref(false);
+  const externalEmailEnabled = ref(false);
   const isEditMode = ref(false);
   const multiple = true;
   const formData = ref({
@@ -288,8 +321,15 @@
     description: '',
   });
   const formRef = ref();
-  const noticeWay = ref<string[]>([]);
   const { t } = useI18n();
+  const loadFeatureFlags = async () => {
+    const [wecom, email] = await Promise.all([
+      MetaManageService.fetchFeature({ feature_id: 'notice_wecom_group' }).catch(() => ({ enabled: false })),
+      MetaManageService.fetchFeature({ feature_id: 'notice_external_email' }).catch(() => ({ enabled: false })),
+    ]);
+    wecomEnabled.value = Boolean(wecom?.enabled);
+    externalEmailEnabled.value = Boolean(email?.enabled);
+  };
   const showCreate = ref(false);
   const hydrating = ref(false);
   const awaitingDetail = ref(false);
@@ -298,11 +338,12 @@
   const bindVisible = ref(false);
   const bindDraft = ref<WecomRow[]>([{ key: '', groupIds: '' }]);
   const bindError = ref('');
-  const rules = {
+  const rules = computed(() => ({
     group_member: [
       {
-        validator: (value: Array<string>) => (value || []).length > 0 || validWecomRows().length > 0,
-        message: t('请添加组内成员或绑定企微群'),
+        validator: (value: Array<string>) => (value || []).length > 0
+          || (wecomEnabled.value && validWecomRows().length > 0),
+        message: wecomEnabled.value ? t('请添加组内成员或绑定企微群') : t('请添加组内成员'),
         trigger: 'change',
       },
     ],
@@ -326,18 +367,27 @@
     notice_config: [
       {
         validator: () => {
-          checkNoticeWay(formData.value.notice_config);
           const members = formData.value.group_member || [];
+          const personalSelected = personalChannelIds().filter(id => formData.value.notice_config[id]);
+          const wecomBound = wecomEnabled.value && validWecomRows().length > 0;
           if (!members.length) {
-            return true;
+            return wecomBound && !personalSelected.length;
+          }
+          if (hasEmailMember.value) {
+            return personalSelected.length === 1
+              && MAIL_CHANNEL_IDS.includes(personalSelected[0])
+              && !wecomBound;
+          }
+          if (!personalSelected.length) {
+            return false;
           }
           return members.every(memberHasChannel);
         },
-        message: t('存在成员没有可用的通知渠道'),
+        message: t('请选择通知方式，且每个成员都要有可用渠道'),
         trigger: 'change',
       },
     ],
-  };
+  }));
 
   // 保存告警组
   const {
@@ -387,10 +437,11 @@
       formData.value.group_name = cloneAfterLoad.value
         ? `${data.group_name}_副本`.slice(0, 50)
         : data.group_name;
-      formData.value.group_member = data.group_member;
+      formData.value.group_member = noticeMemberValues(data.group_member);
       formData.value.notice_config = filerNoticeWay(data.notice_config);
       formData.value.description = data.description;
-      wecomRows.value = [{ key: '', groupIds: '' }];
+      wecomRows.value = toWecomRows(data.wecom_groups || [], cloneAfterLoad.value);
+      applyMemberChannelConstraint();
       cloneAfterLoad.value = false;
     },
   });
@@ -409,17 +460,7 @@
   });
 
 
-  // 校验通知方式
-  const checkNoticeWay = (value: NoticeWay) => {
-    const list = [] as Array<string>;
-    Object.keys(value).forEach((item: string) => {
-      if (value[item]) {
-        list.push(item);
-      }
-    });
-    noticeWay.value = list;
-    return list.length > 0;
-  };
+  const personalChannelIds = () => personalMsgType.value.map((item: { id: string }) => item.id);
 
   const channelTitle = (item: { id: string; name: string }) => {
     if (item.id === 'voice' || item.id === 'phone' || item.name === '语音') {
@@ -427,18 +468,57 @@
     }
     return t(item.name);
   };
-  const channelIcon = (id: string) => getAssetsFile(
-    ['weixin', 'wechat', 'rtx', 'wecom'].includes(id) ? 'weixin.svg' : `${id}.svg`,
-  );
+  const channelIcon = (id: string) => {
+    if (id === 'wecom_group') {
+      return getAssetsFile('weixinqun.svg');
+    }
+    return getAssetsFile(
+      ['weixin', 'wechat', 'rtx', 'wecom'].includes(id) ? 'weixin.svg' : `${id}.svg`,
+    );
+  };
   const isEmailMember = (value: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
   const memberHasChannel = (member: string) => {
-    const enabled = Object.keys(formData.value.notice_config).filter(id => formData.value.notice_config[id]);
+    const enabled = personalChannelIds().filter(id => formData.value.notice_config[id]);
     if (isEmailMember(member)) {
       return enabled.some(id => MAIL_CHANNEL_IDS.includes(id));
     }
     return enabled.length > 0;
   };
   const hasEmailMember = computed(() => (formData.value.group_member || []).some(isEmailMember));
+  const channelDisabled = (id: string) => {
+    if (!(formData.value.group_member || []).length) {
+      return true;
+    }
+    return hasEmailMember.value && !MAIL_CHANNEL_IDS.includes(id);
+  };
+  const channelDisabledTip = (id: string) => {
+    if (!(formData.value.group_member || []).length) {
+      return t('无成员时仅支持企业微信群通知');
+    }
+    if (hasEmailMember.value && !MAIL_CHANNEL_IDS.includes(id)) {
+      return t('含邮箱成员时仅支持邮件通知');
+    }
+    return '';
+  };
+  const applyMemberChannelConstraint = () => {
+    const members = formData.value.group_member || [];
+    if (members.some(isEmailMember)) {
+      personalChannelIds().forEach((id) => {
+        formData.value.notice_config[id] = MAIL_CHANNEL_IDS.includes(id);
+      });
+      wecomRows.value = [emptyWecomRow()];
+      return;
+    }
+    if (!members.length) {
+      personalChannelIds().forEach((id) => {
+        formData.value.notice_config[id] = false;
+      });
+      return;
+    }
+    if (!personalChannelIds().some(id => formData.value.notice_config[id])) {
+      applyDefaultChannels();
+    }
+  };
 
   const splitGroupIds = (value: string) => value.split(/[,，]/).map(item => item.trim()).filter(Boolean);
   const validWecomRows = (rows = wecomRows.value) => rows.filter(row => row.key.trim() && splitGroupIds(row.groupIds).length);
@@ -448,6 +528,36 @@
   }));
 
   const emptyWecomRow = (): WecomRow => ({ key: '', groupIds: '' });
+  const toWecomRows = (groups: Array<{ chat_id?: string; bot_key?: string }>, cloned: boolean) => {
+    if (!groups.length) {
+      return [emptyWecomRow()];
+    }
+    const grouped = new Map<string, string[]>();
+    groups.forEach((item) => {
+      const key = cloned && item.bot_key === BOT_KEY_MASK ? '' : (item.bot_key || '');
+      const ids = grouped.get(key) || [];
+      if (item.chat_id) {
+        ids.push(item.chat_id);
+      }
+      grouped.set(key, ids);
+    });
+    return [...grouped.entries()].map(([key, ids]) => ({
+      key,
+      groupIds: ids.join(', '),
+    }));
+  };
+  const toWecomGroups = (isUpdate: boolean) => validWecomRows().flatMap(row => splitGroupIds(row.groupIds).map((chatId) => {
+    const item: { mode: 'bind'; chat_id: string; bot_key?: string } = {
+      mode: 'bind',
+      chat_id: chatId,
+    };
+    if (row.key && row.key !== BOT_KEY_MASK) {
+      item.bot_key = row.key;
+    } else if (!isUpdate) {
+      item.bot_key = row.key;
+    }
+    return item;
+  }));
   const resetForm = () => {
     formData.value = {
       group_id: 0,
@@ -462,12 +572,15 @@
     if (!Array.isArray(msgType.value)) {
       return;
     }
-    msgType.value.forEach((item: { id: string }) => {
+    personalMsgType.value.forEach((item: { id: string }) => {
       formData.value.notice_config[item.id] = true;
     });
   };
 
   const openBind = () => {
+    if (hasEmailMember.value) {
+      return;
+    }
     bindError.value = '';
     bindDraft.value = (wecomRows.value.length ? wecomRows.value : [emptyWecomRow()])
       .map(row => ({ key: row.key, groupIds: row.groupIds }));
@@ -493,13 +606,14 @@
     const seen = new Map<string, Set<string>>();
     const duplicated = meaningful.some((row) => {
       const ids = seen.get(row.key) || new Set<string>();
-      const nextIds = splitGroupIds(row.groupIds);
-      if (nextIds.some(id => ids.has(id))) {
-        return true;
-      }
-      nextIds.forEach(id => ids.add(id));
       seen.set(row.key, ids);
-      return false;
+      return splitGroupIds(row.groupIds).some((id) => {
+        if (ids.has(id)) {
+          return true;
+        }
+        ids.add(id);
+        return false;
+      });
     });
     if (duplicated) {
       bindError.value = t('相同机器人 Key 下群 ID 不能重复');
@@ -510,6 +624,52 @@
     bindVisible.value = false;
   };
 
+  let confirmingEmailMember = false;
+  // InfoBox 为单例，确认期间关闭侧栏会覆盖当前确认框
+  const beforeSidesliderClose = () => (confirmingEmailMember ? false : changeConfirm());
+  const confirmEmailMember = async () => {
+    confirmingEmailMember = true;
+    const confirmed = await openAuditConfirm({
+      kind: 'danger',
+      title: t('确认添加邮箱成员？'),
+      description: t('含邮箱成员时仅支持邮件通知，已绑定的企微群将被清空。'),
+    }).promise;
+    if (!showCreate.value) {
+      confirmingEmailMember = false;
+      return;
+    }
+    if (confirmed) {
+      confirmingEmailMember = false;
+      applyMemberChannelConstraint();
+      return;
+    }
+    formData.value.group_member = (formData.value.group_member || []).filter(member => !isEmailMember(member));
+    await nextTick();
+    confirmingEmailMember = false;
+  };
+
+  watch(() => formData.value.group_member, () => {
+    if (!showCreate.value || hydrating.value || confirmingEmailMember) {
+      return;
+    }
+    if (hasEmailMember.value && wecomEnabled.value && boundCount.value) {
+      confirmEmailMember();
+      return;
+    }
+    applyMemberChannelConstraint();
+  }, { deep: true });
+  // 单个 checkbox 和人员选择器不会触发表单项校验
+  watch([() => formData.value.notice_config, () => formData.value.group_member, wecomRows], () => {
+    if (!showCreate.value || hydrating.value || !formRef.value) {
+      return;
+    }
+    if (rules.value.notice_config[0].validator()) {
+      formRef.value.clearValidate('notice_config');
+    }
+    if (rules.value.group_member[0].validator(formData.value.group_member)) {
+      formRef.value.clearValidate('group_member');
+    }
+  }, { deep: true });
   watch([formData, wecomRows], () => {
     if (showCreate.value && !hydrating.value) {
       window.changeConfirm = true;
@@ -545,6 +705,9 @@
   const hasUnavailableWeixin = computed(() => hasLoadedMsgType.value && !isMsgTypeLoading.value
     && !!formData.value.notice_config.weixin
     && !msgType.value.some((item: { id: string }) => item.id === 'weixin'));
+  const personalMsgType = computed(() => (
+    (Array.isArray(msgType.value) ? msgType.value : []).filter((item: { id: string }) => item.id !== 'wecom_group')
+  ));
   watch(msgType, () => {
     if (!showCreate.value || isEditMode.value || awaitingDetail.value) {
       return;
@@ -554,6 +717,7 @@
     }
     hydrating.value = true;
     applyDefaultChannels();
+    applyMemberChannelConstraint();
     nextTick(() => {
       hydrating.value = false;
     });
@@ -567,16 +731,38 @@
   // 提交
   const handleSubmit = () => {
     formRef.value.validate().then((validator: any) => {
+      if (hasEmailMember.value && !externalEmailEnabled.value) {
+        messageError(t('外部邮箱通知未启用'));
+        return;
+      }
       if (!isEditMode.value) {
         // eslint-disable-next-line no-param-reassign
         delete validator.id;
       }
       const saveGroup = isEditMode.value ? updateGroup : addGroup;
+      const members = formData.value.group_member || [];
+      const wecomGroups = wecomEnabled.value && !hasEmailMember.value
+        ? toWecomGroups(isEditMode.value)
+        : [];
+      let noticeConfig = personalChannelIds()
+        .filter(id => formData.value.notice_config[id])
+        .map(msgTypeId => ({ msg_type: msgTypeId }));
+      if (!members.length) {
+        noticeConfig = [];
+      } else if (hasEmailMember.value) {
+        noticeConfig = [{ msg_type: 'mail' }];
+      }
+      // 存量微信渠道需由用户手动移除，未移除时交给后端校验
+      if (formData.value.notice_config.weixin && !noticeConfig.some(item => item.msg_type === 'weixin')) {
+        noticeConfig.push({ msg_type: 'weixin' });
+      }
+      if (wecomGroups.length) {
+        noticeConfig.push({ msg_type: 'wecom_group' });
+      }
       saveGroup({
         ...validator,
-        notice_config: noticeWay.value.map((item: string) => ({
-          msg_type: item,
-        })),
+        notice_config: noticeConfig,
+        wecom_groups: wecomGroups,
       });
     });
   };
@@ -605,6 +791,7 @@
       hydrating.value = true;
       cloneAfterLoad.value = false;
       resetForm();
+      loadFeatureFlags();
       showCreate.value = true;
       isEditMode.value = !!id;
       if (isEditMode.value) {
@@ -615,12 +802,14 @@
         return;
       }
       applyDefaultChannels();
+      applyMemberChannelConstraint();
       releaseHydration();
     },
     showClone(id: number) {
       hydrating.value = true;
       cloneAfterLoad.value = true;
       resetForm();
+      loadFeatureFlags();
       showCreate.value = true;
       isEditMode.value = false;
       awaitingDetail.value = true;
@@ -637,6 +826,33 @@
 
   .w88 {
     width: 88px;
+  }
+
+  :deep(.bk-user-selector .tag-wrapper) {
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  :deep(.bk-user-selector .user-tag.bk-tag) {
+    max-width: 100% !important;
+    min-width: 0;
+  }
+
+  :deep(.bk-user-selector .user-tag .bk-tag-text) {
+    min-width: 0;
+  }
+
+  :deep(.bk-user-selector .custom-tag) {
+    display: block;
+    max-width: 100%;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  :deep(.bk-user-selector .bk-tag-close) {
+    flex-shrink: 0;
   }
 }
 
@@ -661,10 +877,19 @@
   border-right: 1px solid var(--bk-theme-border-default);
 }
 
+.channel-table-fill .channel-col {
+  flex: 1;
+  width: auto;
+}
+
+.channel-col:last-child,
+.channel-col-group {
+  border-right: 0;
+}
+
 .channel-col-group {
   flex: 1;
   width: auto;
-  border-right: 0;
 }
 
 .channel-head {
@@ -790,7 +1015,9 @@
 }
 
 .bind-error {
-  margin-top: var(--bk-theme-space-4);
-  color: var(--bk-theme-status-danger-text);
+  margin: 0;
+  font-size: var(--bk-theme-font-size-sm);
+  line-height: var(--bk-theme-line-height-sm);
+  color: var(--bk-theme-color-danger-2);
 }
 </style>

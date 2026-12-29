@@ -260,7 +260,10 @@
     getRuleWhere,
     type RuleDisplayItem,
   } from '../../../strategy-manage/list/components/use-strategy-detail-rules';
-  import { parseStrategyDetailToForm } from '../../../strategy-manage/strategy-create/utils/strategy-protocol';
+  import {
+    parseStrategyDetailToForm,
+    pickNoticeGroupIds,
+  } from '../../../strategy-manage/strategy-create/utils/strategy-protocol';
   import { selectManualEventFields } from '../../manual-event-fields';
 
   import fieldCom from './field-components.vue';
@@ -435,6 +438,14 @@
       risk_level: selectedRule.value.risk_level,
       risk_hazard: selectedRule.value.risk_hazard,
       risk_guidance: selectedRule.value.risk_guidance,
+      processor_groups: pickNoticeGroupIds(
+        selectedRule.value.processor,
+        selectedRiskValue.value.processor_groups,
+      ),
+      notice_groups: pickNoticeGroupIds(
+        selectedRule.value.follower,
+        selectedRiskValue.value.notice_groups,
+      ),
     };
   };
 

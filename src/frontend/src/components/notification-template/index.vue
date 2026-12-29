@@ -50,7 +50,9 @@
           </span>
         </div>
       </div>
-      <span class="updater">--</span>
+      <span
+        v-if="updater"
+        class="updater">{{ updater }}</span>
     </div>
     <div class="template-body">
       <div
@@ -76,9 +78,12 @@
         <template #title>
           <span class="alert-copy">
             <span>{{ channelAlert }}</span>
-            <span
+            <a
               v-if="channel === 'wecom'"
-              class="alert-link">{{ t('消息推送配置说明') }}</span>
+              class="alert-link"
+              :href="wecomDocUrl"
+              rel="noopener noreferrer"
+              target="_blank">{{ t('消息推送配置说明') }}</a>
           </span>
         </template>
       </bk-alert>
@@ -166,7 +171,7 @@
                     <variable-popover
                       :aggregation-preset="citeAggregationPreset"
                       :groups="variableGroups"
-                      :search-placeholder="strategyCite ? t('搜索字段名或字段中文名') : undefined"
+                      :search-placeholder="t('搜索字段名或字段中文名')"
                       single-line
                       :width="citePopoverWidth"
                       @insert="insertFromPopover" />
@@ -207,7 +212,7 @@
                   <variable-popover
                     :aggregation-preset="citeAggregationPreset"
                     :groups="variableGroups"
-                    :search-placeholder="strategyCite ? t('搜索字段名或字段中文名') : undefined"
+                    :search-placeholder="t('搜索字段名或字段中文名')"
                     single-line
                     :width="citePopoverWidth"
                     @insert="insertFromPopover" />
@@ -230,12 +235,20 @@
             <div
               v-else-if="channel === 'mail'"
               class="mail-source">
-              <p
-                v-for="(line, index) in mailSourceLines"
-                :key="index"
-                :class="`mail-source-${line.kind}`"><template
-                v-for="(part, partIndex) in line.parts"
-                :key="partIndex"><span :class="{ variable: part.variable }">{{ part.text }}</span></template></p>
+              <!-- eslint-disable vue/no-v-html -->
+              <div
+                v-if="mailSourceHtml"
+                class="mail-html"
+                v-html="mailSourceHtml" />
+              <!-- eslint-enable vue/no-v-html -->
+              <template v-else>
+                <p
+                  v-for="(line, index) in mailSourceLines"
+                  :key="index"
+                  :class="`mail-source-${line.kind}`"><template
+                  v-for="(part, partIndex) in line.parts"
+                  :key="partIndex"><span :class="{ variable: part.variable }">{{ part.text }}</span></template></p>
+              </template>
             </div>
             <pre
               v-else
@@ -243,14 +256,17 @@
               v-for="(part, index) in sourceParts"
               :key="index"><span :class="{ variable: part.variable }">{{ part.text }}</span></template></pre>
             <p
-              v-if="mode !== 'edit' && counterText"
-              class="counter">
+              v-if="(mode !== 'edit' || channel === 'voice') && counterText"
+              class="counter"
+              :class="{ 'is-warn': voiceOverLimit }">
               {{ counterText }}
             </p>
             <p
-              v-if="errorText"
-              class="error-text">
-              {{ errorText }}
+              v-if="editorError"
+              class="error-text"
+              data-testid="notice-template-error"
+              role="alert">
+              {{ editorError }}
             </p>
           </div>
         </div>
@@ -263,6 +279,7 @@
               v-if="!previewEmpty"
               class="preview-toolbar">
               <bk-popover
+                v-if="selectedSample && !isConverge"
                 ref="samplePickerRef"
                 :arrow="false"
                 :click-content-auto-hide="false"
@@ -270,15 +287,19 @@
                 placement="bottom-start"
                 theme="light"
                 trigger="click"
-                :width="360"
+                :width="samplePickerWidth"
                 @after-hidden="sampleKeyword = ''">
                 <button
+                  ref="sampleSelectRef"
                   class="sample-select"
                   type="button">
                   <span
+                    v-if="previewRiskLevels[selectedSample.level]"
                     class="sample-level"
-                    :class="levelClass(selectedSampleValues['risk.level'])">{{ selectedSampleValues['risk.level'] }}</span>
-                  <span class="sample-text">{{ selectedSampleValues['risk.title'] }} {{ selectedSampleValues['risk.id'] }}</span>
+                    :class="levelClass(previewRiskLevels[selectedSample.level])">
+                    {{ t(previewRiskLevels[selectedSample.level]) }}
+                  </span>
+                  <span class="sample-text">{{ selectedSample.title }} {{ selectedSample.id }}</span>
                 </button>
                 <template #content>
                   <div class="sample-picker">
@@ -286,43 +307,59 @@
                       v-model="sampleKeyword"
                       clearable
                       :placeholder="t('搜索风险ID或标题')" />
-                    <div
-                      v-if="visiblePreviewSamples.length"
-                      class="sample-picker-list">
-                      <button
-                        v-for="item in visiblePreviewSamples"
-                        :key="item.id"
-                        class="sample-picker-item"
-                        :class="{ active: item.id === selectedSampleId }"
-                        type="button"
-                        @click="selectPreviewSample(item.id)">
-                        <span
-                          class="sample-level"
-                          :class="levelClass(item.level)">{{ item.level }}</span>
-                        <span class="sample-picker-main">
-                          <span class="sample-picker-title">{{ item.title }}</span>
-                          <span class="sample-picker-meta">{{ item.id }} · {{ item.status }}</span>
-                        </span>
-                      </button>
-                    </div>
-                    <p
-                      v-else
-                      class="sample-picker-empty">
-                      {{ t('没有匹配的风险单') }}
-                    </p>
+                    <bk-loading :loading="sampleSearching">
+                      <div
+                        v-if="visiblePreviewSamples.length"
+                        class="sample-picker-list">
+                        <button
+                          v-for="item in visiblePreviewSamples"
+                          :key="item.id"
+                          class="sample-picker-item"
+                          :class="{ active: item.id === selectedSample.id }"
+                          type="button"
+                          @click="selectPreviewSample(item)">
+                          <span
+                            v-if="previewRiskLevels[item.level]"
+                            class="sample-level"
+                            :class="levelClass(previewRiskLevels[item.level])">
+                            {{ t(previewRiskLevels[item.level]) }}
+                          </span>
+                          <span class="sample-picker-main">
+                            <span class="sample-picker-title">{{ item.title }}</span>
+                            <span class="sample-picker-meta">
+                              {{ item.id }} · {{ resolveRiskStatusName(item.status, riskStatuses) || '--' }}
+                            </span>
+                          </span>
+                        </button>
+                      </div>
+                      <p
+                        v-else
+                        class="sample-picker-empty">
+                        {{ sampleSearching ? t('加载中...') : t('没有匹配的风险单') }}
+                      </p>
+                    </bk-loading>
                     <p
                       v-if="previewSampleHasMore"
                       class="sample-picker-more">
-                      {{ t('还有更多结果，请继续输入关键词') }}
+                      {{ previewSampleMoreText }}
                     </p>
                   </div>
                 </template>
               </bk-popover>
-              <bk-button
-                class="test-send"
-                @click="handleTestSend">
-                {{ t('发送测试通知') }}
-              </bk-button>
+              <span
+                v-else-if="showSampleTag"
+                class="sample-tag"
+                data-testid="notice-sample-tag">{{ t('样例数据') }}</span>
+              <span
+                v-bk-tooltips="{ content: testSendTip, disabled: !testSendTip }"
+                class="test-send-wrap">
+                <bk-button
+                  class="test-send"
+                  :disabled="Boolean(testSendTip)"
+                  @click="handleTestSend">
+                  {{ t('发送测试通知') }}
+                </bk-button>
+              </span>
             </div>
           </div>
           <div
@@ -336,6 +373,42 @@
             </bk-exception>
           </div>
           <div
+            v-else-if="previewLoading"
+            class="preview-empty preview-loading"
+            data-testid="notice-preview-loading">
+            <bk-loading
+              loading
+              size="small" />
+          </div>
+          <div
+            v-else-if="previewError"
+            class="preview-empty preview-error"
+            data-testid="notice-preview-error">
+            <bk-exception
+              :description="previewError"
+              scene="part"
+              :title="t('预览加载失败')"
+              type="500">
+              <p
+                v-if="missingDeadline"
+                class="preview-empty-desc preview-error-hint">
+                {{ t('请选择其他风险单') }}
+              </p>
+              <bk-button
+                v-else
+                class="preview-retry"
+                :loading="previewPending"
+                text
+                theme="primary"
+                @click="retryPreview">
+                <audit-icon
+                  class="preview-restore-icon"
+                  type="redo" />
+                {{ t('重试') }}
+              </bk-button>
+            </bk-exception>
+          </div>
+          <div
             v-else-if="channel === 'wecom'"
             class="preview-card">
             <div class="preview-logo">
@@ -346,36 +419,33 @@
                 width="20">
             </div>
             <div class="message-card">
-              <p
-                v-for="(piece, index) in previewPieces.filter(item => item.type === 'title')"
-                :key="`title-${index}`"
-                class="message-title">
-                {{ piece.value }}
-              </p>
-              <div
-                v-for="(piece, index) in previewPieces.filter(item => item.type === 'field')"
-                :key="`field-${index}`"
-                class="message-field">
-                <span class="field-label">{{ piece.label }}</span>
-                <span :class="fieldValueClass(piece)">{{ piece.value }}</span>
-              </div>
-              <p
-                v-for="(piece, index) in previewPieces.filter(item => item.type === 'text')"
-                :key="`text-${index}`"
-                class="message-text">
-                {{ piece.value }}
-              </p>
-              <div
-                v-if="previewPieces.some(item => item.type === 'action')"
-                class="message-action">
-                <a
-                  class="detail-button"
-                  :href="previewRiskDetailHref"
-                  rel="noopener noreferrer"
-                  target="_blank">
-                  {{ previewPieces.find(item => item.type === 'action')?.label }}
-                </a>
-              </div>
+              <template
+                v-for="(piece, index) in previewPieces"
+                :key="index">
+                <div
+                  v-if="piece.type === 'action'"
+                  class="message-action">
+                  <a
+                    v-if="previewRiskDetailHref"
+                    class="detail-button"
+                    :href="previewRiskDetailHref"
+                    rel="noopener noreferrer"
+                    target="_blank">
+                    {{ piece.label }}
+                  </a>
+                  <span
+                    v-else
+                    class="detail-button is-static">
+                    {{ piece.label }}
+                  </span>
+                </div>
+                <!-- eslint-disable vue/no-v-html -->
+                <div
+                  v-else
+                  :class="`message-${piece.type}`"
+                  v-html="piece.html" />
+                <!-- eslint-enable vue/no-v-html -->
+              </template>
             </div>
           </div>
           <div
@@ -383,6 +453,12 @@
             class="mail-preview">
             <p class="mail-preview-subject">{{ renderedSubject }}</p>
             <div class="mail-divider" />
+            <!-- eslint-disable vue/no-v-html -->
+            <div
+              v-if="mailPreviewHtml"
+              class="mail-html"
+              v-html="mailPreviewHtml" />
+            <!-- eslint-enable vue/no-v-html -->
             <template
               v-for="(line, index) in mailLines"
               :key="index">
@@ -405,7 +481,7 @@
               <a
                 v-else-if="line.kind === 'link'"
                 class="mail-link"
-                :href="previewRiskDetailHref"
+                :href="previewRiskDetailHref || undefined"
                 rel="noopener noreferrer"
                 target="_blank">
                 {{ line.text }}
@@ -446,15 +522,20 @@
               </div>
             </div>
             <p class="voice-script">「{{ renderedBody }}」</p>
-            <button
-              class="voice-listen"
-              type="button"
-              @click="handlePreviewListen">
-              <audit-icon
-                class="play-icon"
-                type="play-fill" />
-              {{ t('试听播报') }}
-            </button>
+            <span
+              v-bk-tooltips="{ content: voiceTip }"
+              class="voice-listen-wrap">
+              <button
+                class="voice-listen"
+                :disabled="!voiceSupported || !voiceText"
+                type="button"
+                @click="toggleVoice">
+                <audit-icon
+                  class="play-icon"
+                  :type="voiceSpeaking ? 'stop' : 'play-fill'" />
+                {{ voiceSpeaking ? t('停止播报') : t('试听播报') }}
+              </button>
+            </span>
           </div>
         </div>
       </div>
@@ -478,11 +559,14 @@
         v-if="mode === 'edit' && !channelTabs"
         class="editor-actions">
         <bk-button
+          :loading="saving"
           theme="primary"
           @click="handleSave">
           {{ t('保存') }}
         </bk-button>
-        <bk-button @click="handleCancel">
+        <bk-button
+          :disabled="saving"
+          @click="handleCancel">
           {{ t('取消') }}
         </bk-button>
       </div>
@@ -492,12 +576,14 @@
       class="channel-tab-footer">
       <bk-button
         class="channel-tab-action"
+        :loading="saving"
         theme="primary"
         @click="handleSave">
         {{ t('保存') }}
       </bk-button>
       <bk-button
         class="channel-tab-action"
+        :disabled="saving"
         @click="handleCancel">
         {{ t('取消') }}
       </bk-button>
@@ -506,25 +592,37 @@
       v-model:is-show="testVisible"
       class="test-send-dialog"
       :quick-close="false"
-      :title="t('发送企业微信测试通知')"
+      :title="channel === 'wecom' ? t('发送企业微信测试通知') : t('发送测试通知')"
       width="640">
       <bk-alert
         :show-icon="true"
         theme="info"
-        :title="t('按当前企业微信预览发送测试消息，不影响正式通知。')" />
+        :title="channel === 'wecom'
+          ? t('按当前企业微信预览发送测试消息，不影响正式通知。')
+          : t('按当前预览发送测试消息，不影响正式通知。')" />
       <bk-form
         ref="testFormRef"
         class="test-form"
         form-type="vertical"
         :model="testForm"
         :rules="testRules">
-        <bk-form-item :label="t('发送方式')">
+        <bk-form-item
+          v-if="channel === 'wecom'"
+          :label="t('发送方式')">
           <bk-radio-group
             v-model="sendMethod"
             class="test-methods"
             :with-validate="false">
             <bk-radio label="wecom">{{ t('企业微信') }}</bk-radio>
-            <bk-radio label="group">{{ t('绑定已有群') }}</bk-radio>
+            <span
+              v-bk-tooltips="{
+                content: t('企业微信群通知未启用'),
+                disabled: wecomGroupEnabled,
+              }">
+              <bk-radio
+                :disabled="!wecomGroupEnabled"
+                label="group">{{ t('绑定已有群') }}</bk-radio>
+            </span>
             <span
               v-bk-tooltips="{ content: t('功能开发中') }">
               <bk-radio
@@ -534,33 +632,32 @@
           </bk-radio-group>
         </bk-form-item>
         <bk-form-item
-          v-if="sendMethod === 'wecom'"
+          v-if="channel !== 'wecom' || sendMethod === 'wecom'"
           :label="t('通知对象')"
           property="receivers"
           required>
           <div class="receiver-field">
             <audit-user-selector-tenant
               v-model="testForm.receivers"
-              allow-create
+              :allow-create="allowEmailReceiver"
               multiple
               :placeholder="t('请选择')" />
             <angle-down class="receiver-angle" />
           </div>
         </bk-form-item>
-        <template v-else>
+        <template v-else-if="channel === 'wecom'">
           <bk-form-item
             :label="t('机器人 Key')"
-            property="robotKey"
-            required>
+            property="robotKey">
             <bk-input
               v-model="testForm.robotKey"
-              :placeholder="t('请输入机器人 Key')"
+              :placeholder="t('不填则使用默认机器人')"
               :with-validate="false" />
           </bk-form-item>
           <bk-form-item
+            class="is-required"
             :label="t('群 ID')"
-            property="groupIds"
-            required>
+            property="groupIds">
             <bk-input
               v-model="testForm.groupIds"
               :placeholder="t('多个群 ID 用逗号分隔，例如：wrkSFfCgAAx2Lq8mJk0dPa31, wrkSFfCgAA9fXz1qL0n3TzS7')"
@@ -570,6 +667,7 @@
       </bk-form>
       <template #footer>
         <bk-button
+          :loading="testSending"
           theme="primary"
           @click="submitTestSend">
           {{ t('发送') }}
@@ -594,16 +692,24 @@
     watch,
   } from 'vue';
   import { useI18n } from 'vue-i18n';
-  import { useRouter } from 'vue-router';
+  import { useRoute, useRouter } from 'vue-router';
   import AngleDown from 'bkui-vue/lib/icon/angle-down';
+
+  import MetaManageService from '@service/meta-manage';
+  import NotificationService from '@service/notification';
+  import RiskManageService from '@service/risk-manage';
+  import type { NotificationTemplateVariablePayload } from '@model/notice/notification';
+  import { isEmailMember, toNoticeMember } from '@model/notice/notice-protocol';
 
   import useMessage from '@hooks/use-message';
 
   import { openAuditConfirm } from '@utils/assist/audit-confirm';
   import getAssetsFile from '@utils/getAssetsFile';
 
+  import { resolveRiskStatusName } from '@views/risk-manage/constants';
   import VariablePopover from '@views/strategy-manage/strategy-create/components/step-bksec/variable-popover.vue';
   import type { VariableGroup } from '@views/strategy-manage/strategy-create/components/step-bksec/variable-groups';
+  import { isStrategyEditRoute } from '@views/strategy-manage/utils/strategy-routes';
 
   import {
     type ChannelContent,
@@ -615,24 +721,30 @@
     findNoticeType,
     noticeChannels,
     noticeTypes,
-    previewJumpRiskId,
+    previewRiskLevels,
     previewRiskPageSize,
-    previewRiskSamples,
-    buildPreviewSampleValues,
+    wecomDocUrl,
   } from './catalog';
+  import type { NoticeCiteField } from './cite-fields';
   import {
-    noticeEventInsertText,
-    type TemplateEventField,
-  } from './cite-aggregate';
+    buildNoticeVariableGroups,
+    collectNoticeVariableTokens,
+  } from './cite-variables';
   import {
-    type PreviewPiece,
+    isMailHtml,
     parsePreview,
+    renderMailPreviewHtml,
+    renderMailSourceHtml,
+  } from './preview-html';
+  import {
+    hasUnclosedVariable,
     renderTemplate,
     smsBilling,
     textLength,
     unknownVariables,
     voiceSeconds,
   } from './render';
+  import useVoicePreview, { toSpeechText } from './use-voice-preview';
 
   interface Props {
     mode: 'edit' | 'preview';
@@ -644,8 +756,16 @@
     /** 当前策略还没有风险时，预览区只展示空态，不出现策略选择 */
     previewEmpty?: boolean;
     showRestoreDefault?: boolean;
-    /** 策略侧模板：传入后展示风险字段和事件字段，事件字段带聚合 */
-    citeEventFields?: TemplateEventField[];
+    citeRiskFields?: NoticeCiteField[];
+    citeBasicEventFields?: NoticeCiteField[];
+    citeOtherEventFields?: NoticeCiteField[];
+    persistPlatform?: boolean;
+    builtinTemplates?: NoticeTemplateMap;
+    updater?: string;
+    previewReady?: boolean;
+    strategyId?: string | number;
+    sceneId?: string | number;
+    eventFields?: string[];
   }
   interface Emits {
     (event: 'update:modelValue', value: NoticeTemplateMap): void;
@@ -654,24 +774,36 @@
     (event: 'request-edit'): void;
     (event: 'request-preview'): void;
     (event: 'restore-default'): void;
+    (event: 'saved'): void;
   }
 
   const router = useRouter();
+  const route = useRoute();
   const props = withDefaults(defineProps<Props>(), {
     allowTypeSwitch: true,
     channelTabs: false,
     previewEmpty: false,
     showRestoreDefault: false,
-    citeEventFields: undefined,
+    citeRiskFields: () => [],
+    citeBasicEventFields: () => [],
+    citeOtherEventFields: undefined,
+    persistPlatform: false,
+    builtinTemplates: undefined,
+    updater: '',
+    previewReady: true,
+    strategyId: '',
+    sceneId: '',
+    eventFields: () => [],
   });
   const emit = defineEmits<Emits>();
   const { t } = useI18n();
-  const { messageSuccess, messageError, messageWarn } = useMessage();
+  const { messageSuccess, messageError } = useMessage();
   const restoreLabel = computed(() => (
     props.channelTabs ? t('恢复平台默认') : t('恢复内置文案')
   ));
   const channel = ref<NoticeChannel>('wecom');
   const testVisible = ref(false);
+  const testSending = ref(false);
   const sendMethod = ref<'wecom' | 'group'>('wecom');
   const testForm = reactive({
     receivers: [] as string[],
@@ -679,25 +811,39 @@
     groupIds: '',
   });
   const testFormRef = ref<{ validate: () => Promise<unknown>; clearValidate: () => void }>();
+  const externalEmailEnabled = ref(false);
+  const wecomGroupEnabled = ref(false);
+  const allowEmailReceiver = computed(() => channel.value === 'mail' && externalEmailEnabled.value);
+  const hasEmailReceiver = (value: string[] = []) => value.some(item => isEmailMember(item));
+  const splitGroupIds = (value = '') => [...new Set(
+    value.split(/[,，]/).map(item => item.trim())
+      .filter(Boolean),
+  )];
   const testRules = {
     receivers: [{
-      validator: (value: string[]) => sendMethod.value !== 'wecom' || value.length > 0,
+      validator: (value: string[]) => (channel.value === 'wecom' && sendMethod.value !== 'wecom') || value.length > 0,
       message: t('请选择通知对象'),
       trigger: 'change',
-    }],
-    robotKey: [{
-      validator: (value: string) => sendMethod.value !== 'group' || Boolean(value?.trim()),
-      message: t('请输入机器人 Key'),
-      trigger: 'blur',
+    }, {
+      validator: (value: string[]) => channel.value === 'mail' || !hasEmailReceiver(value),
+      message: t('仅邮件渠道支持填写邮箱'),
+      trigger: 'change',
+    }, {
+      validator: (value: string[]) => channel.value !== 'mail' || externalEmailEnabled.value || !hasEmailReceiver(value),
+      message: t('外部邮箱通知未启用'),
+      trigger: 'change',
     }],
     groupIds: [{
-      validator: (value: string) => sendMethod.value !== 'group' || Boolean(value?.trim()),
+      validator: (value: string) => sendMethod.value !== 'group' || splitGroupIds(value).length > 0,
       message: t('请输入群 ID'),
-      trigger: 'blur',
+      trigger: 'change',
     }],
   };
   const dirty = ref(false);
   const errorText = ref('');
+  const saveError = ref('');
+  const editorError = computed(() => errorText.value || saveError.value);
+  const saving = ref(false);
   const editorFull = ref(false);
   const bodyRef = ref<HTMLTextAreaElement>();
   const buffer = reactive<ChannelContent>({ subject: '', body: '' });
@@ -738,10 +884,28 @@
 
   const usesRichToolbar = computed(() => channel.value === 'wecom' || channel.value === 'mail');
   const currentType = computed(() => findNoticeType(props.noticeType));
-  const allowed = computed(() => new Set(currentType.value.variables.map(item => item.key)));
+  const templateVariables = ref<NotificationTemplateVariablePayload[]>([]);
+  const allowed = computed(() => new Set(collectNoticeVariableTokens(templateVariables.value)));
+  const previewFromApi = ref<{ title: string; body: string } | null>(null);
+  const previewLoading = ref(true);
+  const previewPending = ref(false);
+  const previewError = ref('');
+  let previewSeq = 0;
+  let previewTimer: number | undefined;
+  const testSendTip = computed(() => {
+    if (previewError.value) {
+      return t('预览加载失败，无法发送测试通知');
+    }
+    if (previewLoading.value || !previewFromApi.value) {
+      return t('预览加载中，请稍候');
+    }
+    return '';
+  });
   const committed = computed(() => props.modelValue[props.noticeType][channel.value]);
   const sourceContent = computed(() => (props.mode === 'edit' ? buffer : committed.value));
-  const builtinContent = computed(() => createBuiltinTemplates()[props.noticeType][channel.value]);
+  const builtinContent = computed(() => (
+    (props.builtinTemplates || createBuiltinTemplates())[props.noticeType][channel.value]
+  ));
   const differsFromBuiltin = computed(() => (
     buffer.subject !== builtinContent.value.subject
     || buffer.body !== builtinContent.value.body
@@ -768,6 +932,11 @@
     return parts;
   };
   const sourceParts = computed(() => highlightParts(sourceContent.value.body));
+  const mailSourceHtml = computed(() => (
+    channel.value === 'mail' && isMailHtml(sourceContent.value.body)
+      ? renderMailSourceHtml(sourceContent.value.body)
+      : ''
+  ));
   const mailSections = new Set(['风险信息', '风险危害', '处理指引']);
   const mailSourceLines = computed(() => sourceContent.value.body.split('\n')
     .filter(line => line.trim())
@@ -783,7 +952,6 @@
       }
       return { kind, parts: highlightParts(line) };
     }));
-  const strategyCite = computed(() => props.citeEventFields !== undefined);
   const citePopoverWidth = computed(() => 600);
   const citePopoverOpen = ref(false);
   let citePopoverObserver: MutationObserver | null = null;
@@ -792,7 +960,7 @@
     citePopoverObserver = null;
   };
   const keepCitePopoverInSlider = () => {
-    if (!strategyCite.value || !citePopoverOpen.value) return;
+    if (!props.channelTabs || !citePopoverOpen.value) return;
     const pop = document.querySelector('.notice-var-popover.visible') as HTMLElement | null;
     const slider = document.querySelector('.notice-template-sideslider .bk-modal-content') as HTMLElement | null;
     if (!pop || !slider) return;
@@ -839,98 +1007,153 @@
     citePopoverOpen.value = false;
     stopCitePopoverWatch();
   };
-  const citeAggregationPreset = computed(() => (strategyCite.value ? 'notice' : 'api'));
-  const variableGroups = computed<VariableGroup[]>(() => {
-    if (!strategyCite.value) {
-      return [{
-        key: 'risk',
-        label: '可用变量',
-        showSample: true,
-        items: currentType.value.variables.map(item => ({
-          token: item.key,
-          label: t(item.label),
-          sample: selectedSampleValues.value[item.key] || '',
-          insertText: `{{${item.key}}}`,
-          showSample: true,
-        })),
-      }];
-    }
-    return [
-      {
-        key: 'risk',
-        label: '风险字段',
-        showSample: true,
-        items: currentType.value.variables.map(item => ({
-          token: item.key,
-          label: t(item.label),
-          sample: '',
-          insertText: `{{${item.key}}}`,
-          showSample: true,
-        })),
-      },
-      {
-        key: 'event',
-        label: '事件字段',
-        showAggregate: true,
-        showSample: true,
-        items: (props.citeEventFields || []).map(item => ({
-          token: `event.${item.fieldName}`,
-          label: item.label,
-          sample: '',
-          insertText: noticeEventInsertText(item.fieldName),
-          fieldType: item.fieldType,
-          showAggregate: true,
-          showSample: true,
-        })),
-      },
-    ];
-  });
+  const citeAggregationPreset = computed(() => 'notice');
+  const variableGroups = computed<VariableGroup[]>(() => (
+    buildNoticeVariableGroups(templateVariables.value)
+  ));
   const samplePickerRef = ref<{ hide?: () => void }>();
+  const sampleSelectRef = ref<HTMLElement>();
+  const samplePickerWidth = ref(360);
+  const sampleSelectObserver = new ResizeObserver(() => {
+    const width = sampleSelectRef.value?.getBoundingClientRect().width;
+    if (width) {
+      samplePickerWidth.value = width;
+    }
+  });
+  watch(sampleSelectRef, (el, previous) => {
+    if (previous) {
+      sampleSelectObserver.unobserve(previous);
+    }
+    if (el) {
+      sampleSelectObserver.observe(el);
+    }
+  });
   const sampleKeyword = ref('');
-  const selectedSampleId = ref(previewRiskSamples[0]?.id || '');
-  const selectedSample = computed(() => (
-    previewRiskSamples.find(item => item.id === selectedSampleId.value)
-    || previewRiskSamples[0] as PreviewRiskSample
+  const isConverge = computed(() => props.noticeType === 'converge');
+  const sampleReady = ref(false);
+  const sampleSearching = ref(false);
+  const selectedSample = ref<PreviewRiskSample | null>(null);
+  const defaultSamples = ref<{ results: PreviewRiskSample[]; total: number }>({ results: [], total: 0 });
+  const searchedSamples = ref<{ results: PreviewRiskSample[]; total: number } | null>(null);
+  const riskStatuses = ref<Array<{ id: string; name: string }>>([]);
+  let sampleSeq = 0;
+  let searchSeq = 0;
+  let searchTimer: number | undefined;
+  const canLoadSamples = computed(() => (
+    !props.channelTabs || (Boolean(props.strategyId) && isStrategyEditRoute(route.name))
   ));
-  const selectedSampleValues = computed(() => buildPreviewSampleValues(selectedSample.value));
-  const matchedPreviewSamples = computed(() => {
-    const keyword = sampleKeyword.value.trim().toLowerCase();
-    if (!keyword) {
-      return previewRiskSamples;
-    }
-    return previewRiskSamples.filter(item => (
-      item.id.toLowerCase().includes(keyword) || item.title.toLowerCase().includes(keyword)
-    ));
-  });
-  const visiblePreviewSamples = computed(() => {
-    if (sampleKeyword.value.trim()) {
-      return matchedPreviewSamples.value;
-    }
-    return matchedPreviewSamples.value.slice(0, previewRiskPageSize);
-  });
+  const sampleStrategyId = computed(() => (props.channelTabs ? props.strategyId : ''));
+  const activeSamples = computed(() => (
+    sampleKeyword.value.trim() && searchedSamples.value ? searchedSamples.value : defaultSamples.value
+  ));
+  const visiblePreviewSamples = computed(() => activeSamples.value.results);
   const previewSampleHasMore = computed(() => (
-    !sampleKeyword.value.trim() && matchedPreviewSamples.value.length > previewRiskPageSize
+    !sampleSearching.value && activeSamples.value.total > activeSamples.value.results.length
   ));
-  const selectPreviewSample = (id: string) => {
-    selectedSampleId.value = id;
+  const previewSampleMoreText = computed(() => (
+    sampleKeyword.value.trim()
+      ? t('还有更多结果，请继续输入关键词')
+      : t('仅展示最新 {count} 条，可搜索更多风险', { count: previewRiskPageSize })
+  ));
+  const previewRiskId = computed(() => (isConverge.value ? '' : selectedSample.value?.id || ''));
+  const showSampleTag = computed(() => sampleReady.value && !previewRiskId.value);
+  // 后端没有单独的错误码，只能按错误信息识别
+  const missingDeadline = computed(() => (
+    ['risk_remind', 'risk_upgrade'].includes(props.noticeType)
+    && Boolean(previewRiskId.value)
+    && previewError.value.includes('风险缺少时限实例')
+  ));
+
+  const loadPreviewSamples = async () => {
+    sampleSeq += 1;
+    const seq = sampleSeq;
+    sampleReady.value = false;
+    selectedSample.value = null;
+    defaultSamples.value = { results: [], total: 0 };
+    if (!canLoadSamples.value) {
+      sampleReady.value = true;
+      return;
+    }
+    try {
+      const data = await NotificationService.fetchPreviewRisks({
+        pageSize: previewRiskPageSize,
+        strategyId: sampleStrategyId.value,
+      });
+      if (seq !== sampleSeq) {
+        return;
+      }
+      defaultSamples.value = data;
+      selectedSample.value = data.results[0] || null;
+    } catch {
+      if (seq !== sampleSeq) {
+        return;
+      }
+    }
+    sampleReady.value = true;
+  };
+
+  watch(sampleKeyword, (value) => {
+    window.clearTimeout(searchTimer);
+    searchSeq += 1;
+    const seq = searchSeq;
+    const keyword = value.trim();
+    if (!keyword) {
+      searchedSamples.value = null;
+      sampleSearching.value = false;
+      return;
+    }
+    sampleSearching.value = true;
+    searchTimer = window.setTimeout(async () => {
+      try {
+        const data = await NotificationService.fetchPreviewRisks({
+          pageSize: previewRiskPageSize,
+          strategyId: sampleStrategyId.value,
+          keyword,
+        });
+        if (seq === searchSeq) {
+          searchedSamples.value = data;
+        }
+      } catch {
+        if (seq === searchSeq) {
+          searchedSamples.value = { results: [], total: 0 };
+        }
+      } finally {
+        if (seq === searchSeq) {
+          sampleSearching.value = false;
+        }
+      }
+    }, 300);
+  });
+
+  const selectedSampleValues = computed(() => {
+    const values: Record<string, string> = {};
+    templateVariables.value.forEach((item) => {
+      if (item.sample) {
+        values[item.token] = item.sample;
+      }
+    });
+    return values;
+  });
+  const selectPreviewSample = (item: PreviewRiskSample) => {
+    selectedSample.value = item;
     samplePickerRef.value?.hide?.();
   };
-  const previewRiskDetailHref = computed(() => router.resolve({
-    name: 'riskManageDetail',
-    params: { riskId: previewJumpRiskId },
-  }).href);
+  const previewRiskDetailHref = computed(() => (
+    previewRiskId.value
+      ? router.resolve({ name: 'riskManageDetail', params: { riskId: previewRiskId.value } }).href
+      : ''
+  ));
   const subjectParts = computed(() => highlightParts(sourceContent.value.subject));
-  const renderedBody = computed(() => renderTemplate(
-    sourceContent.value.body,
-    selectedSampleValues.value,
-    allowed.value,
+  const renderedBody = computed(() => previewFromApi.value?.body || '');
+  const renderedSubject = computed(() => previewFromApi.value?.title || '');
+  const previewPieces = computed(() => (
+    channel.value === 'wecom' ? parsePreview(renderedBody.value, previewRiskDetailHref.value) : []
   ));
-  const renderedSubject = computed(() => renderTemplate(
-    sourceContent.value.subject,
-    selectedSampleValues.value,
-    allowed.value,
+  const mailPreviewHtml = computed(() => (
+    channel.value === 'mail' && isMailHtml(renderedBody.value)
+      ? renderMailPreviewHtml(renderedBody.value, previewRiskDetailHref.value)
+      : ''
   ));
-  const previewPieces = computed(() => parsePreview(renderedBody.value));
   const levelClass = (value: string) => {
     if (value === '高') {
       return 'level-high';
@@ -943,27 +1166,10 @@
     }
     return '';
   };
-  const wecomColorClass = (color: string) => {
-    if (color === 'warning') {
-      return 'wecom-warning';
-    }
-    if (color === 'info') {
-      return 'wecom-info';
-    }
-    if (color === 'comment') {
-      return 'wecom-comment';
-    }
-    return '';
-  };
-
-  /** 风险等级按样例值上色；其余字段沿用模板 font color */
-  const fieldValueClass = (piece: PreviewPiece) => {
-    if (piece.label === '风险等级：') {
-      return levelClass(piece.value);
-    }
-    return wecomColorClass(piece.color);
-  };
   const mailLines = computed(() => {
+    if (mailPreviewHtml.value) {
+      return [];
+    }
     const sections = new Set(['风险信息', '风险危害', '处理指引']);
     return renderedBody.value.split('\n').filter(line => line.trim())
       .map((line, index) => {
@@ -1006,13 +1212,18 @@
     }
     return t('企业微信消息，绑定已有的群即可共享该模板。支持企业微信 Markdown。使用详情请参考');
   });
+  const voiceDuration = computed(() => voiceSeconds(toSpeechText(renderedBody.value)));
+  const voiceOverLimit = computed(() => channel.value === 'voice' && voiceDuration.value > 20);
   const counterText = computed(() => {
+    if (!previewFromApi.value) {
+      return '';
+    }
     if (channel.value === 'sms') {
       const billing = smsBilling(renderedBody.value);
       return t('示例渲染 {length} 字 · 计 {segments} 条短信', billing);
     }
     if (channel.value === 'voice') {
-      return t('示例播报约 {seconds} 秒', { seconds: voiceSeconds(renderedBody.value) });
+      return t('示例播报约 {seconds} 秒', { seconds: voiceDuration.value });
     }
     if (channel.value === 'wecom') {
       return t('示例渲染 {length} / 2048 字符', { length: textLength(renderedBody.value) });
@@ -1025,6 +1236,7 @@
     buffer.body = committed.value.body;
     dirty.value = false;
     errorText.value = '';
+    saveError.value = '';
     emit('update:dirty', false);
   };
 
@@ -1044,6 +1256,10 @@
 
   watch(() => buffer.body, () => {
     nextTick(resizeBodyInput);
+  });
+
+  watch(() => [buffer.subject, buffer.body], () => {
+    saveError.value = '';
   });
 
   const markDirty = () => {
@@ -1203,46 +1419,239 @@
     }
   };
 
-  const validate = () => {
-    const content = `${buffer.subject}\n${buffer.body}`;
-    const unknown = unknownVariables(content, allowed.value);
+  const contentError = ({ subject, body }: ChannelContent) => {
+    if (hasUnclosedVariable(subject) || hasUnclosedVariable(body)) {
+      return t('模板语法错误：变量括号未闭合');
+    }
+    const unknown = unknownVariables(`${subject}\n${body}`, allowed.value);
     if (unknown.length) {
-      errorText.value = t('存在当前通知类型不可用的变量：{keys}', { keys: unknown.join('、') });
-      return false;
+      return t('存在当前通知类型不可用的变量：{keys}', { keys: unknown.join('、') });
     }
-    if (!buffer.body.trim()) {
-      errorText.value = t('正文不能为空');
-      return false;
+    if (!body.trim()) {
+      return t('正文不能为空');
     }
-    if (channel.value === 'mail' && !buffer.subject.trim()) {
-      errorText.value = t('邮件主题不能为空');
-      return false;
+    if (channel.value === 'mail' && !subject.trim()) {
+      return t('邮件主题不能为空');
     }
     if (channel.value === 'wecom') {
-      const length = textLength(renderTemplate(buffer.body, selectedSampleValues.value, allowed.value));
+      const length = textLength(renderTemplate(body, selectedSampleValues.value, allowed.value));
       if (length > 2048) {
-        errorText.value = t('企业微信正文超过 2048 字符');
-        return false;
+        return t('企业微信正文超过 2048 字符');
       }
     }
-    errorText.value = '';
-    return true;
+    return '';
   };
 
-  const handleSave = () => {
+  const validate = () => {
+    errorText.value = contentError(buffer);
+    return !errorText.value;
+  };
+
+  const sampleParams = (): { sample_type: 'default' | 'risk' | 'convergence'; risk_id?: string } => {
+    if (isConverge.value) {
+      return { sample_type: 'convergence' };
+    }
+    if (previewRiskId.value) {
+      return { sample_type: 'risk', risk_id: previewRiskId.value };
+    }
+    return { sample_type: 'default' };
+  };
+
+  const previewContext = () => {
+    const payload: {
+      strategy_id?: string | number;
+      event_fields?: string[];
+    } = {};
+    if (props.strategyId) {
+      payload.strategy_id = props.strategyId;
+    }
+    if (props.eventFields?.length) {
+      payload.event_fields = props.eventFields;
+    }
+    return payload;
+  };
+
+  let variableSeq = 0;
+  const loadTemplateVariables = async () => {
+    variableSeq += 1;
+    const seq = variableSeq;
+    try {
+      const data = await NotificationService.fetchTemplateVariables({
+        noticeType: props.noticeType,
+        strategyId: props.strategyId,
+        sceneId: props.strategyId ? '' : props.sceneId,
+        eventFields: props.eventFields,
+        riskId: previewRiskId.value || undefined,
+      });
+      if (seq !== variableSeq) {
+        return;
+      }
+      templateVariables.value = data;
+    } catch {
+      if (seq !== variableSeq) {
+        return;
+      }
+      templateVariables.value = [];
+    }
+  };
+
+  const requestErrorMessage = (error: unknown, fallback: string) => (
+    (error as { message?: string } | null)?.message || fallback
+  );
+
+  const requestPreview = async (content: ChannelContent) => {
+    try {
+      const data = await NotificationService.previewTemplate({
+        noticeType: props.noticeType,
+        channel: channel.value,
+        title: content.subject,
+        body: content.body,
+        ...sampleParams(),
+        ...previewContext(),
+      });
+      if (data?.errors?.length) {
+        return { error: data.errors.join('；'), result: null };
+      }
+      return {
+        error: '',
+        result: { title: data?.title || '', body: data?.body || '' },
+      };
+    } catch (error) {
+      return { error: requestErrorMessage(error, t('预览加载失败')), result: null };
+    }
+  };
+
+  const cancelPreview = () => {
+    window.clearTimeout(previewTimer);
+    previewTimer = undefined;
+    previewSeq += 1;
+    return previewSeq;
+  };
+
+  const applyPreview = (error: string, result: { title: string; body: string } | null) => {
+    previewError.value = error;
+    previewFromApi.value = result;
+    previewLoading.value = false;
+    previewPending.value = false;
+    if (props.mode === 'edit') {
+      errorText.value = error;
+    }
+  };
+
+  const loadPreview = async (keep = false) => {
+    const seq = cancelPreview();
+    if (props.previewEmpty || !props.previewReady || !sampleReady.value) {
+      previewFromApi.value = null;
+      previewError.value = '';
+      previewPending.value = false;
+      previewLoading.value = !props.previewEmpty;
+      return '';
+    }
+    const content = { ...sourceContent.value };
+    if (props.mode === 'edit') {
+      const localError = templateVariables.value.length ? contentError(content) : '';
+      if (localError) {
+        applyPreview(localError, null);
+        return localError;
+      }
+    }
+    if (!keep) {
+      previewFromApi.value = null;
+      previewError.value = '';
+      previewLoading.value = true;
+    }
+    previewPending.value = true;
+    const { error, result } = await requestPreview(content);
+    if (seq === previewSeq) {
+      applyPreview(error, result);
+    }
+    return error;
+  };
+
+  const schedulePreview = () => {
+    cancelPreview();
+    previewPending.value = true;
+    previewTimer = window.setTimeout(() => loadPreview(true), 500);
+  };
+
+  const retryPreview = () => {
+    if (!previewPending.value) {
+      loadPreview(true);
+    }
+  };
+
+  const handleSave = async () => {
+    if (saving.value) {
+      return;
+    }
+    saveError.value = '';
     if (!validate()) {
       return;
     }
-    const next = cloneTemplates(props.modelValue);
-    next[props.noticeType][channel.value] = {
-      subject: buffer.subject,
-      body: buffer.body,
-    };
-    emit('update:modelValue', next);
-    dirty.value = false;
-    emit('update:dirty', false);
-    messageSuccess(t('已在当前页面更新，刷新后不会保留'));
-    emit('request-preview');
+    const { noticeType } = props;
+    const currentChannel = channel.value;
+    const content = { subject: buffer.subject, body: buffer.body };
+    const isStale = () => (
+      props.mode !== 'edit'
+      || props.noticeType !== noticeType
+      || channel.value !== currentChannel
+      || buffer.subject !== content.subject
+      || buffer.body !== content.body
+    );
+    saving.value = true;
+    try {
+      if (props.persistPlatform) {
+        const builtin = (props.builtinTemplates || createBuiltinTemplates())[noticeType][currentChannel];
+        if (content.subject === builtin.subject && content.body === builtin.body) {
+          const data = await NotificationService.restoreTemplate({
+            noticeType,
+            channel: currentChannel,
+          });
+          const stale = isStale();
+          content.subject = data.title || '';
+          content.body = data.body || '';
+          if (!stale) {
+            buffer.subject = content.subject;
+            buffer.body = content.body;
+          }
+          emit('saved');
+          messageSuccess(t('已恢复内置文案'));
+        } else {
+          await NotificationService.saveTemplate({
+            noticeType,
+            channel: currentChannel,
+            title: content.subject,
+            body: content.body,
+          });
+          emit('saved');
+          messageSuccess(t('保存成功'));
+        }
+      } else {
+        const error = props.previewEmpty || !props.previewReady || !sampleReady.value
+          ? (await requestPreview(content)).error
+          : await loadPreview(true);
+        if (isStale()) {
+          return;
+        }
+        if (error) {
+          errorText.value = error;
+          return;
+        }
+        messageSuccess(t('已写入当前策略，提交策略后生效'));
+      }
+      const next = cloneTemplates(props.modelValue);
+      next[noticeType][currentChannel] = content;
+      emit('update:modelValue', next);
+      dirty.value = false;
+      emit('update:dirty', false);
+      emit('request-preview');
+    } catch (error) {
+      if (!isStale()) {
+        saveError.value = requestErrorMessage(error, t('保存失败'));
+      }
+    } finally {
+      saving.value = false;
+    }
   };
 
   const handleCancel = async () => {
@@ -1254,7 +1663,7 @@
   };
 
   const restoreBuiltinCopy = () => {
-    const builtin = createBuiltinTemplates()[props.noticeType][channel.value];
+    const builtin = builtinContent.value;
     buffer.subject = builtin.subject;
     buffer.body = builtin.body;
     const unchanged = buffer.subject === committed.value.subject && buffer.body === committed.value.body;
@@ -1281,9 +1690,17 @@
     });
   };
 
-  const handleTestSend = () => {
-    if (props.mode === 'edit' && !validate()) {
+  const handleTestSend = async () => {
+    if (testSendTip.value) {
       return;
+    }
+    if (props.mode === 'edit') {
+      if (!validate()) {
+        return;
+      }
+      if (previewPending.value && await loadPreview(true)) {
+        return;
+      }
     }
     if (props.mode === 'preview') {
       const content = `${committed.value.subject}\n${committed.value.body}`;
@@ -1293,37 +1710,155 @@
         return;
       }
     }
-    if (channel.value === 'wecom') {
-      sendMethod.value = 'wecom';
-      testForm.receivers = [];
-      testForm.robotKey = '';
-      testForm.groupIds = '';
-      testVisible.value = true;
-      nextTick(() => testFormRef.value?.clearValidate());
-      return;
-    }
-    messageWarn(t('测试通知未实际发送'));
+    sendMethod.value = 'wecom';
+    testForm.receivers = [];
+    testForm.robotKey = '';
+    testForm.groupIds = '';
+    testVisible.value = true;
+    nextTick(() => testFormRef.value?.clearValidate());
   };
 
   const submitTestSend = async () => {
+    if (testSending.value) {
+      return;
+    }
     try {
       await testFormRef.value?.validate();
     } catch {
       return;
     }
-    testVisible.value = false;
-    messageWarn(t('测试通知未实际发送'));
+    const isWecomGroup = channel.value === 'wecom' && sendMethod.value === 'group';
+    if (isWecomGroup && !wecomGroupEnabled.value) {
+      messageError(t('企业微信群通知未启用'));
+      return;
+    }
+    if (!isWecomGroup && hasEmailReceiver(testForm.receivers) && !allowEmailReceiver.value) {
+      return;
+    }
+    const content = props.mode === 'edit' ? buffer : committed.value;
+    const botKey = testForm.robotKey.trim();
+    testSending.value = true;
+    try {
+      const result = await NotificationService.testSend({
+        noticeType: props.noticeType,
+        channel: isWecomGroup ? 'wecom_group' : channel.value,
+        title: content.subject,
+        body: content.body,
+        ...(isWecomGroup
+          ? {
+            wecom_groups: splitGroupIds(testForm.groupIds).map(chatId => (
+              botKey ? { chat_id: chatId, bot_key: botKey } : { chat_id: chatId }
+            )),
+          }
+          : { receivers: testForm.receivers.map(item => toNoticeMember(item)) }),
+        ...sampleParams(),
+        ...previewContext(),
+      });
+      testVisible.value = false;
+      if (result?.success === false) {
+        messageError(result.message || t('测试发送失败'));
+        return;
+      }
+      messageSuccess(result?.message || t('测试发送成功'));
+    } finally {
+      testSending.value = false;
+    }
   };
 
-  const handlePreviewListen = () => {
-    messageWarn(t('试听未实际播报'));
-  };
+  const {
+    speaking: voiceSpeaking,
+    supported: voiceSupported,
+    text: voiceText,
+    stop: stopVoice,
+    toggle: toggleVoice,
+  } = useVoicePreview(() => (channel.value === 'voice' ? renderedBody.value : ''));
+  const voiceTip = computed(() => (
+    voiceSupported.value
+      ? t('试听效果仅供参考，实际以电话播报为准')
+      : t('当前浏览器不支持中文语音播报')
+  ));
+
+  const previewScope = computed(() => [
+    props.noticeType,
+    channel.value,
+    props.previewReady,
+    sampleReady.value,
+    previewRiskId.value,
+    props.previewEmpty,
+    props.strategyId,
+    (props.eventFields || []).join(','),
+  ].join('|'));
+  const previewSource = computed(() => JSON.stringify([sourceContent.value.subject, sourceContent.value.body]));
+
+  watch([previewScope, previewSource, () => props.mode, () => route.fullPath], stopVoice);
+
+  watch([previewScope, previewSource], ([scope], [previousScope]) => {
+    if (scope !== previousScope) {
+      loadPreview();
+      return;
+    }
+    if (props.mode === 'edit') {
+      schedulePreview();
+      return;
+    }
+    loadPreview(Boolean(previewFromApi.value));
+  });
+
+  watch(() => props.mode, (mode) => {
+    if (mode === 'edit' && previewError.value) {
+      errorText.value = previewError.value;
+    }
+  });
+
+  watch(() => [
+    props.noticeType,
+    props.strategyId,
+    props.sceneId,
+    (props.eventFields || []).join(','),
+    canLoadSamples.value,
+    sampleReady.value,
+    previewRiskId.value,
+  ].join('|'), () => {
+    if (canLoadSamples.value && !sampleReady.value) {
+      return;
+    }
+    loadTemplateVariables();
+  }, { immediate: true });
+
+  watch([canLoadSamples, sampleStrategyId], loadPreviewSamples, { immediate: true });
 
   onMounted(() => {
     window.addEventListener('resize', keepCitePopoverInSlider);
+    loadPreview();
+    if (canLoadSamples.value) {
+      RiskManageService.fetchRiskStatusCommon()
+        .then((data) => {
+          riskStatuses.value = data || [];
+        })
+        .catch(() => {
+          riskStatuses.value = [];
+        });
+    }
+    MetaManageService.fetchFeature({ feature_id: 'notice_external_email' })
+      .then((data) => {
+        externalEmailEnabled.value = Boolean(data?.enabled);
+      })
+      .catch(() => {
+        externalEmailEnabled.value = false;
+      });
+    MetaManageService.fetchFeature({ feature_id: 'notice_wecom_group' })
+      .then((data) => {
+        wecomGroupEnabled.value = Boolean(data?.enabled);
+      })
+      .catch(() => {
+        wecomGroupEnabled.value = false;
+      });
   });
   onBeforeUnmount(() => {
+    cancelPreview();
+    window.clearTimeout(searchTimer);
     window.removeEventListener('resize', keepCitePopoverInSlider);
+    sampleSelectObserver.disconnect();
     stopCitePopoverWatch();
   });
 
@@ -1474,7 +2009,7 @@
 
   .restore-row::after {
     flex-shrink: 0;
-    width: 400px;
+    width: var(--notice-preview-width);
     content: '';
   }
 
@@ -1587,6 +2122,8 @@
   }
 
   .template-body {
+    --notice-preview-width: clamp(400px, 28%, 500px);
+
     display: flex;
     flex-direction: column;
     gap: var(--bk-theme-space-16);
@@ -1627,6 +2164,8 @@
 
   .alert-link {
     color: var(--bk-theme-color-brand-2);
+    text-decoration: none;
+    cursor: pointer;
   }
 
   .editor-layout {
@@ -1893,8 +2432,66 @@
     line-height: 16px;
   }
 
+  .counter.is-warn {
+    color: var(--bk-theme-status-warn-text);
+  }
+
   .error-text {
+    font-size: var(--bk-theme-font-size-sm);
+    line-height: var(--bk-theme-line-height-sm);
     color: var(--audit-danger-02);
+    overflow-wrap: anywhere;
+  }
+
+  .source-box.is-editor .error-text {
+    padding: 0 var(--bk-theme-space-16) var(--bk-theme-space-12);
+  }
+
+  .test-send-wrap {
+    display: inline-flex;
+    flex-shrink: 0;
+    margin-left: auto;
+  }
+
+  .sample-tag {
+    display: inline-flex;
+    align-items: center;
+    height: 20px;
+    padding: 0 var(--bk-theme-space-8);
+    font-size: var(--bk-theme-font-size-sm);
+    line-height: var(--bk-theme-line-height-sm);
+    color: var(--bk-theme-color-brand-1);
+    background: var(--bk-theme-color-brand-6);
+    border-radius: var(--bk-theme-control-radius);
+  }
+
+  .preview-empty.preview-loading {
+    align-items: center;
+    justify-content: center;
+
+    :deep(.bk-loading-wrapper) {
+      align-items: center;
+      min-height: 160px;
+    }
+  }
+
+  .preview-empty.preview-error :deep(.bk-exception) {
+    width: 100%;
+    overflow-wrap: anywhere;
+  }
+
+  .preview-error .preview-error-hint {
+    color: var(--bk-theme-text-weak);
+  }
+
+  .preview-retry {
+    margin-top: var(--bk-theme-space-8);
+    font-size: var(--bk-theme-font-size-sm);
+    line-height: var(--bk-theme-line-height-sm);
+
+    :deep(.bk-button-text) {
+      gap: var(--bk-theme-space-4);
+    }
   }
 
   .preview-pane {
@@ -1902,7 +2499,7 @@
     flex-direction: column;
     flex-shrink: 0;
     gap: var(--bk-theme-space-12);
-    width: 400px;
+    width: var(--notice-preview-width);
     overflow: visible;
   }
 
@@ -2198,44 +2795,157 @@
     border-radius: var(--bk-theme-radius-8);
   }
 
-  .message-field .field-label {
-    color: var(--bk-theme-text-weak);
-  }
-
-  .message-field span:last-child {
-    color: var(--bk-theme-text-default);
-  }
-
-  .message-field span.wecom-comment {
-    color: var(--bk-theme-text-default);
-  }
-
-  .message-field span.wecom-warning {
-    color: var(--bk-theme-color-warn-2);
-  }
-
-  .message-field span.wecom-info {
-    color: var(--bk-theme-color-success-2);
-  }
-
-  /* 须在 last-child / wecom-* 之后，否则等级色会被盖掉 */
-  .message-field span.level-high {
-    color: var(--bk-theme-color-danger-2);
-  }
-
-  .message-field span.level-mid {
-    color: var(--bk-theme-color-warn-2);
-  }
-
-  .message-field span.level-low {
-    color: var(--bk-theme-color-success-1);
-  }
-
   .message-field,
   .message-text {
     margin: 0;
     font-size: var(--bk-theme-font-size-sm);
     line-height: var(--bk-theme-line-height-sm);
+  }
+
+  .message-field {
+    align-items: flex-start;
+  }
+
+  .message-title,
+  .message-field,
+  .message-text {
+    overflow-wrap: anywhere;
+
+    :deep(a) {
+      color: var(--bk-theme-color-brand-2);
+      text-decoration: none;
+    }
+
+    :deep(code) {
+      padding: 0 var(--bk-theme-space-4);
+      background: var(--bk-theme-surface-muted);
+      border-radius: var(--bk-theme-radius-4);
+    }
+
+    :deep(img) {
+      max-width: 100%;
+    }
+  }
+
+  .message-field :deep(.field-label) {
+    flex-shrink: 0;
+    color: var(--bk-theme-text-weak);
+  }
+
+  .message-field :deep(.field-value) {
+    min-width: 0;
+    color: var(--bk-theme-text-default);
+  }
+
+  .message-card :deep(.wecom-comment),
+  .mail-html :deep(.wecom-comment) {
+    color: var(--bk-theme-text-weak);
+  }
+
+  .message-card :deep(.wecom-warning),
+  .mail-html :deep(.wecom-warning) {
+    color: var(--bk-theme-color-warn-2);
+  }
+
+  .message-card :deep(.wecom-info),
+  .mail-html :deep(.wecom-info) {
+    color: var(--bk-theme-color-success-2);
+  }
+
+  /* 须在 wecom-* 之后，否则等级色会被盖掉 */
+  .message-field :deep(.level-high),
+  .message-field :deep(.level-high span),
+  .mail-html :deep(.level-high) {
+    color: var(--bk-theme-color-danger-2);
+  }
+
+  .message-field :deep(.level-mid),
+  .message-field :deep(.level-mid span),
+  .mail-html :deep(.level-mid) {
+    color: var(--bk-theme-color-warn-2);
+  }
+
+  .message-field :deep(.level-low),
+  .message-field :deep(.level-low span),
+  .mail-html :deep(.level-low) {
+    color: var(--bk-theme-color-success-1);
+  }
+
+  .mail-html {
+    display: flex;
+    flex-direction: column;
+    gap: var(--bk-theme-space-8);
+    min-width: 0;
+    font-size: var(--bk-theme-font-size-sm);
+    line-height: var(--bk-theme-line-height-sm);
+    color: var(--bk-theme-text-default);
+    overflow-wrap: anywhere;
+
+    :deep(p),
+    :deep(ul),
+    :deep(ol),
+    :deep(blockquote),
+    :deep(pre) {
+      margin: 0;
+    }
+
+    :deep(h1),
+    :deep(h2) {
+      margin: 0;
+      font-size: var(--bk-theme-font-size-base);
+      font-weight: var(--bk-theme-font-weight-bold);
+      line-height: var(--bk-theme-line-height-base);
+      color: var(--bk-theme-text-strong);
+    }
+
+    :deep(h3),
+    :deep(h4),
+    :deep(h5),
+    :deep(h6) {
+      margin: var(--bk-theme-space-8) 0 0;
+      font-size: var(--bk-theme-font-size-sm);
+      font-weight: var(--bk-theme-font-weight-bold);
+      line-height: var(--bk-theme-line-height-sm);
+      color: var(--bk-theme-text-strong);
+    }
+
+    :deep(ul),
+    :deep(ol) {
+      display: flex;
+      flex-direction: column;
+      gap: var(--bk-theme-space-4);
+      padding: 0;
+      list-style: none;
+    }
+
+    :deep(a) {
+      color: var(--bk-theme-color-brand-2);
+      text-decoration: none;
+    }
+
+    :deep(hr) {
+      width: 100%;
+      height: 0;
+      margin: var(--bk-theme-space-4) 0;
+      border: 0;
+      border-top: 1px solid var(--bk-theme-border-weak);
+    }
+
+    :deep(hr ~ p) {
+      color: var(--bk-theme-text-weak);
+    }
+
+    :deep(img) {
+      max-width: 100%;
+    }
+
+    :deep(.variable) {
+      color: var(--bk-theme-color-brand-2);
+    }
+  }
+
+  .mail-source .mail-html {
+    gap: var(--bk-theme-space-4);
   }
 
   .message-action {
@@ -2257,6 +2967,11 @@
     background: var(--bk-theme-color-brand-7);
     border: 1px solid var(--bk-theme-color-brand-4);
     border-radius: var(--bk-theme-radius-4);
+  }
+
+  .detail-button.is-static {
+    box-sizing: border-box;
+    cursor: default;
   }
 
   .mail-preview,
@@ -2388,6 +3103,15 @@
     font-size: var(--bk-theme-font-size-sm);
     line-height: var(--bk-theme-line-height-sm);
     color: var(--bk-theme-color-neutral-8);
+  }
+
+  .voice-listen-wrap {
+    display: block;
+  }
+
+  .voice-listen:disabled {
+    pointer-events: none;
+    opacity: .5;
   }
 
   .voice-listen {

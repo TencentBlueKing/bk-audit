@@ -100,14 +100,9 @@
     nextTick(measureOverflow);
   };
 
-  // 只允许正整数与事件字段表达式字符，其余字符不落库。
   const handleInput = (event: Event) => {
     const target = event.target as HTMLInputElement;
-    const cleaned = String(target.value ?? '').replace(/[^\d{}.\w[\]"\s]/g, '');
-    if (cleaned !== target.value) {
-      target.value = cleaned;
-    }
-    emits('update:modelValue', cleaned);
+    emits('update:modelValue', String(target.value ?? ''));
     nextTick(measureOverflow);
   };
 

@@ -33,8 +33,10 @@
           :condition="[]"
           :data="searchData"
           :defaut-using-item="{ inputHtml: t('请选择') }"
-          :placeholder="t('ID、用户组名称、说明、组内成员、通知方式、被引用、更新人')"
+          :get-menu-list="getMenuList"
+          :placeholder="t('ID、用户组名称、组内成员、通知方式、被引用、更新人')"
           unique-select
+          :validate-values="validateValues"
           @update:model-value="handleSearch" />
       </div>
       <render-list
@@ -42,7 +44,6 @@
         :columns="tableColumn"
         :data-source="dataSource"
         is-need-scene-id
-        :reverse-sort-fields="['name']"
         scene-id-key="scene_id"
         use-skeleton
         @clear-search="handleClearSearch"
@@ -78,27 +79,29 @@
       <div class="view-row">
         <span class="view-label">{{ t('通知方式') }}：</span>
         <span
-          v-if="groupItem.notice_config?.length"
+          v-if="noticeChannelIds(groupItem).length"
           class="view-channels">
           <span
-            v-for="item in groupItem.notice_config"
-            :key="item.msg_type"
+            v-for="id in noticeChannelIds(groupItem)"
+            :key="id"
             class="view-channel">
             <img
               alt=""
               height="16"
-              :src="channelIcon(item.msg_type)"
+              :src="channelIcon(id)"
               width="16">
-            {{ channelLabel(item.msg_type) }}
+            {{ channelLabel(id) }}
           </span>
         </span>
         <span
           v-else
           class="view-value">--</span>
       </div>
-      <div class="view-row">
+      <div
+        v-if="noticeChannelIds(groupItem).includes('wecom_group')"
+        class="view-row">
         <span class="view-label">{{ t('企微群 ID') }}：</span>
-        <span class="view-value">--</span>
+        <span class="view-value">{{ wecomChatIds(groupItem) }}</span>
       </div>
       <div class="view-row">
         <span class="view-label">{{ t('说明') }}：</span>
@@ -128,9 +131,15 @@
   import { useI18n } from 'vue-i18n';
 
   import IamManageService from '@service/iam-manage';
+  import MetaManageService from '@service/meta-manage';
   import NoticeManageService from '@service/notice-group';
+  import StrategyManageService from '@service/strategy-manage';
 
   import type NoticeGroupsModel from '@model/notice/notice-group';
+  import {
+    isEmailMember,
+    NOTICE_ROLE_VALUES,
+  } from '@model/notice/notice-protocol';
 
   import useEventBus from '@hooks/use-event-bus';
   import useMessage from '@hooks/use-message';
@@ -151,10 +160,23 @@
     total: number;
     results: Array<NoticeGroupsModel>;
   }
+  interface SearchOption {
+    id: string;
+    name: string;
+  }
   interface SearchKey {
     id: string;
     name: string;
-    values?: Array<{ id: string; name: string }>;
+    type?: string;
+    values?: Array<SearchOption>;
+  }
+  interface SearchData {
+    id: string;
+    name: string;
+    placeholder?: string;
+    children?: Array<SearchOption>;
+    onlyRecommendChildren?: boolean;
+    async?: boolean;
   }
   const {
     getSearchParams,
@@ -164,45 +186,83 @@
   const { t } = useI18n();
   const listRef = ref();
   const searchValue = ref<SearchKey[]>([]);
-  const searchData = [
+  const roleOptions: SearchOption[] = NOTICE_ROLE_VALUES.map(role => ({
+    id: role,
+    name: t(role),
+  }));
+  const channelOptions = ref<SearchOption[]>([]);
+  const strategyOptions = ref<SearchOption[]>([]);
+  const buildSearchData = (): SearchData[] => [
     {
       name: 'ID',
       id: 'group_id',
       placeholder: t('请输入ID'),
+      async: false,
     },
     {
       name: t('用户组名称'),
       id: 'group_name',
       placeholder: t('请输入用户组名称'),
-    },
-    {
-      name: t('说明'),
-      id: 'description',
-      placeholder: t('请输入说明'),
+      async: false,
     },
     {
       name: t('组内成员'),
-      id: 'group_member',
-      placeholder: t('请输入组内成员'),
+      id: 'member',
+      placeholder: t('选择内置对象，或输入用户名、邮箱'),
+      async: true,
+      children: roleOptions,
     },
     {
       name: t('通知方式'),
       id: 'notice_config',
-      placeholder: t('请输入通知方式'),
+      placeholder: t('请选择通知方式'),
+      async: true,
+      onlyRecommendChildren: true,
+      children: channelOptions.value,
     },
     {
       name: t('被引用'),
-      id: 'referenced',
-      placeholder: t('请输入被引用'),
+      id: 'strategy_id',
+      placeholder: t('请选择被引用策略'),
+      async: true,
+      onlyRecommendChildren: true,
+      children: strategyOptions.value,
     },
     {
       name: t('更新人'),
       id: 'updated_by',
       placeholder: t('请输入更新人'),
+      async: false,
     },
   ];
+  const searchData = ref<SearchData[]>(buildSearchData());
   const showDetail = ref(false);
-  const dataSource = NoticeManageService.fetchGroupList;
+  const SORTABLE_FIELDS = new Set(['group_id', 'reference_count', 'updated_at']);
+  // render-list 产出 sort: ['-field'] / ['field']，用户组接口使用 order_field + order_type
+  const dataSource = (params: Record<string, any> = {}) => {
+    const {
+      sort,
+      order_field: orderFieldFromParams,
+      order_type: orderTypeFromParams,
+      ...rest
+    } = params;
+    let orderField = orderFieldFromParams;
+    let orderType = orderTypeFromParams;
+    const primarySort = Array.isArray(sort) ? sort[0] : sort;
+    if (primarySort && typeof primarySort === 'string') {
+      const isDesc = primarySort.startsWith('-');
+      orderField = isDesc ? primarySort.slice(1) : primarySort;
+      orderType = isDesc ? 'desc' : 'asc';
+    }
+    if (!orderField || !SORTABLE_FIELDS.has(String(orderField))) {
+      return NoticeManageService.fetchGroupList(rest);
+    }
+    return NoticeManageService.fetchGroupList({
+      ...rest,
+      order_field: orderField,
+      order_type: orderType || 'asc',
+    });
+  };
   const groupItem = ref({} as NoticeGroupsModel);
   const isNeedShowDetail = ref(false);
   const { on: onEvent, off } = useEventBus();
@@ -210,10 +270,18 @@
     create_notice_group_v2: false,
   });
   const moreOpenId = ref<number | null>(null);
-  const referenceSamples = [
-    { name: '账号密码登录失败监控 (146)' },
-    { name: '跨场景高危登录分派审计 (303)' },
-  ];
+  const wecomChatIds = (group: NoticeGroupsModel) => {
+    const ids = (group.wecom_groups || []).map(item => item.chat_id).filter(Boolean);
+    return ids.length ? ids.join(', ') : '--';
+  };
+  const noticeChannelIds = (group: NoticeGroupsModel) => {
+    const ids = (group.notice_config || []).map(item => item.msg_type);
+    if ((group.wecom_groups || []).length && !ids.includes('wecom_group')) {
+      ids.push('wecom_group');
+    }
+    return ids;
+  };
+  const referenceTypeLabel = (type: string) => (type === 'strategy' ? t('审计策略') : type);
   const closeMoreMenu = () => {
     moreOpenId.value = null;
   };
@@ -235,13 +303,15 @@
     },
     {
       label: () => t('用户组名称'),
-      sort: 'custom',
       minWidth: 220,
       field: () => 'group_name',
       render: ({ data }:{data: NoticeGroupsModel}) => (
         <a
           onClick={() => handleDetail(data)}>
-          <Tooltips data={data.group_name} />
+          <Tooltips
+            data={data.group_name}
+            tooltipContentClass="notice-group-tooltip"
+            tooltipMaxHeight="min(240px, 40vh)" />
         </a>
       ),
     },
@@ -250,7 +320,10 @@
       minWidth: 160,
       render: ({ data }:{data: NoticeGroupsModel}) => (
         data.description
-          ? <Tooltips data={data.description} />
+          ? <Tooltips
+            data={data.description}
+            tooltipContentClass="notice-group-tooltip"
+            tooltipMaxHeight="min(240px, 40vh)" />
           : <span class="cell-empty">--</span>
       ),
     },
@@ -258,64 +331,71 @@
       label: () => t('通知方式'),
       minWidth: 180,
       render: ({ data }:{data: NoticeGroupsModel}) => (
-        <NoticeChannelSummary channels={(data.notice_config || []).map(item => item.msg_type)} />
+        <NoticeChannelSummary channels={noticeChannelIds(data)} />
       ),
     },
     {
       label: () => t('被引用'),
-      width: 96,
-      render: () => (
-        <bk-popover
-          arrow
-          placement="top"
-          theme="light"
-          trigger="click"
-          width={408}>
-          {{
-            default: () => (
-              <bk-button
-                text
-                theme="primary">
-                --
-              </bk-button>
-            ),
-            content: () => (
-              <div class="reference-preview">
-                <bk-alert theme="info">
-                  <p>{t('用户组成员变化只影响以后创建的风险；')}</p>
-                  <p>{t('用户组被策略引用期间不能删除，请先解除引用。')}</p>
-                </bk-alert>
-                <table class="reference-table">
-                  <thead>
-                    <tr>
-                      <th>{t('类型')}</th>
-                      <th>{t('名称')}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {referenceSamples.map(item => (
-                      <tr key={item.name}>
-                        <td>{t('审计策略')}</td>
-                        <td>
-                          <span class="reference-name">
-                            <span>{item.name}</span>
-                            <audit-icon type="jump-link" />
-                          </span>
-                        </td>
+      width: 110,
+      sort: 'custom',
+      field: () => 'reference_count',
+      render: ({ data }:{data: NoticeGroupsModel}) => {
+        const references = data.references || [];
+        const count = data.reference_count ?? references.length;
+        if (!count) {
+          return <span class="cell-empty">--</span>;
+        }
+        return (
+          <bk-popover
+            arrow
+            placement="top"
+            theme="light"
+            trigger="click"
+            width={408}>
+            {{
+              default: () => (
+                <bk-button
+                  text
+                  theme="primary">
+                  {count}
+                </bk-button>
+              ),
+              content: () => (
+                <div class="reference-preview">
+                  <bk-alert theme="info">
+                    <p>{t('用户组成员变化只影响以后创建的风险；')}</p>
+                    <p>{t('用户组被策略引用期间不能删除，请先解除引用。')}</p>
+                  </bk-alert>
+                  <table class="reference-table">
+                    <thead>
+                      <tr>
+                        <th>{t('类型')}</th>
+                        <th>{t('名称')}</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ),
-          }}
-        </bk-popover>
-      ),
+                    </thead>
+                    <tbody>
+                      {references.map(item => (
+                        <tr key={`${item.resource_type}-${item.resource_name}`}>
+                          <td>{referenceTypeLabel(item.resource_type)}</td>
+                          <td>
+                            <span class="reference-name">
+                              <span>{item.resource_name}</span>
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ),
+            }}
+          </bk-popover>
+        );
+      },
     },
     {
       label: () => t('更新人'),
       minWidth: 120,
-      sort: 'custom',
       field: () => 'updated_by',
     },
     {
@@ -376,18 +456,38 @@
                   class="notice-group-more-menu"
                   onClick={(event: MouseEvent) => event.stopPropagation()}>
                   <bk-dropdown-item>
-                    <audit-popconfirm
-                      content={t('删除后将不可找回')}
-                      title={t('确认删除用户组？')}
-                      confirmHandler={() => handleRemove(data.group_id)}>
-                      <auth-button
-                        action-id="delete_notice_group_v2"
-                        resource={data.group_id}
-                        permission={!!data.permission.delete_notice_group_v2}
-                        text>
-                        {t('删除')}
-                      </auth-button>
-                    </audit-popconfirm>
+                    {data.permission.delete_notice_group_v2 && data.references?.length ? (
+                      <span
+                        class="referenced-delete"
+                        v-bk-tooltips={{
+                          content: t('该用户组已被 {count} 个策略引用，不能删除，请先解除引用', {
+                            count: data.reference_count || data.references.length,
+                          }),
+                          placement: 'left',
+                        }}>
+                        <auth-button
+                          action-id="delete_notice_group_v2"
+                          resource={data.group_id}
+                          permission
+                          disabled
+                          text>
+                          {t('删除')}
+                        </auth-button>
+                      </span>
+                    ) : (
+                      <audit-popconfirm
+                        content={t('删除后将不可找回')}
+                        title={t('确认删除用户组？')}
+                        confirmHandler={() => handleRemove(data.group_id)}>
+                        <auth-button
+                          action-id="delete_notice_group_v2"
+                          resource={data.group_id}
+                          permission={!!data.permission.delete_notice_group_v2}
+                          text>
+                          {t('删除')}
+                        </auth-button>
+                      </audit-popconfirm>
+                    )}
                   </bk-dropdown-item>
                 </bk-dropdown-menu>
               ),
@@ -422,67 +522,215 @@
     },
   });
   const normalizeGroupId = (value: string) => value.replace(/^#/, '').trim();
-  const collectSearchKeyword = (list: SearchKey[] = searchValue.value) => {
-    let groupId = '';
-    let keyword = '';
-    list.forEach((item, index) => {
-      if (item.values?.length) {
-        const value = String(item.values[0].id || item.values[0].name || '').trim();
-        if (item.id === 'group_id') {
-          groupId = normalizeGroupId(value);
-        } else if (!keyword) {
-          keyword = value;
+  const filterOptions = (options: SearchOption[], keyword: string) => {
+    const text = keyword.trim().toLowerCase();
+    if (!text) return options;
+    return options.filter(option => option.name.toLowerCase().includes(text)
+      || option.id.toLowerCase().includes(text));
+  };
+  const syncSearchOptions = (id: string, options: SearchOption[]) => {
+    searchData.value = buildSearchData();
+    searchValue.value = searchValue.value.map((item) => {
+      if (item.id !== id || !item.values?.length) return item;
+      const option = options.find(entry => entry.id === String(item.values?.[0].id));
+      return option ? { ...item, values: [{ ...option }] } : item;
+    });
+  };
+
+  const {
+    run: fetchMsgType,
+  } = useRequest(NoticeManageService.fetchMsgType, {
+    defaultValue: [],
+  });
+  let channelOptionsTask: Promise<SearchOption[]> | null = null;
+  const loadChannelOptions = () => {
+    if (!channelOptionsTask) {
+      channelOptionsTask = fetchMsgType()
+        .then((data: Array<{ id: string; name: string }>) => {
+          channelOptions.value = (data || []).map((item) => {
+            const label = channelLabel(item.id);
+            return {
+              id: item.id,
+              name: item.id === 'weixin' || label === item.id ? t(item.name || item.id) : label,
+            };
+          });
+          syncSearchOptions('notice_config', channelOptions.value);
+          return channelOptions.value;
+        })
+        .catch(() => {
+          channelOptionsTask = null;
+          return [];
+        });
+    }
+    return channelOptionsTask;
+  };
+
+  const {
+    run: fetchSceneStrategyList,
+  } = useRequest(StrategyManageService.fetchAllStrategyList, {
+    defaultValue: [],
+  });
+  const {
+    run: fetchPlatformStrategyList,
+  } = useRequest(StrategyManageService.fetchAllStrategyList, {
+    defaultValue: [],
+  });
+  let strategyOptionsTask: Promise<SearchOption[]> | null = null;
+  let strategyScopeId: string | null = null;
+  const loadStrategyOptions = () => {
+    const scopeId = String(getSceneSystemParams().scope_id || '');
+    if (strategyOptionsTask && strategyScopeId === scopeId) {
+      return strategyOptionsTask;
+    }
+    strategyScopeId = scopeId;
+    strategyOptions.value = [];
+    // 全局策略可分派到场景并引用该场景的用户组
+    const requests = scopeId
+      ? [
+        fetchSceneStrategyList({ scope_type: 'scene', scope_id: scopeId }),
+        fetchPlatformStrategyList({ binding_type: 'platform_binding' }),
+      ]
+      : [fetchSceneStrategyList({})];
+    const task: Promise<SearchOption[]> = Promise.all(requests)
+      .then((lists) => {
+        const options = new Map<string, SearchOption>();
+        lists.flat().forEach((item) => {
+          const id = String(item.value);
+          options.set(id, { id, name: `${item.label} (${id})` });
+        });
+        const result = Array.from(options.values());
+        if (strategyOptionsTask === task) {
+          strategyOptions.value = result;
+          syncSearchOptions('strategy_id', result);
+        }
+        return result;
+      })
+      .catch(() => {
+        if (strategyOptionsTask === task) {
+          strategyOptionsTask = null;
+        }
+        return [];
+      });
+    strategyOptionsTask = task;
+    return task;
+  };
+
+  const {
+    run: fetchUserList,
+  } = useRequest(MetaManageService.fetchUserList, {
+    defaultValue: { count: 0, results: [] },
+  });
+  const getMemberOptions = async (keyword: string) => {
+    const text = keyword.trim();
+    if (!text) return roleOptions;
+    const selected = searchValue.value.find(item => item.id === 'member')?.values?.[0];
+    if (selected && selected.name === text) {
+      return [selected, ...roleOptions.filter(option => option.id !== selected.id)];
+    }
+    const roles = filterOptions(roleOptions, text);
+    if (isEmailMember(text)) {
+      return [{ id: text, name: text }, ...roles];
+    }
+    const userList = await fetchUserList({
+      fuzzy_lookups: text,
+      page: 1,
+      page_size: 30,
+    }).catch(() => ({ results: [] }));
+    const users = (userList?.results || []).map(user => ({
+      id: user.username,
+      name: user.display_name ? `${user.username}(${user.display_name})` : user.username,
+    }));
+    return [...roles, ...users];
+  };
+  const memberOptionMap = new Map<string, SearchOption>(roleOptions.map(option => [option.name, option]));
+  const getMenuList = async (item: SearchData | undefined, keyword: string) => {
+    if (!item) return searchData.value;
+    if (item.id === 'member') {
+      const options = await getMemberOptions(keyword || '');
+      options.forEach(option => memberOptionMap.set(option.name, option));
+      return options;
+    }
+    if (item.id === 'notice_config') {
+      return filterOptions(await loadChannelOptions(), keyword || '');
+    }
+    if (item.id === 'strategy_id') {
+      return filterOptions(await loadStrategyOptions(), keyword || '');
+    }
+    return [];
+  };
+  const findOption = (options: SearchOption[], value: string) => (
+    options.find(option => option.id === value || option.name === value)
+  );
+  const resolveSearchValue = (id: string, value: string) => {
+    if (id === 'group_id') return normalizeGroupId(value);
+    if (id === 'member') return memberOptionMap.get(value)?.id || value;
+    if (id === 'notice_config') return findOption(channelOptions.value, value)?.id || value;
+    if (id === 'strategy_id') return findOption(strategyOptions.value, value)?.id || value;
+    return value;
+  };
+  const validateValues = async (item: SearchData | null, values: SearchOption[]) => {
+    const value = String(values?.[0]?.id ?? '').trim();
+    if (!item || !value) return true;
+    if (item.id === 'group_id') {
+      return /^\d+$/.test(normalizeGroupId(value)) ? true : t('ID只允许输入整数');
+    }
+    if (item.id === 'notice_config') {
+      const options = await loadChannelOptions();
+      return findOption(options, value) ? true : t('请选择通知方式');
+    }
+    if (item.id === 'strategy_id') {
+      const options = await loadStrategyOptions();
+      return findOption(options, value) ? true : t('请选择被引用策略');
+    }
+    return true;
+  };
+
+  const collectSearchParams = (list: SearchKey[] = searchValue.value) => {
+    const params: Record<string, string> = {};
+    const knownIds = new Set(searchData.value.map(item => item.id));
+    list.forEach((item) => {
+      if (item.type === 'text' || !knownIds.has(item.id)) {
+        const keyword = String(item.id || item.name || '').trim();
+        if (keyword) {
+          params.keyword = /^#\d+$/.test(keyword) ? normalizeGroupId(keyword) : keyword;
         }
         return;
       }
-      if (!item.id) {
-        return;
-      }
-      keyword = String(item.id).trim();
-      searchValue.value[index] = {
-        id: 'group_name',
-        name: t('用户组名称'),
-        values: [{ id: keyword, name: keyword }],
-      };
+      const selected = item.values?.[0];
+      const value = String(selected?.id || selected?.name || '').trim();
+      if (!value) return;
+      params[item.id] = resolveSearchValue(item.id, value);
     });
-    if (/^\d+$/.test(groupId)) {
-      return groupId;
-    }
-    return keyword || groupId;
+    return params;
   };
-  const restoreSearchValue = (keyword: string) => {
-    const text = String(keyword || '').trim();
-    if (!text) {
-      searchValue.value = [];
-      return;
+  const restoreSearchValue = (params: Record<string, any>) => {
+    const restored: SearchKey[] = [];
+    searchData.value.forEach((item) => {
+      const value = String(params[item.id] ?? '').trim();
+      if (!value) return;
+      const option = item.children?.find(child => child.id === value);
+      restored.push({
+        id: item.id,
+        name: item.name,
+        values: [{ id: value, name: option?.name || value }],
+      });
+    });
+    const keyword = String(params.keyword || '').trim();
+    if (keyword) {
+      restored.push({ id: keyword, name: keyword, type: 'text' });
     }
-    if (/^\d+$/.test(normalizeGroupId(text))) {
-      const id = normalizeGroupId(text);
-      searchValue.value = [{
-        id: 'group_id',
-        name: 'ID',
-        values: [{ id, name: id }],
-      }];
-      return;
-    }
-    searchValue.value = [{
-      id: 'group_name',
-      name: t('用户组名称'),
-      values: [{ id: text, name: text }],
-    }];
+    searchValue.value = restored;
   };
   // 搜索
   const handleSearch = (list: SearchKey[] = searchValue.value) => {
-    listRef.value.fetchData({
-      keyword: collectSearchKeyword(list),
-    });
+    listRef.value.fetchData(collectSearchParams(list));
   };
   // 新建
   const handleCreate = () => {
     createRef.value.show();
   };
   const handleCreateUpdate = () => {
-    listRef.value.fetchData({ keyword: collectSearchKeyword() });
+    listRef.value.fetchData(collectSearchParams());
   };
   // 编辑
   const handleEdit = (id: number) => {
@@ -494,7 +742,7 @@
   // 清空搜索
   const handleClearSearch = () => {
     searchValue.value = [];
-    listRef.value.fetchData({ keyword: '' });
+    listRef.value.fetchData({});
   };
   // 删除
   const handleRemove = (id: number) => {
@@ -521,12 +769,18 @@
       sms: '短信',
       voice: '电话',
       phone: '电话',
+      wecom_group: '企微群',
     };
     return t(names[id] || id);
   };
-  const channelIcon = (id: string) => getAssetsFile(
-    ['weixin', 'wechat', 'rtx', 'wecom'].includes(id) ? 'weixin.svg' : `${id}.svg`,
-  );
+  const channelIcon = (id: string) => {
+    if (id === 'wecom_group') {
+      return getAssetsFile('weixinqun.svg');
+    }
+    return getAssetsFile(
+      ['weixin', 'wechat', 'rtx', 'wecom'].includes(id) ? 'weixin.svg' : `${id}.svg`,
+    );
+  };
   const handleRequestSuccess = (data: Groups) => {
     const { keyword } = getSearchParams();
     if (keyword && isNeedShowDetail.value) {
@@ -535,17 +789,24 @@
     }
   };
   const handleSceneChange = () => {
-    listRef.value.fetchData();
+    if (strategyScopeId !== String(getSceneSystemParams().scope_id || '')) {
+      searchValue.value = [];
+      loadStrategyOptions();
+    }
+    listRef.value.fetchData(collectSearchParams());
   };
   onMounted(() => {
-    const { keyword, create } = getSearchParams();
+    const params = getSearchParams();
+    const { keyword, create } = params;
+    restoreSearchValue(params);
     if (keyword) {
-      restoreSearchValue(keyword);
       isNeedShowDetail.value = true;
     } else if (create) {
       handleCreate();
     }
-    listRef.value.fetchData({ keyword });
+    loadChannelOptions();
+    loadStrategyOptions();
+    listRef.value.fetchData(collectSearchParams());
     document.addEventListener('click', handleDocumentClick);
     setTimeout(() => {
       onEvent('scene:change', handleSceneChange);
@@ -668,18 +929,62 @@
     border: 0;
   }
 
-  ul.bk-dropdown-menu.notice-group-more-menu {
-    min-width: 96px;
+  .notice-group-more-menu .bk-dropdown-item {
+    padding: 0 var(--bk-theme-space-16);
+
+    .audit-popconfirm,
+    .referenced-delete,
+    .audit-popconfirm > span,
+    .bk-button {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      height: 100%;
+    }
   }
 
-  .notice-group-more-menu .bk-dropdown-item {
-    padding: 0 var(--bk-theme-space-12);
+  .referenced-delete {
+    display: inline-block;
+    line-height: 1;
+    cursor: not-allowed;
+
+    .bk-button {
+      pointer-events: none;
+    }
   }
 
   .notice-group-more-menu :deep(.bk-button-text) {
     justify-content: flex-start;
     width: 100%;
     color: var(--bk-theme-text-default);
+  }
+
+  .notice-group-tooltip {
+    padding-right: var(--bk-theme-space-4);
+    overscroll-behavior: contain;
+
+    &::-webkit-scrollbar {
+      width: var(--bk-theme-space-4);
+    }
+
+    &::-webkit-scrollbar-track {
+      background: transparent;
+    }
+
+    &::-webkit-scrollbar-thumb {
+      background: color-mix(in srgb, var(--bk-theme-surface-default) 30%, transparent);
+      border-radius: var(--bk-theme-radius-full);
+    }
+
+    &::-webkit-scrollbar-thumb:hover {
+      background: color-mix(in srgb, var(--bk-theme-surface-default) 45%, transparent);
+    }
+
+    @supports not selector(::-webkit-scrollbar) {
+      scrollbar-color: color-mix(in srgb, var(--bk-theme-surface-default) 30%, transparent) transparent;
+      scrollbar-width: thin;
+    }
   }
 
   .reference-preview {

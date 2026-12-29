@@ -1,10 +1,10 @@
 import {
   type NoticeChannel,
   type NoticeTemplateMap,
-  findNoticeType,
   noticeChannels,
 } from '@/components/notification-template/catalog';
 import {
+  hasUnclosedVariable,
   renderTemplate,
   textLength,
   unknownVariables,
@@ -17,11 +17,12 @@ export const isCustomTemplate = (mode?: string) => mode === 'custom';
 export const validateRiskHandleTemplates = (
   templates: NoticeTemplateMap | undefined,
   t: (key: string, params?: Record<string, string>) => string,
+  allowedKeys: string[] = [],
 ) => {
   if (!templates?.risk_handle) {
     return t('自定义通知模板不完整');
   }
-  const allowed = new Set(findNoticeType('risk_handle').variables.map(item => item.key));
+  const allowed = new Set(allowedKeys);
   for (const channel of noticeChannels) {
     const current = templates.risk_handle[channel.id as NoticeChannel];
     if (!current?.body?.trim()) {
@@ -29,6 +30,9 @@ export const validateRiskHandleTemplates = (
     }
     if (channel.id === 'mail' && !current.subject?.trim()) {
       return t('邮件主题不能为空');
+    }
+    if (hasUnclosedVariable(current.subject || '') || hasUnclosedVariable(current.body)) {
+      return t('模板语法错误：变量括号未闭合');
     }
     const unknown = unknownVariables(`${current.subject || ''}\n${current.body}`, allowed);
     if (unknown.length) {

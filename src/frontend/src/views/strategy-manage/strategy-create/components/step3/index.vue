@@ -122,7 +122,12 @@
                     :ref="(el: unknown) => setAssignFieldsRef(el, index)"
                     :model-value="rule"
                     :scene-options="sceneOptions"
-                    :template-event-fields="templateEventFields"
+                    :cite-basic-event-fields="citeBasicEventFields"
+                    :cite-other-event-fields="citeOtherEventFields"
+                    :cite-risk-fields="citeRiskFields"
+                    :event-fields="citeEventFieldNames"
+                    :cite-scene-id="sceneIdForCite"
+                    :strategy-id="strategyIdForCiteFields"
                     :variable-groups="deadlineVariableGroups"
                     @update:model-value="(val) => { assignRules[index] = { ...assignRules[index], ...val }; }" />
                 </div>
@@ -150,7 +155,12 @@
                 ref="defaultAssignFieldsRef"
                 v-model="defaultRule"
                 :scene-options="sceneOptions"
-                :template-event-fields="templateEventFields"
+                :cite-basic-event-fields="citeBasicEventFields"
+                :cite-other-event-fields="citeOtherEventFields"
+                :cite-risk-fields="citeRiskFields"
+                :event-fields="citeEventFieldNames"
+                :cite-scene-id="sceneIdForCite"
+                :strategy-id="strategyIdForCiteFields"
                 :variable-groups="deadlineVariableGroups" />
             </div>
           </div>
@@ -189,11 +199,13 @@
   import Vuedraggable from 'vuedraggable';
 
   import LinkDataManageService from '@service/link-data-manage';
+  import NotificationService from '@service/notification';
   import SceneManageService from '@service/scene-manage';
   import StrategyManageService from '@service/strategy-manage';
 
   import CommonDataModel from '@model/strategy/common-data';
   import DatabaseTableFieldModel from '@model/strategy/database-table-field';
+  import StrategyFieldEvent from '@model/strategy/strategy-field-event';
   import StrategyModel from '@model/strategy/strategy';
 
   import AssignRuleFields from './components/assign-rule-fields.vue';
@@ -206,10 +218,16 @@
     isStrategyEditRoute,
   } from '../../../utils/strategy-routes';
   import type { NoticeTemplateMap } from '@/components/notification-template/catalog';
-  import type { TemplateEventField } from '@/components/notification-template/cite-aggregate';
+  import {
+    collectEventFieldNames,
+    toNoticeCiteFields,
+    toSelectCiteFields,
+  } from '@/components/notification-template/cite-fields';
+  import { collectNoticeVariableTokens } from '@/components/notification-template/cite-variables';
   import useMessage from '@/hooks/use-message';
   import useRequest from '@/hooks/use-request';
 
+  import { fromDeadlineAndTemplate } from '../../utils/deadline-protocol';
   import {
     type AssignWhere,
     createEmptyAssignWhere,
@@ -217,6 +235,7 @@
     hasValidAssignCondition,
     isEmptyDispatchConditions,
     toAssignWhere,
+    pickNoticeGroupIds,
     toNoticeGroupIds,
   } from '../../utils/strategy-protocol';
   import { STRATEGY_SHOW_SAVE_DRAFT_KEY } from '../../composables/use-strategy-config-lock';
@@ -392,30 +411,62 @@
     if (!eventItems.length) return [];
     return [{ key: 'event', label: '事件字段', items: eventItems }];
   });
-  const templateEventFields = computed<TemplateEventField[]>(() => {
-    const basicItems = (props.formData?.event_basic_field_configs || [])
-      .map((item: { field_name?: string; display_name?: string }) => {
-        const fieldName = item.field_name || '';
-        if (!fieldName) return null;
-        return {
-          fieldName,
-          label: item.display_name || fieldName,
-        };
-      })
-      .filter((item: TemplateEventField | null): item is TemplateEventField => !!item);
-    const eventItems = (expectedResult.value || [])
-      .map((item: DatabaseTableFieldModel) => {
-        const fieldName = item.raw_name || item.display_name;
-        if (!fieldName) return null;
-        return {
-          fieldName,
-          label: item.display_name || fieldName,
-          fieldType: item.field_type,
-        };
-      })
-      .filter((item: TemplateEventField | null): item is TemplateEventField => !!item);
-    return [...basicItems, ...eventItems];
+  const strategyIdForCiteFields = computed(() => String(
+    props.editData?.strategy_id || props.formData?.strategy_id || route.params.id || '',
+  ));
+  const sceneIdForCite = computed(() => props.formData?.scene_id || '');
+  const {
+    data: citeFieldConfig,
+    run: fetchCiteFieldConfig,
+  } = useRequest(StrategyManageService.fetchStrategyEvent, {
+    defaultValue: new StrategyFieldEvent(),
+    manual: false,
   });
+  watch(strategyIdForCiteFields, (id) => {
+    fetchCiteFieldConfig(id ? { strategy_id: id } : {});
+  }, { immediate: true });
+  const citeRiskFields = computed(() => {
+    const fetched = citeFieldConfig.value?.risk_meta_field_config || [];
+    return toNoticeCiteFields(fetched.length ? fetched : props.formData?.risk_meta_field_config);
+  });
+  const citeBasicEventFields = computed(() => {
+    const fetched = citeFieldConfig.value?.event_basic_field_configs || [];
+    return toNoticeCiteFields(fetched.length ? fetched : props.formData?.event_basic_field_configs);
+  });
+  const citeOtherEventFields = computed(() => {
+    const selected = toSelectCiteFields(expectedResult.value);
+    const configuredData = toNoticeCiteFields(props.formData?.event_data_field_configs);
+    const dataFields = selected.length ? selected : configuredData;
+    const fetchedEvidence = citeFieldConfig.value?.event_evidence_field_configs || [];
+    const evidence = toNoticeCiteFields(
+      fetchedEvidence.length ? fetchedEvidence : props.formData?.event_evidence_field_configs,
+    );
+    return [...dataFields, ...evidence];
+  });
+  const citeEventFieldNames = computed(() => collectEventFieldNames({
+    basicEventFields: citeBasicEventFields.value,
+    otherEventFields: citeOtherEventFields.value,
+  }));
+  const {
+    data: templateVariables,
+    run: fetchTemplateVariables,
+  } = useRequest(NotificationService.fetchTemplateVariables, {
+    defaultValue: [],
+    manual: false,
+  });
+  const citeAllowedKeys = computed(() => collectNoticeVariableTokens(templateVariables.value));
+  watch(() => [
+    strategyIdForCiteFields.value,
+    sceneIdForCite.value,
+    citeEventFieldNames.value.join(','),
+  ], () => {
+    fetchTemplateVariables({
+      noticeType: 'risk_handle',
+      strategyId: strategyIdForCiteFields.value,
+      sceneId: strategyIdForCiteFields.value ? '' : sceneIdForCite.value,
+      eventFields: citeEventFieldNames.value,
+    });
+  }, { immediate: true });
   const assignTableFields = computed(() => (
     tableFields.value.length ? tableFields.value : schemaTableFields.value
   ));
@@ -602,11 +653,17 @@
 
   const getSmartActionOffsetTarget = () => document.querySelector('.create-strategy-page');
 
-  const assignFieldsRefs = ref<Array<{ confirmIfTemplateDirty: () => Promise<boolean> } | null>>([]);
-  const defaultAssignFieldsRef = ref<{ confirmIfTemplateDirty: () => Promise<boolean> } | null>(null);
+  interface AssignFieldsRef {
+    confirmIfTemplateDirty: () => Promise<boolean>;
+    validateUpgradeGroup: () => boolean;
+    validateDeadlineNumbers: () => boolean;
+    hasInvalidPersonnelGroup: () => boolean;
+  }
+  const assignFieldsRefs = ref<Array<AssignFieldsRef | null>>([]);
+  const defaultAssignFieldsRef = ref<AssignFieldsRef | null>(null);
 
   const setAssignFieldsRef = (el: unknown, index: number) => {
-    assignFieldsRefs.value[index] = el as { confirmIfTemplateDirty: () => Promise<boolean> } | null;
+    assignFieldsRefs.value[index] = el as AssignFieldsRef | null;
   };
 
   const confirmAssignTemplateLeave = async (
@@ -733,15 +790,27 @@
       return true;
     };
 
-    for (const rule of assignRules.value) {
+    for (const [index, rule] of assignRules.value.entries()) {
       const hasValidCondition = hasValidAssignCondition(rule.conditions);
       if (!hasValidCondition) {
         messageError(t('{label}：命中条件不能为空', { label: rule.name }));
         return false;
       }
       if (!validateOne(rule, rule.name)) return false;
+      if (assignFieldsRefs.value[index]?.hasInvalidPersonnelGroup()) {
+        messageError(t('仅含邮箱成员，不能作为处理人/关注人/确认人引用'));
+        return false;
+      }
+      if (assignFieldsRefs.value[index]?.validateUpgradeGroup() === false) {
+        rule.collapsed = false;
+        return false;
+      }
+      if (assignFieldsRefs.value[index]?.validateDeadlineNumbers() === false) {
+        rule.collapsed = false;
+        return false;
+      }
       if (isCustomTemplate(rule.deadline?.templateMode)) {
-        const templateError = validateRiskHandleTemplates(rule.deadline.noticeTemplates, t);
+        const templateError = validateRiskHandleTemplates(rule.deadline.noticeTemplates, t, citeAllowedKeys.value);
         if (templateError) {
           messageError(t('{label}：{message}', { label: rule.name, message: templateError }));
           return false;
@@ -749,8 +818,20 @@
       }
     }
     if (!validateOne(defaultRule.value, t('默认分派规则'))) return false;
+    if (defaultAssignFieldsRef.value?.hasInvalidPersonnelGroup()) {
+      messageError(t('仅含邮箱成员，不能作为处理人/关注人/确认人引用'));
+      return false;
+    }
+    if (defaultAssignFieldsRef.value?.validateUpgradeGroup() === false) {
+      defaultRule.value.collapsed = false;
+      return false;
+    }
+    if (defaultAssignFieldsRef.value?.validateDeadlineNumbers() === false) {
+      defaultRule.value.collapsed = false;
+      return false;
+    }
     if (isCustomTemplate(defaultRule.value.deadline?.templateMode)) {
-      const templateError = validateRiskHandleTemplates(defaultRule.value.deadline.noticeTemplates, t);
+      const templateError = validateRiskHandleTemplates(defaultRule.value.deadline.noticeTemplates, t, citeAllowedKeys.value);
       if (templateError) {
         messageError(t('{label}：{message}', { label: t('默认分派规则'), message: templateError }));
         return false;
@@ -799,7 +880,7 @@
           notice_users: toNoticeGroupIds(item.notice_users ?? item.follower),
           assign_mode: item.assign_mode || (item.dispatch_mode === 'direct' ? 'direct' : 'confirm'),
           confirmers: toNoticeGroupIds(item.confirmers ?? item.confirmer),
-          deadline: normalizeDeadline(item.deadline),
+          deadline: normalizeDeadline(item.deadline || fromDeadlineAndTemplate(item)),
         }));
         applyWhereToComponents();
       }
@@ -815,11 +896,31 @@
             scene_ids: defaultSource.scene_ids
               ?? (defaultSource.target_scene_id !== undefined ? [defaultSource.target_scene_id] : []),
           }),
-          processors: toNoticeGroupIds(defaultSource.processors ?? defaultSource.processor),
-          notice_users: toNoticeGroupIds(defaultSource.notice_users ?? defaultSource.follower),
+          processors: data.dispatch_rules?.length
+            ? pickNoticeGroupIds(defaultSource.processors, defaultSource.processor)
+            : pickNoticeGroupIds(
+              defaultSource.processors,
+              defaultSource.processor,
+              data.processor_groups,
+              data.processor,
+            ),
+          notice_users: data.dispatch_rules?.length
+            ? pickNoticeGroupIds(defaultSource.notice_users, defaultSource.follower)
+            : pickNoticeGroupIds(
+              defaultSource.notice_users,
+              defaultSource.follower,
+              data.notice_groups,
+              data.follower,
+            ),
           confirmers: toNoticeGroupIds(defaultSource.confirmers ?? defaultSource.confirmer),
           assign_mode: defaultSource.assign_mode || (defaultSource.dispatch_mode === 'direct' ? 'direct' : 'confirm'),
-          deadline: normalizeDeadline(defaultSource.deadline),
+          deadline: normalizeDeadline(defaultSource.deadline || fromDeadlineAndTemplate(defaultSource)),
+        };
+      } else if (data.processor_groups?.length || data.notice_groups?.length) {
+        defaultRule.value = {
+          ...createDefaultRule(),
+          processors: pickNoticeGroupIds(data.processor_groups, data.processor),
+          notice_users: pickNoticeGroupIds(data.notice_groups, data.follower),
         };
       }
     } catch (e) {

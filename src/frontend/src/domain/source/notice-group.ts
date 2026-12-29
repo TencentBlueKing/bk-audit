@@ -15,6 +15,7 @@
   to the current version of the project delivered to anyone in the future.
 */
 import type NoticeGroupsModel from '@model/notice/notice-group';
+import type { NoticeMember, WecomGroupBinding } from '@model/notice/notice-protocol';
 
 import Request, {
   type IRequestPayload,
@@ -41,6 +42,15 @@ class NoticeGroup extends ModuleBase {
     page_size?: number
     /** 传 null/空字符串表示不传 scene_id（全局策略等） */
     scene_id?: string | number | null;
+    keyword?: string;
+    group_id?: string | number;
+    group_name?: string;
+    member?: string;
+    notice_config?: string;
+    strategy_id?: string | number;
+    updated_by?: string;
+    order_field?: string;
+    order_type?: string;
   }, payload = {} as IRequestPayload) {
     const paramsInfo: Record<string, any> = {
       ...params,
@@ -60,12 +70,13 @@ class NoticeGroup extends ModuleBase {
   // 新建通知组
   addGroup(params: {
     group_name: string;
-    group_member: Array<string>,
+    group_member: Array<string | NoticeMember>,
     notice_config: Array<{
       msg_type: string;
     }>;
     description: string;
     scene_id: string | number;
+    wecom_groups?: WecomGroupBinding[];
   }) {
     return Request.post(`${this.module}/`, {
       params,
@@ -73,12 +84,23 @@ class NoticeGroup extends ModuleBase {
   }
 
   // 获取通知组下拉列表
-  getGroupSelectList(params?: { scene_id?: string | number }) {
+  getGroupSelectList(params?: { scene_id?: string | number; exclude_email_only?: boolean }) {
+    const query: Record<string, string | number | boolean> = {};
     const sceneId = params?.scene_id ?? getSceneSystemParams().scope_id;
+    if (sceneId !== undefined && sceneId !== null && sceneId !== '') {
+      query.scene_id = sceneId;
+    }
+    if (params?.exclude_email_only) {
+      query.exclude_email_only = true;
+    }
     return Request.get<Array<{
       id: string;
-      name: string
-    }>>(`${this.module}/all/?scene_id=${sceneId}`);
+      name: string;
+      is_system?: boolean;
+      notice_config?: Array<{ msg_type: string }>;
+    }>>(`${this.module}/all/`, {
+      params: query,
+    });
   }
 
   // 获取通知组详情
@@ -91,7 +113,14 @@ class NoticeGroup extends ModuleBase {
   }
 
   // 更新通知组
-  updateGroup(params: NoticeGroupsModel) {
+  updateGroup(params: {
+    group_id: number | string;
+    group_name: string;
+    group_member: Array<string | NoticeMember>;
+    notice_config: Array<{ msg_type: string }>;
+    description: string;
+    wecom_groups?: WecomGroupBinding[];
+  }) {
     return Request.put(`${this.module}/${params.group_id}/`, {
       params,
     });
