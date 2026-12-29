@@ -7,6 +7,66 @@ info:
 schemes:
   - http
 definitions:
+  # BEGIN generated MCP definitions
+  mcp_meta_query_error:
+    type: object
+    required:
+    - result
+    - code
+    - message
+    - request_id
+    - trace_id
+    - data
+    properties:
+      result:
+        type: boolean
+      code:
+        description: 2927003 目标场景不存在或不可访问；2927004 场景响应过大，请调小分页或减少场景和展开项。 允许 integer、string，由服务端严格校验。
+      message:
+        type: string
+        x-nullable: true
+      request_id:
+        type: string
+        x-nullable: true
+      trace_id:
+        type: string
+        x-nullable: true
+      data:
+        x-nullable: true
+        description: 普通错误为 null；IAM 权限错误沿用平台权限申请数据。
+      errors:
+        x-nullable: true
+        description: 可选诊断信息，不回显 SQL 或字段值；工具分支按 code 判断。
+  mcp_risk_query_error:
+    type: object
+    required:
+    - result
+    - code
+    - message
+    - request_id
+    - trace_id
+    - data
+    properties:
+      result:
+        type: boolean
+      code:
+        description: 2928001 参数或筛选条件不合法，2928002 风险不存在或无权访问，2928003 响应过大，2928004 查询超时，2928005 查询服务异常。权限错误沿用平台错误码。 允许 integer、string，由服务端严格校验。
+      message:
+        type: string
+        x-nullable: true
+      request_id:
+        type: string
+        x-nullable: true
+      trace_id:
+        type: string
+        x-nullable: true
+      data:
+        x-nullable: true
+        description: 普通错误为 null；IAM 权限错误沿用平台权限申请数据。
+      errors:
+        x-nullable: true
+        description: 可选诊断信息，不回显 SQL 或字段值；工具分支按 code 判断。
+  # END generated MCP definitions
   log_tool_error_response:
     type: object
     required: [result, code, message, request_id, trace_id, data]
@@ -192,6 +252,2793 @@ definitions:
       took_ms: {description: 本次查询执行耗时，单位毫秒。, type: integer}
       executed_at: {description: 查询执行时间，ISO 8601 带时区。, type: string}
 paths:
+  # BEGIN generated MCP paths
+  /mcp/meta/scenes/:
+    post:
+      operationId: mcp_list_audit_scenes
+      description: 分页列出当前用户可见的启用审计场景，包括零风险场景。可按名称或描述筛选，按场景 ID 倒序。 返回的 scene_id 可用于查询场景详情或筛选风险。活跃风险按场景绑定的有效策略统计。
+      tags: []
+      parameters:
+      - in: body
+        name: body
+        required: true
+        schema:
+          additionalProperties: false
+          properties:
+            keyword:
+              x-nullable: true
+              type: string
+              description: 按场景名称或描述做包含匹配，省略则列出所有可见场景。
+            page:
+              default: 1
+              description: 页码，从 1 开始。
+              minimum: 0
+              exclusiveMinimum: true
+              type: integer
+            page_size:
+              default: 20
+              description: 每页场景数，响应过大时请调小。
+              minimum: 0
+              exclusiveMinimum: true
+              type: integer
+          type: object
+      responses:
+        '200':
+          description: 查询成功
+          schema:
+            type: object
+            required:
+            - result
+            - code
+            - message
+            - request_id
+            - trace_id
+            - data
+            properties:
+              result:
+                type: boolean
+              code:
+                type: integer
+              message:
+                type: string
+                x-nullable: true
+              request_id:
+                type: string
+                x-nullable: true
+              trace_id:
+                type: string
+                x-nullable: true
+              data:
+                properties:
+                  scenes:
+                    description: 当前页可见的启用场景，包含没有风险的场景
+                    items:
+                      properties:
+                        scene_id:
+                          description: 当前用户有权查看的启用场景 ID
+                          type: integer
+                        name:
+                          description: 场景名称
+                          type: string
+                        description:
+                          description: 场景说明
+                          type: string
+                        status:
+                          enum:
+                          - enabled
+                          description: 只返回 enabled（启用）场景。
+                          type: string
+                        status_label:
+                          description: 场景状态显示名
+                          type: string
+                        my_roles:
+                          description: IAM 授权角色，manager 为场景管理员，user 为使用者，platform_admin 为平台管理员。
+                          items:
+                            enum:
+                            - manager
+                            - user
+                            - platform_admin
+                            type: string
+                          type: array
+                        is_all_systems:
+                          description: 是否覆盖全部系统
+                          type: boolean
+                        system_count:
+                          description: 全系统场景统计已接入系统数量，其他场景统计绑定系统数量。
+                          type: integer
+                        table_count:
+                          description: 场景关联的非日志数据表数
+                          type: integer
+                        strategy_count:
+                          description: 绑定的有效策略数，排除内置和已删除策略
+                          type: integer
+                        active_risk_count:
+                          description: 按场景绑定策略统计，具体口径见 active_risk_count_basis。
+                          type: integer
+                        active_risk_count_basis:
+                          default: 按场景绑定有效策略汇总的近 6 个月活跃风险数，与产品场景详情页一致。
+                          description: 活跃风险数采用的时间范围和策略口径
+                          type: string
+                      required:
+                      - scene_id
+                      - name
+                      - description
+                      - status
+                      - status_label
+                      - my_roles
+                      - is_all_systems
+                      - system_count
+                      - table_count
+                      - strategy_count
+                      - active_risk_count
+                      - active_risk_count_basis
+                      type: object
+                    type: array
+                  total:
+                    description: 匹配筛选条件的可见场景总数
+                    type: integer
+                  page:
+                    description: 当前页码，从 1 开始
+                    type: integer
+                  page_size:
+                    description: 每页最多返回的记录数
+                    type: integer
+                  has_more:
+                    description: 是否还有下一页场景
+                    type: boolean
+                required:
+                - scenes
+                - total
+                - page
+                - page_size
+                - has_more
+                type: object
+        '400':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_meta_query_error'
+        '403':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_meta_query_error'
+        '404':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_meta_query_error'
+        '413':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_meta_query_error'
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          type: HTTP
+          method: post
+          path: /api/v1/mcp_user/meta/scenes/
+          matchSubpath: false
+          timeout: 0
+          upstreams: {}
+          transformHeaders: {}
+        authConfig:
+          appVerifiedRequired: true
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+        disabledStages: []
+        descriptionEn: null
+  /mcp/meta/scene_details/:
+    post:
+      operationId: mcp_get_audit_scene_details
+      description: 按一个或多个场景 ID 获取关联系统、数据表、有效策略和成员概况，按需展开使用者名单。 单查不可访问的场景返回 404，批量查询通过 missing_or_unauthorized_scene_ids
+        汇总不可访问的场景。
+      tags: []
+      parameters:
+      - in: body
+        name: body
+        required: true
+        schema:
+          additionalProperties: false
+          properties:
+            scene_ids:
+              description: 场景 ID 列表，按首次出现的顺序去重。
+              items:
+                minimum: 0
+                exclusiveMinimum: true
+                type: integer
+              minItems: 1
+              type: array
+            include_systems:
+              default: true
+              description: 展开关联系统。全系统场景请用 mcp_list_audit_systems 查询。
+              type: boolean
+            include_tables:
+              default: true
+              description: 展开关联的非日志数据表。
+              type: boolean
+            include_strategies:
+              default: true
+              description: 展开有效策略，排除内置和已删除策略。
+              type: boolean
+            include_members:
+              default: false
+              description: 展开场景使用者名单。默认仅提供管理员名单和使用者人数。
+              type: boolean
+          required:
+          - scene_ids
+          type: object
+      responses:
+        '200':
+          description: 查询成功
+          schema:
+            type: object
+            required:
+            - result
+            - code
+            - message
+            - request_id
+            - trace_id
+            - data
+            properties:
+              result:
+                type: boolean
+              code:
+                type: integer
+              message:
+                type: string
+                x-nullable: true
+              request_id:
+                type: string
+                x-nullable: true
+              trace_id:
+                type: string
+                x-nullable: true
+              data:
+                properties:
+                  items:
+                    description: 按请求顺序返回的可见场景详情
+                    items:
+                      properties:
+                        scene_id:
+                          description: 当前用户有权查看的启用场景 ID
+                          type: integer
+                        name:
+                          description: 场景名称
+                          type: string
+                        description:
+                          description: 场景说明
+                          type: string
+                        status:
+                          enum:
+                          - enabled
+                          description: 只返回 enabled（启用）场景。
+                          type: string
+                        status_label:
+                          description: 场景状态显示名
+                          type: string
+                        my_roles:
+                          description: IAM 授权角色，manager 为场景管理员，user 为使用者，platform_admin 为平台管理员。
+                          items:
+                            enum:
+                            - manager
+                            - user
+                            - platform_admin
+                            type: string
+                          type: array
+                        is_all_systems:
+                          description: 是否覆盖全部系统
+                          type: boolean
+                        system_count:
+                          description: 全系统场景统计已接入系统数量，其他场景统计绑定系统数量。
+                          type: integer
+                        table_count:
+                          description: 场景关联的非日志数据表数
+                          type: integer
+                        strategy_count:
+                          description: 绑定的有效策略数，排除内置和已删除策略
+                          type: integer
+                        active_risk_count:
+                          description: 按场景绑定策略统计，具体口径见 active_risk_count_basis。
+                          type: integer
+                        active_risk_count_basis:
+                          default: 按场景绑定有效策略汇总的近 6 个月活跃风险数，与产品场景详情页一致。
+                          description: 活跃风险数采用的时间范围和策略口径
+                          type: string
+                        managers:
+                          description: 场景记录的管理员名单，当前用户的角色以 my_roles 为准
+                          items:
+                            type: string
+                          type: array
+                        user_count:
+                          description: 场景记录的使用者人数
+                          type: integer
+                        users:
+                          x-nullable: true
+                          items:
+                            type: string
+                          type: array
+                          description: 未请求成员明细时为 null。
+                        systems:
+                          x-nullable: true
+                          items:
+                            properties:
+                              system_id:
+                                description: 接入系统标识
+                                type: string
+                              system_name:
+                                description: 系统名称，缺少名称时返回系统标识
+                                type: string
+                              audit_status:
+                                x-nullable: true
+                                type: string
+                                description: 系统接入状态，系统元数据缺失时为空。
+                            required:
+                            - system_id
+                            - system_name
+                            - audit_status
+                            type: object
+                          type: array
+                          description: 未展开时为 null，全系统场景不列出占位记录。
+                        systems_hint:
+                          x-nullable: true
+                          type: string
+                          description: 全系统场景的系统查询方式
+                        tables:
+                          x-nullable: true
+                          items:
+                            properties:
+                              table_id:
+                                description: 关联的非日志数据表标识
+                                type: string
+                            required:
+                            - table_id
+                            type: object
+                          type: array
+                          description: 未展开时为 null。
+                        strategies:
+                          x-nullable: true
+                          items:
+                            properties:
+                              strategy_id:
+                                description: 绑定的有效策略 ID
+                                type: integer
+                              strategy_name:
+                                description: 绑定策略名称
+                                type: string
+                            required:
+                            - strategy_id
+                            - strategy_name
+                            type: object
+                          type: array
+                          description: 未展开时为 null。
+                      required:
+                      - scene_id
+                      - name
+                      - description
+                      - status
+                      - status_label
+                      - my_roles
+                      - is_all_systems
+                      - system_count
+                      - table_count
+                      - strategy_count
+                      - active_risk_count
+                      - active_risk_count_basis
+                      - managers
+                      - user_count
+                      - users
+                      - systems
+                      - systems_hint
+                      - tables
+                      - strategies
+                      type: object
+                    type: array
+                  missing_or_unauthorized_scene_ids:
+                    description: 不存在、已停用或无权访问的场景 ID。
+                    items:
+                      type: integer
+                    type: array
+                  requested_count:
+                    description: 去重后的请求场景数。
+                    type: integer
+                  returned_count:
+                    description: 实际返回的场景数
+                    type: integer
+                required:
+                - items
+                - missing_or_unauthorized_scene_ids
+                - requested_count
+                - returned_count
+                type: object
+        '400':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_meta_query_error'
+        '403':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_meta_query_error'
+        '404':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_meta_query_error'
+        '413':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_meta_query_error'
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          type: HTTP
+          method: post
+          path: /api/v1/mcp_user/meta/scene_details/
+          matchSubpath: false
+          timeout: 0
+          upstreams: {}
+          transformHeaders: {}
+        authConfig:
+          appVerifiedRequired: true
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+        disabledStages: []
+        descriptionEn: null
+  /mcp/risk/overview/:
+    post:
+      operationId: mcp_get_risk_overview
+      description: 查看可见风险总数、视图计数、状态分布与筛选字典。等级分布另列未定级数量 unclassified_risk_level_count。 按需探索策略事件字段。零风险场景请查 mcp_list_audit_scenes。
+      tags: []
+      parameters:
+      - in: body
+        name: body
+        required: true
+        schema:
+          additionalProperties: false
+          properties:
+            view_type:
+              description: 风险列表视图 all(全部风险：仅包含 IAM 授权可列出的风险，本地分派请查个人视图)、scene(场景风险：场景查看权限与 IAM 风险列表权限的交集，排除待确认)、todo(待我处理：当前处理人包含本人且持有处理人票据，排除待确认)、watch(我的关注：关注人包含本人且持有关注人票据，排除待确认)、processed(处理历史：本人有非测试操作记录（含记录经验）且已非当前处理人，排除待确认)、confirm(待我确认：待确认且确认人包含本人)
+              enum:
+              - all
+              - scene
+              - todo
+              - watch
+              - processed
+              - confirm
+              type: string
+              default: all
+            scene_ids:
+              description: 风险归属场景 ID，多个取并集
+              items:
+                minimum: 0
+                exclusiveMinimum: true
+                type: integer
+              type: array
+            strategy_ids:
+              description: 命中策略 ID，多个取并集
+              items:
+                minimum: 0
+                exclusiveMinimum: true
+                type: integer
+              type: array
+            start_time:
+              x-nullable: true
+              format: date-time
+              type: string
+              description: 首次发现时间起点（含），ISO 8601
+            end_time:
+              x-nullable: true
+              format: date-time
+              type: string
+              description: 首次发现时间终点（不含），ISO 8601
+            include_view_counts:
+              default: true
+              description: 同时统计全部风险和四个个人视图
+              type: boolean
+            top_n:
+              default: 20
+              description: 各维度展示的分组数，0 返回全部
+              minimum: 0
+              type: integer
+            include_event_fields_for_strategy_ids:
+              description: 查询当前范围内指定策略可用的事件检索字段
+              items:
+                minimum: 0
+                exclusiveMinimum: true
+                type: integer
+              type: array
+            include_schema_definitions:
+              default: true
+              description: 返回视图和状态口径
+              type: boolean
+          type: object
+      responses:
+        '200':
+          description: 查询成功
+          schema:
+            type: object
+            required:
+            - result
+            - code
+            - message
+            - request_id
+            - trace_id
+            - data
+            properties:
+              result:
+                type: boolean
+              code:
+                type: integer
+              message:
+                type: string
+                x-nullable: true
+              request_id:
+                type: string
+                x-nullable: true
+              trace_id:
+                type: string
+                x-nullable: true
+              data:
+                properties:
+                  applied_filters:
+                    additionalProperties: false
+                    description: 本次统计应用的视图、时间和归属范围
+                    properties:
+                      view_type:
+                        description: 风险列表视图 all(全部风险：仅包含 IAM 授权可列出的风险，本地分派请查个人视图)、scene(场景风险：场景查看权限与 IAM 风险列表权限的交集，排除待确认)、todo(待我处理：当前处理人包含本人且持有处理人票据，排除待确认)、watch(我的关注：关注人包含本人且持有关注人票据，排除待确认)、processed(处理历史：本人有非测试操作记录（含记录经验）且已非当前处理人，排除待确认)、confirm(待我确认：待确认且确认人包含本人)
+                        enum:
+                        - all
+                        - scene
+                        - todo
+                        - watch
+                        - processed
+                        - confirm
+                        type: string
+                        default: all
+                      scene_ids:
+                        description: 风险归属场景 ID，多个取并集
+                        items:
+                          minimum: 0
+                          exclusiveMinimum: true
+                          type: integer
+                        type: array
+                      strategy_ids:
+                        description: 命中策略 ID，多个取并集
+                        items:
+                          minimum: 0
+                          exclusiveMinimum: true
+                          type: integer
+                        type: array
+                      start_time:
+                        x-nullable: true
+                        format: date-time
+                        type: string
+                        description: 首次发现时间起点（含），ISO 8601
+                      end_time:
+                        x-nullable: true
+                        format: date-time
+                        type: string
+                        description: 首次发现时间终点（不含），ISO 8601
+                    type: object
+                  summary:
+                    properties:
+                      total_risks:
+                        description: 当前视图内符合筛选条件的去重风险数
+                        type: integer
+                      has_report_count:
+                        description: 其中已有报告的风险数
+                        type: integer
+                      earliest_event_time:
+                        x-nullable: true
+                        type: string
+                        description: 最早的风险首次发现时间
+                      latest_event_time:
+                        x-nullable: true
+                        type: string
+                        description: 最晚的风险首次发现时间，不代表最近一次事件发生时间
+                      view_counts:
+                        x-nullable: true
+                        additionalProperties:
+                          type: integer
+                        type: object
+                        description: 相同筛选条件下各视图的风险数，视图可重叠，不可直接相加
+                      view_counts_note:
+                        x-nullable: true
+                        type: string
+                        description: 视图计数的授权和重叠口径
+                      by_status:
+                        additionalProperties:
+                          type: integer
+                        description: 按风险展示状态统计的数量
+                        type: object
+                      by_risk_level:
+                        additionalProperties:
+                          type: integer
+                        description: 按已知风险等级统计的数量，未定级风险另计
+                        type: object
+                      unclassified_risk_level_count:
+                        description: 等级为空或未匹配已知等级的风险数，与各等级计数相加等于总数
+                        type: integer
+                      by_risk_label:
+                        additionalProperties:
+                          type: integer
+                        description: 按风险标记统计的数量
+                        type: object
+                      by_bksec_ticket_status:
+                        additionalProperties:
+                          type: integer
+                        description: 按安全工单状态统计的数量
+                        type: object
+                    required:
+                    - total_risks
+                    - has_report_count
+                    - earliest_event_time
+                    - latest_event_time
+                    - by_status
+                    - by_risk_level
+                    - unclassified_risk_level_count
+                    - by_risk_label
+                    - by_bksec_ticket_status
+                    type: object
+                    description: 当前筛选范围的风险计数和时间分布
+                  distributions:
+                    properties:
+                      scenes:
+                        properties:
+                          total:
+                            description: 应用 top_n 前的分组总数
+                            type: integer
+                          truncated:
+                            description: 是否有分组因 top_n 限制未返回
+                            type: boolean
+                          items:
+                            description: 按风险数降序排列的分组，数量相同时按 ID 升序
+                            items:
+                              properties:
+                                id:
+                                  description: 分组对应的场景、策略或标签 ID
+                                  type: integer
+                                name:
+                                  x-nullable: true
+                                  type: string
+                                  description: 分组名称，关联记录缺失时为空
+                                count:
+                                  description: 该组内去重后的风险数
+                                  type: integer
+                              required:
+                              - id
+                              - name
+                              - count
+                              type: object
+                            type: array
+                        required:
+                        - total
+                        - truncated
+                        - items
+                        type: object
+                        description: 按风险归属场景分组，排除未关联场景的风险
+                      strategies:
+                        properties:
+                          total:
+                            description: 应用 top_n 前的分组总数
+                            type: integer
+                          truncated:
+                            description: 是否有分组因 top_n 限制未返回
+                            type: boolean
+                          items:
+                            description: 按风险数降序排列的分组，数量相同时按 ID 升序
+                            items:
+                              properties:
+                                id:
+                                  description: 分组对应的场景、策略或标签 ID
+                                  type: integer
+                                name:
+                                  x-nullable: true
+                                  type: string
+                                  description: 分组名称，关联记录缺失时为空
+                                count:
+                                  description: 该组内去重后的风险数
+                                  type: integer
+                              required:
+                              - id
+                              - name
+                              - count
+                              type: object
+                            type: array
+                        required:
+                        - total
+                        - truncated
+                        - items
+                        type: object
+                        description: 按发现策略分组
+                      tags:
+                        properties:
+                          total:
+                            description: 应用 top_n 前的分组总数
+                            type: integer
+                          truncated:
+                            description: 是否有分组因 top_n 限制未返回
+                            type: boolean
+                          items:
+                            description: 按风险数降序排列的分组，数量相同时按 ID 升序
+                            items:
+                              properties:
+                                id:
+                                  description: 分组对应的场景、策略或标签 ID
+                                  type: integer
+                                name:
+                                  x-nullable: true
+                                  type: string
+                                  description: 分组名称，关联记录缺失时为空
+                                count:
+                                  description: 该组内去重后的风险数
+                                  type: integer
+                              required:
+                              - id
+                              - name
+                              - count
+                              type: object
+                            type: array
+                        required:
+                        - total
+                        - truncated
+                        - items
+                        type: object
+                        description: 按策略标签分组，同一风险可计入多个标签
+                      scene_note:
+                        description: 场景分布与可见场景目录的口径差异
+                        type: string
+                    required:
+                    - scenes
+                    - strategies
+                    - tags
+                    - scene_note
+                    type: object
+                    description: 场景、策略和标签的风险分组
+                  strategy_event_fields:
+                    x-nullable: true
+                    items:
+                      properties:
+                        field_name:
+                          description: 字段标识，用于定位原始值
+                          type: string
+                        display_name:
+                          description: 页面展示的字段名
+                          type: string
+                        field_type:
+                          x-nullable: true
+                          type: string
+                          description: 字段值的数据类型
+                        type:
+                          x-nullable: true
+                          type: string
+                          description: 基本事件字段用 basic_event_field，扩展字段可省略
+                      required:
+                      - field_name
+                      - display_name
+                      - field_type
+                      type: object
+                    type: array
+                    description: 指定策略在当前可见风险范围内可用于事件反查的字段
+                  schema_definitions:
+                    x-nullable: true
+                    additionalProperties:
+                      additionalProperties:
+                        type: string
+                      type: object
+                    type: object
+                    description: 视图、状态、等级和标签的取值说明
+                required:
+                - applied_filters
+                - summary
+                - distributions
+                type: object
+        '400':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_risk_query_error'
+        '403':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_risk_query_error'
+        '404':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_risk_query_error'
+        '413':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_risk_query_error'
+        '502':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_risk_query_error'
+        '504':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_risk_query_error'
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          type: HTTP
+          method: post
+          path: /api/v1/mcp_user/risks/overview/
+          matchSubpath: false
+          timeout: 0
+          upstreams: {}
+          transformHeaders: {}
+        authConfig:
+          appVerifiedRequired: true
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+        disabledStages: []
+        descriptionEn: null
+  /mcp/risk/list_risks/:
+    post:
+      operationId: mcp_list_risks
+      description: 按视图、场景、策略、人员和事件检索可见风险。同字段多值为或，跨字段为且。可用 fields 精简结果，按 returned_fields 解释实际返回列。
+      tags: []
+      parameters:
+      - in: body
+        name: body
+        required: true
+        schema:
+          additionalProperties: false
+          description: 同字段多值取并集，跨字段取交集。
+          properties:
+            view_type:
+              description: 风险列表视图 all(全部风险：仅包含 IAM 授权可列出的风险，本地分派请查个人视图)、scene(场景风险：场景查看权限与 IAM 风险列表权限的交集，排除待确认)、todo(待我处理：当前处理人包含本人且持有处理人票据，排除待确认)、watch(我的关注：关注人包含本人且持有关注人票据，排除待确认)、processed(处理历史：本人有非测试操作记录（含记录经验）且已非当前处理人，排除待确认)、confirm(待我确认：待确认且确认人包含本人)
+              enum:
+              - all
+              - scene
+              - todo
+              - watch
+              - processed
+              - confirm
+              type: string
+              default: all
+            scene_ids:
+              description: 风险归属场景 ID，多个取并集
+              items:
+                minimum: 0
+                exclusiveMinimum: true
+                type: integer
+              type: array
+            strategy_ids:
+              description: 命中策略 ID，多个取并集
+              items:
+                minimum: 0
+                exclusiveMinimum: true
+                type: integer
+              type: array
+            start_time:
+              x-nullable: true
+              format: date-time
+              type: string
+              description: 首次发现时间起点（含），ISO 8601
+            end_time:
+              x-nullable: true
+              format: date-time
+              type: string
+              description: 首次发现时间终点（不含），ISO 8601
+            tag_ids:
+              description: 策略标签 ID
+              items:
+                minimum: 0
+                exclusiveMinimum: true
+                type: integer
+              type: array
+            risk_ids:
+              description: 风险 ID
+              items:
+                minLength: 1
+                type: string
+              type: array
+            statuses:
+              description: 风险展示状态 stand_by(录入中：手工创建后尚未同步)、new(新：新建后尚未完成分派)、pending_confirm(待确认：等待确认人研判)、await_deal(待处理：等待人工处理)、processing(处理中：已进入人工处理流程)、for_approve(自动处理审批中：处理套餐等待审批)、auto_process(套餐处理中：正在执行处理套餐)、closed(已关单：单据已关闭，是否误报另看风险标记)
+              items:
+                description: "前端展示状态（随产品需求灵活调整）\n\n与 RiskStatus 的关系：\n- RiskStatus 驱动后端状态机流转，稳定少变\n- RiskDisplayStatus\
+                  \ 用于前端展示和筛选，由 handler 基类自动从 RiskStatus 映射\n- 映射逻辑见 RiskFlowBaseHandler.DISPLAY_STATUS_MAP\n\n```mermaid\n\
+                  flowchart TB\n    S(\"录入中 STAND_BY\") -. \"manual_synced=True\" .-> A\n    A(\"新 NEW\")\n    A -- \"\
+                  NewRisk: 未配置处理规则\" --> B(\"待处理 AWAIT_PROCESS\")\n    A -- \"NewRisk: 配置了处理规则且需要审批\" --> D(\"自动处理审批中 FOR_APPROVE\"\
+                  )\n    A -- \"NewRisk: 配置了处理规则且无需审批\" --> E(\"套餐处理中 AUTO_PROCESS\")\n    B -- \"CloseRisk: 手动关单\" -->\
+                  \ F(\"已关单 CLOSED\")\n    B -- \"MisReport→CloseRisk: 标记误报\" --> F\n    B -- \"TransOperator: 转单\" -->\
+                  \ C(\"处理中 PROCESSING\")\n    B -- \"CustomProcess→ForApprove: 人工发起处理套餐(需审批)\" --> D\n    B -- \"CustomProcess→AutoProcess:\
+                  \ 人工发起处理套餐(无需审批)\" --> E\n    C -- \"CloseRisk: 手动关单\" --> F\n    C -- \"MisReport→CloseRisk: 标记误报\"\
+                  \ --> F\n    C -- \"TransOperator: 转单\" --> C\n    C -- \"CustomProcess→ForApprove: 人工发起处理套餐(需审批)\" -->\
+                  \ D\n    C -- \"CustomProcess→AutoProcess: 人工发起处理套餐(无需审批)\" --> E\n    D -- \"ForApprove: 审批通过\" -->\
+                  \ E\n    D -- \"ForApprove: 审批不通过\" --> C\n    D -- \"OperateFailed: 单据异常\" --> C\n    E -- \"AutoProcess→CloseRisk:\
+                  \ 成功且auto_close=True\" --> F\n    E -- \"AutoProcess→CloseRisk: 误报标记+套餐结束\" --> F\n    E -- \"AutoProcess:\
+                  \ 成功且auto_close=False\" --> C\n    E -- \"AutoProcess: 执行失败\" --> C\n    F -- \"ReOpen: 重开单据\" --> C\n\
+                  \    F -- \"ReOpenMisReport→ReOpen: 解除误报\" --> C\n```\n\n注意：\n- STAND_BY 不参与后端流转，由 serializer 根据 manual_synced\
+                  \ 标记展示\n- AWAIT_PROCESS 与 PROCESSING 均对应 RiskStatus.AWAIT_PROCESS，\n  区别在于 NewRisk handler 映射为\"待处理\"\
+                  （DISPLAY_STATUS_MAP 覆盖），\n  其他 handler（默认映射）映射为\"处理中\"\n- MisReport 不关单的场景（套餐继续执行）：display_status 保持不变，符合预期"
+                enum:
+                - stand_by
+                - new
+                - pending_confirm
+                - await_deal
+                - processing
+                - for_approve
+                - auto_process
+                - closed
+                type: string
+              type: array
+            risk_levels:
+              description: 风险等级 HIGH(高：风险等级)、MIDDLE(中：风险等级)、LOW(低：风险等级)
+              items:
+                description: 风险等级
+                enum:
+                - HIGH
+                - MIDDLE
+                - LOW
+                type: string
+              type: array
+            risk_labels:
+              description: 风险标记 normal(正常：未标记为误报)、misreport(误报：已标记为误报，单据可能尚未关闭)
+              items:
+                enum:
+                - normal
+                - misreport
+                type: string
+              type: array
+            bksec_ticket_statuses:
+              description: BKSEC 工单状态 not_pushed(未推送：尚未推送至 BKSEC)、push_failed(推送失败：本次推送未成功)、pushed_open(已推送-处理中：已推送成功且工单未办结)、pushed_finished(已推送-已办结：已推送成功且工单已办结)、pushed_unknown(已推送-存量状态未知：已推送成功但无办结记录，不能推断为未办结)
+              items:
+                description: 风险单当前的 BKSEC 推送结果及工单办结状态。
+                enum:
+                - not_pushed
+                - push_failed
+                - pushed_open
+                - pushed_finished
+                - pushed_unknown
+                type: string
+              type: array
+            has_report:
+              x-nullable: true
+              type: boolean
+              description: 是否已生成报告
+            operators:
+              description: 责任人
+              items:
+                minLength: 1
+                type: string
+              type: array
+            current_operators:
+              description: 当前处理人
+              items:
+                minLength: 1
+                type: string
+              type: array
+            notice_users:
+              description: 关注人
+              items:
+                minLength: 1
+                type: string
+              type: array
+            title:
+              x-nullable: true
+              minLength: 1
+              type: string
+              description: 标题包含的文本
+            event_content:
+              x-nullable: true
+              minLength: 1
+              type: string
+              description: 事件详情包含的文本
+            event_type:
+              x-nullable: true
+              minLength: 1
+              type: string
+              description: 风险包含的事件类型
+            event_filters:
+              description: 关联事件条件取交集，同字段多值可用 IN。例如 [{"field":"port","display_name":"端口","operator":"IN","value":[80,443]}]。只统计实际匹配事件的风险。未指定起点时按产品默认检索近
+                180 天事件分区。
+              items:
+                additionalProperties: false
+                properties:
+                  field:
+                    description: 使用概览返回的 field_name，例如 client_ip
+                    minLength: 1
+                    type: string
+                  display_name:
+                    description: 与事件字段配置一致的显示名
+                    minLength: 1
+                    type: string
+                  operator:
+                    description: 事件字段的比较运算符
+                    enum:
+                    - '='
+                    - CONTAINS
+                    - IN
+                    - '!='
+                    - NOT CONTAINS
+                    - NOT IN
+                    - '>='
+                    - <=
+                    - '>'
+                    - <
+                    type: string
+                  value:
+                    description: IN、NOT IN 传非空数组，其余操作符传单值。文本保留首尾空格，event_time 按 YYYY-MM-DD HH:mm:ss 传入。 允许 string、integer、number、boolean、array，由服务端严格校验。
+                  type:
+                    x-nullable: true
+                    enum:
+                    - basic_event_field
+                    type: string
+                    description: 仅基本事件字段传 basic_event_field
+                required:
+                - field
+                - display_name
+                - operator
+                - value
+                type: object
+              type: array
+            sort:
+              default:
+              - -event_time
+              description: 按顺序指定 risk_level、event_time、last_operate_time、risk_id、display_status，负号表示降序。例 [-risk_level,-event_time]。事件排序如
+                -event_data.port，仅限一个已筛选字段。
+              items:
+                minLength: 1
+                type: string
+              minItems: 1
+              type: array
+            page:
+              default: 1
+              description: 页码，从 1 开始
+              minimum: 1
+              type: integer
+            page_size:
+              default: 20
+              description: 每页风险数
+              minimum: 1
+              type: integer
+            event_content_max_length:
+              default: 300
+              description: 事件正文字符上限，0 不截断
+              minimum: 0
+              type: integer
+            include_event_data:
+              default: false
+              description: 返回策略展示字段，默认仅返回事件筛选命中的字段
+              type: boolean
+            fields:
+              x-nullable: true
+              items:
+                minLength: 1
+                type: string
+              type: array
+              description: 字段投影，如 [title,status]，始终保留 risk_id。可选：risk_id、title、risk_level、risk_level_label、status、status_label、risk_label、risk_label_name、bksec_ticket_status、bksec_ticket_status_label、strategy_id、strategy_name、scene_id、scene_name、tags、event_time、event_end_time、last_operate_time、operator、current_operator、notice_users、has_report、experience_count、event_content、event_content_truncated、event_data
+          type: object
+      responses:
+        '200':
+          description: 查询成功
+          schema:
+            type: object
+            required:
+            - result
+            - code
+            - message
+            - request_id
+            - trace_id
+            - data
+            properties:
+              result:
+                type: boolean
+              code:
+                type: integer
+              message:
+                type: string
+                x-nullable: true
+              request_id:
+                type: string
+                x-nullable: true
+              trace_id:
+                type: string
+                x-nullable: true
+              data:
+                properties:
+                  total:
+                    description: 当前权限和筛选范围内的风险总数
+                    type: integer
+                  page:
+                    description: 当前页码，从 1 开始
+                    type: integer
+                  page_size:
+                    description: 每页最多返回的记录数
+                    type: integer
+                  returned_fields:
+                    description: 本次实际返回的列，始终包含 risk_id。未选字段省略
+                    items:
+                      type: string
+                    type: array
+                  items:
+                    description: 当前页的风险，字段范围见 returned_fields
+                    items:
+                      description: 仅 risk_id 固定返回。其余属性按 returned_fields 投影。
+                      properties:
+                        risk_id:
+                          description: 风险唯一标识，可用于查询详情、事件和已有报告
+                          type: string
+                        title:
+                          x-nullable: true
+                          type: string
+                          description: 风险标题
+                        risk_level:
+                          x-nullable: true
+                          description: 风险记录中的等级，未定级或无法识别时为空 HIGH(高：风险等级)、MIDDLE(中：风险等级)、LOW(低：风险等级)
+                          enum:
+                          - HIGH
+                          - MIDDLE
+                          - LOW
+                          type: string
+                        risk_level_label:
+                          x-nullable: true
+                          type: string
+                          description: 风险等级显示名
+                        status:
+                          x-nullable: true
+                          description: 风险在页面上的展示状态 stand_by(录入中：手工创建后尚未同步)、new(新：新建后尚未完成分派)、pending_confirm(待确认：等待确认人研判)、await_deal(待处理：等待人工处理)、processing(处理中：已进入人工处理流程)、for_approve(自动处理审批中：处理套餐等待审批)、auto_process(套餐处理中：正在执行处理套餐)、closed(已关单：单据已关闭，是否误报另看风险标记)
+                          enum:
+                          - stand_by
+                          - new
+                          - pending_confirm
+                          - await_deal
+                          - processing
+                          - for_approve
+                          - auto_process
+                          - closed
+                          type: string
+                        status_label:
+                          x-nullable: true
+                          type: string
+                          description: 风险展示状态的名称
+                        risk_label:
+                          x-nullable: true
+                          enum:
+                          - normal
+                          - misreport
+                          type: string
+                          description: 风险标记编码 normal(正常：未标记为误报)、misreport(误报：已标记为误报，单据可能尚未关闭)
+                        risk_label_name:
+                          x-nullable: true
+                          type: string
+                          description: 风险标记名称
+                        bksec_ticket_status:
+                          x-nullable: true
+                          description: 安全工单状态，独立于风险展示状态 not_pushed(未推送：尚未推送至 BKSEC)、push_failed(推送失败：本次推送未成功)、pushed_open(已推送-处理中：已推送成功且工单未办结)、pushed_finished(已推送-已办结：已推送成功且工单已办结)、pushed_unknown(已推送-存量状态未知：已推送成功但无办结记录，不能推断为未办结)
+                          enum:
+                          - not_pushed
+                          - push_failed
+                          - pushed_open
+                          - pushed_finished
+                          - pushed_unknown
+                          type: string
+                        bksec_ticket_status_label:
+                          x-nullable: true
+                          type: string
+                          description: 安全工单状态显示名
+                        strategy_id:
+                          x-nullable: true
+                          type: integer
+                          description: 发现风险的策略 ID
+                        strategy_name:
+                          x-nullable: true
+                          type: string
+                          description: 策略名称，风险关联策略已删除或缺失时为空
+                        scene_id:
+                          x-nullable: true
+                          type: integer
+                          description: 风险记录的归属场景 ID，历史风险可能为空
+                        scene_name:
+                          x-nullable: true
+                          type: string
+                          description: 归属场景名称，场景缺失时为空
+                        tags:
+                          x-nullable: true
+                          items:
+                            properties:
+                              tag_id:
+                                description: 策略标签 ID
+                                type: integer
+                              tag_name:
+                                description: 策略标签名称
+                                type: string
+                            required:
+                            - tag_id
+                            - tag_name
+                            type: object
+                          type: array
+                          description: 关联策略的标签，独立于风险标记 risk_label
+                        event_time:
+                          x-nullable: true
+                          type: string
+                          description: 首次发现风险的时间
+                        event_end_time:
+                          x-nullable: true
+                          type: string
+                          description: 末次命中时间，历史风险可能为空
+                        last_operate_time:
+                          x-nullable: true
+                          type: string
+                          description: 最近一次风险处置时间
+                        operator:
+                          x-nullable: true
+                          items:
+                            type: string
+                          type: array
+                          description: 事件责任人
+                        current_operator:
+                          x-nullable: true
+                          items:
+                            type: string
+                          type: array
+                          description: 当前风险处理人
+                        notice_users:
+                          x-nullable: true
+                          items:
+                            type: string
+                          type: array
+                          description: 风险通知对象
+                        has_report:
+                          x-nullable: true
+                          type: boolean
+                          description: 是否已有报告记录
+                        experience_count:
+                          x-nullable: true
+                          type: integer
+                          description: 该风险已有的处理经验条数
+                        event_content:
+                          x-nullable: true
+                          type: string
+                          description: 风险快照中的事件正文
+                        event_content_truncated:
+                          x-nullable: true
+                          type: boolean
+                          description: 事件正文是否因长度限制被截断
+                        event_data:
+                          x-nullable: true
+                          type: object
+                          description: 无事件筛选时取风险快照，有筛选时取匹配事件的扩展字段
+                      required:
+                      - risk_id
+                      type: object
+                    type: array
+                required:
+                - total
+                - page
+                - page_size
+                - returned_fields
+                - items
+                type: object
+        '400':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_risk_query_error'
+        '403':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_risk_query_error'
+        '404':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_risk_query_error'
+        '413':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_risk_query_error'
+        '502':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_risk_query_error'
+        '504':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_risk_query_error'
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          type: HTTP
+          method: post
+          path: /api/v1/mcp_user/risks/list_risks/
+          matchSubpath: false
+          timeout: 0
+          upstreams: {}
+          transformHeaders: {}
+        authConfig:
+          appVerifiedRequired: true
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+        disabledStages: []
+        descriptionEn: null
+  /mcp/risk/details/:
+    post:
+      operationId: mcp_get_risk_details
+      description: 批量获取可查看风险的事实、策略展示数据、流转时间线、经验和报告大纲。单查不可访问的风险返回 404，批量汇总缺失或无权访问的 ID。
+      tags: []
+      parameters:
+      - in: body
+        name: body
+        required: true
+        schema:
+          additionalProperties: false
+          properties:
+            risk_ids:
+              description: 从风险列表取得的一个或多个风险 ID，按首次出现顺序去重。
+              items:
+                minLength: 1
+                type: string
+              minItems: 1
+              type: array
+            event_data_mode:
+              default: strategy_display
+              description: strategy_display 按策略展示字段，all 全部字段，none 省略数据和证据 strategy_display(按策略展示)、all(全部字段)、none(不返回事件数据)
+              enum:
+              - strategy_display
+              - all
+              - none
+              type: string
+            max_field_length:
+              default: 2000
+              description: 事件内容、数据及证据单字段字符上限，0 不截断
+              minimum: 0
+              type: integer
+            include_ticket_history:
+              default: true
+              description: 是否包含流转时间线
+              type: boolean
+            ticket_history_limit:
+              default: 20
+              description: 每条风险最近的流转节点数，按时间正序展示，0 返回全部
+              minimum: 0
+              type: integer
+            include_experiences:
+              default: true
+              description: 是否包含处理经验
+              type: boolean
+            include_report_outline:
+              default: true
+              description: 是否包含报告标题大纲
+              type: boolean
+          required:
+          - risk_ids
+          type: object
+      responses:
+        '200':
+          description: 查询成功
+          schema:
+            type: object
+            required:
+            - result
+            - code
+            - message
+            - request_id
+            - trace_id
+            - data
+            properties:
+              result:
+                type: boolean
+              code:
+                type: integer
+              message:
+                type: string
+                x-nullable: true
+              request_id:
+                type: string
+                x-nullable: true
+              trace_id:
+                type: string
+                x-nullable: true
+              data:
+                properties:
+                  missing_or_unauthorized_risk_ids:
+                    description: 不存在或无权访问的风险 ID，不区分原因。
+                    items:
+                      type: string
+                    type: array
+                  requested_count:
+                    description: 请求的风险数，按 ID 去重。
+                    type: integer
+                  returned_count:
+                    description: 实际返回的可见风险数。
+                    type: integer
+                  items:
+                    description: 按请求顺序返回的可见风险详情
+                    items:
+                      properties:
+                        risk_id:
+                          description: 风险唯一标识，可用于查询详情、事件和已有报告
+                          type: string
+                        title:
+                          x-nullable: true
+                          type: string
+                          description: 风险标题
+                        risk_level:
+                          x-nullable: true
+                          description: 风险记录中的等级，未定级或无法识别时为空 HIGH(高：风险等级)、MIDDLE(中：风险等级)、LOW(低：风险等级)
+                          enum:
+                          - HIGH
+                          - MIDDLE
+                          - LOW
+                          type: string
+                        risk_level_label:
+                          x-nullable: true
+                          type: string
+                          description: 风险等级显示名
+                        status:
+                          description: 风险在页面上的展示状态 stand_by(录入中：手工创建后尚未同步)、new(新：新建后尚未完成分派)、pending_confirm(待确认：等待确认人研判)、await_deal(待处理：等待人工处理)、processing(处理中：已进入人工处理流程)、for_approve(自动处理审批中：处理套餐等待审批)、auto_process(套餐处理中：正在执行处理套餐)、closed(已关单：单据已关闭，是否误报另看风险标记)
+                          enum:
+                          - stand_by
+                          - new
+                          - pending_confirm
+                          - await_deal
+                          - processing
+                          - for_approve
+                          - auto_process
+                          - closed
+                          type: string
+                        status_label:
+                          description: 风险展示状态的名称
+                          type: string
+                        risk_label:
+                          x-nullable: true
+                          enum:
+                          - normal
+                          - misreport
+                          type: string
+                          description: 风险标记编码 normal(正常：未标记为误报)、misreport(误报：已标记为误报，单据可能尚未关闭)
+                        risk_label_name:
+                          x-nullable: true
+                          type: string
+                          description: 风险标记名称
+                        bksec_ticket_status:
+                          description: 安全工单状态，独立于风险展示状态 not_pushed(未推送：尚未推送至 BKSEC)、push_failed(推送失败：本次推送未成功)、pushed_open(已推送-处理中：已推送成功且工单未办结)、pushed_finished(已推送-已办结：已推送成功且工单已办结)、pushed_unknown(已推送-存量状态未知：已推送成功但无办结记录，不能推断为未办结)
+                          enum:
+                          - not_pushed
+                          - push_failed
+                          - pushed_open
+                          - pushed_finished
+                          - pushed_unknown
+                          type: string
+                        bksec_ticket_status_label:
+                          description: 安全工单状态显示名
+                          type: string
+                        strategy_id:
+                          description: 发现风险的策略 ID
+                          type: integer
+                        strategy_name:
+                          x-nullable: true
+                          type: string
+                          description: 策略名称，风险关联策略已删除或缺失时为空
+                        strategy_available:
+                          description: 是否有可展示的风险策略摘要
+                          type: boolean
+                        strategy_deleted:
+                          description: 关联策略是否已标记删除，找不到策略时为 false
+                          type: boolean
+                        strategy_rule_id:
+                          x-nullable: true
+                          type: integer
+                          description: 风险记录的发现规则 ID，历史记录可能为空，不用于筛选关联事件
+                        scene_id:
+                          x-nullable: true
+                          type: integer
+                          description: 风险记录的归属场景 ID，历史风险可能为空
+                        scene_name:
+                          x-nullable: true
+                          type: string
+                          description: 归属场景名称，场景缺失时为空
+                        tags:
+                          description: 关联策略的标签，独立于风险标记 risk_label
+                          items:
+                            properties:
+                              tag_id:
+                                description: 策略标签 ID
+                                type: integer
+                              tag_name:
+                                description: 策略标签名称
+                                type: string
+                            required:
+                            - tag_id
+                            - tag_name
+                            type: object
+                          type: array
+                        event_time:
+                          description: 首次发现风险的时间
+                          type: string
+                        event_end_time:
+                          x-nullable: true
+                          type: string
+                          description: 末次命中时间，历史风险可能为空
+                        last_operate_time:
+                          x-nullable: true
+                          type: string
+                          description: 最近一次风险处置时间
+                        operator:
+                          description: 事件责任人
+                          items:
+                            type: string
+                          type: array
+                        current_operator:
+                          description: 当前风险处理人
+                          items:
+                            type: string
+                          type: array
+                        notice_users:
+                          description: 风险通知对象
+                          items:
+                            type: string
+                          type: array
+                        confirmer:
+                          description: 风险确认人
+                          items:
+                            type: string
+                          type: array
+                        raw_event_id:
+                          description: 原始事件标识，可能跨风险复用，不能单独用于判断归属
+                          type: string
+                        event_source:
+                          x-nullable: true
+                          type: string
+                          description: 事件来源
+                        event_type:
+                          description: 事件类型，兼容历史单值和多值 允许 array、string，由服务端严格校验。
+                        event_content:
+                          x-nullable: true
+                          type: string
+                          description: 风险快照中的事件正文
+                        risk_hazard:
+                          x-nullable: true
+                          type: string
+                          description: 风险记录中保存的危害说明
+                        risk_guidance:
+                          x-nullable: true
+                          type: string
+                          description: 风险记录中保存的处置建议
+                        event_data:
+                          description: 风险快照中按 event_data_mode 选取的扩展字段
+                          type: object
+                        event_evidence:
+                          x-nullable: true
+                          description: 按证据字段配置及请求模式返回的内容，兼容文本、对象和数组 允许 array、object、string，由服务端严格校验。
+                        truncated_fields:
+                          description: 截断的事件字段路径，证据数组下标从 0 开始
+                          items:
+                            type: string
+                          type: array
+                        ticket_history:
+                          description: 最近的非测试流转记录，按时间正序展示，经验记录单列
+                          items:
+                            properties:
+                              action:
+                                description: 流转动作标识
+                                type: string
+                              action_label:
+                                description: 流转动作显示名
+                                type: string
+                              operator:
+                                description: 执行该动作的人
+                                type: string
+                              current_operator:
+                                description: 该流转节点记录的处理人
+                                items:
+                                  type: string
+                                type: array
+                              time:
+                                description: 动作发生时间
+                                type: string
+                              status:
+                                description: 该流转节点的状态
+                                type: string
+                              summary:
+                                description: 按动作提取处理说明、转单人员或审批结论
+                                type: object
+                            required:
+                            - action
+                            - action_label
+                            - operator
+                            - current_operator
+                            - time
+                            - status
+                            - summary
+                            type: object
+                          type: array
+                        ticket_history_truncated:
+                          description: 请求流转历史时是否还有更早的节点未返回，未请求时为 false
+                          type: boolean
+                        experiences:
+                          description: 已有处理经验，未请求时返回空列表
+                          items:
+                            properties:
+                              content:
+                                description: 处理经验正文
+                                type: string
+                              created_by:
+                                x-nullable: true
+                                type: string
+                                description: 经验记录创建人
+                              created_at:
+                                description: 经验记录创建时间
+                                type: string
+                              updated_at:
+                                x-nullable: true
+                                type: string
+                                description: 经验记录最近更新时间
+                            required:
+                            - content
+                            - created_by
+                            - created_at
+                            - updated_at
+                            type: object
+                          type: array
+                        has_report:
+                          description: 是否已有报告记录
+                          type: boolean
+                        report_summary:
+                          properties:
+                            has_report:
+                              description: 是否已有报告记录
+                              type: boolean
+                            report_generating:
+                              description: 报告生成锁是否存在，可与 has_report 同时为真
+                              type: boolean
+                            status:
+                              x-nullable: true
+                              type: string
+                              description: 报告状态，auto 为自动生成，manual 为人工编辑
+                            status_label:
+                              x-nullable: true
+                              type: string
+                              description: 报告状态显示名
+                            updated_at:
+                              x-nullable: true
+                              type: string
+                              description: 报告最近更新时间
+                            total_length:
+                              description: 报告全文字符数
+                              type: integer
+                            outline:
+                              description: 从已有正文提取的标题，未请求或没有标题时为空列表
+                              items:
+                                properties:
+                                  index:
+                                    description: 从 0 开始的章节序号
+                                    type: integer
+                                  level:
+                                    description: 标题级别，1 至 6
+                                    type: integer
+                                  title:
+                                    description: 章节标题文本
+                                    type: string
+                                  offset:
+                                    description: 标题行在原文中的字符偏移
+                                    type: integer
+                                required:
+                                - index
+                                - level
+                                - title
+                                - offset
+                                type: object
+                              type: array
+                          required:
+                          - has_report
+                          - report_generating
+                          - status
+                          - status_label
+                          - updated_at
+                          - total_length
+                          - outline
+                          type: object
+                          description: 已有报告的状态和可选大纲，正文通过报告工具读取
+                      required:
+                      - risk_id
+                      - title
+                      - risk_level
+                      - risk_level_label
+                      - status
+                      - status_label
+                      - risk_label
+                      - risk_label_name
+                      - bksec_ticket_status
+                      - bksec_ticket_status_label
+                      - strategy_id
+                      - strategy_name
+                      - strategy_available
+                      - strategy_deleted
+                      - strategy_rule_id
+                      - scene_id
+                      - scene_name
+                      - tags
+                      - event_time
+                      - event_end_time
+                      - last_operate_time
+                      - operator
+                      - current_operator
+                      - notice_users
+                      - confirmer
+                      - raw_event_id
+                      - event_source
+                      - event_type
+                      - event_content
+                      - risk_hazard
+                      - risk_guidance
+                      - event_data
+                      - event_evidence
+                      - truncated_fields
+                      - ticket_history
+                      - ticket_history_truncated
+                      - experiences
+                      - has_report
+                      - report_summary
+                      type: object
+                    type: array
+                required:
+                - missing_or_unauthorized_risk_ids
+                - requested_count
+                - returned_count
+                - items
+                type: object
+        '400':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_risk_query_error'
+        '403':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_risk_query_error'
+        '404':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_risk_query_error'
+        '413':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_risk_query_error'
+        '502':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_risk_query_error'
+        '504':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_risk_query_error'
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          type: HTTP
+          method: post
+          path: /api/v1/mcp_user/risks/details/
+          matchSubpath: false
+          timeout: 0
+          upstreams: {}
+          transformHeaders: {}
+        authConfig:
+          appVerifiedRequired: true
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+        disabledStages: []
+        descriptionEn: null
+  /mcp/risk/reports/:
+    post:
+      operationId: mcp_get_risk_reports
+      description: 读取已有风险报告。可按大纲章节或字符偏移续读，limit 为 0 时读取余下全文，不触发报告生成。
+      tags: []
+      parameters:
+      - in: body
+        name: body
+        required: true
+        schema:
+          additionalProperties: false
+          properties:
+            risk_ids:
+              description: 从风险列表取得的一个或多个风险 ID，按首次出现顺序去重。
+              items:
+                minLength: 1
+                type: string
+              minItems: 1
+              type: array
+            section_indices:
+              x-nullable: true
+              items:
+                minimum: 0
+                type: integer
+              minItems: 1
+              type: array
+              description: 大纲序号（从 0 开始），按原文顺序提取至下一标题前，不能同时指定 offset 或 limit
+            offset:
+              default: 0
+              description: 从 0 开始的字符偏移，每份报告独立计算
+              minimum: 0
+              type: integer
+            limit:
+              default: 12000
+              description: 每份报告最多返回的字符数，0 表示读取至结尾
+              minimum: 0
+              type: integer
+            include_outline:
+              default: true
+              description: 是否返回报告标题大纲
+              type: boolean
+          required:
+          - risk_ids
+          type: object
+      responses:
+        '200':
+          description: 查询成功
+          schema:
+            type: object
+            required:
+            - result
+            - code
+            - message
+            - request_id
+            - trace_id
+            - data
+            properties:
+              result:
+                type: boolean
+              code:
+                type: integer
+              message:
+                type: string
+                x-nullable: true
+              request_id:
+                type: string
+                x-nullable: true
+              trace_id:
+                type: string
+                x-nullable: true
+              data:
+                properties:
+                  missing_or_unauthorized_risk_ids:
+                    description: 不存在或无权访问的风险 ID，不区分原因。
+                    items:
+                      type: string
+                    type: array
+                  requested_count:
+                    description: 请求的风险数，按 ID 去重。
+                    type: integer
+                  returned_count:
+                    description: 实际返回的可见风险数。
+                    type: integer
+                  items:
+                    description: 按风险返回报告状态和正文，无报告的可见风险也保留条目
+                    items:
+                      properties:
+                        has_report:
+                          description: 是否已有报告记录
+                          type: boolean
+                        report_generating:
+                          description: 报告生成锁是否存在，可与 has_report 同时为真
+                          type: boolean
+                        status:
+                          x-nullable: true
+                          type: string
+                          description: 报告状态，auto 为自动生成，manual 为人工编辑
+                        status_label:
+                          x-nullable: true
+                          type: string
+                          description: 报告状态显示名
+                        updated_at:
+                          x-nullable: true
+                          type: string
+                          description: 报告最近更新时间
+                        total_length:
+                          description: 报告全文字符数
+                          type: integer
+                        outline:
+                          description: 从已有正文提取的标题，未请求或没有标题时为空列表
+                          items:
+                            properties:
+                              index:
+                                description: 从 0 开始的章节序号
+                                type: integer
+                              level:
+                                description: 标题级别，1 至 6
+                                type: integer
+                              title:
+                                description: 章节标题文本
+                                type: string
+                              offset:
+                                description: 标题行在原文中的字符偏移
+                                type: integer
+                            required:
+                            - index
+                            - level
+                            - title
+                            - offset
+                            type: object
+                          type: array
+                        risk_id:
+                          description: 风险唯一标识，可用于查询详情、事件和已有报告
+                          type: string
+                        content:
+                          description: 按章节或字符范围读取的正文片段
+                          type: string
+                        returned_length:
+                          description: 本次返回的正文字符数，可能包含多个不连续章节
+                          type: integer
+                        truncated:
+                          description: 本段之后是否还有正文可继续读取
+                          type: boolean
+                        next_offset:
+                          x-nullable: true
+                          type: integer
+                          description: 续读偏移，章节提取或已读至末尾时为空
+                      required:
+                      - has_report
+                      - report_generating
+                      - status
+                      - status_label
+                      - updated_at
+                      - total_length
+                      - outline
+                      - risk_id
+                      - content
+                      - returned_length
+                      - truncated
+                      - next_offset
+                      type: object
+                    type: array
+                required:
+                - missing_or_unauthorized_risk_ids
+                - requested_count
+                - returned_count
+                - items
+                type: object
+        '400':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_risk_query_error'
+        '403':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_risk_query_error'
+        '404':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_risk_query_error'
+        '413':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_risk_query_error'
+        '502':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_risk_query_error'
+        '504':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_risk_query_error'
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          type: HTTP
+          method: post
+          path: /api/v1/mcp_user/risks/reports/
+          matchSubpath: false
+          timeout: 0
+          upstreams: {}
+          transformHeaders: {}
+        authConfig:
+          appVerifiedRequired: true
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+        disabledStages: []
+        descriptionEn: null
+  /mcp/risk/events/:
+    post:
+      operationId: mcp_list_risk_events
+      description: 查看授权风险的关联事件，默认按各风险的起止时间检索，每条风险独立分页。事件数据可按策略展示或指定字段返回。
+      tags: []
+      parameters:
+      - in: body
+        name: body
+        required: true
+        schema:
+          additionalProperties: false
+          properties:
+            risk_ids:
+              description: 从风险列表取得的一个或多个风险 ID，按首次出现顺序去重。
+              items:
+                minLength: 1
+                type: string
+              minItems: 1
+              type: array
+            start_time:
+              x-nullable: true
+              format: date-time
+              type: string
+              description: 事件时间起点，不早于各风险首次事件时间。
+            end_time:
+              x-nullable: true
+              format: date-time
+              type: string
+              description: 事件查询上限（含），传到秒时包含整个末秒，显式小数（含 .000）按毫秒处理。与风险窗口取交集。缺少末次时间时，未关单截至当前，已关单截至首次事件。
+            page:
+              default: 1
+              description: 各风险独立分页，从 1 开始。
+              minimum: 1
+              type: integer
+            page_size:
+              default: 20
+              description: 单条风险每页事件数。
+              minimum: 1
+              type: integer
+            per_risk_limit:
+              x-nullable: true
+              minimum: 0
+              type: integer
+              description: 批量时每条风险每页事件数，省略或 0 沿用 page_size。
+            event_data_mode:
+              default: strategy_display
+              description: 默认仅展示策略可见字段，custom 时通过 event_data_fields 指定字段。 strategy_display(按策略展示)、all(全部字段)、custom(仅指定字段)
+              enum:
+              - strategy_display
+              - all
+              - custom
+              type: string
+            event_data_fields:
+              x-nullable: true
+              items:
+                minLength: 1
+                type: string
+              type: array
+              description: custom 模式的事件数据字段名，例如 [ip,port]。
+            max_field_length:
+              default: 2000
+              description: 单字段字符数上限，0 不截断。
+              minimum: 0
+              type: integer
+          required:
+          - risk_ids
+          type: object
+      responses:
+        '200':
+          description: 查询成功
+          schema:
+            type: object
+            required:
+            - result
+            - code
+            - message
+            - request_id
+            - trace_id
+            - data
+            properties:
+              result:
+                type: boolean
+              code:
+                type: integer
+              message:
+                type: string
+                x-nullable: true
+              request_id:
+                type: string
+                x-nullable: true
+              trace_id:
+                type: string
+                x-nullable: true
+              data:
+                properties:
+                  missing_or_unauthorized_risk_ids:
+                    description: 不存在或无权访问的风险 ID，不区分原因。
+                    items:
+                      type: string
+                    type: array
+                  requested_count:
+                    description: 请求的风险数，按 ID 去重。
+                    type: integer
+                  returned_count:
+                    description: 实际返回的可见风险数。
+                    type: integer
+                  results:
+                    description: 按可见风险分别分页，空结果也保留对应风险
+                    items:
+                      properties:
+                        risk_id:
+                          description: 风险唯一标识，可用于查询详情、事件和已有报告
+                          type: string
+                        total:
+                          description: 当前风险在查询时间窗内匹配的事件总数
+                          type: integer
+                        page:
+                          description: 当前风险的事件页码，从 1 开始
+                          type: integer
+                        num_pages:
+                          description: 按本风险匹配数和实际每页条数计算的总页数
+                          type: integer
+                        event_time:
+                          description: 该风险实际查询窗口的起点
+                          type: string
+                        event_end_time:
+                          description: 查询终点向上取整到秒的展示值，事件归属按毫秒判定
+                          type: string
+                        events:
+                          description: 当前风险本页的关联事件，时间窗无交集时为空列表
+                          items:
+                            properties:
+                              event_id:
+                                x-nullable: true
+                                type: string
+                                description: 事件 ID，历史事件可能缺失
+                              event_time:
+                                description: 事件展示时间，优先使用关联查询的 dtEventTimeStamp，缺失时回退到事件原始时间
+                                type: string
+                              raw_event_id:
+                                description: 原始事件标识，可能跨风险复用，不能单独用于判断归属
+                                type: string
+                              strategy_id:
+                                description: 发现风险的策略 ID
+                                type: integer
+                              strategy_rule_id:
+                                x-nullable: true
+                                type: integer
+                                description: 事件命中的发现规则 ID，历史记录可能为空
+                              event_source:
+                                x-nullable: true
+                                type: string
+                                description: 事件来源
+                              event_type:
+                                x-nullable: true
+                                description: 事件类型，兼容历史单值和多值 允许 string、array，由服务端严格校验。
+                              operator:
+                                x-nullable: true
+                                description: 事件责任人 允许 string、array，由服务端严格校验。
+                              event_content:
+                                x-nullable: true
+                                type: string
+                                description: 该条事件的正文，受 max_field_length 限制
+                              event_data:
+                                description: 该事件按请求模式选取的扩展字段
+                                type: object
+                              event_evidence:
+                                description: 按证据字段配置及请求模式返回的内容，兼容文本、对象和数组
+                              truncated_fields:
+                                description: 本条事件被截断的字段路径
+                                items:
+                                  type: string
+                                type: array
+                            required:
+                            - event_time
+                            - raw_event_id
+                            - strategy_id
+                            - event_data
+                            - truncated_fields
+                            type: object
+                          type: array
+                      required:
+                      - risk_id
+                      - total
+                      - page
+                      - num_pages
+                      - event_time
+                      - event_end_time
+                      - events
+                      type: object
+                    type: array
+                required:
+                - missing_or_unauthorized_risk_ids
+                - requested_count
+                - returned_count
+                - results
+                type: object
+        '400':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_risk_query_error'
+        '403':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_risk_query_error'
+        '404':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_risk_query_error'
+        '413':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_risk_query_error'
+        '502':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_risk_query_error'
+        '504':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_risk_query_error'
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          type: HTTP
+          method: post
+          path: /api/v1/mcp_user/risks/events/
+          matchSubpath: false
+          timeout: 0
+          upstreams: {}
+          transformHeaders: {}
+        authConfig:
+          appVerifiedRequired: true
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+        disabledStages: []
+        descriptionEn: null
+  /mcp/risk/strategy_contexts/:
+    post:
+      operationId: mcp_get_risk_strategy_contexts
+      description: 按风险 ID 查询风险页的策略摘要、字段释义和工具绑定。通过 risk_strategy_map 对照策略与场景。场景可见的工具可在风险详情页按权限查询，本工具不执行下钻。
+      tags: []
+      parameters:
+      - in: body
+        name: body
+        required: true
+        schema:
+          additionalProperties: false
+          properties:
+            risk_ids:
+              description: 从风险列表取得的一个或多个风险 ID，按首次出现顺序去重。
+              items:
+                minLength: 1
+                type: string
+              minItems: 1
+              type: array
+            include_enum_mappings:
+              default: true
+              description: 是否返回字段枚举映射
+              type: boolean
+            enum_mapping_limit:
+              default: 50
+              description: 每个字段最多返回的映射条数，0 表示全部
+              minimum: 0
+              type: integer
+            include_hidden_fields:
+              default: false
+              description: 同时列出策略隐藏字段，下钻工具仍受风险归属场景限制
+              type: boolean
+          required:
+          - risk_ids
+          type: object
+      responses:
+        '200':
+          description: 查询成功
+          schema:
+            type: object
+            required:
+            - result
+            - code
+            - message
+            - request_id
+            - trace_id
+            - data
+            properties:
+              result:
+                type: boolean
+              code:
+                type: integer
+              message:
+                type: string
+                x-nullable: true
+              request_id:
+                type: string
+                x-nullable: true
+              trace_id:
+                type: string
+                x-nullable: true
+              data:
+                properties:
+                  missing_or_unauthorized_risk_ids:
+                    description: 不存在或无权访问的风险 ID，不区分原因。
+                    items:
+                      type: string
+                    type: array
+                  requested_count:
+                    description: 请求的风险数，按 ID 去重。
+                    type: integer
+                  returned_count:
+                    description: 实际返回的可见风险数。
+                    type: integer
+                  risk_strategy_map:
+                    additionalProperties:
+                      properties:
+                        strategy_id:
+                          description: 发现风险的策略 ID
+                          type: integer
+                        scene_id:
+                          x-nullable: true
+                          type: integer
+                          description: 风险快照中的归属场景，历史风险可为空
+                      required:
+                      - strategy_id
+                      - scene_id
+                      type: object
+                    description: 风险 ID 对应的策略和场景
+                    type: object
+                  strategies:
+                    description: 按策略与风险归属场景组合去重的策略口径
+                    items:
+                      properties:
+                        strategy_id:
+                          description: 发现风险的策略 ID
+                          type: integer
+                        scene_id:
+                          x-nullable: true
+                          type: integer
+                          description: 风险快照中的归属场景，历史风险可为空
+                        strategy_available:
+                          description: 是否有可展示的风险策略摘要
+                          type: boolean
+                        strategy_deleted:
+                          description: 关联策略是否已标记删除，找不到策略时为 false
+                          type: boolean
+                        strategy_name:
+                          x-nullable: true
+                          type: string
+                          description: 可展示的当前策略名称
+                        strategy_type:
+                          x-nullable: true
+                          type: string
+                          description: 策略类型
+                        risk_level:
+                          x-nullable: true
+                          type: string
+                          description: 当前策略配置的风险等级，历史判定以风险详情为准
+                        risk_hazard:
+                          x-nullable: true
+                          type: string
+                          description: 当前策略配置的风险危害
+                        risk_guidance:
+                          x-nullable: true
+                          type: string
+                          description: 当前策略配置的处置建议
+                        event_basic_field_configs:
+                          description: 事件基本字段及其可见下钻配置
+                          items:
+                            properties:
+                              field_name:
+                                description: 字段标识，用于定位原始值
+                                type: string
+                              display_name:
+                                description: 页面展示的字段名
+                                type: string
+                              description:
+                                description: 字段的业务含义，未配置时为空字符串
+                                type: string
+                              field_type:
+                                x-nullable: true
+                                type: string
+                                description: 字段值的数据类型
+                              is_show:
+                                description: 策略是否默认展示该字段
+                                type: boolean
+                              drill_config:
+                                description: 风险归属场景可见的下钻工具及参数绑定
+                                items:
+                                  properties:
+                                    drill_name:
+                                      x-nullable: true
+                                      type: string
+                                      description: 页面字段上的下钻入口名称
+                                    tool_name:
+                                      x-nullable: true
+                                      type: string
+                                      description: 绑定工具的显示名称
+                                    tool_type:
+                                      x-nullable: true
+                                      type: string
+                                      description: 绑定工具的类型
+                                    tool:
+                                      properties:
+                                        uid:
+                                          description: 绑定工具的唯一标识
+                                          type: string
+                                        version:
+                                          x-nullable: true
+                                          type: integer
+                                          description: 绑定的工具版本，未指定时为空
+                                      required:
+                                      - uid
+                                      - version
+                                      type: object
+                                      description: 绑定工具引用，仅用于定位页面查询入口
+                                    config:
+                                      description: 该字段到下钻工具查询参数的绑定配置，实际查询需在页面执行
+                                      items:
+                                        type: object
+                                      type: array
+                                  required:
+                                  - drill_name
+                                  - tool_name
+                                  - tool_type
+                                  - tool
+                                  - config
+                                  type: object
+                                type: array
+                              enum_mappings:
+                                x-nullable: true
+                                properties:
+                                  collection_id:
+                                    x-nullable: true
+                                    type: string
+                                    description: 枚举集合标识，未关联集合时为空
+                                  mappings:
+                                    description: 当前字段的枚举原值与展示值映射
+                                    items:
+                                      type: object
+                                    type: array
+                                  truncated:
+                                    description: 是否有映射因 enum_mapping_limit 限制未返回
+                                    type: boolean
+                                required:
+                                - collection_id
+                                - mappings
+                                - truncated
+                                type: object
+                                description: 枚举值说明，未请求或未配置时为空
+                            required:
+                            - field_name
+                            - display_name
+                            - description
+                            - field_type
+                            - is_show
+                            - drill_config
+                            type: object
+                          type: array
+                        event_data_field_configs:
+                          description: 事件扩展字段，用于解释 event_data
+                          items:
+                            properties:
+                              field_name:
+                                description: 字段标识，用于定位原始值
+                                type: string
+                              display_name:
+                                description: 页面展示的字段名
+                                type: string
+                              description:
+                                description: 字段的业务含义，未配置时为空字符串
+                                type: string
+                              field_type:
+                                x-nullable: true
+                                type: string
+                                description: 字段值的数据类型
+                              is_show:
+                                description: 策略是否默认展示该字段
+                                type: boolean
+                              drill_config:
+                                description: 风险归属场景可见的下钻工具及参数绑定
+                                items:
+                                  properties:
+                                    drill_name:
+                                      x-nullable: true
+                                      type: string
+                                      description: 页面字段上的下钻入口名称
+                                    tool_name:
+                                      x-nullable: true
+                                      type: string
+                                      description: 绑定工具的显示名称
+                                    tool_type:
+                                      x-nullable: true
+                                      type: string
+                                      description: 绑定工具的类型
+                                    tool:
+                                      properties:
+                                        uid:
+                                          description: 绑定工具的唯一标识
+                                          type: string
+                                        version:
+                                          x-nullable: true
+                                          type: integer
+                                          description: 绑定的工具版本，未指定时为空
+                                      required:
+                                      - uid
+                                      - version
+                                      type: object
+                                      description: 绑定工具引用，仅用于定位页面查询入口
+                                    config:
+                                      description: 该字段到下钻工具查询参数的绑定配置，实际查询需在页面执行
+                                      items:
+                                        type: object
+                                      type: array
+                                  required:
+                                  - drill_name
+                                  - tool_name
+                                  - tool_type
+                                  - tool
+                                  - config
+                                  type: object
+                                type: array
+                              enum_mappings:
+                                x-nullable: true
+                                properties:
+                                  collection_id:
+                                    x-nullable: true
+                                    type: string
+                                    description: 枚举集合标识，未关联集合时为空
+                                  mappings:
+                                    description: 当前字段的枚举原值与展示值映射
+                                    items:
+                                      type: object
+                                    type: array
+                                  truncated:
+                                    description: 是否有映射因 enum_mapping_limit 限制未返回
+                                    type: boolean
+                                required:
+                                - collection_id
+                                - mappings
+                                - truncated
+                                type: object
+                                description: 枚举值说明，未请求或未配置时为空
+                            required:
+                            - field_name
+                            - display_name
+                            - description
+                            - field_type
+                            - is_show
+                            - drill_config
+                            type: object
+                          type: array
+                        event_evidence_field_configs:
+                          description: 事件证据字段，用于解释 event_evidence
+                          items:
+                            properties:
+                              field_name:
+                                description: 字段标识，用于定位原始值
+                                type: string
+                              display_name:
+                                description: 页面展示的字段名
+                                type: string
+                              description:
+                                description: 字段的业务含义，未配置时为空字符串
+                                type: string
+                              field_type:
+                                x-nullable: true
+                                type: string
+                                description: 字段值的数据类型
+                              is_show:
+                                description: 策略是否默认展示该字段
+                                type: boolean
+                              drill_config:
+                                description: 风险归属场景可见的下钻工具及参数绑定
+                                items:
+                                  properties:
+                                    drill_name:
+                                      x-nullable: true
+                                      type: string
+                                      description: 页面字段上的下钻入口名称
+                                    tool_name:
+                                      x-nullable: true
+                                      type: string
+                                      description: 绑定工具的显示名称
+                                    tool_type:
+                                      x-nullable: true
+                                      type: string
+                                      description: 绑定工具的类型
+                                    tool:
+                                      properties:
+                                        uid:
+                                          description: 绑定工具的唯一标识
+                                          type: string
+                                        version:
+                                          x-nullable: true
+                                          type: integer
+                                          description: 绑定的工具版本，未指定时为空
+                                      required:
+                                      - uid
+                                      - version
+                                      type: object
+                                      description: 绑定工具引用，仅用于定位页面查询入口
+                                    config:
+                                      description: 该字段到下钻工具查询参数的绑定配置，实际查询需在页面执行
+                                      items:
+                                        type: object
+                                      type: array
+                                  required:
+                                  - drill_name
+                                  - tool_name
+                                  - tool_type
+                                  - tool
+                                  - config
+                                  type: object
+                                type: array
+                              enum_mappings:
+                                x-nullable: true
+                                properties:
+                                  collection_id:
+                                    x-nullable: true
+                                    type: string
+                                    description: 枚举集合标识，未关联集合时为空
+                                  mappings:
+                                    description: 当前字段的枚举原值与展示值映射
+                                    items:
+                                      type: object
+                                    type: array
+                                  truncated:
+                                    description: 是否有映射因 enum_mapping_limit 限制未返回
+                                    type: boolean
+                                required:
+                                - collection_id
+                                - mappings
+                                - truncated
+                                type: object
+                                description: 枚举值说明，未请求或未配置时为空
+                            required:
+                            - field_name
+                            - display_name
+                            - description
+                            - field_type
+                            - is_show
+                            - drill_config
+                            type: object
+                          type: array
+                        risk_meta_field_config:
+                          description: 风险基本信息字段及其工具绑定
+                          items:
+                            properties:
+                              field_name:
+                                description: 字段标识，用于定位原始值
+                                type: string
+                              display_name:
+                                description: 页面展示的字段名
+                                type: string
+                              description:
+                                description: 字段的业务含义，未配置时为空字符串
+                                type: string
+                              field_type:
+                                x-nullable: true
+                                type: string
+                                description: 字段值的数据类型
+                              is_show:
+                                description: 策略是否默认展示该字段
+                                type: boolean
+                              drill_config:
+                                description: 风险归属场景可见的下钻工具及参数绑定
+                                items:
+                                  properties:
+                                    drill_name:
+                                      x-nullable: true
+                                      type: string
+                                      description: 页面字段上的下钻入口名称
+                                    tool_name:
+                                      x-nullable: true
+                                      type: string
+                                      description: 绑定工具的显示名称
+                                    tool_type:
+                                      x-nullable: true
+                                      type: string
+                                      description: 绑定工具的类型
+                                    tool:
+                                      properties:
+                                        uid:
+                                          description: 绑定工具的唯一标识
+                                          type: string
+                                        version:
+                                          x-nullable: true
+                                          type: integer
+                                          description: 绑定的工具版本，未指定时为空
+                                      required:
+                                      - uid
+                                      - version
+                                      type: object
+                                      description: 绑定工具引用，仅用于定位页面查询入口
+                                    config:
+                                      description: 该字段到下钻工具查询参数的绑定配置，实际查询需在页面执行
+                                      items:
+                                        type: object
+                                      type: array
+                                  required:
+                                  - drill_name
+                                  - tool_name
+                                  - tool_type
+                                  - tool
+                                  - config
+                                  type: object
+                                type: array
+                              enum_mappings:
+                                x-nullable: true
+                                properties:
+                                  collection_id:
+                                    x-nullable: true
+                                    type: string
+                                    description: 枚举集合标识，未关联集合时为空
+                                  mappings:
+                                    description: 当前字段的枚举原值与展示值映射
+                                    items:
+                                      type: object
+                                    type: array
+                                  truncated:
+                                    description: 是否有映射因 enum_mapping_limit 限制未返回
+                                    type: boolean
+                                required:
+                                - collection_id
+                                - mappings
+                                - truncated
+                                type: object
+                                description: 枚举值说明，未请求或未配置时为空
+                            required:
+                            - field_name
+                            - display_name
+                            - description
+                            - field_type
+                            - is_show
+                            - drill_config
+                            type: object
+                          type: array
+                      required:
+                      - strategy_id
+                      - scene_id
+                      - strategy_available
+                      - strategy_deleted
+                      - strategy_name
+                      - strategy_type
+                      - risk_level
+                      - risk_hazard
+                      - risk_guidance
+                      - event_basic_field_configs
+                      - event_data_field_configs
+                      - event_evidence_field_configs
+                      - risk_meta_field_config
+                      type: object
+                    type: array
+                required:
+                - missing_or_unauthorized_risk_ids
+                - requested_count
+                - returned_count
+                - risk_strategy_map
+                - strategies
+                type: object
+        '400':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_risk_query_error'
+        '403':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_risk_query_error'
+        '404':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_risk_query_error'
+        '413':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_risk_query_error'
+        '502':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_risk_query_error'
+        '504':
+          description: 平台标准错误响应
+          schema:
+            $ref: '#/definitions/mcp_risk_query_error'
+      x-bk-apigateway-resource:
+        isPublic: true
+        allowApplyPermission: true
+        matchSubpath: false
+        backend:
+          type: HTTP
+          method: post
+          path: /api/v1/mcp_user/risks/strategy_contexts/
+          matchSubpath: false
+          timeout: 0
+          upstreams: {}
+          transformHeaders: {}
+        authConfig:
+          appVerifiedRequired: true
+          userVerifiedRequired: true
+          resourcePermissionRequired: true
+        disabledStages: []
+        descriptionEn: null
+  # END generated MCP paths
   /asset/pull_info/:
     get:
       operationId: asset_pull_info

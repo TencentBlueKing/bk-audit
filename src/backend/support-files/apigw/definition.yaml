@@ -4,11 +4,11 @@ spec_version: 2  # 如果之前接入过的，建议将 sepc_version改成 2，�
 release:
   # 发布版本号；
   # 资源配置更新，需更新此版本号才会发布资源版本，此版本号和 sdk 版本号一致，错误设置会影响调用方使用
-  version: "0.0.27"
+  version: "0.0.31"
   # 版本标题
-  title: "0.0.27"
+  title: "0.0.31"
   # 版本描述
-  comment: "新增 SOPS 任务回调与风险审批 ITSM 回调网关接口；SOPS 回调按任务 token 鉴权"
+  comment: "风险只读分析 MCP 对齐风险详情页策略摘要，补充场景可见的工具绑定"
 
 # 定义网关基本信息，用于命令 `sync_apigw_config`
 apigateway:
@@ -85,7 +85,7 @@ stages:
         oauth2_personal_client_enabled: true
         oauth2_public_client_enabled: true
       - name: "audit-meta"
-        description: "审计系统接入元数据 MCP，按需查询系统、操作和资源类型"
+        description: "审计元数据 MCP，按需查询场景、系统、操作和资源类型"
         labels:
           - "audit"
           - "meta"
@@ -94,6 +94,27 @@ stages:
           - mcp_get_audit_system_detail
           - mcp_list_system_actions
           - mcp_list_system_resource_types
+          - mcp_list_audit_scenes
+          - mcp_get_audit_scene_details
+        is_public: true
+        status: 1
+        protocol_type: "streamable_http"
+        target_app_codes:
+          - "{{ settings.APP_CODE }}"
+        oauth2_personal_client_enabled: true
+        oauth2_public_client_enabled: true
+      - name: "audit-risk"
+        description: "审计风险只读分析，查询本人可见的风险概览、列表、详情、报告、关联事件和策略口径"
+        labels:
+          - "audit"
+          - "risk"
+        resource_names:
+          - mcp_get_risk_overview
+          - mcp_list_risks
+          - mcp_get_risk_details
+          - mcp_get_risk_reports
+          - mcp_list_risk_events
+          - mcp_get_risk_strategy_contexts
         is_public: true
         status: 1
         protocol_type: "streamable_http"
@@ -161,7 +182,7 @@ stages:
         oauth2_personal_client_enabled: true
         oauth2_public_client_enabled: true
       - name: "audit-meta"
-        description: "审计系统接入元数据 MCP，按需查询系统、操作和资源类型"
+        description: "审计元数据 MCP，按需查询场景、系统、操作和资源类型"
         labels:
           - "audit"
           - "meta"
@@ -170,6 +191,27 @@ stages:
           - mcp_get_audit_system_detail
           - mcp_list_system_actions
           - mcp_list_system_resource_types
+          - mcp_list_audit_scenes
+          - mcp_get_audit_scene_details
+        is_public: true
+        status: 1
+        protocol_type: "streamable_http"
+        target_app_codes:
+          - "{{ settings.APP_CODE }}"
+        oauth2_personal_client_enabled: true
+        oauth2_public_client_enabled: true
+      - name: "audit-risk"
+        description: "审计风险只读分析，查询本人可见的风险概览、列表、详情、报告、关联事件和策略口径"
+        labels:
+          - "audit"
+          - "risk"
+        resource_names:
+          - mcp_get_risk_overview
+          - mcp_list_risks
+          - mcp_get_risk_details
+          - mcp_get_risk_reports
+          - mcp_list_risk_events
+          - mcp_get_risk_strategy_contexts
         is_public: true
         status: 1
         protocol_type: "streamable_http"
