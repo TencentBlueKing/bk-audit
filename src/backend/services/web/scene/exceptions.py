@@ -147,3 +147,17 @@ class ApplicationPending(ScenePermissionApplicationException):
 class ApproveServiceNotConfigured(ScenePermissionApplicationException):
     MESSAGE = gettext_lazy("场景权限审批流程未配置，请联系管理员")
     ERROR_CODE = "013"
+
+
+class MCPSceneNotAccessible(CoreException):
+    MODULE_CODE = "27"
+    ERROR_CODE = "003"
+    STATUS_CODE = 404
+    MESSAGE = gettext_lazy("目标场景不存在或不可访问")
+
+
+class MCPSceneResponseTooLarge(CoreException):
+    MODULE_CODE = "27"
+    ERROR_CODE = "004"
+    STATUS_CODE = 413
+    MESSAGE = gettext_lazy("场景元数据响应过大，请调小每页数量、减少场景数量或关闭部分展开项")
