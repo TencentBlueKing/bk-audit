@@ -266,8 +266,10 @@ def _next_workday_10am(dt: datetime.datetime) -> datetime.datetime:
 
 def _add_interval(start: datetime.datetime, value: int, unit: str) -> datetime.datetime:
     if unit == "day":
-        # 按天计算归一到 10:00
-        result = start + datetime.timedelta(days=value)
+        # 按天计算归一到业务时区的 10:00：start 常为 UTC（timezone.now()），
+        # 直接 replace(hour=10) 会保留 UTC 时区导致偏离业务时区，需先转本地时区再按本地日历加天并设为 10:00。
+        local = start.astimezone(timezone.get_default_timezone()) if timezone.is_aware(start) else start
+        result = local + datetime.timedelta(days=value)
         return result.replace(hour=10, minute=0, second=0, microsecond=0)
     return start + datetime.timedelta(hours=value)
 

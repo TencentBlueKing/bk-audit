@@ -28,14 +28,15 @@ from services.web.strategy_v2.notice_config_validator import (
 
 class NoticeGroupCompatibilityTests(SimpleTestCase):
     def test_serializer_normalizes_legacy_members(self):
-        serializer = EditNoticeGroupSerializer(
-            data={
-                "group_name": "synthetic_notice",
-                "group_member": ["alice", "$OPERATOR", {"type": "email", "value": "a@example.com"}],
-                "notice_config": [{"msg_type": "mail"}],
-            }
-        )
-        self.assertTrue(serializer.is_valid(), serializer.errors)
+        with mock.patch("apps.notice.serializers.is_external_email_enabled", return_value=True):
+            serializer = EditNoticeGroupSerializer(
+                data={
+                    "group_name": "synthetic_notice",
+                    "group_member": ["alice", "$OPERATOR", {"type": "email", "value": "a@example.com"}],
+                    "notice_config": [{"msg_type": "mail"}],
+                }
+            )
+            self.assertTrue(serializer.is_valid(), serializer.errors)
         self.assertEqual(
             serializer.validated_data["group_member"],
             [
@@ -88,6 +89,41 @@ class NoticeGroupCompatibilityTests(SimpleTestCase):
         self.assertFalse(is_email_only_group([]))
         self.assertFalse(is_email_only_group(["$OPERATOR"]))
 
+    def test_external_email_switch_gates_email_members(self):
+        """关闭外部邮箱开关时，新增/修改外部邮箱成员被拒绝；内部用户邮件能力不受影响。"""
+        base = {"group_name": "synthetic_notice"}
+        # 关闭开关：含外部邮箱成员被拒绝
+        with mock.patch("apps.notice.serializers.is_external_email_enabled", return_value=False):
+            serializer = EditNoticeGroupSerializer(
+                data={
+                    **base,
+                    "group_member": [{"type": "email", "value": "a@example.com"}],
+                    "notice_config": [{"msg_type": "mail"}],
+                }
+            )
+            self.assertFalse(serializer.is_valid())
+            self.assertIn("group_member", serializer.errors)
+
+            # 关闭开关：仅含内部用户（邮件能力走内部用户，不属外部邮箱）仍可保存
+            internal = EditNoticeGroupSerializer(
+                data={
+                    **base,
+                    "group_member": [{"type": "user", "value": "alice"}],
+                    "notice_config": [{"msg_type": "mail"}, {"msg_type": "rtx"}],
+                }
+            )
+            self.assertTrue(internal.is_valid(), internal.errors)
+
+            # 关闭开关：清理历史邮箱配置（组内不再含 email 成员）允许保存
+            cleanup = EditNoticeGroupSerializer(
+                data={
+                    **base,
+                    "group_member": [{"type": "user", "value": "alice"}],
+                    "notice_config": [{"msg_type": "rtx"}],
+                }
+            )
+            self.assertTrue(cleanup.is_valid(), cleanup.errors)
+
     def test_wecom_group_switch_and_bot_key_encryption(self):
         data = {
             "group_name": "synthetic_notice",
@@ -108,7 +144,9 @@ class NoticeGroupCompatibilityTests(SimpleTestCase):
 
     def test_channel_constraints_by_member_type(self):
         base = {"group_name": "synthetic_notice"}
-        with mock.patch("apps.notice.serializers.is_wecom_group_enabled", return_value=True):
+        with mock.patch("apps.notice.serializers.is_wecom_group_enabled", return_value=True), mock.patch(
+            "apps.notice.serializers.is_external_email_enabled", return_value=True
+        ):
             # 含邮箱成员：渠道只能是 mail
             ok = EditNoticeGroupSerializer(
                 data={
@@ -1281,7 +1319,10 @@ class NoticeGroupReferenceOrderingTests(SimpleTestCase):
                 captured["order_by"] = args
                 return self
 
-        with mock.patch("apps.notice.resources.get_group_references", side_effect=lambda gid: ref_map.get(gid, [])):
+        with mock.patch(
+            "apps.notice.resources.get_group_references_map",
+            return_value={gid: ref_map.get(gid, []) for gid in (1, 2, 3)},
+        ):
             ListNoticeGroup._order_by_reference_count(_QS(), descending=False)
         # 按引用数升序：3(0) -> 1(1) -> 2(2)，filter 的 group_id__in 顺序反映排序结果
         self.assertEqual(captured["filter_ids"], [3, 1, 2])
@@ -1291,28 +1332,32 @@ class NoticeGroupReferenceIdTests(SimpleTestCase):
     """get_group_references 返回策略 ID（resource_id）。"""
 
     def test_references_include_resource_id(self):
-        from apps.notice.utils import get_group_references
+        from apps.notice.utils import get_group_references_map
 
-        def chain(values):
-            # 模拟 .filter(...).filter(...).values_list(...) 链式调用
+        # 模拟三张引用表的 values_list 返回 (strategy_id, *json_fields)
+        def _rows(values):
             obj = SimpleNamespace()
-            obj.filter = lambda *a, **kw: chain(values)
-            obj.values_list = lambda *a, **k: list(values)
+            obj.filter = lambda *a, **kw: obj
+            obj.order_by = lambda *a, **kw: obj
+            obj.values_list = lambda *a, **kw: list(values)
             return obj
 
-        fake_rule_qs = chain([])
-        fake_dispatch_qs = chain([])
-        fake_strategy = SimpleNamespace(strategy_id=11, strategy_name="s1")
+        fake_rule_qs = _rows([(11, [1], [])])  # StrategyRule: strategy 11 的 processor 引用组 1
+        fake_dispatch_qs = _rows([])
+        fake_strategy_row = SimpleNamespace(strategy_id=11, strategy_name="s1")
 
-        # Strategy.objects 需要同时支持：values_list 收集 ID，以及 filter().only() 迭代对象
+        # Strategy.objects 需要支持：values_list 收集 ID，以及 filter().only() 迭代对象
         class _StrategyObjects:
             def filter(self, *a, **kw):
                 if "strategy_id__in" in kw:
-                    return _OnlyIterable([fake_strategy])
+                    return _OnlyIterable([fake_strategy_row])
                 return self
 
-            def values_list(self, *a, **k):
-                return [11]
+            def order_by(self, *a, **kw):
+                return self
+
+            def values_list(self, *a, **kw):
+                return []
 
         class _OnlyIterable:
             def __init__(self, items):
@@ -1327,8 +1372,8 @@ class NoticeGroupReferenceIdTests(SimpleTestCase):
         with mock.patch("services.web.strategy_v2.models.StrategyRule.objects", new=fake_rule_qs), mock.patch(
             "services.web.strategy_v2.models.DispatchRule.objects", new=fake_dispatch_qs
         ), mock.patch("services.web.strategy_v2.models.Strategy.objects", new=_StrategyObjects()):
-            refs = get_group_references(1)
+            refs = get_group_references_map([1])
         self.assertEqual(
-            refs,
+            refs[1],
             [{"resource_type": "strategy", "resource_id": 11, "resource_name": "s1"}],
         )
