@@ -33,8 +33,6 @@ from apps.audit.resources import AuditMixinResource
 from apps.notice.constants import (
     EventType,
     MemberRole,
-    MemberType,
-    MemberVariable,
     MsgType,
     RelateType,
     TemplateChannel,
@@ -87,6 +85,7 @@ from apps.notice.template_engine import (
 from apps.notice.utils import (
     encrypt_bot_key,
     get_group_references,
+    get_group_references_map,
     is_email_only_group,
     mask_sensitive_data,
     resolve_wecom_bot_key,
@@ -101,9 +100,20 @@ from services.web.scene.filters import BindingMetadataHelper, SceneScopeFilter
 
 
 def _ensure_wecom_group_bot_keys(wecom_groups):
+    """校验并补齐企业微信群机器人 Key：空 Key 回退到默认官方机器人，仍为空才拒绝。
+
+    与测试发送共用 resolve_wecom_bot_key 的默认凭证解析，保证「可测试即可保存」。
+    解析出的明文 Key 统一加密后写回，落库不含平台明文密钥。
+    """
     for item in wecom_groups or []:
-        if isinstance(item, dict) and not item.get("bot_key"):
+        if not isinstance(item, dict):
+            continue
+        bot_key = item.get("bot_key")
+        if not bot_key:
+            bot_key = resolve_wecom_bot_key("")
+        if not bot_key:
             raise ValidationError({"wecom_groups": "企业微信群机器人 Key 不能为空"})
+        item["bot_key"] = encrypt_bot_key(bot_key)
 
 
 class NoticeMeta(AuditMixinResource, abc.ABC):
@@ -191,16 +201,31 @@ class ListNoticeGroup(NoticeMeta):
                 notice_groups = self._order_by_reference_count(notice_groups, descending=order_field.startswith("-"))
             else:
                 notice_groups = notice_groups.order_by(order_field)
-        # 引用信息由 ListNoticeGroupResponseSerializer 注入；保持返回 QuerySet，
-        # 以便 bk_resource 走模型序列化分支（返回 list 会触发 dict 反校验而报错）
+        # 批量预加载引用信息并挂到实例（ListNoticeGroupResponseSerializer 从实例属性读取），
+        # 避免列表序列化时逐个组触发 JSON_CONTAINS 全表扫描的 N+1 查询。
+        self.attach_references(list(notice_groups))
+        # 保持返回 QuerySet，以便 bk_resource 走模型序列化分支（返回 list 会触发 dict 反校验而报错）
         return notice_groups
+
+    @staticmethod
+    def attach_references(groups) -> None:
+        """批量回填用户组的引用策略与引用数到实例属性，供序列化器直接读取。
+
+        一次性查询三张引用表的 JSON 字段并在内存归集，避免列表场景每个组各查一次的 N+1。
+        """
+        if not groups:
+            return
+        references_map = get_group_references_map([group.group_id for group in groups])
+        for group in groups:
+            references = references_map.get(group.group_id, [])
+            group.references = references
+            group.reference_count = len(references)
 
     @staticmethod
     def _order_by_reference_count(queryset, descending: bool):
         """按引用数排序：引用数为计算字段，需在 Python 层排序后用 Case/When 重建有序 QuerySet。"""
         groups = list(queryset)
-        for group in groups:
-            group.reference_count = len(get_group_references(group.group_id))
+        ListNoticeGroup.attach_references(groups)
         groups.sort(key=lambda group: group.reference_count, reverse=descending)
         ordered_ids = [group.group_id for group in groups]
         if not ordered_ids:
@@ -403,9 +428,8 @@ class GetNoticeCommon(NoticeMeta):
 
     def perform_request(self, validated_request_data):
         return {
-            # 旧版 $ 变量入口，保留兼容；新版用户组按 member_type / member_role 配置 group_member
-            "member_variable": choices_to_dict(MemberVariable, val="value", name="label"),
-            "member_type": choices_to_dict(MemberType, val="value", name="label"),
+            # 内置角色可选项：责任人/责任人上级为动态角色（风险生成后按 operators 展开），
+            # 场景管理员/场景使用者/系统管理员为固定角色；成员类型为后端结构字段，无需前端选择。
             "member_role": choices_to_dict(MemberRole, val="value", name="label"),
         }
 

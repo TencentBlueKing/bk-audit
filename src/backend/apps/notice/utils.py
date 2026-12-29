@@ -16,10 +16,10 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 import hashlib
+from collections import defaultdict
 from typing import Any, Dict, List
 
 from django.core.exceptions import ValidationError
-from django.db.models import Q
 
 from apps.notice.constants import (
     ROLE_OPERATOR,
@@ -152,40 +152,85 @@ def mask_sensitive_data(value):
     return value
 
 
+def _collect_group_strategy_refs(group_ids: set, rows, json_field_count: int) -> Dict[int, set]:
+    """按行把 JSON 数组字段中的 group_id 归集到 strategy_id 集合。
+
+    rows 为 (strategy_id, *json_array_fields) 的可迭代；json_field_count 为 JSON 数组字段个数。
+    返回 {group_id: set(strategy_id)}，仅归集 group_ids 中关注的组
+    """
+    refs = defaultdict(set)
+    for row in rows:
+        strategy_id = row[0]
+        for index in range(1, json_field_count + 1):
+            values = row[index] if index < len(row) else None
+            if not values:
+                continue
+            for gid in values:
+                if gid in group_ids:
+                    refs[gid].add(strategy_id)
+    return refs
+
+
+def get_group_references_map(group_ids) -> Dict[int, List[Dict[str, Any]]]:
+    """批量查询一批用户组各自被策略规则/分派规则/策略引用的策略清单"""
+    from services.web.strategy_v2.models import DispatchRule, Strategy, StrategyRule
+
+    group_ids = {int(gid) for gid in group_ids}
+    if not group_ids:
+        return {}
+
+    refs: Dict[int, set] = defaultdict(set)
+
+    strategy_rule_rows = (
+        StrategyRule.objects.filter(is_deleted=False).order_by().values_list("strategy_id", "processor", "follower")
+    )
+    for gid, sids in _collect_group_strategy_refs(group_ids, strategy_rule_rows, 2).items():
+        refs[gid].update(sids)
+
+    dispatch_rule_rows = (
+        DispatchRule.objects.filter(is_deleted=False)
+        .order_by()
+        .values_list("strategy_id", "processor", "follower", "confirmer")
+    )
+    for gid, sids in _collect_group_strategy_refs(group_ids, dispatch_rule_rows, 3).items():
+        refs[gid].update(sids)
+
+    strategy_rows = (
+        Strategy.objects.filter(is_deleted=False)
+        .order_by()
+        .values_list("strategy_id", "processor_groups", "notice_groups")
+    )
+    for gid, sids in _collect_group_strategy_refs(group_ids, strategy_rows, 2).items():
+        refs[gid].update(sids)
+
+    # 收集所有被引用的 strategy_id，一次查策略名
+    all_strategy_ids = set().union(*refs.values()) if refs else set()
+    strategy_name_map = {
+        strategy.strategy_id: strategy.strategy_name
+        for strategy in Strategy.objects.filter(strategy_id__in=all_strategy_ids).only("strategy_id", "strategy_name")
+    }
+
+    result = {}
+    for gid, sids in refs.items():
+        result[gid] = [
+            {
+                "resource_type": "strategy",
+                "resource_id": strategy_id,
+                "resource_name": strategy_name_map.get(strategy_id, ""),
+            }
+            for strategy_id in sids
+        ]
+    return result
+
+
 def get_group_references(group_id: int) -> List[Dict[str, Any]]:
     """
-    查询用户组被策略规则/分派规则/策略引用的策略清单。
+    查询用户组被策略规则/分派规则/策略引用的策略清单
 
     仅返回引用来源的策略类型与策略名称（同策略去重），供列表/详情展示引用；
     引用数按同策略去重后的策略条数计算。
     """
-    from services.web.strategy_v2.models import DispatchRule, Strategy, StrategyRule
-
-    seen = {}
-    strategy_ids = set()
-
-    rule_q = Q(processor__contains=group_id) | Q(follower__contains=group_id)
-    strategy_ids.update(
-        StrategyRule.objects.filter(is_deleted=False).filter(rule_q).values_list("strategy_id", flat=True)
-    )
-
-    dispatch_q = Q(processor__contains=group_id) | Q(follower__contains=group_id) | Q(confirmer__contains=group_id)
-    strategy_ids.update(
-        DispatchRule.objects.filter(is_deleted=False).filter(dispatch_q).values_list("strategy_id", flat=True)
-    )
-
-    strategy_q = Q(processor_groups__contains=group_id) | Q(notice_groups__contains=group_id)
-    strategy_ids.update(
-        Strategy.objects.filter(is_deleted=False).filter(strategy_q).values_list("strategy_id", flat=True)
-    )
-
-    for strategy in Strategy.objects.filter(strategy_id__in=strategy_ids).only("strategy_id", "strategy_name"):
-        seen[strategy.strategy_id] = {
-            "resource_type": "strategy",
-            "resource_id": strategy.strategy_id,
-            "resource_name": strategy.strategy_name,
-        }
-    return list(seen.values())
+    return get_group_references_map([group_id]).get(group_id, [])
 
 
 def validate_wecom_group_unique(wecom_groups: List[Dict]) -> None:

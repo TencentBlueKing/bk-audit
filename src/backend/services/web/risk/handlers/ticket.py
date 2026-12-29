@@ -1496,8 +1496,10 @@ class AutoProcess(RiskFlowBaseHandler):
             )
             close_handler.run(description=gettext("套餐执行成功后自动关单"))
             return
-        # 套餐执行失败：状态为结束态但非成功（且非误报），发 package_failed 通知
-        if process_result["status"]["state"] in SOPSTaskStatus.get_finished_status():
+        # 套餐执行失败：状态为失败态（FAILED/REVOKED/EXPIRED），发 package_failed 通知。
+        # 仅用 get_failed_status 判断，避免「执行成功但未自动关单（FINISHED 且 auto_close_risk=False）」
+        # 落入结束态分支被误发失败提醒。
+        if process_result["status"]["state"] in SOPSTaskStatus.get_failed_status():
             self._emit_package_failed()
 
     def _emit_package_failed(self) -> None:

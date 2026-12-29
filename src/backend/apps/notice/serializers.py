@@ -41,7 +41,7 @@ from apps.notice.constants import (
     get_supported_msg_types,
 )
 from apps.notice.exceptions import NoticeGroupNameDuplicate
-from apps.notice.feature import is_wecom_group_enabled
+from apps.notice.feature import is_external_email_enabled, is_wecom_group_enabled
 from apps.notice.models import NoticeGroup, NoticeLogV2
 from apps.notice.utils import (
     MASK_VALUE,
@@ -175,9 +175,14 @@ class ListNoticeGroupResponseSerializer(NoticeGroupInfoSerializer):
     references = serializers.SerializerMethodField(label=gettext_lazy("引用策略"))
 
     def get_references(self, instance) -> list:
+        # 列表场景由 ListNoticeGroup.attach_references 预加载到实例属性；详情等单组入口回退单查。
+        if hasattr(instance, "references"):
+            return instance.references
         return get_group_references(instance.group_id)
 
     def get_reference_count(self, instance) -> int:
+        if hasattr(instance, "reference_count"):
+            return instance.reference_count
         return len(self.get_references(instance))
 
 
@@ -313,9 +318,12 @@ class EditNoticeGroupSerializer(serializers.ModelSerializer):
         if (wecom_groups or wecom_channel in channels) and not is_wecom_group_enabled():
             raise serializers.ValidationError({"wecom_groups": gettext("企业微信群通知未启用")})
 
-        # 含邮箱成员：邮箱仅支持邮件渠道，不能声明其他渠道或绑定企微群
+        # 含邮箱成员：外部邮箱受开关约束，关闭时拒绝保存（投递阶段会静默过滤邮箱成员导致空批次）；
+        # 邮箱仅支持邮件渠道，不能声明其他渠道或绑定企微群。
         has_email = any(member.get("type") == MemberType.EMAIL.value for member in group_member)
         if has_email:
+            if not is_external_email_enabled():
+                raise serializers.ValidationError({"group_member": gettext("外部邮箱通知未启用，不能添加外部邮箱成员")})
             if personal_channels != {MsgType.MAIL.value} or wecom_channel in channels or wecom_groups:
                 raise serializers.ValidationError({"notice_config": gettext("包含邮箱成员时通知渠道只能选择邮件")})
             return data
@@ -428,9 +436,6 @@ class GetNoticeCommonResponseSerializer(serializers.Serializer):
     Get Notice Common
     """
 
-    # member_variable 为旧版 $ 变量入口，保留兼容；新版用户组使用 member_type / member_role
-    member_variable = ChoiceListSerializer(label=gettext_lazy("Member Variable"), many=True)
-    member_type = ChoiceListSerializer(label=gettext_lazy("Member Type"), many=True)
     member_role = ChoiceListSerializer(label=gettext_lazy("Member Role"), many=True)
 
 
