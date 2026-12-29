@@ -80,7 +80,13 @@ class TargetNodeSerializer(serializers.Serializer):
     bk_obj_id = serializers.CharField(label=gettext_lazy("节点对象"), max_length=64, required=False)
     ip = serializers.CharField(label=gettext_lazy("主机实例ip"), max_length=15, required=False)
     bk_cloud_id = serializers.IntegerField(label=gettext_lazy("蓝鲸云区域id"), required=False)
-    bk_supplier_id = serializers.CharField(label=gettext_lazy("供应商id"), required=False)
+    bk_supplier_id = serializers.CharField(label=gettext_lazy("供应商id"), required=False, allow_null=True)
+
+    def validate(self, attrs):
+        # 主机选择器可能返回 null，按未提供供应商 ID 传给 BKLog，保留有效的 0。
+        if attrs.get("bk_supplier_id") is None:
+            attrs.pop("bk_supplier_id", None)
+        return attrs
 
 
 class CollectorCreateRequestSerializer(RecordLogTypeMixin):

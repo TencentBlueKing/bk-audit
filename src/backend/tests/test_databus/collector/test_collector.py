@@ -239,6 +239,27 @@ class CollectorTest(TestCase):
         result.pop("id", None)
         self.assertEqual(result, UPDATE_COLLECTOR_RESULT)
 
+    def test_target_node_supplier_id_on_create_and_update(self):
+        nodes = [
+            {"id": 1, "bk_supplier_id": None},
+            {"id": 2},
+            {"id": 3, "bk_supplier_id": 0},
+            {"id": 4, "bk_supplier_id": "42"},
+        ]
+        expected = [{"id": 1}, {"id": 2}, {"id": 3, "bk_supplier_id": "0"}, {"id": 4, "bk_supplier_id": "42"}]
+
+        with mock.patch(
+            "databus.collector.resources.api.bk_log.create_collector", return_value=CREATE_COLLECTOR_API_RESP
+        ) as create:
+            self.resource.databus.collector.create_collector(**{**CREATE_COLLECTOR_DATA, "target_nodes": nodes})
+            self.assertEqual(create.call_args.args[0]["target_nodes"], expected)
+
+        with mock.patch(
+            "databus.collector.resources.api.bk_log.update_collector", return_value=UPDATE_COLLECTOR_API_RESP
+        ) as update:
+            self.resource.databus.collector.update_collector(**{**UPDATE_COLLECTOR_DATA, "target_nodes": nodes})
+            self.assertEqual(update.call_args.kwargs["target_nodes"], expected)
+
     def test_get_bcs_yaml_template(self):
         """GetBcsYamlTemplateResource"""
         result = self.resource.databus.collector.get_bcs_yaml_template(
