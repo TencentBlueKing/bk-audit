@@ -8,10 +8,8 @@ from blueapps.utils.logger import logger
 from django.conf import settings
 from django.db import transaction
 from django.db.models import (
-    Case,
     CharField,
     Count,
-    Exists,
     IntegerField,
     OuterRef,
     Prefetch,
@@ -19,7 +17,6 @@ from django.db.models import (
     Subquery,
     Sum,
     Value,
-    When,
 )
 from django.db.models.functions import Cast, Coalesce
 from django.utils import timezone
@@ -85,6 +82,7 @@ from services.web.scene.serializers import (
     SceneWithPermissionAndApplicationSerializer,
     UpdateSceneSerializer,
 )
+from services.web.scene.stats import annotate_scene_counts
 from services.web.strategy_v2.constants import StrategySource, StrategyStatusChoices
 from services.web.strategy_v2.models import DispatchRule, Strategy
 
@@ -141,28 +139,7 @@ class ListScene(SceneResource):
 
     @staticmethod
     def _annotate_list_queryset(queryset, include_related_stats=True):
-        is_all_systems_queryset = SceneSystem.objects.filter(scene_id=OuterRef("scene_id"), is_all_systems=True)
-        accessed_system_count_queryset = (
-            System.objects.filter(audit_status=SystemAuditStatusEnum.ACCESSED)
-            .exclude(system_id="")
-            .order_by()
-            .values("audit_status")
-            .annotate(count=Count("system_id", distinct=True))
-            .values("count")[:1]
-        )
-        queryset = queryset.annotate(
-            table_count=Count("scene_tables", distinct=True),
-            is_all_systems=Exists(is_all_systems_queryset),
-        ).annotate(
-            system_count=Case(
-                When(
-                    is_all_systems=True,
-                    then=Coalesce(Subquery(accessed_system_count_queryset, output_field=IntegerField()), Value(0)),
-                ),
-                default=Count("scene_systems", distinct=True),
-                output_field=IntegerField(),
-            ),
-        )
+        queryset = annotate_scene_counts(queryset)
         if not include_related_stats:
             return queryset
 
