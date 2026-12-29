@@ -581,10 +581,21 @@ class TestProjectedLogSQLBuilder(AIAssistantTestCase):
             page_size=1,
         )
         sql = builder.build_data_sql([field])
-        self.assertEqual(sql.count("JSON_EXTRACT_STRING(`snapshot_action_info`"), 2)
-        self.assertIn("JSON_TYPE(`snapshot_action_info`", sql)
+        self.assertEqual(sql.count("JSON_EXTRACT_STRING(CAST(`snapshot_action_info` AS STRING)"), 2)
+        self.assertIn("JSON_TYPE(CAST(`snapshot_action_info` AS STRING)", sql)
         self.assertIn("IS NULL", sql)
         self.assertNotIn("`snapshot_action_info`[", sql)
+
+    def test_snapshot_filter_casts_only_subpaths_in_detail_and_count(self):
+        builder = self._builder()
+        builder.conditions = [
+            {"field": {"raw_name": "snapshot_action_info", "keys": ["name"]}, "operator": "eq", "filters": ["view"]}
+        ]
+        detail = builder.build_data_sql([LogFieldRef(raw_name="snapshot_action_info")])
+        self.assertIn("SELECT `snapshot_action_info` FROM", detail)
+        for sql in (detail, builder.build_count_sql()):
+            self.assertIn("JSON_TYPE(CAST(`snapshot_action_info` AS STRING),'$.name')", sql)
+            self.assertIn("JSON_EXTRACT_STRING(CAST(`snapshot_action_info` AS STRING),'$.name')", sql)
 
     def test_parent_object_sample_preserves_scope_and_escapes_json_path(self):
         """父对象筛选沿用权限和时间条件，特殊子键复用兼容路径表达式。"""

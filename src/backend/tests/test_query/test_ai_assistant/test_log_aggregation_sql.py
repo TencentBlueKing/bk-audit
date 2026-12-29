@@ -1,5 +1,6 @@
 """完整聚合 SQL 关系及安全边界。"""
 import sqlite3
+from dataclasses import replace
 from datetime import datetime
 
 import sqlglot
@@ -291,9 +292,22 @@ class TestLogAggregationSQLBuilder(SimpleTestCase):
             dimensions=[{"id": "value", "type": "FIELD", "field": {"raw_name": "snapshot_action_info", "keys": ["id"]}}]
         )
         sql = LogAggregationSQLBuilder.from_request(self.context, request).build_complete_sql()
-        self.assertIn("JSON_TYPE(`snapshot_action_info`,'$.id')", sql)
-        self.assertIn("JSON_EXTRACT_LARGEINT(`snapshot_action_info`,'$.id')", sql)
+        self.assertIn("JSON_TYPE(CAST(`snapshot_action_info` AS STRING),'$.id')", sql)
+        self.assertIn("JSON_EXTRACT_LARGEINT(CAST(`snapshot_action_info` AS STRING),'$.id')", sql)
         self.assertNotIn("VARIANT_TYPE", sql)
+
+    def test_snapshot_filter_and_dimension_share_cast_in_preflight_and_complete_sql(self):
+        field = {"raw_name": "snapshot_action_info", "keys": ["name_en"]}
+        request = make_request(dimensions=[{"id": "action", "type": "FIELD", "field": field}])
+        condition = {"field": field, "operator": "eq", "filters": ["view"]}
+        context = replace(self.context, conditions=(*self.context.conditions, condition))
+        builder = LogAggregationSQLBuilder.from_request(context, request)
+        for sql in (builder.build_preflight_sql(), builder.build_complete_sql()):
+            source, where = sql.split(" WHERE ", 1)
+            for fragment in (source, where):
+                self.assertIn("JSON_TYPE(CAST(`snapshot_action_info` AS STRING),'$.name_en')", fragment)
+                self.assertIn("JSON_EXTRACT_STRING(CAST(`snapshot_action_info` AS STRING),'$.name_en')", fragment)
+            self.assertIn("`system_id` IN ('s1')", where)
 
     def test_time_bucket_builds_complete_sql_without_legacy_rejection(self):
         request = make_request(

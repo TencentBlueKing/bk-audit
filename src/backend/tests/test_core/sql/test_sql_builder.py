@@ -1269,10 +1269,23 @@ class TestDorisVariantFieldSanitize(SimpleTestCase):
         # 单引号仍由 PyPika 成对转义，完整断言同时约束字段路径与条件边界。
         self.assertEqual(
             sql,
-            "SELECT * FROM test_table WHERE CASE WHEN JSON_TYPE(`snapshot_resource_type_info`,'$.id')='null' "
-            "THEN NULL ELSE JSON_EXTRACT_STRING(`snapshot_resource_type_info`,'$.id') END "
+            "SELECT * FROM test_table WHERE CASE WHEN "
+            "JSON_TYPE(CAST(`snapshot_resource_type_info` AS STRING),'$.id')='null' "
+            "THEN NULL ELSE JSON_EXTRACT_STRING(CAST(`snapshot_resource_type_info` AS STRING),'$.id') END "
             + r"LIKE '%foo''\\\\''''] !=0 or 1=1; --%' LIMIT 10",
         )
+
+    def test_only_static_snapshot_subpaths_cast_the_root(self):
+        builder = DorisQuerySQLBuilder(table="test_table", conditions=[], sort_list=[], page=1, page_size=10)
+        for name, key, root in (
+            ("snapshot_user_info", "department_id", "CAST(`snapshot_user_info` AS STRING)"),
+            ("snapshot_instance_data", "id", "`snapshot_instance_data`"),
+        ):
+            with self.subTest(name=name):
+                field = builder.get_pypika_field(name, [key]).get_sql(quote_char="`")
+                self.assertIn(f"JSON_TYPE({root},'$.{key}')", field)
+                self.assertIn(f"JSON_EXTRACT_STRING({root},'$.{key}')", field)
+                self.assertEqual(builder.get_pypika_field(name).get_sql(quote_char="`"), f"`{name}`")
 
 
 class TestRuleModeEmptyWhere(SimpleTestCase):
