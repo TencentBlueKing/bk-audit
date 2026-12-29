@@ -47,6 +47,11 @@ class TestMCPAdapter(SimpleTestCase):
             request = sections["paths"][f"/mcp/risk/{path}/"]["post"]["parameters"][0]["schema"]
             self.assertIs(request["properties"][option]["default"], False)
 
+        overview = sections["paths"]["/mcp/risk/overview/"]["post"]
+        response = overview["responses"]["200"]["schema"]["properties"]["data"]["properties"]
+        self.assertNotIn("distributions", response)
+        self.assertEqual(set(response["summary"]["properties"]), {"total_risks", "view_counts", "view_counts_note"})
+
     def test_scene_and_risk_fields_have_descriptions(self):
         """检查生成结果，避免只给外层参数写说明而遗漏嵌套字段。"""
 

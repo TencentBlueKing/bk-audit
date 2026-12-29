@@ -80,8 +80,7 @@ class TestRiskSearch(TestCase):
         Strategy._objects.filter(pk=self.strategy.pk).update(is_deleted=True)
         result = MCPListRisks().request(fields=["strategy_name"])
         self.assertEqual(result["items"], [{"risk_id": "history", "strategy_name": None}])
-        groups = MCPGetRiskOverview().request()["distributions"]["strategies"]
-        self.assertEqual(groups["items"], [{"id": self.strategy.pk, "name": None, "count": 1}])
+        self.assertEqual(MCPGetRiskOverview().request(include_view_counts=False)["summary"], {"total_risks": 1})
 
     def test_view_permissions_and_counts(self):
         self.iam.return_value = Q(pk__in=["visible", "confirm", "outside"])
@@ -127,19 +126,6 @@ class TestRiskSearch(TestCase):
         self.scene_ids.return_value = []
         self.assertEqual(MCPGetRiskOverview().request(view_type="scene")["summary"]["total_risks"], 0)
 
-    def test_overview_counts_unclassified_snapshots_separately(self):
-        self.risk("high")
-        self.risk("middle", risk_level="MIDDLE")
-        self.risk("low", risk_level="LOW")
-        self.risk("unrated", risk_level=None)
-        self.risk("unknown", risk_level="unknown")
-        summary = MCPGetRiskOverview().request(include_view_counts=False)["summary"]
-        self.assertEqual(summary["total_risks"], 5)
-        self.assertEqual(summary["by_risk_level"], {"HIGH": 1, "MIDDLE": 1, "LOW": 1})
-        self.assertEqual(summary["unclassified_risk_level_count"], 2)
-        empty = MCPGetRiskOverview().request(scene_ids=[self.scene.pk + 1])["summary"]
-        self.assertEqual(empty["unclassified_risk_level_count"], 0)
-
     def test_list_uses_snapshot_level_for_historical_risks(self):
         self.strategy.risk_level = "LOW"
         self.strategy.save(update_fields=["risk_level"])
@@ -156,9 +142,6 @@ class TestRiskSearch(TestCase):
             ],
         )
 
-        summary = MCPGetRiskOverview().request(include_view_counts=False)["summary"]
-        self.assertEqual(summary["by_risk_level"], {"HIGH": 1, "MIDDLE": 0, "LOW": 0})
-        self.assertEqual(summary["unclassified_risk_level_count"], 2)
         rated = MCPListRisks().request(risk_levels=["HIGH"], fields=["risk_level"])
         self.assertEqual(rated["items"], [{"risk_id": "legacy", "risk_level": "HIGH"}])
 
@@ -178,7 +161,7 @@ class TestRiskSearch(TestCase):
                     ids.extend(item["risk_id"] for item in result["items"])
                 self.assertEqual(ids, expected)
 
-    def test_ticket_states_and_distributions(self):
+    def test_ticket_states_and_overview_legacy_top_n(self):
         other = Scene.objects.create(name="应用场景")
         states = [
             (BkSecPushStatus.NOT_PUSHED, True, BkSecTicketStatus.NOT_PUSHED),
@@ -199,19 +182,8 @@ class TestRiskSearch(TestCase):
             self.assertEqual(Risk.objects.get(bksec_ticket_status_filter(state)).pk, state.value)
         result = MCPGetRiskOverview().request(top_n=1, include_view_counts=False, include_schema_definitions=False)
         self.assertNotIn("schema_definitions", result)
-        summary = result["summary"]
-        self.assertNotIn("view_counts", summary)
-        self.assertEqual(summary["total_risks"], 5)
-        self.assertEqual(summary["has_report_count"], 1)
-        self.assertEqual(summary["by_bksec_ticket_status"], dict.fromkeys(BkSecTicketStatus.values, 1))
-        self.assertEqual(
-            result["distributions"]["scenes"],
-            {
-                "total": 2,
-                "truncated": True,
-                "items": [{"id": self.scene.pk, "name": self.scene.name, "count": 4}],
-            },
-        )
+        self.assertEqual(result["summary"], {"total_risks": 5})
+        self.assertNotIn("distributions", result)
         result = MCPListRisks().request(
             bksec_ticket_statuses=["pushed_unknown", "push_failed"], fields=["bksec_ticket_status"]
         )
@@ -291,12 +263,6 @@ class TestRiskSearch(TestCase):
         self.assertEqual(mixed["strategy_event_fields"], [])
         self.assertEqual(result["strategy_event_fields"], [])
         self.assertEqual(result["summary"]["total_risks"], 0)
-        self.assertEqual(result["summary"]["has_report_count"], 0)
-        self.assertIsNone(result["summary"]["earliest_event_time"])
-        self.assertIsNone(result["summary"]["latest_event_time"])
-        self.assertEqual(result["summary"]["by_status"], dict.fromkeys(RiskDisplayStatus.values, 0))
-        for group in ("scenes", "strategies", "tags"):
-            self.assertEqual(result["distributions"][group], {"total": 0, "truncated": False, "items": []})
         self.iam.return_value = Q(pk__in=[])
         with mock.patch.object(ListRisk, "retrieve_via_bkbase") as retrieve:
             data = MCPListRisks().request(
