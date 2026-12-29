@@ -34,6 +34,23 @@ from services.web.risk.constants import (
 )
 
 
+class RiskStageTimingMetric(Metric):
+    """风险单阶段耗时统计：按策略、阶段聚合，只有同步延迟按同步方式分组。"""
+
+    documentation = "风险单阶段耗时分布（有效样本数 / P50 / P90 / P95）"
+    metric_fields = {
+        "risk_stage_duration_count": MetricField(documentation="统计期间内该阶段起止时间有效的样本数，每段计一次", unit="count"),
+        "risk_stage_duration_p50_seconds": MetricField(documentation="该阶段耗时的第 50 百分位数（P50）", unit="s"),
+        "risk_stage_duration_p90_seconds": MetricField(documentation="该阶段耗时的第 90 百分位数（P90）", unit="s"),
+        "risk_stage_duration_p95_seconds": MetricField(documentation="该阶段耗时的第 95 百分位数（P95）", unit="s"),
+    }
+    dimension_fields = {
+        "strategy_id": MetricDimension(documentation="产生风险单的策略 ID"),
+        "stage": MetricDimension(documentation="计时阶段：dispatch 表示从事件发生到完成派发"),
+        "sync_method": MetricDimension(documentation="同步方式：首次确认外部任务或工单结束的途径，非同步延迟阶段为空字符串"),
+    }
+
+
 class RiskEventProcessMetric(Metric):
     """风险事件处理结果计数：按策略、处理结果、失败原因聚合。"""
 

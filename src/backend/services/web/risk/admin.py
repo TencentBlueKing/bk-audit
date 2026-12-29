@@ -95,6 +95,7 @@ class RiskAdmin(admin.ModelAdmin):
         "confirmer_short",
         "operator_short",
         "event_time",
+        "dispatched_at",
         "status",
         "display_status",
         "current_operator_short",
@@ -113,6 +114,7 @@ class RiskAdmin(admin.ModelAdmin):
         "manual_synced",
         "auto_generate_report",
         "risk_level",
+        "dispatched_at",
         StrategyFilter,
     ]
     list_per_page = 50  # 减少每页数量以提升性能

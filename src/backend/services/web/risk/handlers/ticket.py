@@ -639,7 +639,8 @@ class NewRisk(RiskFlowBaseHandler):
         # 人工处理
         else:
             self.risk.status = RiskStatus.AWAIT_PROCESS
-        self.risk.save(update_fields=["status"])
+        self.risk.dispatched_at = timezone.now()
+        self.risk.save(update_fields=["status", "dispatched_at"])
 
 
 class CloseRisk(RiskFlowBaseHandler):

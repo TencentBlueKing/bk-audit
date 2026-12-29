@@ -30,6 +30,7 @@ from services.web.risk.observability import (
     RiskEventProcessMetric,
     build_invalid_reason,
 )
+from services.web.risk.utils.stage_timings import detail
 from services.web.scene.constants import ResourceVisibilityType
 from services.web.scene.models import ResourceBinding, ResourceBindingScene, Scene
 from services.web.strategy_v2.constants import StrategyStatusChoices
@@ -113,6 +114,7 @@ class RiskEventProcessMetricTests(TestCase):
         errors = {api_settings.NON_FIELD_ERRORS_KEY: ["bad"]}
         self.assertEqual(build_invalid_reason(errors), RiskEventDropReason.INVALID_EVENT.value)
 
+    @override_settings(ENABLE_PROCESS_RISK_TASK=True, ENABLE_MULTI_PROCESS_RISK=False)
     @mock.patch("core.monitor.report_metric_to_bk_monitor.delay")
     def test_new_risk_records_created(self, _delay_mock):
         self._create_running_strategy(193)
@@ -122,6 +124,7 @@ class RiskEventProcessMetricTests(TestCase):
 
         self.assertEqual(self._reported(), {("193", CREATED, ""): 1})
         self.assertEqual(Risk.objects.count(), 1)
+        self.assertIsNotNone(detail(Risk.objects.get().risk_id)[0].duration_seconds)
 
     @mock.patch("core.monitor.report_metric_to_bk_monitor.delay")
     def test_existing_risk_records_updated(self, _delay_mock):

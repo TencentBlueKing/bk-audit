@@ -161,6 +161,7 @@ class Risk(StrategyTagMixin, SoftDeleteModel):
     event_type = models.JSONField(EventMappingFields.EVENT_TYPE.description, null=True, blank=True, default=list)
     event_data = models.JSONField(EventMappingFields.EVENT_DATA.description, null=True, blank=True)
     event_time = models.DateTimeField(EventMappingFields.EVENT_TIME.description, db_index=True)
+    dispatched_at = models.DateTimeField(gettext_lazy("风险单进入处理流程时间"), null=True, blank=True, db_index=True)
     event_end_time = models.DateTimeField(
         EventMappingFields.EVENT_TIME.description, db_index=True, null=True, blank=True
     )

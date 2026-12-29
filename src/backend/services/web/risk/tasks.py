@@ -108,6 +108,7 @@ from services.web.risk.models import (
     Risk,
     TicketNode,
 )
+from services.web.risk.observability import RiskStageTimingMetric
 from services.web.risk.report import AIProvider
 from services.web.risk.report.markdown import render_ai_markdown
 from services.web.risk.report.markdown_extract import extract_markdown_report_body
@@ -120,6 +121,11 @@ from services.web.risk.utils import (
     apply_sops_status_to_node,
     get_retry_grace_remaining,
     resolve_sops_status_write_decision,
+)
+from services.web.risk.utils.stage_timings import (
+    day_start,
+    dispatch_candidates,
+    summarize_dispatch,
 )
 from services.web.strategy_v2.constants import StrategyType
 from services.web.strategy_v2.models import Strategy, StrategyRule
@@ -1721,6 +1727,61 @@ def refresh_auto_process_detail(node_id: str, retry: int = 0):
         return
     if next_retry is not None:
         _schedule_callback_detail_refresh(node_id, next_retry)
+
+
+@periodic_task(
+    run_every=crontab(minute=15, hour=0),
+    queue="risk",
+    time_limit=settings.DEFAULT_CACHE_LOCK_TIMEOUT,
+)
+@lock(lock_name="celery:report_risk_stage_timings")
+def report_risk_stage_timings():
+    """按策略汇总前一天完成的风险单阶段耗时并上报蓝鲸监控。"""
+    if not RiskStageTimingMetric().is_configured:
+        return
+    day = timezone.localdate() - datetime.timedelta(days=1)
+    start, stop = day_start(day), day_start(day + datetime.timedelta(days=1))
+    risks = dispatch_candidates(start, stop)
+    strategies = risks.order_by("strategy_id").values_list("strategy_id", flat=True).distinct()
+    for strategy_id in strategies:
+        rows = summarize_dispatch(risks, strategy_id)
+        records = [
+            {
+                "dimension": {
+                    "strategy_id": strategy_id,
+                    "stage": row["stage"],
+                    "sync_method": row.get("sync_method", ""),
+                },
+                "metrics": {
+                    "risk_stage_duration_count": row["count"],
+                    **{f"risk_stage_duration_{p}_seconds": row[p] for p in ("p50", "p90", "p95")},
+                },
+                "timestamp": int(stop.timestamp() * 1000) - 1,
+            }
+            for row in rows
+            if row["count"]
+        ]
+        if not records:
+            continue
+        metric = RiskStageTimingMetric(records=records)
+        for attempt in range(1, 4):
+            response = metric.report()
+            if (
+                isinstance(response, dict)
+                and response.get("results")
+                and all(
+                    item is not False and (not isinstance(item, dict) or item.get("result") is not False)
+                    for item in response["results"]
+                )
+            ):
+                break
+        else:
+            logger_celery.error(
+                "[ReportRiskStageTimings] metric report failed, day=%s, strategy_id=%s, attempts=%s",
+                day,
+                strategy_id,
+                attempt,
+            )
 
 
 @periodic_task(
