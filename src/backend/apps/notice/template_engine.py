@@ -265,7 +265,7 @@ def get_template(template_type: str, channel: str) -> dict:
         "body": template.get("body", ""),
         "source": source,
         "updated_by": override.updated_by if override else "",
-        "updated_at": override.updated_at if override else None,
+        "updated_at": _format_template_datetime(override.updated_at) if override else None,
     }
 
 
@@ -294,7 +294,7 @@ def list_platform_templates(template_type: Optional[str] = None, channel: Option
                         "body": override.body or "",
                         "source": "platform",
                         "updated_by": override.updated_by,
-                        "updated_at": override.updated_at,
+                        "updated_at": _format_template_datetime(override.updated_at),
                     }
                 )
                 continue
@@ -346,7 +346,7 @@ def save_platform_template(
         "body": override.body,
         "source": "platform",
         "updated_by": override.updated_by,
-        "updated_at": override.updated_at,
+        "updated_at": _format_template_datetime(override.updated_at),
     }
 
 
@@ -366,6 +366,17 @@ def restore_platform_template(template_type: str, channel: str) -> dict:
         "updated_by": "",
         "updated_at": None,
     }
+
+
+def _format_template_datetime(value) -> Optional[str]:
+    """格式化模板更新时间：本地时区、无时区后缀。"""
+    if not value:
+        return None
+    if isinstance(value, str):
+        return value
+    if timezone.is_naive(value):
+        value = timezone.make_aware(value)
+    return timezone.localtime(value).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _format_people(value) -> str:

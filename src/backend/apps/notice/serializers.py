@@ -446,7 +446,7 @@ class PlatformTemplateItemSerializer(serializers.Serializer):
     body = serializers.CharField(label=gettext_lazy("模板正文"), allow_blank=True)
     source = serializers.ChoiceField(label=gettext_lazy("模板来源"), choices=("builtin", "platform"))
     updated_by = serializers.CharField(label=gettext_lazy("最近更新人"), allow_blank=True, allow_null=True)
-    updated_at = serializers.DateTimeField(label=gettext_lazy("最近更新时间"), format="%Y-%m-%d %H:%M:%S", allow_null=True)
+    updated_at = serializers.CharField(label=gettext_lazy("最近更新时间"), allow_blank=True, allow_null=True)
 
 
 class UpdatePlatformTemplateBodySerializer(serializers.Serializer):
