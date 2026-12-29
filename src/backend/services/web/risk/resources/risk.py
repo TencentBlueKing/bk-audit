@@ -436,6 +436,10 @@ class MCPRetrieveRisk(RetrieveRiskAPIGW):
     name = gettext_lazy("获取风险详情(MCP)")
 
 
+class InvalidEventFilter(ValueError):
+    """候选策略中不存在指定的扩展字段或显示名。"""
+
+
 class ListRisk(RiskMeta):
     name = gettext_lazy("获取风险列表")
     RequestSerializer = ListRiskRequestSerializer
@@ -572,7 +576,7 @@ class ListRisk(RiskMeta):
         }
 
     def prepare_event_query(
-        self, queryset: QuerySet, event_filters: List[Dict[str, Any]]
+        self, queryset: QuerySet, event_filters: List[Dict[str, Any]], *, validate_fields: bool = False
     ) -> Tuple[QuerySet, Dict[int, Dict[str, Set[str]]]]:
         """按策略筛选事件字段，并返回本次查询分组去重所需的字段。"""
         # 基本字段无需匹配策略的扩展字段配置。
@@ -586,8 +590,8 @@ class ListRisk(RiskMeta):
             return queryset.none(), {}
 
         # 使用JSONField contains能力在数据库侧完成过滤，避免加载并解析所有配置
-        strategy_queryset = Strategy.objects.filter(strategy_id__in=strategy_ids)
-
+        candidates = Strategy.objects.filter(strategy_id__in=strategy_ids)
+        strategy_queryset = candidates
         for item in data_filter_items:
             field = item.get("field") or ""
             display_name = item.get("display_name")
@@ -596,12 +600,41 @@ class ListRisk(RiskMeta):
             )
 
         matched_strategy_ids = list(strategy_queryset.values_list("strategy_id", flat=True))
+        if validate_fields and (
+            not matched_strategy_ids or any(item["field"] == item["display_name"] for item in data_filter_items)
+        ):
+            # 仅在精确匹配为空或可能有旧配置缺显示名时检查目录。Web 保持原有精确匹配语义。
+            matched_strategy_ids = self._match_event_field_configs(candidates, data_filter_items)
         if not matched_strategy_ids:
             return queryset.none(), {}
 
         return queryset.filter(strategy_id__in=matched_strategy_ids), self._collect_duplicate_event_fields(
             matched_strategy_ids
         )
+
+    @staticmethod
+    def _match_event_field_configs(candidates: QuerySet, items: List[Dict[str, Any]]) -> List[int]:
+        required = {(item["field"], item["display_name"]) for item in items}
+        missing = required.copy()
+        matched = []
+        # 只读取包含任一请求字段的可见策略，区分字段无效与合法条件没有共同策略。
+        relevant = Q()
+        for name in {item["field"] for item in items}:
+            relevant |= Q(event_data_field_configs__contains=[{"field_name": name}])
+        rows = candidates.filter(relevant).values_list("strategy_id", "event_data_field_configs")
+        for strategy_id, configs in rows.iterator():
+            fields = {
+                (cfg["field_name"], cfg.get("display_name") or cfg["field_name"])
+                for cfg in configs or []
+                if cfg.get("field_name")
+            }
+            missing.difference_update(fields)
+            if required <= fields:
+                matched.append(strategy_id)
+        # 历史风险的策略可能已删除，缺少可校验的配置范围时沿用空结果。
+        if missing and candidates.exists():
+            raise InvalidEventFilter()
+        return matched
 
     def _collect_duplicate_event_fields(self, strategy_ids: Sequence[str]) -> Dict[int, Dict[str, Set[str]]]:
         duplicate_map: Dict[int, Dict[str, Set[str]]] = defaultdict(lambda: defaultdict(set))
@@ -1852,9 +1885,12 @@ class ListEventFieldsByStrategy(RiskMeta):
     many_response_data = True
 
     def perform_request(self, validated_request_data):
+        return self.list_fields(validated_request_data.get("strategy_ids"))
+
+    @staticmethod
+    def list_fields(strategy_ids, *, include_conflicts=False):
         from services.web.strategy_v2.serializers import merge_select_field_type
 
-        strategy_ids = validated_request_data.get("strategy_ids")
         if strategy_ids:
             strategies = Strategy.objects.filter(strategy_id__in=strategy_ids)
         else:
@@ -1890,9 +1926,10 @@ class ListEventFieldsByStrategy(RiskMeta):
                 "display_name": display_name,
                 "id": f"{display_name}:{field_name}",
                 "field_type": field_type,
+                **({"type": "event_data_field"} if field_name in basic_field_names else {}),
             }
             for (field_name, display_name), field_type in extended_field_types.items()
-            if field_name not in basic_field_names
+            if include_conflicts or field_name not in basic_field_names
         ]
         return basic_results + extended_results
 
