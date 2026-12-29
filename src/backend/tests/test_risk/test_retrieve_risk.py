@@ -22,7 +22,6 @@ from apps.permission.handlers.actions import ActionEnum
 from services.web.common.constants import ScopeType
 from services.web.databus.constants import (
     ASSET_RISK_BKBASE_RT_ID_KEY,
-    ASSET_RISK_RULE_READY_RT_ID_KEY,
     ASSET_STRATEGY_BKBASE_RT_ID_KEY,
     ASSET_STRATEGY_TAG_BKBASE_RT_ID_KEY,
     ASSET_TICKET_NODE_BKBASE_RT_ID_KEY,
@@ -34,6 +33,7 @@ from services.web.risk.constants import (
     RiskDisplayStatus,
     RiskStatus,
 )
+from services.web.risk.exceptions import RiskEventSceneConflict
 from services.web.risk.models import (
     ManualEvent,
     Risk,
@@ -49,6 +49,15 @@ from services.web.scene.models import Scene
 from services.web.strategy_v2.constants import RiskLevel
 from services.web.strategy_v2.models import Strategy
 from tests.base import TestCase
+
+
+def matched_row(risk: Risk) -> dict:
+    return {
+        "risk_id": risk.risk_id,
+        "strategy_id": risk.strategy_id,
+        "risk_level": risk.risk_level,
+        "dteventtimestamp": int(risk.event_time.timestamp() * 1000),
+    }
 
 
 def assert_hive_sql(testcase: TestCase, sql_statements: List[str]) -> None:
@@ -301,9 +310,7 @@ class TestListRiskResource(TestCase):
             sql_log.append(sql)
             if "COUNT" in sql.upper():
                 return {"list": [{"count": 1}]}
-            return {
-                "list": [{"risk_id": self.risk.risk_id, "strategy_id": self.risk.strategy_id, "risk_level": "high"}]
-            }
+            return {"list": [matched_row(self.risk)]}
 
         payload = {
             "event_filters": [
@@ -373,9 +380,7 @@ class TestListRiskResource(TestCase):
             print(sql)
             if "COUNT" in sql.upper():
                 return {"list": [{"count": 1}]}
-            return {
-                "list": [{"risk_id": self.risk.risk_id, "strategy_id": self.risk.strategy_id, "risk_level": "high"}]
-            }
+            return {"list": [matched_row(self.risk)]}
 
         # ListRisk（所有风险）仅用 IAM 权限，需 mock iam_risk_filter 以限定结果集
         iam_q = Q(risk_id=self.risk.risk_id)
@@ -414,44 +419,6 @@ class TestListRiskResource(TestCase):
         self.assertEqual(data["sql"], sql_log)
         assert_hive_sql(self, sql_log)
 
-    def test_asset_rule_readiness_applies_to_both_queries_only_for_current_table(self):
-        resource = ListRisk()
-        resource._get_bkbase_table_map()
-        filters = [{"field": "ip", "operator": "=", "value": "127.0.0.1"}]
-        risk_rt = self.bkbase_table_config[ASSET_RISK_BKBASE_RT_ID_KEY]
-        for ready_rt, event_filters, enabled in (
-            ("", filters, False),
-            (True, filters, False),
-            (f"{risk_rt}_other", filters, False),
-            (risk_rt, filters, True),
-            (f"{risk_rt}.doris", filters, True),
-            (risk_rt, [], False),
-        ):
-            with (
-                self.subTest(ready_rt=ready_rt, event_filters=event_filters),
-                mock.patch.object(resource, "_get_configured_table_name", return_value=ready_rt) as get_table,
-                mock.patch(
-                    "bk_resource.api.bk_base.query_sync",
-                    side_effect=[{"list": [{"count": 1}]}, {"list": [{"risk_id": self.risk.risk_id}]}],
-                ),
-            ):
-                _, _, statements = resource.retrieve_via_bkbase(
-                    base_queryset=Risk.objects.filter(pk=self.risk.pk),
-                    request=self._make_request(),
-                    order_fields=["risk_id"],
-                    event_filters=event_filters,
-                    prepend_unsynced=False,
-                )
-                if event_filters:
-                    get_table.assert_called_once_with(config_key=ASSET_RISK_RULE_READY_RT_ID_KEY, fallback="")
-                else:
-                    get_table.assert_not_called()
-                self.assertEqual(len(statements), 2)
-                for sql in statements:
-                    self.assertEqual("base_query.strategy_rule" in sql.replace("`", ""), enabled)
-                    self.assertEqual("other_risk.strategy_rule" in sql.replace("`", ""), enabled)
-                assert_hive_sql(self, statements)
-
     def test_list_risk_via_bkbase_with_event_filters(self):
         sql_log = []
 
@@ -460,9 +427,7 @@ class TestListRiskResource(TestCase):
             print(sql)
             if "COUNT" in sql.upper():
                 return {"list": [{"count": 1}]}
-            return {
-                "list": [{"risk_id": self.risk.risk_id, "strategy_id": self.risk.strategy_id, "risk_level": "high"}]
-            }
+            return {"list": [matched_row(self.risk)]}
 
         payload = {
             "title": "bkbase-title",
@@ -494,6 +459,8 @@ class TestListRiskResource(TestCase):
             self.assertIn("CASE WHEN base_query.status = 'closed'", sql)
             self.assertIn("UNIX_TIMESTAMP(CURRENT_TIMESTAMP())", sql)
             self.assertIn("other_risk.risk_id IS NULL", sql)
+            self.assertIn("other_risk.scene_id <> base_query.scene_id", sql)
+            self.assertNotIn("strategy_rule", sql)
         self.assertTrue(any("matched_event_src_base.thedate >=" in sql for sql in normalized_sql))
         self.assertFalse(any("base_query.thedate" in sql for sql in normalized_sql))
 
@@ -518,6 +485,7 @@ class TestListRiskResource(TestCase):
                         "risk_id": self.risk.risk_id,
                         "strategy_id": self.risk.strategy_id,
                         "raw_event_id": self.risk.raw_event_id,
+                        "dteventtimestamp": 1704067200000,
                         "__matched_event_data": json.dumps(matched_event),
                     }
                 ]
@@ -551,6 +519,26 @@ class TestListRiskResource(TestCase):
         self.assertEqual(results[0]["risk_id"], self.risk.risk_id)
         self.assertEqual(results[0]["event_data"], matched_event)
 
+    def test_list_rejects_cross_scene_event_missing_from_asset_snapshot(self):
+        Risk.objects.create(
+            risk_id="not-synced",
+            strategy=self.strategy,
+            raw_event_id=self.risk.raw_event_id,
+            scene_id=self.scene_id + 1,
+            event_time=self.risk.event_time,
+            event_end_time=self.risk.event_time,
+        )
+        row = {"risk_id": self.risk.pk, "dteventtimestamp": 1704067200000, "__matched_event_data": {"ip": "other"}}
+        with mock.patch("bk_resource.api.bk_base.query_sync", side_effect=[{"list": [{"count": 1}]}, {"list": [row]}]):
+            with self.assertRaises(RiskEventSceneConflict):
+                ListRisk().retrieve_via_bkbase(
+                    base_queryset=Risk.objects.filter(pk=self.risk.pk),
+                    request=self._make_request(),
+                    order_fields=["risk_id"],
+                    event_filters=[{"field": "ip", "operator": "=", "value": "other"}],
+                    prepend_unsynced=False,
+                )
+
     def test_list_risk_via_bkbase_dedupes_join_rows_before_pagination(self):
         sql_log = []
 
@@ -564,6 +552,7 @@ class TestListRiskResource(TestCase):
                         "risk_id": self.risk.risk_id,
                         "strategy_id": self.risk.strategy_id,
                         "raw_event_id": self.risk.raw_event_id,
+                        "dteventtimestamp": 1704067200000,
                         "__matched_event_data": json.dumps({"ip": "127.0.0.1"}),
                     }
                 ]
@@ -604,6 +593,7 @@ class TestListRiskResource(TestCase):
                         "strategy_id": self.risk.strategy_id,
                         "raw_event_id": self.risk.raw_event_id,
                         "__order_event_field": "192.168.0.1",
+                        "dteventtimestamp": 1704067200000,
                         "__matched_event_data": json.dumps({"ip": "192.168.0.1"}),
                     }
                 ]
@@ -640,9 +630,7 @@ class TestListRiskResource(TestCase):
             print(sql)
             if "COUNT" in sql.upper():
                 return {"list": [{"count": 1}]}
-            return {
-                "list": [{"risk_id": self.risk.risk_id, "strategy_id": self.risk.strategy_id, "risk_level": "high"}]
-            }
+            return {"list": [matched_row(self.risk)]}
 
         payload = {
             "title": "bkbase-title",
@@ -683,9 +671,7 @@ class TestListRiskResource(TestCase):
             print(sql)
             if "COUNT" in sql.upper():
                 return {"list": [{"count": 1}]}
-            return {
-                "list": [{"risk_id": self.risk.risk_id, "strategy_id": self.risk.strategy_id, "risk_level": "high"}]
-            }
+            return {"list": [matched_row(self.risk)]}
 
         payload = {
             "title": "bkbase-title",
@@ -748,9 +734,7 @@ class TestListRiskResource(TestCase):
             print(sql)
             if "COUNT" in sql.upper():
                 return {"list": [{"count": 1}]}
-            return {
-                "list": [{"risk_id": self.risk.risk_id, "strategy_id": self.risk.strategy_id, "risk_level": "high"}]
-            }
+            return {"list": [matched_row(self.risk)]}
 
         payload = {
             "title": "bkbase-title",
@@ -799,9 +783,7 @@ class TestListRiskResource(TestCase):
             print(sql)
             if "COUNT" in sql.upper():
                 return {"list": [{"count": 1}]}
-            return {
-                "list": [{"risk_id": self.risk.risk_id, "strategy_id": self.risk.strategy_id, "risk_level": "high"}]
-            }
+            return {"list": [matched_row(self.risk)]}
 
         payload = {
             "title": "bkbase-title",
@@ -843,9 +825,7 @@ class TestListRiskResource(TestCase):
             print(sql)
             if "COUNT" in sql.upper():
                 return {"list": [{"count": 1}]}
-            return {
-                "list": [{"risk_id": self.risk.risk_id, "strategy_id": self.risk.strategy_id, "risk_level": "high"}]
-            }
+            return {"list": [matched_row(self.risk)]}
 
         payload = {
             "title": "bkbase-title",
@@ -918,7 +898,7 @@ class TestListRiskResource(TestCase):
             print(sql)
             if "COUNT" in sql.upper():
                 return {"list": [{"count": 1}]}
-            return {"list": [{"risk_id": extra_risk.risk_id, "strategy_id": extra_risk.strategy_id}]}
+            return {"list": [matched_row(extra_risk)]}
 
         payload = {
             "risk_id": "",
@@ -978,7 +958,7 @@ class TestListRiskResource(TestCase):
             sql_log.append(sql)
             if "COUNT" in sql.upper():
                 return {"list": [{"count": 1}]}
-            return {"list": [{"risk_id": closed_risk.risk_id, "strategy_id": closed_risk.strategy_id}]}
+            return {"list": [matched_row(closed_risk)]}
 
         payload = {
             "status": RiskDisplayStatus.CLOSED,
@@ -1042,9 +1022,7 @@ class TestListRiskResource(TestCase):
             sql_log.append(sql)
             if "COUNT" in sql.upper():
                 return {"list": [{"count": 1}]}
-            return {
-                "list": [{"risk_id": self.risk.risk_id, "strategy_id": self.risk.strategy_id, "risk_level": "high"}]
-            }
+            return {"list": [matched_row(self.risk)]}
 
         # 逗号分隔传入多个 status
         payload = {
@@ -1084,9 +1062,7 @@ class TestListRiskResource(TestCase):
             sql_log.append(sql)
             if "COUNT" in sql.upper():
                 return {"list": [{"count": 1}]}
-            return {
-                "list": [{"risk_id": self.risk.risk_id, "strategy_id": self.risk.strategy_id, "risk_level": "high"}]
-            }
+            return {"list": [matched_row(self.risk)]}
 
         request_first = self._make_request({"page": 1, "page_size": 1})
         bkbase_payload = {
@@ -1110,9 +1086,7 @@ class TestListRiskResource(TestCase):
             sql_log_second.append(sql)
             if "COUNT" in sql.upper():
                 return {"list": [{"count": 1}]}
-            return {
-                "list": [{"risk_id": self.risk.risk_id, "strategy_id": self.risk.strategy_id, "risk_level": "high"}]
-            }
+            return {"list": [matched_row(self.risk)]}
 
         request_second = self._make_request({"page": 2, "page_size": 1})
         with mock.patch("bk_resource.api.bk_base.query_sync", side_effect=fake_query_sync_second):
@@ -1144,9 +1118,7 @@ class TestListRiskResource(TestCase):
             sql_log.append(sql)
             if "COUNT" in sql.upper():
                 return {"list": [{"count": 1}]}
-            return {
-                "list": [{"risk_id": self.risk.risk_id, "strategy_id": self.risk.strategy_id, "risk_level": "high"}]
-            }
+            return {"list": [matched_row(self.risk)]}
 
         payload = {
             "scope_type": ScopeType.SCENE,
@@ -1176,9 +1148,7 @@ class TestListRiskResource(TestCase):
             sql_log_second.append(sql)
             if "COUNT" in sql.upper():
                 return {"list": [{"count": 1}]}
-            return {
-                "list": [{"risk_id": self.risk.risk_id, "strategy_id": self.risk.strategy_id, "risk_level": "high"}]
-            }
+            return {"list": [matched_row(self.risk)]}
 
         with mock.patch("bk_resource.api.bk_base.query_sync", side_effect=fake_query_sync_second):
             data_second = self.resource.risk.list_risk(payload, _request=request_second)
@@ -1784,7 +1754,7 @@ class TestListMineAndNoticingRisk(TestCase):
             print(sql)
             if "COUNT" in sql.upper():
                 return {"list": [{"count": 1}]}
-            return {"list": [{"risk_id": self.risk_owned.risk_id, "strategy_id": self.strategy.strategy_id}]}
+            return {"list": [matched_row(self.risk_owned)]}
 
         with mock.patch("bk_resource.api.bk_base.query_sync", side_effect=fake_query_sync):
             response = ListMineRisk().request(
@@ -2756,7 +2726,7 @@ class TestListProcessedRisk(TestCase):
             sql_log.append(sql)
             if "COUNT" in sql.upper():
                 return {"list": [{"count": 1}]}
-            return {"list": [{"risk_id": "R-PAST", "strategy_id": self.strategy.strategy_id}]}
+            return {"list": [matched_row(self.risk_past)]}
 
         request = self._make_request()
         with mock.patch("bk_resource.api.bk_base.query_sync", side_effect=fake_query_sync):

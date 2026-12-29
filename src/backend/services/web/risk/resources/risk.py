@@ -77,7 +77,6 @@ from services.web.common.monitor import NL2RiskFilterFailedEvent
 from services.web.common.scope_permission import ScopeContext, ScopePermission
 from services.web.databus.constants import (
     ASSET_RISK_BKBASE_RT_ID_KEY,
-    ASSET_RISK_RULE_READY_RT_ID_KEY,
     ASSET_STRATEGY_BKBASE_RT_ID_KEY,
     ASSET_STRATEGY_TAG_BKBASE_RT_ID_KEY,
     ASSET_TICKET_NODE_BKBASE_RT_ID_KEY,
@@ -120,6 +119,7 @@ from services.web.risk.exceptions import (
     NL2RiskFilterServiceError,
 )
 from services.web.risk.handlers import EventHandler
+from services.web.risk.handlers.event_ownership import verify_event_scenes
 from services.web.risk.handlers.nl2riskfilter import (
     attach_datetime_origin,
     build_nl2risk_user_message,
@@ -692,13 +692,7 @@ class ListRisk(RiskMeta):
             thedate_range=thedate_range,
             table_name=self._get_risk_event_table_reference(expression_builder, table_map),
         )
-        # 补列与历史回填分阶段进行。只对确认就绪的风险表启用规则，计数和分页共用一次判断。
-        use_asset_rule = False
-        if resolver.requires_event_join():
-            ready_rt = self._get_configured_table_name(config_key=ASSET_RISK_RULE_READY_RT_ID_KEY, fallback="")
-            if isinstance(ready_rt, str) and ready_rt:
-                use_asset_rule = self._apply_storage_suffix(ready_rt) == table_map[Risk._meta.db_table]
-        assembler = FinalSelectAssembler(resolver, use_asset_rule=use_asset_rule)
+        assembler = FinalSelectAssembler(resolver)
         count_query_builder = BkBaseCountQueryBuilder(assembler)
         data_query_builder = BkBaseDataQueryBuilder(assembler)
         sql_runner = BkBaseSQLRunner(partial(bkbase_query.query_sync, scene="risk_list"))
@@ -736,7 +730,9 @@ class ListRisk(RiskMeta):
         risk_ids = manual_ids + [row["risk_id"] for row in risk_rows]
         paged_risks = self._load_page(self._build_risk_queryset(risk_ids), defer_fields)
 
-        BkBaseEventJoiner(self).attach_events(paged_risks, risk_rows)
+        if components.matched_event is not None:
+            verify_event_scenes(paged_risks, risk_rows)
+            BkBaseEventJoiner(self).attach_events(paged_risks, risk_rows)
 
         if getattr(page, "page", None):
             page.page.object_list = list(risk_ids)
