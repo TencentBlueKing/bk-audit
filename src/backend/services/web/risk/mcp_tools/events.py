@@ -20,10 +20,7 @@ from services.web.bkbase import query as bkbase_query
 from services.web.query.search_data import SearchDataParser
 from services.web.query.utils.es_search import reject_es_target_fields
 from services.web.risk.constants import EventMappingFields
-from services.web.risk.handlers.event_ownership import (
-    find_overlaps,
-    ownership_condition,
-)
+from services.web.risk.handlers.event_ownership import find_overlaps, scene_condition
 from services.web.risk.handlers.event_query import RiskEventDorisQueryService
 from services.web.risk.mcp_tools.base import (
     RiskBatchRequest,
@@ -102,7 +99,7 @@ class RiskEvent(BaseModel):
     event_time: str = Field(description="事件展示时间，优先使用关联查询的 dtEventTimeStamp，缺失时回退到事件原始时间")
     raw_event_id: str = Field(description="原始事件标识，可能跨风险复用，不能单独用于判断归属")
     strategy_id: int = Field(description="发现风险的策略 ID")
-    strategy_rule_id: int | None = Field(None, description="发现规则 ID，用于核对事件归属，历史记录可能为空")
+    strategy_rule_id: int | None = Field(None, description="事件命中的发现规则 ID，历史记录可能为空")
     event_source: str | None = Field(None, description="事件来源")
     event_type: str | list[str] | None = Field(None, description="事件类型，兼容历史单值和多值")
     operator: str | list[str] | None = Field(None, description="事件责任人")
@@ -136,22 +133,17 @@ def _validate_hit(source, risk, start, end, overlaps):
         timestamp = int(source["dtEventTimeStamp"])
     except (TypeError, ValueError) as exc:
         raise RiskQueryFailed() from exc
-    rule = source.get("strategy_rule_id")
     if (
         str(source["strategy_id"]) != str(risk.strategy_id)
         or source["raw_event_id"] != risk.raw_event_id
         or not event_millis(start) <= timestamp <= event_millis(end)
-        or (rule is not None and str(rule) != str(risk.strategy_rule_id))
-        or any(
-            first <= timestamp <= last and (not different_rules or rule is None)
-            for first, last, different_rules in overlaps
-        )
+        or any(first <= timestamp <= last for first, last in overlaps)
     ):
         raise RiskQueryFailed()
 
 
 def _bucket_sql(table, key, risk, start, end, overlaps, params):
-    # 同一策略和原始事件 ID 关单后可再次建单。保持精确归属，只允许明确匹配或无规则的历史事件。
+    # 同场景共享关联事件，按单限定毫秒窗口并排除跨场景重叠。
     service = RiskEventDorisQueryService
     filters = service._build_field_filters({"strategy_id": risk.strategy_id, "raw_event_id": risk.raw_event_id})
     builder = service.build_query(
@@ -163,7 +155,9 @@ def _bucket_sql(table, key, risk, start, end, overlaps, params):
         filters,
         service._build_ordering(""),
     )
-    builder.query = builder.query.where(ownership_condition(risk, overlaps))
+    condition = scene_condition(overlaps)
+    if condition is not None:
+        builder.query = builder.query.where(condition)
     # 桶编号来自服务端枚举。先独立排序分页，再合并，避免不同风险挤占彼此的页大小。
     return (
         f"SELECT {int(key)} AS risk_bucket, e.* FROM ({builder.build_data_sql()}) e",

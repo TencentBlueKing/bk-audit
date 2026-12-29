@@ -30,7 +30,13 @@ class TestRiskEventOwnership(EventOwnershipFixture, TestCase):
         super().setUp()
         Strategy.objects.create(strategy_id=7, strategy_name="ownership", namespace="demo")
         self.risk = Risk.objects.create(
-            risk_id="A", strategy_id=7, raw_event_id="raw", strategy_rule_id=1, event_time=at(10), event_end_time=at(20)
+            risk_id="A",
+            scene_id=1,
+            strategy_id=7,
+            raw_event_id="raw",
+            strategy_rule_id=1,
+            event_time=at(10),
+            event_end_time=at(20),
         )
         self.enterContext(patch.object(RiskEventDorisQueryService, "_get_event_table", return_value="risk_event"))
         self.enterContext(patch.object(RiskEventAggregateSqlBuilder, "get_rt_id", return_value="risk_event"))
@@ -80,10 +86,11 @@ class TestRiskEventOwnership(EventOwnershipFixture, TestCase):
         self.add_event("other", 35, 1)
         self.assert_events(["first"])
 
-    def add_competitor(self, rule, start=15, deleted=True):
-        self.add_risk("B", start, 40, rule=rule, deleted=deleted)
+    def add_competitor(self, rule, start=15, deleted=True, scene=2):
+        self.add_risk("B", start, 40, rule=rule, deleted=deleted, scene=scene)
         Risk.objects.create(
             risk_id="B",
+            scene_id=scene,
             strategy_id=7,
             raw_event_id="raw",
             strategy_rule_id=rule,
@@ -98,7 +105,7 @@ class TestRiskEventOwnership(EventOwnershipFixture, TestCase):
         self.add_event("own", 16, 1)
         self.add_event("ambiguous", 17, None)
         self.add_event("other", 18, 2)
-        self.assert_events(["own", "first"])
+        self.assert_events(["first"])
 
     def test_same_rule_overlap(self):
         self.add_competitor(1)
@@ -122,11 +129,11 @@ class TestRiskEventOwnership(EventOwnershipFixture, TestCase):
         self.add_event("ambiguous", 17, 1)
         self.assert_events([])
 
-    def test_only_explicit_rule_in_overlap_when_asset_is_ready(self):
-        self.add_competitor(2)
-        self.add_event("own", 17, 1)
-        self.assertEqual(self.read_page(use_asset_rule=False), (0, []))
-        self.assert_events(["own"])
+    def test_same_scene_shares_events_regardless_of_rule(self):
+        self.add_competitor(2, deleted=False, scene=1)
+        self.add_event("legacy", 16, None)
+        self.add_event("shared", 17, 2)
+        self.assert_events(["shared", "legacy"])
 
     def test_open_without_end(self):
         self.db.execute("UPDATE risk SET event_end_time=NULL,event_end_time_timestamp=NULL")
@@ -152,18 +159,17 @@ class TestRiskEventOwnership(EventOwnershipFixture, TestCase):
         with self.assertNumQueries(1):
             for aggregate in ("first", "latest", "count"):
                 sql = provider._build_sql("source", {"aggregate": aggregate})
-                self.assertIn("strategy_rule_id", sql)
+                self.assertNotIn("strategy_rule_id", sql)
 
     def test_exact_second_risk_does_not_claim_the_rest_of_that_second(self):
         self.add_event("own", 20, 1)
         self.add_event("after", 20, 1, ms=1)
         self.assert_events(["own"])
 
-    def test_primary_rule_absent_only_accepts_legacy_events(self):
+    def test_primary_rule_absent_does_not_restrict_events(self):
         self.db.execute("UPDATE risk SET strategy_rule=NULL")
-        self.orm_rules["A"] = None
         self.risk.strategy_rule_id = None
         self.risk.save()
         self.add_event("legacy", 12, None)
-        self.add_event("wrong", 13, 1)
-        self.assert_events(["legacy"])
+        self.add_event("explicit", 13, 1)
+        self.assert_events(["explicit", "legacy"])

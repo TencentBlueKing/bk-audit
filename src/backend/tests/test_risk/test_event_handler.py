@@ -300,6 +300,34 @@ class TestEventHandlerSearch(TestCase):
         with mock.patch.object(match.func.cls, "get_permissions", return_value=[]):
             return match.func(request, **match.kwargs).render()
 
+    def test_event_list_shares_same_scene_events_but_excludes_other_scenes(self):
+        self.risk.scene_id = 1
+        self.risk.strategy_rule_id = 11
+        self.risk.event_end_time = parse_log_time("2026-06-19 09:00:02")
+        self.risk.save(update_fields=["scene_id", "strategy_rule_id", "event_end_time"])
+        middle = parse_log_time("2026-06-19 09:00:01")
+        other = Risk.objects.create(
+            strategy=self.strategy,
+            raw_event_id=self.risk.raw_event_id,
+            strategy_rule_id=22,
+            scene_id=1,
+            event_time=middle,
+            event_end_time=middle,
+        )
+        self.doris.return_value = [{"list": []}, {"list": [{"count": 0}]}]
+        for scene_id in (1, 2, None):
+            with self.subTest(scene_id=scene_id):
+                other.scene_id = scene_id
+                other.save(update_fields=["scene_id"])
+                self.doris.reset_mock()
+                self.assertEqual(self.event_list("/api/v1/events/").status_code, 200)
+                queries = self.doris.call_args.args[0]
+                self.assertEqual(len(queries), 2)
+                for query in queries:
+                    sql = query["sql"]
+                    self.assertNotIn("strategy_rule_id", sql)
+                    self.assertEqual("1781830801000" in sql, scene_id != 1)
+
     def test_event_list_endpoints_keep_business_filters(self):
         for path in ("/api/v1/events/", "/api/v1/event_apigw/", "/api/v1/mcp_user/event/"):
             with self.subTest(path=path):

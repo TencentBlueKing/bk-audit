@@ -456,35 +456,25 @@ class TestMCPRiskEvents(TestCase):
         data = self.tool.request(risk_ids=["iam"])
         self.assertEqual(data["results"][0]["events"][0]["event_id"], "before")
         for (sql,) in self.batch_sql():
-            self.assertIn("strategy_rule_idisnull", sql)
-            self.assertIn("not", sql)
-            self.assertIn(f"dteventtimestamp>={millis(other.event_time)}", sql)
-            self.assertIn(f"dteventtimestamp<{millis(self.iam.event_end_time) + 1}", sql)
+            self.assertNotIn("strategy_rule_id", sql)
+            self.assertIn(f"dteventtimestamp<{millis(other.event_time)}", sql)
+            self.assertIn(f"dteventtimestamp>{millis(self.iam.event_end_time)}", sql)
         for timestamp in (millis(other.event_time), millis(self.iam.event_end_time)):
             hit = self.hit(self.iam, "ambiguous", dtEventTimeStamp=timestamp)
             self.query.return_value = response(**{"0": bucket(hit)})
             with self.subTest(timestamp=timestamp), self.assertRaises(RiskQueryFailed):
                 self.tool.request(risk_ids=["iam"])
 
-    def test_distinct_rules_allow_only_unambiguous_events_in_overlap(self):
-        Risk.objects.filter(pk=self.iam.pk).update(strategy_rule_id=11)
-        other = self.create_overlapping_risk(strategy_rule_id=22)
+    def test_same_scene_shares_events_even_when_rules_differ(self):
+        Risk.objects.filter(pk=self.iam.pk).update(strategy_rule_id=11, scene_id=1)
+        other = self.create_overlapping_risk(strategy_rule_id=22, scene_id=1)
         timestamp = millis(other.event_time)
-        own = self.hit(self.iam, "own", dtEventTimeStamp=timestamp, strategy_rule_id=11)
-        self.query.return_value = response(**{"0": bucket(own, self.hit(self.iam, "legacy"))})
-        data = self.tool.request(risk_ids=["iam"])
-        self.assertEqual([row["event_id"] for row in data["results"][0]["events"]], ["own", "legacy"])
-        for (sql,) in self.batch_sql():
-            self.assertIn("strategy_rule_idisnull", sql)
-            self.assertIn("strategy_rule_id=11", sql)
-            self.assertIn("not", sql)
-            self.assertIn(f"dteventtimestamp>={timestamp}", sql)
-            self.assertIn(f"dteventtimestamp<{millis(self.iam.event_end_time) + 1}", sql)
-        for extra in ({}, {"strategy_rule_id": 22}):
-            hit = self.hit(self.iam, "other", dtEventTimeStamp=timestamp, **extra)
-            self.query.return_value = response(**{"0": bucket(hit)})
-            with self.subTest(extra=extra), self.assertRaises(RiskQueryFailed):
-                self.tool.request(risk_ids=["iam"])
+        for rule in (None, 11, 22):
+            with self.subTest(rule=rule):
+                hit = self.hit(self.iam, "shared", dtEventTimeStamp=timestamp, strategy_rule_id=rule)
+                self.query.return_value = response(**{"0": bucket(hit)})
+                data = self.tool.request(risk_ids=["iam"])
+                self.assertEqual(data["results"][0]["events"][0]["event_id"], "shared")
 
     @override_settings(MCP_RISK_MAX_TOTAL_EVENT_WINDOW=12)
     def test_total_window_uses_distinct_ids_and_effective_per_risk_limit(self):

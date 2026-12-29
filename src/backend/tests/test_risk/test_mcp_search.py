@@ -309,7 +309,10 @@ class TestRiskSearch(TestCase):
         for pk in ("A", "B"):
             self.risk(pk, event_data={"port": 80}, event_evidence="large")
         filters = [{"field": "port", "display_name": "端口", "operator": "IN", "value": [443]}]
-        matches = [{"risk_id": pk, "__matched_event_data": {"port": 443}} for pk in ("A", "B")]
+        matches = [
+            {"risk_id": pk, "dteventtimestamp": int(self.now.timestamp() * 1000), "__matched_event_data": {"port": 443}}
+            for pk in ("A", "B")
+        ]
         for fields, event_filters, expected_port in (
             (["risk_id"], [], None),
             (["event_data"], [], 80),
