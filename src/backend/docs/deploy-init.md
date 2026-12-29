@@ -39,6 +39,16 @@ Chart MR 仅改三处（由 `init.mode: post-deploy` 控制，默认 `legacy` �
 
 发布后在发送通知的 Worker 中核对该变量。打开新邮件中的风险链接，确认域名正确，登录后进入对应租户的风险详情。已发邮件中的链接不会更新。
 
+## 系统接入的应用创建地址
+
+新装或升级时，逐实例核对「系统全局配置」（`GlobalMetaConfig`）。保留已有的有效地址。缺失时首屏返回空串，点击「去新建」会打开空白页。
+
+1. 在本环境开发者中心打开「创建应用」，复制实际 HTTPS 地址。
+2. 选择全局配置（`config_level=global`），归属 Key 填 `global`，配置 Key 填 `v3_system_create_url`。配置值填 JSON 字符串，保留双引号，例如 `"https://bkpaas.example.com/developer-center/app/create"`。
+3. 刷新审计页面，核对首屏 `third_party_system.v3_system_create_url`。点击「接入新系统 → 可访问客户端 → 去新建」，确认进入本环境的应用 ID 表单。
+
+回退时恢复原值。若本次首次新增该配置，只删除本次新增的记录。
+
 ## 多租户升级核对
 
 1. 前后端配套升级。若 Web 和 API 跨域，在后端 `BKAPP_CORS_ALLOWED_ORIGINS` 和 `BKAPP_CSRF_TRUSTED_ORIGINS` 均加入页面 Origin，例如 `https://audit.example.com`（不带路径或尾斜杠，多个用逗号分隔）。同源无需补。登录后检查页面加载和保存。
