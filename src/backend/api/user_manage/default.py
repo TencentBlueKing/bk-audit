@@ -42,6 +42,13 @@ class UserManageResource(AuditBkApiResource, abc.ABC):
         return USER_MANAGE_URL
 
 
+class BatchQueryUserDisplayInfo(UserManageResource):
+    TIMEOUT = 2
+    name = gettext_lazy("批量查询用户展示信息")
+    method = "GET"
+    action = "/api/v3/open/tenant/users/-/display_info/"
+
+
 class ListUsers(UserManageResource):
     name = gettext_lazy("获取用户列表")
     method = "GET"

@@ -24,6 +24,7 @@ from rest_framework.settings import api_settings
 from apps.meta.utils.saas import get_saas_url
 from apps.notice.builders.base import BUILD_RESPONSE_TYPE, Builder
 from apps.notice.models import NoticeButton, NoticeContent, NoticeContentConfig
+from apps.user_manage.display import format_users, user_display_names
 from core.sanitiers import HtmlEscapeSanitizer
 
 try:
@@ -81,6 +82,7 @@ class RiskBuilder(Builder):
         else:
             notice_contents = []
 
+        operators = self.risk.operator if isinstance(self.risk.operator, list) else []
         # 消息主要内容
         notice_contents.extend(
             [
@@ -101,7 +103,8 @@ class RiskBuilder(Builder):
                 NoticeContentConfig(
                     key=EventMappingFields.OPERATOR.field_name,
                     name=gettext("责任人"),
-                    value="; ".join(self.risk.operator if isinstance(self.risk.operator, list) else []) or "- -",
+                    value=format_users(operators, user_display_names(operators), "; ") or "- -",
+                    sanitizer=HtmlEscapeSanitizer(),
                 ),
                 NoticeContentConfig(
                     key=EventMappingFields.EVENT_TIME.field_name,

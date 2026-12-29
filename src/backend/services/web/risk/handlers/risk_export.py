@@ -19,6 +19,7 @@ from typing import Any, Dict, List
 
 from core.exporter.constants import ExportField
 from core.exporter.export import BaseXlsxFileExporter
+from services.web.risk.constants import RiskExportField
 
 
 class MultiSheetRiskExporterXlsx(BaseXlsxFileExporter):
@@ -72,8 +73,12 @@ class MultiSheetRiskExporterXlsx(BaseXlsxFileExporter):
             if not data_rows:
                 continue
 
-            raw_field_names = [field.raw_name for field in headers]
+            # 人员展示名可能包含公式或链接语法，显式按文本写入，其余列保留原格式。
+            user_fields = {RiskExportField.OPERATOR, RiskExportField.CURRENT_OPERATOR, RiskExportField.NOTICE_USERS}
+            writers = [
+                (field.raw_name, worksheet.write_string if field.raw_name in user_fields else worksheet.write)
+                for field in headers
+            ]
             for row_num, row_data in enumerate(data_rows, start=1):
-                # 按表头顺序提取数据
-                row_values = [str(row_data.get(raw_name, "")) for raw_name in raw_field_names]
-                worksheet.write_row(row_num, 0, row_values, self.text_fmt)
+                for col, (key, write) in enumerate(writers):
+                    write(row_num, col, str(row_data.get(key, "")), self.text_fmt)

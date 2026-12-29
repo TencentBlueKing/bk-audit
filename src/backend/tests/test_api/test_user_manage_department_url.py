@@ -19,6 +19,7 @@ from django.core.cache.backends.locmem import LocMemCache
 from django.test import override_settings
 
 from api.user_manage.default import (
+    BatchQueryUserDisplayInfo,
     ListDepartments,
     ListUserDepartments,
     ListUsers,
@@ -26,6 +27,7 @@ from api.user_manage.default import (
     RetrieveUser,
 )
 from apps.meta.resources import RetrieveUserResource
+from apps.user_manage.display import format_users, user_display_names
 from apps.user_manage.resources import RetrieveLeader
 from tests.base import TestCase
 
@@ -51,6 +53,48 @@ class UserManageDepartmentUrlTest(TestCase):
     两个资源均为 user_related=False 的缓存资源，缓存 key 不区分租户模式/登录态，用例统一走
     request.cacheless，避免多租户与单租户用例命中同一份 Redis 残留缓存。
     """
+
+    @override_settings(BKPAAS_MULTI_TENANT_MODE=True)
+    @mock.patch("requests.Session.get")
+    def test_display_batches(self, get):
+        get.side_effect = [
+            mock.Mock(
+                json=lambda: {
+                    "data": [{"bk_username": "u1", "display_name": "Alice"}, {"bk_username": "u2", "display_name": " "}]
+                }
+            ),
+            mock.Mock(json=lambda: {"data": []}),
+        ]
+        ids = [f"u{i}" for i in range(101)]
+        names = user_display_names(ids + ["u1", ""])
+        self.assertEqual(names, {"u1": "Alice"})
+        self.assertEqual(format_users(["u1", "u2", "u1"], names), "Alice,u2,Alice")
+        self.assertEqual(get.call_count, 2)
+        for call, batch in zip(get.call_args_list, [ids[:100], ids[100:]]):
+            self.assertTrue(call.args[0].endswith("/api/v3/open/tenant/users/-/display_info/"))
+            self.assertEqual(call.kwargs["timeout"], 2)
+            self.assertEqual(call.kwargs["params"], {"bk_usernames": ",".join(batch)})
+
+    @override_settings(BKPAAS_MULTI_TENANT_MODE=False)
+    @mock.patch("requests.Session.get")
+    def test_display_single_tenant(self, get):
+        self.assertEqual(user_display_names(["admin"]), {})
+        get.assert_not_called()
+
+    @override_settings(BKPAAS_MULTI_TENANT_MODE=True)
+    @mock.patch.object(BatchQueryUserDisplayInfo, "perform_request")
+    def test_display_lookup_failure(self, lookup):
+        lookup.side_effect = [[{"bk_username": "u1", "display_name": "Alice"}], TimeoutError()]
+        self.assertEqual(user_display_names([]), {})
+        self.assertEqual(user_display_names([f"u{i}" for i in range(201)]), {"u1": "Alice"})
+        self.assertEqual(lookup.call_count, 2)
+
+    @override_settings(BKPAAS_MULTI_TENANT_MODE=True)
+    @mock.patch("apps.user_manage.display.monotonic", side_effect=[0, 0, 6])
+    @mock.patch.object(BatchQueryUserDisplayInfo, "perform_request", return_value=[])
+    def test_display_lookup_budget(self, lookup, _clock):
+        self.assertEqual(user_display_names([f"u{i}" for i in range(201)]), {})
+        lookup.assert_called_once()
 
     def _mock_get(self, resource):
         """mock session.get，使 request.cacheless() 不发起真实网络请求，并捕获最终 URL 与 params。"""

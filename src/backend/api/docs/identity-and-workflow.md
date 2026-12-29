@@ -52,6 +52,8 @@
 
 **用户管理** · [接口定义](../user_manage/default.py)
 
+多租户：风险提醒和风险导出使用 GET `/api/v3/open/tenant/users/-/display_info/`，使用应用凭据和实例租户头，无需单独申请资源权限。每批最多 100 个去重后的 `bk_usernames`，未返回展示名时保留原标识。
+
 多租户：申请 `BKAPP_BK_USER_APIGW_NAME`（默认 `bk-user`）下 `prod` 环境的 3 个 P0 接口。均为 GET，使用应用凭据和当前实例租户头。仅在启用 BKVision 按组织架构授权时申请 P2。
 
 | 优先级 | 多租户路径 | 用途 |

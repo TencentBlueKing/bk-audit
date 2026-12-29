@@ -17,6 +17,7 @@ from rest_framework.settings import api_settings
 
 from apps.notice.models import NoticeContent, NoticeContentConfig
 from apps.notice.senders.mail import MailSender
+from apps.user_manage.display import format_users, user_display_names
 from core.exporter.constants import ExportField
 from core.utils.data import data2string, data_chunks
 from core.utils.time import ceil_to_second, mstimestamp_to_date_string
@@ -131,9 +132,16 @@ class RiskExportService:
 
         logger.info("[RiskExportService] build rows start username=%s total=%s", self.username, len(risks))
         bulk_resp = self._fetch_events(risks)
+        names = user_display_names(
+            user
+            for risk in risks
+            for users in (risk.operator, risk.current_operator, risk.notice_users)
+            if isinstance(users, list)
+            for user in users
+        )
         formatted_risks_by_strategy = defaultdict(list)
         for risk, resp in zip(risks, bulk_resp):
-            risk_basic_data = self._build_risk_basic_data(risk)
+            risk_basic_data = self._build_risk_basic_data(risk, names)
             events = resp["results"]
             if not events:
                 formatted_risks_by_strategy[risk.strategy.build_sheet_name()].append(risk_basic_data)
@@ -213,7 +221,7 @@ class RiskExportService:
             "page_size": settings.RISK_EXPORT_EVENT_LIMIT_PER_RISK,
         }
 
-    def _build_risk_basic_data(self, risk: Risk) -> dict:
+    def _build_risk_basic_data(self, risk: Risk, names: dict[str, str]) -> dict:
         """构造单条风险的基础字段。"""
 
         return {
@@ -234,9 +242,9 @@ class RiskExportService:
             RiskExportField.RISK_GUIDANCE: risk.risk_guidance,
             RiskExportField.STATUS: str(RiskDisplayStatus.get_label(risk.display_status)),
             RiskExportField.RULE_ID: risk.rule_id,
-            RiskExportField.OPERATOR: data2string(risk.operator),
-            RiskExportField.CURRENT_OPERATOR: data2string(risk.current_operator),
-            RiskExportField.NOTICE_USERS: data2string(risk.notice_users),
+            RiskExportField.OPERATOR: format_users(risk.operator, names),
+            RiskExportField.CURRENT_OPERATOR: format_users(risk.current_operator, names),
+            RiskExportField.NOTICE_USERS: format_users(risk.notice_users, names),
         }
 
     def send_mail(self, export_file: RiskExportFile, requested_at: str) -> dict:

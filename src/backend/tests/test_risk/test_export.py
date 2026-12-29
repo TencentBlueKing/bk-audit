@@ -27,6 +27,7 @@ from django.conf import settings
 from django.test import override_settings
 from rest_framework.response import Response
 
+from apps.notice.builders.risk import RiskBuilder
 from core.utils.time import mstimestamp_to_date_string
 from services.web.risk.constants import (
     RAW_EVENT_ID_REMARK,
@@ -150,6 +151,35 @@ class TestRiskExport(TestCase):
             {"results": [{"event_data": {"ip": "127.0.0.1"}}, {"event_data": {"ip": "192.168.1.1"}}]},
             {"results": []},
         ]
+
+    @override_settings(BKPAAS_MULTI_TENANT_MODE=True)
+    @mock.patch.object(RiskExportService, "_fetch_events", return_value=[{"results": []}])
+    @mock.patch("requests.Session.get")
+    def test_display_names_in_workbook(self, get, _events):
+        get.return_value.json.return_value = {"data": [{"bk_username": "admin", "display_name": "{=1+1}"}]}
+        service = RiskExportService("admin", [self.risk_1.risk_id], RiskViewType.ALL.value)
+        with service.build_export_file().file as stream:
+            sheet = openpyxl.load_workbook(io.BytesIO(stream.read())).active
+            cells = {header.value: cell for header, cell in zip(sheet[1], sheet[2])}
+            for field in (RiskExportField.OPERATOR, RiskExportField.CURRENT_OPERATOR):
+                self.assertEqual(cells[str(field.label)].value, "{=1+1}")
+                self.assertEqual(cells[str(field.label)].data_type, "s")
+            self.assertEqual(cells[str(RiskExportField.NOTICE_USERS.label)].value, "user_a")
+        get.assert_called_once()
+        self.assertEqual(get.call_args.kwargs["params"], {"bk_usernames": "admin,user_a"})
+
+    @override_settings(BKPAAS_MULTI_TENANT_MODE=True)
+    @mock.patch("apps.notice.builders.risk.get_saas_url", return_value="https://example.com")
+    @mock.patch("requests.Session.get")
+    def test_notice_display_without_changing_operator(self, get, _url):
+        get.return_value.json.return_value = {"data": [{"bk_username": "admin", "display_name": "Alice<T>"}]}
+        Risk.objects.filter(pk=self.risk_1.pk).update(event_content="sample")
+        for todo in (True, False):
+            log = mock.Mock(relate_id=self.risk_1.risk_id, agg_key=f"is_todo:{todo}")
+            builder = RiskBuilder(log, False, 1)
+            _, content, _, _ = builder.build_msg()
+            self.assertIn("Alice&lt;T&gt;", str(content))
+            self.assertEqual(builder.risk.operator, ["admin"])
 
     def test_risk_export_serializer_allows_async_limit(self):
         max_count = settings.RISK_EXPORT_ASYNC_MAX_COUNT
