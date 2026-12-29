@@ -37,6 +37,8 @@ from services.web.query.constants import SEARCH_MAX_LIMIT
 from services.web.query.utils.es_search import reject_es_target_fields
 from services.web.risk.constants import (
     RAW_EVENT_ID_REMARK,
+    RISK_STRATEGY_FIELD_GROUPS,
+    RISK_STRATEGY_SUMMARY_FIELDS,
     AnalyseReportStatus,
     AnalyseReportType,
     BkSecPushStatus,
@@ -505,7 +507,7 @@ class ListRiskBaseRequestSerializer(serializers.Serializer):
         allow_blank=True,
         required=False,
         help_text=gettext_lazy(
-            "风险状态：stand_by(录入中) / new(新) / await_deal(待处理) / "
+            "风险状态：stand_by(录入中) / new(新) / pending_confirm(待确认) / await_deal(待处理) / "
             "processing(处理中) / for_approve(自动处理审批中) / "
             "auto_process(套餐处理中) / closed(已关单)。"
             '\u201c待处理\u201d\u201c未处理\u201d→ await_deal（非 new）。'
@@ -583,7 +585,7 @@ class ListRiskBaseRequestSerializer(serializers.Serializer):
         label=gettext_lazy("关联事件字段筛选"),
         many=True,
         required=False,
-        help_text=gettext_lazy("关联事件字段筛选（结构见下）。" "先调用 list_event_fields_by_strategy_brief 获取可用字段，不要猜测字段名"),
+        help_text=gettext_lazy("关联事件字段筛选（结构见下）。" "请先查询对应策略的可用事件字段，不要猜测字段名"),
     )
     sort = serializers.ListField(
         child=serializers.CharField(),
@@ -1797,7 +1799,7 @@ class EventFieldWithVisibilitySerializer(EventFieldSerializer):
 
 class RetrieveRiskStrategyInfoResponseSerializer(serializers.ModelSerializer):
     # web 口径：保留策略配置的全部下钻工具并标注 is_visible/tool_name/tool_type；
-    # APIGW/MCP 口径置 False：剔除场景不可见工具的 drill 条目，不输出附加键
+    # 旧版 APIGW 置 False：剔除场景不可见工具的 drill 条目，不输出附加键
     keep_invisible_drill_tools = True
 
     scene_id = serializers.SerializerMethodField()
@@ -1830,18 +1832,7 @@ class RetrieveRiskStrategyInfoResponseSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Strategy
-        fields = [
-            "scene_id",
-            "strategy_name",
-            "strategy_type",
-            "risk_level",
-            "risk_hazard",
-            "risk_guidance",
-            "event_basic_field_configs",
-            "event_data_field_configs",
-            "event_evidence_field_configs",
-            "risk_meta_field_config",
-        ]
+        fields = ["scene_id", *RISK_STRATEGY_SUMMARY_FIELDS, *RISK_STRATEGY_FIELD_GROUPS]
 
     def get_scene_id(self, obj: Strategy) -> int | None:
         return get_strategy_scene_id(obj.strategy_id)
@@ -1870,12 +1861,7 @@ class RetrieveRiskStrategyInfoResponseSerializer(serializers.ModelSerializer):
                 if self.keep_invisible_drill_tools
                 else filter_drill_tools_by_scene
             )
-            for field_key in (
-                "event_basic_field_configs",
-                "event_data_field_configs",
-                "event_evidence_field_configs",
-                "risk_meta_field_config",
-            ):
+            for field_key in RISK_STRATEGY_FIELD_GROUPS:
                 data[field_key] = process_drill_configs(data.get(field_key) or [], risk_scene_id)
         return data
 
@@ -1921,12 +1907,7 @@ class RetrieveRiskStrategyInfoAPIGWResponseSerializer(RetrieveRiskStrategyInfoRe
         data = super().to_representation(instance)
         if not self.lite_mode:
             return data
-        for field_key in (
-            "event_basic_field_configs",
-            "event_data_field_configs",
-            "event_evidence_field_configs",
-            "risk_meta_field_config",
-        ):
+        for field_key in RISK_STRATEGY_FIELD_GROUPS:
             field_configs = data.get(field_key, [])
             # lite_mode 模式下：移除 enum_mappings，并过滤掉没有 drill_config 的字段
             filtered_configs = []

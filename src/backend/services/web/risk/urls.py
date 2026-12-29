@@ -25,6 +25,7 @@ from services.web.risk import mcp_views, views
 
 router = ResourceRouter()
 router.register_module(views)
+router.register("mcp_user/risks", mcp_views.MCPRiskAnalysisViewSet)
 router.register("mcp_user/risk", mcp_views.MCPUserRiskViewSet)
 router.register("mcp_user/event", mcp_views.MCPUserEventViewSet)
 router.register("mcp_user/analyse_report", mcp_views.MCPUserAnalyseReportViewSet)

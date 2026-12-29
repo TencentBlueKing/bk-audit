@@ -31,6 +31,7 @@ class HitAction(models.TextChoices):
 
 
 WHITELIST_NODE_ACTION = "WhitelistApply"
+WHITELIST_NODE_ACTION_LABEL = gettext_lazy("申请加白")
 STRATEGY_FIELDS = {"strategy_id", "strategy"}
 DELETABLE_STATUS = {
     WhitelistStatus.DISABLED,
