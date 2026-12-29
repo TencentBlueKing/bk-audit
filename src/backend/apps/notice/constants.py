@@ -195,6 +195,8 @@ NOTICE_CONVERGENCE_ITEM_LIMIT = 20
 NOTICE_CONVERGENCE_ITEM_LIST_MAX_LENGTH = 500
 # 收敛窗口 sending 状态超时时间（分钟）
 NOTICE_CONVERGENCE_SENDING_TIMEOUT_MINUTES = 5
+# 普通通知投递超时时间（分钟）：超过该时长仍未投递（schedule_at 为空）视为投递失败，触发补偿补投
+NOTICE_DISPATCH_TIMEOUT_MINUTES = 5
 
 
 class DeadlineStatus(TextChoices):

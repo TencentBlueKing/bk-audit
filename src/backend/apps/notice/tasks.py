@@ -26,6 +26,7 @@ from apps.notice.models import NoticeLogV2
 from apps.notice.send_service import (
     RetryableNoticeBatchError,
     process_notice_batch,
+    recover_stuck_notice_batches,
     settle_due_convergence_buckets,
 )
 from core.lock import lock
@@ -85,3 +86,10 @@ def send_notice_batch(self, log_ids=None, context=None, bucket_id=None):
 def settle_notice_convergence_buckets():
     """结算到期收敛窗口并恢复 sending 超时桶。"""
     return settle_due_convergence_buckets()
+
+
+@periodic_task(queue="notice", run_every=(crontab(minute="*")))
+@lock(lock_name="celery:recover_stuck_notice_batches")
+def recover_stuck_notice_batches_task():
+    """补偿投递失败/丢失的普通通知行，避免 delay 发布失败导致通知永远不发。"""
+    return recover_stuck_notice_batches()

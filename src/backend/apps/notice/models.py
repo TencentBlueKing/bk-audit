@@ -257,6 +257,9 @@ class NoticeLogV2(models.Model):
         gettext_lazy("收敛状态"), choices=ConvergeStatus.choices, max_length=16, default=ConvergeStatus.NORMAL.value
     )
     is_test = models.BooleanField(gettext_lazy("是否测试发送"), default=False)
+    # 发送任务抢占时间：send_notice_batch 处理前原子抢占，避免正常任务与补偿任务重复发送；
+    # 超时未完成（任务丢失/卡死）时补偿任务可重新抢占。历史行不主动回填。
+    claim_at = models.DateTimeField(gettext_lazy("发送抢占时间"), null=True, blank=True, db_index=True)
     # 幂等键哈希（明文键 sha256 后的 64 位十六进制）；旧行/非幂等行为 NULL
     dedup_key = models.CharField(gettext_lazy("幂等键"), max_length=64, null=True, blank=True, unique=True)
 

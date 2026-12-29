@@ -290,7 +290,9 @@ class StrategySerializer(serializers.Serializer):
             {field_name: gettext("%s[%s]不属于场景[%s]") % (resource_label, ",".join(sorted(resource_ids)), scene_id)}
         )
 
-    def _validate_notice_groups(self, field_name: str, group_ids: List[int], scene_id: int | None) -> None:
+    def _validate_notice_groups(
+        self, field_name: str, group_ids: List[int], scene_id: int | None, allow_email_only: bool = False
+    ) -> None:
         if scene_id is None or not group_ids:
             return
 
@@ -301,12 +303,14 @@ class StrategySerializer(serializers.Serializer):
         if missing_ids:
             self._raise_missing_resource_error(field_name, gettext("通知组"), list(missing_ids))
 
-        # 处理人/关注人/确认人等人员字段不能引用仅含邮箱的通知组（邮箱仅用于通知）
-        email_only_ids = [group_id for group_id, group in groups.items() if is_email_only_group(group.group_member)]
-        if email_only_ids:
-            raise serializers.ValidationError(
-                {field_name: gettext("通知组[%s]仅含邮箱成员，不能作为处理人/关注人/确认人引用") % ",".join(sorted(email_only_ids))}
-            )
+        # 处理人/关注人/确认人等人员字段不能引用仅含邮箱的通知组（邮箱仅用于通知）；
+        # 升级组（allow_email_only=True）属纯通知用途，允许纯邮箱组。
+        if not allow_email_only:
+            email_only_ids = [group_id for group_id, group in groups.items() if is_email_only_group(group.group_member)]
+            if email_only_ids:
+                raise serializers.ValidationError(
+                    {field_name: gettext("通知组[%s]仅含邮箱成员，不能作为处理人/关注人/确认人引用") % ",".join(sorted(email_only_ids))}
+                )
 
         bound_ids = {
             resource_id
@@ -320,6 +324,30 @@ class StrategySerializer(serializers.Serializer):
         invalid_ids = expected_ids - bound_ids
         if invalid_ids:
             self._raise_scene_mismatch_error(field_name, gettext("通知组"), list(invalid_ids), scene_id)
+
+    def _validate_escalation_user_group(self, field_name: str, config: dict, scene_id: int | None) -> None:
+        """校验时限配置中的升级用户组：存在 + 场景归属（允许纯邮箱组，升级为纯通知用途）。
+
+        仅当启用时限且启用升级时校验；升级组 ID 需为正整数（由 _check_positive_int 保证结构，
+        此处对非法值直接缺失提示，避免按字符串误查）。
+        """
+        if scene_id is None or not config:
+            return
+        if not config.get("enabled"):
+            return
+        escalation = config.get("escalation") or {}
+        if not escalation.get("enabled"):
+            return
+        group_id = escalation.get("user_group_id")
+        if group_id is None:
+            return
+        try:
+            group_id = int(group_id)
+        except (TypeError, ValueError):
+            raise serializers.ValidationError({field_name: gettext("升级用户组ID必须为正整数")})
+        if group_id <= 0:
+            raise serializers.ValidationError({field_name: gettext("升级用户组ID必须为正整数")})
+        self._validate_notice_groups(field_name, [group_id], scene_id, allow_email_only=True)
 
     @staticmethod
     def _iter_drill_tools(validated_request_data: dict):
@@ -1186,6 +1214,8 @@ class MultiRuleValidateMixin:
             # 规则级通知组（processor/follower）：存在性 + 场景归属校验
             notice_group_ids = list(set((rule.get("processor") or []) + (rule.get("follower") or [])))
             self._validate_notice_groups("rules", notice_group_ids, scene_id)
+            # 时限配置的升级用户组：存在性 + 场景归属（允许纯邮箱组）
+            self._validate_escalation_user_group("rules", rule.get("deadline_config") or {}, scene_id)
 
         # 行级配置（无聚合字段）时禁 having（having 无聚合字段可引用）
         if not aggregate_identities:
@@ -1251,6 +1281,10 @@ class MultiRuleValidateMixin:
                     set((rule.get("processor") or []) + (rule.get("follower") or []) + (rule.get("confirmer") or []))
                 )
                 self._validate_notice_groups("dispatch_rules", notice_group_ids, rule.get("target_scene_id"))
+                # 分派规则时限配置的升级用户组按目标场景校验（允许纯邮箱组）
+                self._validate_escalation_user_group(
+                    "dispatch_rules", rule.get("deadline_config") or {}, rule.get("target_scene_id")
+                )
             if default_count != 1:
                 raise serializers.ValidationError(gettext("全局策略必须且仅能有一条默认分派规则（conditions 为空）"))
             # 分派条件字段合法域校验（select 字段 / 直连字段词表）

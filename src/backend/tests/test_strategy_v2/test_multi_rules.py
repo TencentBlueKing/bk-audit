@@ -637,6 +637,72 @@ class CheckDispatchRulesTest(TestCase):
             self.mixin._check_dispatch_rules(attrs)
         self.assertIn("通知组", str(cm.exception))
 
+    def test_escalation_group_must_belong_to_target_scene(self):
+        """时限配置的升级用户组必须属于目标场景（切换场景后沿用旧组 ID 应被拒绝）"""
+        from apps.notice.models import NoticeGroup
+
+        other_group = NoticeGroup.objects.create(
+            group_name="escalation_other_scene_group",
+            group_member=["admin"],
+            notice_config=[{"msg_type": "mail"}],
+        )
+        BindingMetadataHelper.create_resource_binding(
+            resource_id=str(other_group.group_id),
+            resource_type=ResourceVisibilityType.NOTICE_GROUP,
+            scene_id=self.other_scene.scene_id,
+        )
+        attrs = {
+            "binding_type": BindingType.PLATFORM_BINDING,
+            "dispatch_rules": [
+                {
+                    "rule_name": "default",
+                    "conditions": {},
+                    "target_scene_id": self.scene.scene_id,
+                    "processor": [self.notice_group.group_id],
+                    "follower": [self.notice_group.group_id],
+                    "confirmer": [self.notice_group.group_id],
+                    "deadline_config": {
+                        "enabled": True,
+                        "escalation": {
+                            "enabled": True,
+                            "delay": 1,
+                            "unit": "day",
+                            "user_group_id": other_group.group_id,
+                        },
+                    },
+                },
+            ],
+        }
+        with self.assertRaises(serializers.ValidationError) as cm:
+            self.mixin._check_dispatch_rules(attrs)
+        self.assertIn("通知组", str(cm.exception))
+
+    def test_escalation_group_in_target_scene_accepted(self):
+        """升级用户组属于目标场景时应通过校验"""
+        attrs = {
+            "binding_type": BindingType.PLATFORM_BINDING,
+            "dispatch_rules": [
+                {
+                    "rule_name": "default",
+                    "conditions": {},
+                    "target_scene_id": self.scene.scene_id,
+                    "processor": [self.notice_group.group_id],
+                    "follower": [self.notice_group.group_id],
+                    "confirmer": [self.notice_group.group_id],
+                    "deadline_config": {
+                        "enabled": True,
+                        "escalation": {
+                            "enabled": True,
+                            "delay": 1,
+                            "unit": "day",
+                            "user_group_id": self.notice_group.group_id,
+                        },
+                    },
+                },
+            ],
+        }
+        self.assertEqual(self.mixin._check_dispatch_rules(attrs), attrs)
+
     def test_valid_dispatch_rules(self):
         """有效的分派规则配置"""
         attrs = {

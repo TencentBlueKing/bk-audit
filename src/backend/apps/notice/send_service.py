@@ -27,6 +27,7 @@ from typing import Any, List, Optional
 from blueapps.utils.logger import logger
 from django.conf import settings
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
@@ -36,6 +37,7 @@ from apps.notice.constants import (
     NOTICE_CONVERGENCE_ITEM_LIST_MAX_LENGTH,
     NOTICE_CONVERGENCE_LOG_ID_LIMIT,
     NOTICE_CONVERGENCE_SENDING_TIMEOUT_MINUTES,
+    NOTICE_DISPATCH_TIMEOUT_MINUTES,
     ConvergeBucketStatus,
     ConvergeStatus,
     EventType,
@@ -152,34 +154,60 @@ def _debug_json(debug_info: Any) -> str:
     return json.dumps(debug_info, ensure_ascii=False, default=str)
 
 
+def _try_claim_notice_log(log: NoticeLogV2, now=None) -> bool:
+    """原子抢占通知行：claim_at 为空或已超时的行才可抢占，返回是否抢占成功。
+
+    抢占成功后写 claim_at，避免正常任务与补偿任务同时处理同一行导致重复发送。
+    """
+    now = now or timezone.now()
+    timeout_before = now - timedelta(minutes=NOTICE_DISPATCH_TIMEOUT_MINUTES)
+    updated = (
+        NoticeLogV2.objects.filter(
+            id=log.id,
+            schedule_at__isnull=True,
+        )
+        .filter(Q(claim_at__isnull=True) | Q(claim_at__lte=timeout_before))
+        .update(claim_at=now)
+    )
+    return updated > 0
+
+
+def _release_notice_log(log: NoticeLogV2) -> None:
+    """清空抢占时间：发送完成（成功/最终失败）或重试前释放，允许补偿任务/下一次重试重新抢占。"""
+    NoticeLogV2.objects.filter(id=log.id, claim_at__isnull=False).update(claim_at=None)
+
+
 def mark_notice_success(log: NoticeLogV2, title: str, body: str, result: ChannelSendResult) -> None:
-    """回写发送成功结果。"""
+    """回写发送成功结果，并释放抢占。"""
     log.title = title
     log.content = body
     log.schedule_at = timezone.now()
     log.schedule_result = True
     log.debug_info = _debug_json(result.debug_info)
-    log.save(update_fields=["title", "content", "schedule_at", "schedule_result", "debug_info"])
+    log.claim_at = None
+    log.save(update_fields=["title", "content", "schedule_at", "schedule_result", "debug_info", "claim_at"])
 
 
 def mark_notice_failure(log: NoticeLogV2, title: str, body: str, result: ChannelSendResult) -> None:
-    """回写最终发送失败结果。"""
+    """回写最终发送失败结果，并释放抢占。"""
     log.title = title
     log.content = body
     log.schedule_at = timezone.now()
     log.schedule_result = False
     log.debug_info = _debug_json(result.debug_info)
-    log.save(update_fields=["title", "content", "schedule_at", "schedule_result", "debug_info"])
+    log.claim_at = None
+    log.save(update_fields=["title", "content", "schedule_at", "schedule_result", "debug_info", "claim_at"])
 
 
 def mark_notice_retry(log: NoticeLogV2, title: str, body: str, result: ChannelSendResult) -> None:
-    """回写临时失败及待重试接收人。"""
+    """回写临时失败及待重试接收人，并释放抢占（允许下一次重试重新抢占）。"""
     if result.failed_receivers:
         log.receivers = result.failed_receivers
     log.title = title
     log.content = body
     log.debug_info = _debug_json(result.debug_info)
-    log.save(update_fields=["receivers", "title", "content", "debug_info"])
+    log.claim_at = None
+    log.save(update_fields=["receivers", "title", "content", "debug_info", "claim_at"])
 
 
 def report_notice_send_failed_event(log: NoticeLogV2, result: ChannelSendResult) -> None:
@@ -257,6 +285,9 @@ def process_notice_batch(
     )
     results = []
     for log in logs:
+        # 原子抢占：claim_at 为空或超时的行才可处理；被正常任务/补偿任务占用则跳过，避免重复发送。
+        if not _try_claim_notice_log(log):
+            continue
         try:
             result, title, body = send_notice_log(log, context=context)
         except Exception as error:  # NOCC:broad-except(单条发送异常需落失败结果，不吞消息)
@@ -454,6 +485,42 @@ def _enqueue_notice_batch(log_ids: List[int], context: Optional[dict] = None, bu
         return
     log_ids = list(log_ids)
     transaction.on_commit(lambda: send_notice_batch.delay(log_ids=log_ids, context=context, bucket_id=bucket_id))
+
+
+def recover_stuck_notice_batches(now=None) -> int:
+    """补偿投递失败/丢失的普通通知行。
+
+    未命中收敛的普通通知通过 transaction.on_commit 投递 send_notice_batch；若 delay()
+    发布失败（队列不可用/连接异常），通知行已提交但任务未入队，且旧扫描器排除新事件行，
+    相同事件重放命中 dedup_key 也会跳过入队，导致该通知永远不发。
+
+    这里扫描「新链路普通行（event_type 非空、converge_status=normal、is_test=false）、
+    schedule_at 为空、创建超过超时阈值、且未被抢占或抢占已超时」的行，重新投递
+    send_notice_batch（不重走 emit_notice_event，避免重复推进催单计数/升级时间）。
+    实际发送由 process_notice_batch 内的原子抢占兜底，避免与正常任务重复发送。
+    返回补投的行数。
+    """
+    from apps.notice.tasks import send_notice_batch
+
+    now = now or timezone.now()
+    cutoff = now - timedelta(minutes=NOTICE_DISPATCH_TIMEOUT_MINUTES)
+    stuck_ids = list(
+        NoticeLogV2.objects.filter(
+            event_type__isnull=False,
+            converge_status=ConvergeStatus.NORMAL.value,
+            is_test=False,
+            schedule_at__isnull=True,
+            create_at__lte=cutoff,
+        )
+        .filter(Q(claim_at__isnull=True) | Q(claim_at__lte=cutoff))
+        .order_by("id")
+        .values_list("id", flat=True)
+    )
+    if not stuck_ids:
+        return 0
+    send_notice_batch.delay(log_ids=stuck_ids)
+    logger.info("[NoticeDispatchRecover] re-enqueued %s stuck normal logs ids=%s", len(stuck_ids), stuck_ids)
+    return len(stuck_ids)
 
 
 def _build_emit_dedup_key(

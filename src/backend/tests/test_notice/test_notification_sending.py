@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+import datetime
 from types import SimpleNamespace
 from unittest import mock
 
@@ -148,7 +149,7 @@ class SendServiceTests(SimpleTestCase):
                 "t",
                 "c",
             ),
-        ):
+        ), mock.patch("apps.notice.send_service._try_claim_notice_log", return_value=True):
             with self.assertRaises(RetryableNoticeBatchError):
                 process_notice_batch([1], retry_attempt=0, max_retries=3)
         self.assertEqual(log.receivers, ["bob"])
@@ -158,7 +159,9 @@ class SendServiceTests(SimpleTestCase):
         with self._batch_logs(log), mock.patch(
             "apps.notice.send_service.send_notice_log",
             return_value=(ChannelSendResult(success=True, debug_info=[{"ok": True}]), "t", "c"),
-        ), mock.patch("apps.notice.send_service._delete_bucket") as delete_bucket:
+        ), mock.patch("apps.notice.send_service._delete_bucket") as delete_bucket, mock.patch(
+            "apps.notice.send_service._try_claim_notice_log", return_value=True
+        ):
             result = process_notice_batch([1], bucket_id=88)
         self.assertTrue(result[0]["success"])
         self.assertTrue(log.schedule_result)
@@ -172,7 +175,9 @@ class SendServiceTests(SimpleTestCase):
             return_value=(ChannelSendResult(success=False, retryable=True, error="still failing"), "t", "c"),
         ), mock.patch("apps.notice.send_service.report_notice_send_failed_event") as report, mock.patch(
             "apps.notice.send_service._mark_bucket_failed"
-        ) as mark_failed:
+        ) as mark_failed, mock.patch(
+            "apps.notice.send_service._try_claim_notice_log", return_value=True
+        ):
             result = process_notice_batch([1], retry_attempt=3, max_retries=3, bucket_id=88)
         self.assertFalse(result[0]["success"])
         self.assertFalse(log.schedule_result)
@@ -211,6 +216,38 @@ class SendServiceTests(SimpleTestCase):
             fake_risk.dispatch_rule_id = None
             fake_risk.dispatch_rule = None
             self.assertIs(load_strategy_rule(log), strategy_rule)
+
+    def test_try_claim_success_when_not_claimed(self):
+        from apps.notice.send_service import _try_claim_notice_log
+
+        log = self._fake_log()
+        fake_qs = SimpleNamespace(
+            filter=lambda *a, **kw: fake_qs,
+            update=lambda **kw: 1,
+        )
+        with mock.patch("apps.notice.send_service.NoticeLogV2.objects", new=fake_qs):
+            self.assertTrue(_try_claim_notice_log(log, now=datetime.datetime(2024, 1, 1)))
+
+    def test_try_claim_fails_when_already_claimed(self):
+        from apps.notice.send_service import _try_claim_notice_log
+
+        log = self._fake_log()
+        fake_qs = SimpleNamespace(
+            filter=lambda *a, **kw: fake_qs,
+            update=lambda **kw: 0,
+        )
+        with mock.patch("apps.notice.send_service.NoticeLogV2.objects", new=fake_qs):
+            self.assertFalse(_try_claim_notice_log(log, now=datetime.datetime(2024, 1, 1)))
+
+    def test_process_batch_skips_unclaimed_log(self):
+        # 抢占失败（被其他任务占用）时，该行直接跳过，不发送也不推进状态
+        log = self._fake_log()
+        with self._batch_logs(log), mock.patch(
+            "apps.notice.send_service._try_claim_notice_log", return_value=False
+        ), mock.patch("apps.notice.send_service.send_notice_log") as send:
+            result = process_notice_batch([1])
+        self.assertEqual(result, [])
+        send.assert_not_called()
 
 
 class TestSendResourceTests(SimpleTestCase):
@@ -286,3 +323,33 @@ class TaskAndConfigTests(SimpleTestCase):
         from api.domains import BK_TOF_API_URL
 
         self.assertTrue(BK_TOF_API_URL.endswith("/component/compapi/tof"))
+
+    def test_recover_stuck_notice_batches_reenqueues_timed_out_normal_logs(self):
+        from apps.notice.send_service import recover_stuck_notice_batches
+
+        fake_qs = SimpleNamespace(
+            filter=lambda *a, **kw: fake_qs,
+            order_by=lambda *a: fake_qs,
+            values_list=lambda *a, **k: [11, 22],
+        )
+        with mock.patch("apps.notice.send_service.NoticeLogV2.objects", new=fake_qs), mock.patch(
+            "apps.notice.send_service.timezone.now", return_value=datetime.datetime(2024, 1, 1, 0, 0)
+        ), mock.patch("apps.notice.tasks.send_notice_batch.delay", return_value=None) as delay:
+            count = recover_stuck_notice_batches()
+        self.assertEqual(count, 2)
+        delay.assert_called_once_with(log_ids=[11, 22])
+
+    def test_recover_stuck_notice_batches_returns_zero_when_none(self):
+        from apps.notice.send_service import recover_stuck_notice_batches
+
+        fake_qs = SimpleNamespace(
+            filter=lambda *a, **kw: fake_qs,
+            order_by=lambda *a: fake_qs,
+            values_list=lambda *a, **k: [],
+        )
+        with mock.patch("apps.notice.send_service.NoticeLogV2.objects", new=fake_qs), mock.patch(
+            "apps.notice.send_service.timezone.now", return_value=datetime.datetime(2024, 1, 1, 0, 0)
+        ), mock.patch("apps.notice.tasks.send_notice_batch.delay", return_value=None) as delay:
+            count = recover_stuck_notice_batches()
+        self.assertEqual(count, 0)
+        delay.assert_not_called()
