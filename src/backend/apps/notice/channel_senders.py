@@ -19,7 +19,6 @@ to the current version of the project delivered to anyone in the future.
 # 新链路通知渠道发送适配：将已渲染内容发送到各渠道并统一返回发送结果。
 
 import hashlib
-import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List
 
@@ -208,24 +207,13 @@ def _send_wecom_group(receivers: List[Any], body: str) -> ChannelSendResult:
             debug_info.append({"error": "企业微信群通知未启用", "chat_id": chat_id})
             continue
         try:
-            for attempt in range(3):
-                try:
-                    ensure_wecom_sender_registered(bot_key)
-                    if attempt:
-                        # 发件人登记存在传播延迟，重试时注册后稍等再发送
-                        time.sleep(1)
-                    response = api.bk_cmsi.send_wecom_robot(
-                        sender=bot_key,
-                        group_receiver=[chat_id],
-                        type="markdown",
-                        markdown={"content": body or "", "at_short_name": False},
-                    )
-                    break
-                except Exception as error:
-                    if attempt < 2 and _is_wecom_sender_unregistered(error):
-                        _clear_sender_registration_cache(bot_key)
-                        continue
-                    raise
+            ensure_wecom_sender_registered(bot_key)
+            response = api.bk_cmsi.send_wecom_robot(
+                sender=bot_key,
+                group_receiver=[chat_id],
+                type="markdown",
+                markdown={"content": body or "", "at_short_name": False},
+            )
             debug_info.append(response)
         except Exception as error:  # NOCC:broad-except(群发送失败需逐群记录)
             message = _mask_error(error, [bot_key])
