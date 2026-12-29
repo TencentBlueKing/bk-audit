@@ -31,7 +31,7 @@ class CheckPermissionRequestSerializer(serializers.Serializer):
         return [action_id for action_id in value.split(",") if action_id]
 
     def validate_resources(self, value: str):
-        return [resource for resource in value.split(",") if resource]
+        return [resource.strip() for resource in (value or "").split(",") if resource.strip()]
 
 
 class CheckAnyPermissionRequestSerializer(serializers.Serializer):

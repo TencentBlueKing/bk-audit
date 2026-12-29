@@ -19,6 +19,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from django.test import override_settings
+from rest_framework.exceptions import ValidationError
 
 from apps.meta.models import System
 from apps.permission.handlers.actions import ActionEnum
@@ -35,6 +36,27 @@ from tests.test_permission.constants import (
 class PermissionTest(TestCase):
     def setUp(self) -> None:
         pass
+
+    @mock.patch("permission.resources.PermissionService")
+    def test_missing_scene_is_bad_request(self, service):
+        for params in ({}, {"resources": None}, {"resources": ""}, {"resources": " , , "}):
+            with self.subTest(params=params), self.assertRaises(ValidationError) as error:
+                self.resource.permission.check_permission.request(action_ids="create_notice_group_v2", **params)
+            self.assertEqual(error.exception.status_code, 400)
+            self.assertIn("resources", error.exception.detail)
+        with self.assertRaises(ValidationError):
+            self.resource.permission.get_apply_data.request(action_ids="create_notice_group_v2")
+        with self.assertRaises(ValidationError):
+            self.resource.permission.batch_is_allowed.request(action_ids=["create_notice_group_v2"], resources=[])
+        service.assert_not_called()
+
+    @mock.patch("permission.resources.PermissionService")
+    def test_resource_validation_preserves_permission_result(self, service):
+        service.return_value.is_allowed.return_value = False
+        for action, params in (("create_notice_group_v2", {"resources": "2"}), ("manage_global_setting", {})):
+            with self.subTest(action=action):
+                result = self.resource.permission.check_permission.request(action_ids=action, **params)
+                self.assertEqual(result, {action: False})
 
     @mock.patch("permission.resources.PermissionService", mock.Mock(return_value=PermissionMock()))
     def test_check_permission(self):

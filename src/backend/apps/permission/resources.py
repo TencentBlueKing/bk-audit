@@ -111,7 +111,9 @@ class GetApplyDataResource(IAM):
     RequestSerializer = GetApplyDataRequestSerializer
 
     def perform_request(self, validated_request_data: dict) -> any:
-        auth_info = AuthHandler.get_auth_info(validated_request_data["action_ids"], validated_request_data["resources"])
+        auth_info = AuthHandler.get_auth_info(
+            validated_request_data["action_ids"], validated_request_data.get("resources")
+        )
         action_ids = [action.get_action_id() for action in auth_info.actions]
         instances = [instance.to_json() for instance in auth_info.instances]
 

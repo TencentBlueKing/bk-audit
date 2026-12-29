@@ -18,12 +18,14 @@ to the current version of the project delivered to anyone in the future.
 
 from typing import List
 
+from django.utils.translation import gettext
+from rest_framework.exceptions import ValidationError
+
 from apps.permission.exceptions import (
     ActionNotExistError,
     ActionSystemConfuse,
     ResourceAttrTypeConfuse,
     ResourceAttrTypeNotExists,
-    ResourceNotExistError,
 )
 from apps.permission.handlers.actions import ActionMeta, get_action_by_id
 from apps.permission.handlers.resource_types import get_resource_by_id
@@ -75,7 +77,7 @@ class AuthHandler(object):
 
         # step 2: 构造资源信息
         if resource_type_id and not instance_ids:
-            raise ResourceNotExistError()
+            raise ValidationError({"resources": gettext("该操作必须提供资源ID")})
 
         # step 3: 不需要关联实例直接返回
         if not resource_type_id:
