@@ -86,8 +86,9 @@ class RiskTool(RiskMeta):
 
 
 class MCPGetRiskOverview(RiskTool):
-    """查看可见风险总数、视图计数、状态分布与筛选字典。等级分布另列未定级数量 unclassified_risk_level_count。
-    按需探索策略事件字段。零风险场景请查 mcp_list_audit_scenes。"""
+    """按首次发现时间统计可见风险总数，未传起止时间时默认近 6 个月，起点含、终点不含。
+    默认同时返回全部风险和四个个人视图计数，仅查当前视图可传 include_view_counts=false。
+    按需探索策略事件字段，查询列表时可复用 applied_filters 中的实际范围。"""
 
     name = "MCP 风险概览"
     query = staticmethod(overview.get_risk_overview)
