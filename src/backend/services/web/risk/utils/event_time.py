@@ -34,6 +34,13 @@ def risk_event_bounds(risk: Risk) -> tuple[int, int]:
     return event_millis(risk.event_time), event_millis(end) + 1
 
 
+def inclusive_event_end(end: datetime, raw_end: str) -> datetime:
+    """请求只传到秒时包含整个末秒。显式 .000 解析后也为整秒，需从原文识别。"""
+    if end.microsecond or re.search(r"\d{2}:?\d{2}:?\d{2}[.,]\d+", raw_end):
+        return end
+    return end.replace(microsecond=999999)
+
+
 def event_query_bounds(
     start_time: str, end_time: str, include_end_time: bool | str, risk: Risk | None
 ) -> tuple[int, int]:
@@ -45,14 +52,13 @@ def event_query_bounds(
         raise serializers.ValidationError(gettext("时间格式不合法。")) from exc
 
     start_ms = event_millis(start)
-    stop_ms = event_millis(end)
     inclusive = serializers.BooleanField().run_validation(include_end_time)
+    # 同一末秒内，起点可带毫秒，须先还原含上界的实际终点再判断空区间。
+    if inclusive:
+        end = inclusive_event_end(end, end_time)
     if start > end:
         return start_ms, start_ms
-    if inclusive:
-        # 只传到秒时包含整个末秒。显式 .000 仍要求精确到毫秒，解析后的 microsecond 无法区分。
-        precise = end.microsecond != 0 or re.search(r"\d{2}:?\d{2}:?\d{2}[.,]\d+", end_time)
-        stop_ms += 1 if precise else 1000
+    stop_ms = event_millis(end) + (1 if inclusive else 0)
 
     if risk is None:
         return start_ms, stop_ms
