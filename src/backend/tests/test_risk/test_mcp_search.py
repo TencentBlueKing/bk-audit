@@ -161,7 +161,7 @@ class TestRiskSearch(TestCase):
                     ids.extend(item["risk_id"] for item in result["items"])
                 self.assertEqual(ids, expected)
 
-    def test_ticket_states_and_overview_legacy_top_n(self):
+    def test_ticket_states_and_overview_count(self):
         other = Scene.objects.create(name="应用场景")
         states = [
             (BkSecPushStatus.NOT_PUSHED, True, BkSecTicketStatus.NOT_PUSHED),
@@ -180,7 +180,7 @@ class TestRiskSearch(TestCase):
             )
             self.assertEqual(resolve_bksec_ticket_status(push, finished), state)
             self.assertEqual(Risk.objects.get(bksec_ticket_status_filter(state)).pk, state.value)
-        result = MCPGetRiskOverview().request(top_n=1, include_view_counts=False, include_schema_definitions=False)
+        result = MCPGetRiskOverview().request(include_view_counts=False, include_schema_definitions=False)
         self.assertNotIn("schema_definitions", result)
         self.assertEqual(result["summary"], {"total_risks": 5})
         self.assertNotIn("distributions", result)

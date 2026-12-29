@@ -76,7 +76,7 @@ class TestRiskOverview(TestCase):
             with self.subTest(view=view):
                 with CaptureQueriesContext(connection) as queries:
                     result = MCPGetRiskOverview().request(
-                        view_type=view, include_view_counts=include, start_time=self.start, top_n=5
+                        view_type=view, include_view_counts=include, start_time=self.start
                     )
                 self.assertNotIn("distributions", result)
                 table = connection.ops.quote_name(Risk._meta.db_table)

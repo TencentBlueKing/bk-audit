@@ -43,11 +43,16 @@ class TestMCPAdapter(SimpleTestCase):
         source = body["event_filters"]["items"]["properties"]["type"]
         self.assertCountEqual(source["enum"], ["basic_event_field", "event_data_field"])
 
-        for path, option in (("details", "include_report_outline"), ("reports", "include_outline")):
-            request = sections["paths"][f"/mcp/risk/{path}/"]["post"]["parameters"][0]["schema"]
-            self.assertIs(request["properties"][option]["default"], False)
+        details = sections["paths"]["/mcp/risk/details/"]["post"]
+        self.assertNotIn("include_report_outline", details["parameters"][0]["schema"]["properties"])
+        reports = sections["paths"]["/mcp/risk/reports/"]["post"]
+        params = reports["parameters"][0]["schema"]["properties"]
+        self.assertEqual(set(params), {"risk_ids", "offset", "limit"})
+        self.assertEqual(params["offset"]["default"], 0)
+        self.assertEqual(params["limit"]["default"], 12000)
 
         overview = sections["paths"]["/mcp/risk/overview/"]["post"]
+        self.assertNotIn("top_n", overview["parameters"][0]["schema"]["properties"])
         response = overview["responses"]["200"]["schema"]["properties"]["data"]["properties"]
         self.assertNotIn("distributions", response)
         self.assertEqual(set(response["summary"]["properties"]), {"total_risks", "view_counts", "view_counts_note"})

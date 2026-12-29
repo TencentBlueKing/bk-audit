@@ -37,7 +37,6 @@ from services.web.strategy_v2.constants import RiskLevel
 
 class GetRiskOverviewRequest(RiskScope):
     include_view_counts: StrictBool = Field(default=True, description="同时统计全部风险和四个个人视图")
-    top_n: int = Field(default=20, strict=True, ge=0, description="已废弃，仅兼容旧请求，概览不再返回分组排行")
     include_event_fields_for_strategy_ids: list[PositiveID] = Field(
         default_factory=list, description="查询当前范围内指定策略可用的事件检索字段"
     )
