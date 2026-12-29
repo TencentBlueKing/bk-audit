@@ -89,7 +89,7 @@ class RiskDetail(BaseModel):
     strategy_name: str | None = Field(description="策略名称，风险关联策略已删除或缺失时为空")
     strategy_available: bool = Field(description="是否有可展示的风险策略摘要")
     strategy_deleted: bool = Field(description="关联策略是否已标记删除，找不到策略时为 false")
-    strategy_rule_id: int | None = Field(description="发现规则 ID，用于核对事件归属，历史记录可能为空")
+    strategy_rule_id: int | None = Field(description="风险记录的发现规则 ID，历史记录可能为空，不用于筛选关联事件")
     scene_id: int | None = Field(description="风险记录的归属场景 ID，历史风险可能为空")
     scene_name: str | None = Field(description="归属场景名称，场景缺失时为空")
     tags: list[RiskTag] = Field(description="关联策略的标签，独立于风险标记 risk_label")

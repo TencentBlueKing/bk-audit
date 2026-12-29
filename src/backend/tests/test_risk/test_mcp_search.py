@@ -38,6 +38,7 @@ from services.web.risk.constants import (
     bksec_ticket_status_filter,
     resolve_bksec_ticket_status,
 )
+from services.web.risk.exceptions import RiskEventSceneConflict
 from services.web.risk.mcp_tools.exceptions import RiskQueryFailed
 from services.web.risk.mcp_tools.overview import GetRiskOverviewRequest
 from services.web.risk.mcp_tools.search import ListRisksRequest
@@ -339,12 +340,40 @@ class TestRiskSearch(TestCase):
         self.risk("revoked")
         self.iam.return_value = Q(risk_id="A")
         filters = [{"field": "port", "display_name": "端口", "operator": "=", "value": 80}]
+        # 命中时间合法才能通过场景检查，进入原始页和当前权限复核。
+        timestamp = int(self.now.timestamp() * 1000)
         for ids in (["missing"], ["A", "missing"], ["A", "revoked"]):
-            matches = [{"risk_id": pk} for pk in ids]
+            matches = [{"risk_id": pk, "dteventtimestamp": timestamp} for pk in ids]
             with self.subTest(ids=ids), mock.patch(
                 "bk_resource.api.bk_base.query_sync", side_effect=[{"list": [{"count": len(ids)}]}, {"list": matches}]
-            ), self.assertRaises(RiskQueryFailed):
+            ), self.assertRaises(RiskQueryFailed) as error:
                 MCPListRisks().request(fields=["risk_id"], event_filters=filters)
+            self.assertIsInstance(error.exception.__cause__, RuntimeError)
+            self.assertEqual(str(error.exception.__cause__), "关联事件与当前风险可见范围不一致")
+
+    def test_event_page_checks_hit_time_and_scene_before_returning_rows(self):
+        risk = self.risk("A")
+        filters = [{"field": "port", "display_name": "端口", "operator": "=", "value": 80}]
+        hit = {"risk_id": risk.pk, "dteventtimestamp": int(self.now.timestamp() * 1000)}
+
+        def query(row):
+            with mock.patch(
+                "bk_resource.api.bk_base.query_sync", side_effect=[{"list": [{"count": 1}]}, {"list": [row]}]
+            ):
+                return MCPListRisks().request(fields=["risk_id"], event_filters=filters)
+
+        with self.assertRaises(RiskQueryFailed) as missing_time:
+            query({"risk_id": risk.pk})
+        self.assertIsInstance(missing_time.exception.__cause__, RiskEventSceneConflict)
+
+        other = self.risk("B")
+        Risk.objects.filter(pk=other.pk).update(raw_event_id=risk.raw_event_id)
+        self.assertEqual(query(hit)["items"], [{"risk_id": risk.pk}])
+        for scene_id in (Scene.objects.create(name="其他场景").pk, None):
+            Risk.objects.filter(pk=other.pk).update(scene_id=scene_id)
+            with self.subTest(scene_id=scene_id), self.assertRaises(RiskQueryFailed) as conflict:
+                query(hit)
+            self.assertIsInstance(conflict.exception.__cause__, RiskEventSceneConflict)
 
     def test_event_fields_and_bkbase(self):
         self.risk("A")
