@@ -110,6 +110,17 @@ def resolve_wecom_bot_key(value: str = "") -> str:
     return str(getattr(settings, "OFFICIAL_WECOM_BOT_KEY", "") or "").strip()
 
 
+def is_official_bot_key(value: str = "") -> bool:
+    """判断机器人 Key 是否为官方默认 Key（用于回显给前端标识「使用官方默认机器人」）。"""
+    from django.conf import settings
+
+    official = str(getattr(settings, "OFFICIAL_WECOM_BOT_KEY", "") or "").strip()
+    if not official:
+        return False
+    bot_key = str(value or "").strip()
+    return bool(bot_key) and bot_key == official
+
+
 def encrypt_bot_key(value: str) -> str:
     if not value:
         return ""
