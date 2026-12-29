@@ -19,6 +19,7 @@ to the current version of the project delivered to anyone in the future.
 # 新链路通知渠道发送适配：将已渲染内容发送到各渠道并统一返回发送结果。
 
 import hashlib
+import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List
 
@@ -111,6 +112,20 @@ def _registration_cache_keys(bot_key: str) -> tuple:
     )
 
 
+def _is_wecom_sender_unregistered(error: Exception) -> bool:
+    """判断是否为企微群机器人发件人未登记错误。"""
+    message = str(error)
+    result = getattr(error, "result", None)
+    if isinstance(result, dict):
+        message = f"{message} {result}"
+    return "10026" in message or "发送人未登记" in message
+
+
+def _clear_sender_registration_cache(bot_key: str) -> None:
+    registered_key, _ = _registration_cache_keys(bot_key)
+    cache.delete(registered_key)
+
+
 def ensure_wecom_sender_registered(bot_key: str) -> None:
     """确保企微群机器人只注册一次。"""
     registered_key, lock_key = _registration_cache_keys(bot_key)
@@ -193,13 +208,22 @@ def _send_wecom_group(receivers: List[Any], body: str) -> ChannelSendResult:
             debug_info.append({"error": "企业微信群通知未启用", "chat_id": chat_id})
             continue
         try:
-            ensure_wecom_sender_registered(bot_key)
-            response = api.bk_cmsi.send_wecom_robot(
-                sender=bot_key,
-                group_receiver=[chat_id],
-                type="markdown",
-                markdown={"content": body or "", "at_short_name": False},
-            )
+            for attempt in range(3):
+                try:
+                    ensure_wecom_sender_registered(bot_key)
+                    response = api.bk_cmsi.send_wecom_robot(
+                        sender=bot_key,
+                        group_receiver=[chat_id],
+                        type="markdown",
+                        markdown={"content": body or "", "at_short_name": False},
+                    )
+                    break
+                except Exception as error:
+                    if attempt < 2 and _is_wecom_sender_unregistered(error):
+                        _clear_sender_registration_cache(bot_key)
+                        time.sleep(1)
+                        continue
+                    raise
             debug_info.append(response)
         except Exception as error:  # NOCC:broad-except(群发送失败需逐群记录)
             message = _mask_error(error, [bot_key])
