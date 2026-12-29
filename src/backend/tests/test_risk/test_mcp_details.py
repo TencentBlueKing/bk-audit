@@ -16,7 +16,7 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
-from unittest.mock import patch
+from unittest.mock import PropertyMock, patch
 
 from django.db import connection
 from django.db.models import Q
@@ -203,13 +203,51 @@ class TestMCPRiskDetails(TestCase):
         node = TicketNode(action="ForApprove", process_result={"status": {"approve_result": False, "ticket_url": "内部"}})
         self.assertEqual(extract_ticket_node_summary(node), {"approve_result": False})
 
-    def test_reports_outline_and_character_slices(self):
+    @patch("services.web.risk.mcp_tools.reports.report_outline", side_effect=AssertionError)
+    def test_default_report_reads_preserve_raw_characters(self, parse_outline):
+        originals = {"first": "<h1>中文😀</h1>\r\nEnglish", "second": "# 标题\r\n正文", "empty": ""}
+        for risk_id, content in originals.items():
+            risk = self.risk if risk_id == "first" else self.create_risk(risk_id)
+            RiskReport.objects.create(risk=risk, content=content)
+
+        with patch.object(RiskReport, "content", new_callable=PropertyMock, side_effect=AssertionError):
+            details = MCPGetRiskDetails().request(risk_ids=list(originals))["items"]
+        self.assertEqual(len(details), len(originals))
+        for detail in details:
+            summary = detail["report_summary"]
+            self.assertTrue(summary["has_report"])
+            self.assertEqual(summary["total_length"], len(originals[detail["risk_id"]]))
+            self.assertEqual(summary["outline"], [])
+            self.assertNotIn("content", summary)
+
+        pages = MCPGetRiskReports().request(risk_ids=list(originals), limit=2)["items"]
+        self.assertEqual(len(pages), len(originals))
+        for page in pages:
+            risk_id = page["risk_id"]
+            original = originals[risk_id]
+            self.assertEqual(page["content"], original[:2])
+            self.assertEqual(page["total_length"], len(original))
+            self.assertEqual(page["returned_length"], len(original[:2]))
+            self.assertEqual(page["outline"], [])
+            self.assertEqual(page["truncated"], bool(original))
+            self.assertEqual(page["next_offset"], 2 if original else None)
+            if original:
+                rest = MCPGetRiskReports().request(risk_ids=[risk_id], offset=page["next_offset"], limit=0)["items"][0]
+                self.assertEqual(page["content"] + rest["content"], original)
+                self.assertFalse(rest["truncated"])
+                self.assertIsNone(rest["next_offset"])
+        end = MCPGetRiskReports().request(risk_ids=["first"], offset=len(originals["first"]))["items"][0]
+        self.assertEqual(end["content"], "")
+        self.assertIsNone(end["next_offset"])
+        parse_outline.assert_not_called()
+
+    def test_legacy_markdown_outline_and_character_slices(self):
         self.create_risk("second")
         body = "# 摘要\r\n" + "字" * 12000 + "\n````py\n# 伪标题\n```\n# 仍在代码内\n````\n~~~\n# 伪标题\n~~~\n"
         ending = "## 结论 ##\n正文"
         RiskReport.objects.create(risk=self.risk, content=body + ending)
         self.locks.return_value = {RISK_RENDER_LOCK_KEY.format(risk_id="second"): "running"}
-        page, missing = MCPGetRiskReports().request(risk_ids=["first", "second"])["items"]
+        page, missing = MCPGetRiskReports().request(risk_ids=["first", "second"], include_outline=True)["items"]
         self.assertEqual(page["content"], body[:12000])
         self.assertEqual(page["next_offset"], 12000)
         self.assertTrue(page["truncated"])
@@ -227,7 +265,7 @@ class TestMCPRiskDetails(TestCase):
         self.assertEqual(page["content"] + rest["content"], body + ending)
         self.assertFalse(rest["truncated"])
         self.assertIsNone(rest["next_offset"])
-        detail = MCPGetRiskDetails().request(risk_ids=["first"])["items"][0]
+        detail = MCPGetRiskDetails().request(risk_ids=["first"], include_report_outline=True)["items"][0]
         self.assertEqual(detail["report_summary"]["outline"], page["outline"])
         self.assertNotIn("content", detail["report_summary"])
         summary = MCPGetRiskDetails().request(risk_ids=["first"], include_report_outline=False)["items"][0][

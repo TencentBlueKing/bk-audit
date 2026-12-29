@@ -40,6 +40,18 @@ class TestMCPAdapter(SimpleTestCase):
         self.assertNotIn("enum", body["fields"]["items"])
         self.assertIn("服务端严格校验", body["event_filters"]["items"]["properties"]["value"]["description"])
 
+        source = body["event_filters"]["items"]["properties"]["type"]
+        self.assertCountEqual(source["enum"], ["basic_event_field", "event_data_field"])
+
+        for path, option in (("details", "include_report_outline"), ("reports", "include_outline")):
+            request = sections["paths"][f"/mcp/risk/{path}/"]["post"]["parameters"][0]["schema"]
+            self.assertIs(request["properties"][option]["default"], False)
+
+        overview = sections["paths"]["/mcp/risk/overview/"]["post"]
+        response = overview["responses"]["200"]["schema"]["properties"]["data"]["properties"]
+        self.assertNotIn("distributions", response)
+        self.assertEqual(set(response["summary"]["properties"]), {"total_risks", "view_counts", "view_counts_note"})
+
     def test_scene_and_risk_fields_have_descriptions(self):
         """检查生成结果，避免只给外层参数写说明而遗漏嵌套字段。"""
 

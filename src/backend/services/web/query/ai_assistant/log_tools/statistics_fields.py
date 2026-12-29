@@ -39,11 +39,10 @@ class StatisticsFieldSQL:
     def source_columns(self, builder) -> list[str]:
         """从原列直接读取类型及整数/浮点/文本，禁止先用显示文本重建数字。"""
         p = self.prefix
-        root = builder.get_pypika_field(self.field.raw_name).get_sql(quote_char="`")
         if self.field.keys:
+            root = builder.get_json_root(self.field.raw_name).get_sql(quote_char="`")
             path = DorisJsonTypeExtractFunction.json_path_term(self.field.keys).get_sql()
-            # BKBase 的 JSON 函数也支持 VARIANT；按路径读取实际类型，
-            # 不依赖高版本 VARIANT_TYPE，也避免 VARIANT 布尔 CAST 变成 0/1。
+            # 按路径读取实际类型，不依赖高版本 VARIANT_TYPE。
             kind = f"LOWER(JSON_TYPE({root},{path}))"
             integer = f"CASE WHEN {kind} IN {INTEGER_KINDS} THEN JSON_EXTRACT_LARGEINT({root},{path}) END"
             double = f"CASE WHEN {kind} IN {FLOAT_KINDS} THEN JSON_EXTRACT_DOUBLE({root},{path}) END"
@@ -54,6 +53,7 @@ class StatisticsFieldSQL:
                 f"ELSE {text} END"
             )
         else:
+            root = builder.get_pypika_field(self.field.raw_name).get_sql(quote_char="`")
             declared = AGGREGATION_STANDARD_FIELD_TYPES.get(self.field.raw_name)
             if declared in {"int", "long", "timestamp"}:
                 kind = f"CASE WHEN {root} IS NOT NULL THEN 'bigint' END"

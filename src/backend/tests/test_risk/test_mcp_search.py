@@ -39,12 +39,12 @@ from services.web.risk.constants import (
     resolve_bksec_ticket_status,
 )
 from services.web.risk.exceptions import RiskEventSceneConflict
-from services.web.risk.mcp_tools.exceptions import RiskQueryFailed
+from services.web.risk.mcp_tools.exceptions import InvalidRiskQuery, RiskQueryFailed
 from services.web.risk.mcp_tools.overview import GetRiskOverviewRequest
 from services.web.risk.mcp_tools.search import ListRisksRequest
 from services.web.risk.models import Risk, TicketNode, TicketPermission, UserType
 from services.web.risk.resources.mcp import MCPGetRiskOverview, MCPListRisks
-from services.web.risk.resources.risk import ListRisk
+from services.web.risk.resources.risk import ListEventFieldsByStrategy, ListRisk
 from services.web.scene.models import Scene
 from services.web.strategy_v2.constants import RiskLevel
 from services.web.strategy_v2.models import Strategy, StrategyTag
@@ -80,8 +80,7 @@ class TestRiskSearch(TestCase):
         Strategy._objects.filter(pk=self.strategy.pk).update(is_deleted=True)
         result = MCPListRisks().request(fields=["strategy_name"])
         self.assertEqual(result["items"], [{"risk_id": "history", "strategy_name": None}])
-        groups = MCPGetRiskOverview().request()["distributions"]["strategies"]
-        self.assertEqual(groups["items"], [{"id": self.strategy.pk, "name": None, "count": 1}])
+        self.assertEqual(MCPGetRiskOverview().request(include_view_counts=False)["summary"], {"total_risks": 1})
 
     def test_view_permissions_and_counts(self):
         self.iam.return_value = Q(pk__in=["visible", "confirm", "outside"])
@@ -127,19 +126,6 @@ class TestRiskSearch(TestCase):
         self.scene_ids.return_value = []
         self.assertEqual(MCPGetRiskOverview().request(view_type="scene")["summary"]["total_risks"], 0)
 
-    def test_overview_counts_unclassified_snapshots_separately(self):
-        self.risk("high")
-        self.risk("middle", risk_level="MIDDLE")
-        self.risk("low", risk_level="LOW")
-        self.risk("unrated", risk_level=None)
-        self.risk("unknown", risk_level="unknown")
-        summary = MCPGetRiskOverview().request(include_view_counts=False)["summary"]
-        self.assertEqual(summary["total_risks"], 5)
-        self.assertEqual(summary["by_risk_level"], {"HIGH": 1, "MIDDLE": 1, "LOW": 1})
-        self.assertEqual(summary["unclassified_risk_level_count"], 2)
-        empty = MCPGetRiskOverview().request(scene_ids=[self.scene.pk + 1])["summary"]
-        self.assertEqual(empty["unclassified_risk_level_count"], 0)
-
     def test_list_uses_snapshot_level_for_historical_risks(self):
         self.strategy.risk_level = "LOW"
         self.strategy.save(update_fields=["risk_level"])
@@ -156,9 +142,6 @@ class TestRiskSearch(TestCase):
             ],
         )
 
-        summary = MCPGetRiskOverview().request(include_view_counts=False)["summary"]
-        self.assertEqual(summary["by_risk_level"], {"HIGH": 1, "MIDDLE": 0, "LOW": 0})
-        self.assertEqual(summary["unclassified_risk_level_count"], 2)
         rated = MCPListRisks().request(risk_levels=["HIGH"], fields=["risk_level"])
         self.assertEqual(rated["items"], [{"risk_id": "legacy", "risk_level": "HIGH"}])
 
@@ -178,7 +161,7 @@ class TestRiskSearch(TestCase):
                     ids.extend(item["risk_id"] for item in result["items"])
                 self.assertEqual(ids, expected)
 
-    def test_ticket_states_and_distributions(self):
+    def test_ticket_states_and_overview_legacy_top_n(self):
         other = Scene.objects.create(name="应用场景")
         states = [
             (BkSecPushStatus.NOT_PUSHED, True, BkSecTicketStatus.NOT_PUSHED),
@@ -199,19 +182,8 @@ class TestRiskSearch(TestCase):
             self.assertEqual(Risk.objects.get(bksec_ticket_status_filter(state)).pk, state.value)
         result = MCPGetRiskOverview().request(top_n=1, include_view_counts=False, include_schema_definitions=False)
         self.assertNotIn("schema_definitions", result)
-        summary = result["summary"]
-        self.assertNotIn("view_counts", summary)
-        self.assertEqual(summary["total_risks"], 5)
-        self.assertEqual(summary["has_report_count"], 1)
-        self.assertEqual(summary["by_bksec_ticket_status"], dict.fromkeys(BkSecTicketStatus.values, 1))
-        self.assertEqual(
-            result["distributions"]["scenes"],
-            {
-                "total": 2,
-                "truncated": True,
-                "items": [{"id": self.scene.pk, "name": self.scene.name, "count": 4}],
-            },
-        )
+        self.assertEqual(result["summary"], {"total_risks": 5})
+        self.assertNotIn("distributions", result)
         result = MCPListRisks().request(
             bksec_ticket_statuses=["pushed_unknown", "push_failed"], fields=["bksec_ticket_status"]
         )
@@ -281,7 +253,7 @@ class TestRiskSearch(TestCase):
         other = Strategy.objects.create(namespace=settings.DEFAULT_NAMESPACE, strategy_name="可查看策略")
         self.risk("allowed", strategy=other)
         self.iam.return_value = Q(pk="allowed")
-        with mock.patch("services.web.risk.mcp_tools.overview.ListEventFieldsByStrategy.perform_request") as fields:
+        with mock.patch.object(ListEventFieldsByStrategy, "list_fields") as fields:
             result = MCPGetRiskOverview().request(
                 strategy_ids=[self.strategy.pk], include_event_fields_for_strategy_ids=[self.strategy.pk]
             )
@@ -291,12 +263,6 @@ class TestRiskSearch(TestCase):
         self.assertEqual(mixed["strategy_event_fields"], [])
         self.assertEqual(result["strategy_event_fields"], [])
         self.assertEqual(result["summary"]["total_risks"], 0)
-        self.assertEqual(result["summary"]["has_report_count"], 0)
-        self.assertIsNone(result["summary"]["earliest_event_time"])
-        self.assertIsNone(result["summary"]["latest_event_time"])
-        self.assertEqual(result["summary"]["by_status"], dict.fromkeys(RiskDisplayStatus.values, 0))
-        for group in ("scenes", "strategies", "tags"):
-            self.assertEqual(result["distributions"][group], {"total": 0, "truncated": False, "items": []})
         self.iam.return_value = Q(pk__in=[])
         with mock.patch.object(ListRisk, "retrieve_via_bkbase") as retrieve:
             data = MCPListRisks().request(
@@ -401,6 +367,116 @@ class TestRiskSearch(TestCase):
         self.assertEqual(list(retrieve.call_args.kwargs["base_queryset"].values_list("pk", flat=True)), ["A"])
         self.assertEqual(result["items"][0]["event_data"], {"port": 80})
         self.assertNotIn("sql", result)
+
+    def test_same_name_fields_use_explicit_source_and_project_json_only(self):
+        self.strategy.event_data_field_configs.extend(
+            [
+                {"field_name": "operator", "display_name": "风险人"},
+                {"field_name": "event_data.ip", "display_name": "旧配置"},
+            ]
+        )
+        self.strategy.save(update_fields=["event_data_field_configs"])
+        self.risk("A", event_data={"operator": "snapshot"})
+        ids = [self.strategy.pk]
+        overview = MCPGetRiskOverview().request(include_event_fields_for_strategy_ids=ids)
+        self.assertCountEqual(
+            [
+                (f["display_name"], f["type"])
+                for f in overview["strategy_event_fields"]
+                if f["field_name"] == "operator"
+            ],
+            [("责任人", "basic_event_field"), ("风险人", "event_data_field")],
+        )
+        self.assertNotIn("event_data.ip", [f["field_name"] for f in overview["strategy_event_fields"]])
+        web = ListEventFieldsByStrategy().perform_request({"strategy_ids": ids})
+        self.assertIn("event_data.ip", [f["field_name"] for f in web])
+        self.assertEqual([f["display_name"] for f in web if f["field_name"] == "operator"], ["责任人"])
+
+        basic = {"field": "operator", "display_name": "责任人", "operator": "=", "value": "owner"}
+        extended = dict(basic, display_name="风险人", type="event_data_field", value="actor")
+        secret = {"field": "secret", "display_name": "内部", "operator": "=", "value": "private"}
+        hit = {
+            "risk_id": "A",
+            "dteventtimestamp": int(self.now.timestamp() * 1000),
+            "__matched_event_data": {"operator": "actor", "secret": "private", "port": 80},
+        }
+        with mock.patch(
+            "bk_resource.api.bk_base.query_sync", side_effect=[{"list": [{"count": 1}]}, {"list": [hit]}]
+        ) as query:
+            result = MCPListRisks().request(event_filters=[basic, extended, secret], sort=["-event_data.operator"])
+        self.assertEqual(result["items"][0]["event_data"], {"operator": "actor"})
+        for call in query.call_args_list:
+            sql = call.kwargs["sql"].replace("`", "")
+            self.assertIn("matched_event_src.operator = 'owner'", sql)
+            self.assertIn("JSON_EXTRACT_STRING(matched_event_src.event_data, '$.operator') = 'actor'", sql)
+        self.assertIn("JSON_EXTRACT_STRING(matched_event.event_data, '$.operator')", query.call_args.kwargs["sql"])
+
+    def test_event_field_validation_is_scoped_and_preserves_legal_empty_intersections(self):
+        self.risk("A")
+        other = Strategy.objects.create(
+            namespace=settings.DEFAULT_NAMESPACE, strategy_name="另一策略", event_data_field_configs=[{"field_name": "ip"}]
+        )
+        self.risk("B", strategy=other)
+        port = {"field": "port", "display_name": "端口", "operator": "=", "value": 80}
+        ip = dict(port, field="ip", display_name="ip", value="example")
+        with mock.patch.object(ListRisk, "retrieve_via_bkbase") as retrieve:
+            self.assertEqual(MCPListRisks().request(event_filters=[port, ip])["total"], 0)
+            self.iam.return_value = Q(pk="A")
+            for condition in (
+                ip,
+                dict(port, field="unknown"),
+                dict(port, display_name="错误"),
+                dict(port, field="operator", type="event_data_field"),
+            ):
+                with self.subTest(condition=condition), self.assertRaises(InvalidRiskQuery):
+                    MCPListRisks().request(event_filters=[condition])
+            self.iam.return_value = Q(pk__in=[])
+            self.assertEqual(MCPListRisks().request(event_filters=[ip])["total"], 0)
+            retrieve.assert_not_called()
+        self.iam.return_value = Q()
+        with mock.patch("bk_resource.api.bk_base.query_sync", return_value={"list": [{"count": 0}]}) as query:
+            self.assertEqual(MCPListRisks().request(event_filters=[ip])["total"], 0)
+            query.assert_called_once()
+
+    def test_deleted_strategy_has_no_event_fields_to_validate(self):
+        self.risk("history")
+        Strategy._objects.filter(pk=self.strategy.pk).update(is_deleted=True)
+        port = {"field": "port", "display_name": "端口", "operator": "=", "value": 80}
+        with mock.patch.object(ListRisk, "retrieve_via_bkbase") as retrieve:
+            self.assertEqual(MCPListRisks().request(event_filters=[port])["total"], 0)
+            retrieve.assert_not_called()
+
+    def test_explicit_json_time_and_mixed_numeric_sort(self):
+        self.strategy.event_data_field_configs = [
+            {"field_name": "event_time", "display_name": "原时间"},
+            {"field_name": "strategy_id", "display_name": "来源标识"},
+        ]
+        self.strategy.save(update_fields=["event_data_field_configs"])
+        self.risk("A")
+        basic = {"field": "strategy_id", "display_name": "命中策略ID", "operator": ">", "value": 1}
+        extended = dict(basic, type="event_data_field", display_name="来源标识", operator="=", value="abc")
+        timestamp = dict(extended, field="event_time", display_name="原时间", value=123)
+        hit = {"risk_id": "A", "dteventtimestamp": int(self.now.timestamp() * 1000)}
+        with mock.patch(
+            "bk_resource.api.bk_base.query_sync", side_effect=[{"list": [{"count": 1}]}, {"list": [hit]}]
+        ) as query:
+            MCPListRisks().request(event_filters=[basic, extended, timestamp], sort=["event_data.strategy_id"])
+        sql = query.call_args.kwargs["sql"].replace("`", "")
+        self.assertIn("CAST(matched_event_src.strategy_id AS DOUBLE)", sql)
+        self.assertIn("JSON_EXTRACT_STRING(matched_event_src.event_data, '$.event_time') = 123", sql)
+        self.assertIn("JSON_EXTRACT_STRING(matched_event_src.event_data, '$.strategy_id') = 'abc'", sql)
+        self.assertIn("JSON_EXTRACT_STRING(matched_event.event_data, '$.strategy_id') AS __order_event_field", sql)
+
+    def test_legacy_basic_field_priority_and_invalid_sources(self):
+        condition = {"field": "operator", "display_name": "风险人", "operator": "=", "value": "owner"}
+        self.assertEqual(ListRisksRequest(event_filters=[condition]).event_filters[0].type, "basic_event_field")
+        for invalid in (
+            dict(condition, type="unknown"),
+            dict(condition, type="basic_event_field", field="port"),
+            dict(condition, type="event_data_field", field="event_data.operator"),
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValidationError):
+                ListRisksRequest(event_filters=[invalid])
 
     def test_event_filters_preserve_text_and_match_only_synced_events(self):
         self.risk("pending", manual_synced=False)

@@ -687,7 +687,8 @@ paths:
   /mcp/risk/overview/:
     post:
       operationId: mcp_get_risk_overview
-      description: 查看可见风险总数、视图计数、状态分布与筛选字典。等级分布另列未定级数量 unclassified_risk_level_count。 按需探索策略事件字段。零风险场景请查 mcp_list_audit_scenes。
+      description: 按首次发现时间统计可见风险总数，未传起止时间时默认近 6 个月，起点含、终点不含。 默认同时返回全部风险和四个个人视图计数，仅查当前视图可传 include_view_counts=false。 按需探索策略事件字段，查询列表时可复用
+        applied_filters 中的实际范围。
       tags: []
       parameters:
       - in: body
@@ -737,7 +738,7 @@ paths:
               type: boolean
             top_n:
               default: 20
-              description: 各维度展示的分组数，0 返回全部
+              description: 已废弃，仅兼容旧请求，概览不再返回分组排行
               minimum: 0
               type: integer
             include_event_fields_for_strategy_ids:
@@ -825,17 +826,6 @@ paths:
                       total_risks:
                         description: 当前视图内符合筛选条件的去重风险数
                         type: integer
-                      has_report_count:
-                        description: 其中已有报告的风险数
-                        type: integer
-                      earliest_event_time:
-                        x-nullable: true
-                        type: string
-                        description: 最早的风险首次发现时间
-                      latest_event_time:
-                        x-nullable: true
-                        type: string
-                        description: 最晚的风险首次发现时间，不代表最近一次事件发生时间
                       view_counts:
                         x-nullable: true
                         additionalProperties:
@@ -846,155 +836,10 @@ paths:
                         x-nullable: true
                         type: string
                         description: 视图计数的授权和重叠口径
-                      by_status:
-                        additionalProperties:
-                          type: integer
-                        description: 按风险展示状态统计的数量
-                        type: object
-                      by_risk_level:
-                        additionalProperties:
-                          type: integer
-                        description: 按已知风险等级统计的数量，未定级风险另计
-                        type: object
-                      unclassified_risk_level_count:
-                        description: 等级为空或未匹配已知等级的风险数，与各等级计数相加等于总数
-                        type: integer
-                      by_risk_label:
-                        additionalProperties:
-                          type: integer
-                        description: 按风险标记统计的数量
-                        type: object
-                      by_bksec_ticket_status:
-                        additionalProperties:
-                          type: integer
-                        description: 按安全工单状态统计的数量
-                        type: object
                     required:
                     - total_risks
-                    - has_report_count
-                    - earliest_event_time
-                    - latest_event_time
-                    - by_status
-                    - by_risk_level
-                    - unclassified_risk_level_count
-                    - by_risk_label
-                    - by_bksec_ticket_status
                     type: object
-                    description: 当前筛选范围的风险计数和时间分布
-                  distributions:
-                    properties:
-                      scenes:
-                        properties:
-                          total:
-                            description: 应用 top_n 前的分组总数
-                            type: integer
-                          truncated:
-                            description: 是否有分组因 top_n 限制未返回
-                            type: boolean
-                          items:
-                            description: 按风险数降序排列的分组，数量相同时按 ID 升序
-                            items:
-                              properties:
-                                id:
-                                  description: 分组对应的场景、策略或标签 ID
-                                  type: integer
-                                name:
-                                  x-nullable: true
-                                  type: string
-                                  description: 分组名称，关联记录缺失时为空
-                                count:
-                                  description: 该组内去重后的风险数
-                                  type: integer
-                              required:
-                              - id
-                              - name
-                              - count
-                              type: object
-                            type: array
-                        required:
-                        - total
-                        - truncated
-                        - items
-                        type: object
-                        description: 按风险归属场景分组，排除未关联场景的风险
-                      strategies:
-                        properties:
-                          total:
-                            description: 应用 top_n 前的分组总数
-                            type: integer
-                          truncated:
-                            description: 是否有分组因 top_n 限制未返回
-                            type: boolean
-                          items:
-                            description: 按风险数降序排列的分组，数量相同时按 ID 升序
-                            items:
-                              properties:
-                                id:
-                                  description: 分组对应的场景、策略或标签 ID
-                                  type: integer
-                                name:
-                                  x-nullable: true
-                                  type: string
-                                  description: 分组名称，关联记录缺失时为空
-                                count:
-                                  description: 该组内去重后的风险数
-                                  type: integer
-                              required:
-                              - id
-                              - name
-                              - count
-                              type: object
-                            type: array
-                        required:
-                        - total
-                        - truncated
-                        - items
-                        type: object
-                        description: 按发现策略分组
-                      tags:
-                        properties:
-                          total:
-                            description: 应用 top_n 前的分组总数
-                            type: integer
-                          truncated:
-                            description: 是否有分组因 top_n 限制未返回
-                            type: boolean
-                          items:
-                            description: 按风险数降序排列的分组，数量相同时按 ID 升序
-                            items:
-                              properties:
-                                id:
-                                  description: 分组对应的场景、策略或标签 ID
-                                  type: integer
-                                name:
-                                  x-nullable: true
-                                  type: string
-                                  description: 分组名称，关联记录缺失时为空
-                                count:
-                                  description: 该组内去重后的风险数
-                                  type: integer
-                              required:
-                              - id
-                              - name
-                              - count
-                              type: object
-                            type: array
-                        required:
-                        - total
-                        - truncated
-                        - items
-                        type: object
-                        description: 按策略标签分组，同一风险可计入多个标签
-                      scene_note:
-                        description: 场景分布与可见场景目录的口径差异
-                        type: string
-                    required:
-                    - scenes
-                    - strategies
-                    - tags
-                    - scene_note
-                    type: object
-                    description: 场景、策略和标签的风险分组
+                    description: 当前筛选范围的风险计数
                   strategy_event_fields:
                     x-nullable: true
                     items:
@@ -1012,7 +857,7 @@ paths:
                         type:
                           x-nullable: true
                           type: string
-                          description: 基本事件字段用 basic_event_field，扩展字段可省略
+                          description: 基本字段为 basic_event_field，同名扩展字段为 event_data_field，筛选时原样传入
                       required:
                       - field_name
                       - display_name
@@ -1031,7 +876,6 @@ paths:
                 required:
                 - applied_filters
                 - summary
-                - distributions
                 type: object
         '400':
           description: 平台标准错误响应
@@ -1240,7 +1084,7 @@ paths:
                 additionalProperties: false
                 properties:
                   field:
-                    description: 使用概览返回的 field_name，例如 client_ip
+                    description: 使用概览返回的裸字段名，例如 operator，不拼接 event_data.
                     minLength: 1
                     type: string
                   display_name:
@@ -1262,13 +1106,14 @@ paths:
                     - <
                     type: string
                   value:
-                    description: IN、NOT IN 传非空数组，其余操作符传单值。文本保留首尾空格，event_time 按 YYYY-MM-DD HH:mm:ss 传入。 允许 string、integer、number、boolean、array，由服务端严格校验。
+                    description: IN、NOT IN 传非空数组，其余操作符传单值。文本保留首尾空格，基本字段 event_time 按 YYYY-MM-DD HH:mm:ss 传入。 允许 string、integer、number、boolean、array，由服务端严格校验。
                   type:
                     x-nullable: true
                     enum:
                     - basic_event_field
+                    - event_data_field
                     type: string
-                    description: 仅基本事件字段传 basic_event_field
+                    description: 按概览的 type 传入。省略时基本字段优先，例如 operator 查责任人，查同名扩展字段须传 event_data_field。
                 required:
                 - field
                 - display_name
@@ -1559,7 +1404,7 @@ paths:
   /mcp/risk/details/:
     post:
       operationId: mcp_get_risk_details
-      description: 批量获取可查看风险的事实、策略展示数据、流转时间线、经验和报告大纲。单查不可访问的风险返回 404，批量汇总缺失或无权访问的 ID。
+      description: 批量获取可查看风险的事实、策略展示数据、流转时间线、经验和报告状态及字符总长。单查不可访问的风险返回 404，批量汇总缺失或无权访问的 ID。
       tags: []
       parameters:
       - in: body
@@ -1602,8 +1447,8 @@ paths:
               description: 是否包含处理经验
               type: boolean
             include_report_outline:
-              default: true
-              description: 是否包含报告标题大纲
+              default: false
+              description: 已弃用。仅兼容旧 Markdown 标题大纲
               type: boolean
           required:
           - risk_ids
@@ -1903,7 +1748,7 @@ paths:
                               description: 报告全文字符数
                               type: integer
                             outline:
-                              description: 从已有正文提取的标题，未请求或没有标题时为空列表
+                              description: 已弃用。默认不解析并返回空列表，显式请求仅识别旧 Markdown 标题
                               items:
                                 properties:
                                   index:
@@ -1934,7 +1779,7 @@ paths:
                           - total_length
                           - outline
                           type: object
-                          description: 已有报告的状态和可选大纲，正文通过报告工具读取
+                          description: 已有报告的状态和原文字符总长，正文通过报告工具读取
                       required:
                       - risk_id
                       - title
@@ -2028,7 +1873,7 @@ paths:
   /mcp/risk/reports/:
     post:
       operationId: mcp_get_risk_reports
-      description: 读取已有风险报告。可按大纲章节或字符偏移续读，limit 为 0 时读取余下全文，不触发报告生成。
+      description: 按字符偏移读取已有风险报告原文，按每份报告的 next_offset 续读，limit 为 0 时读至末尾，不触发报告生成。
       tags: []
       parameters:
       - in: body
@@ -2051,7 +1896,7 @@ paths:
                 type: integer
               minItems: 1
               type: array
-              description: 大纲序号（从 0 开始），按原文顺序提取至下一标题前，不能同时指定 offset 或 limit
+              description: 已弃用。仅兼容旧 Markdown 章节序号（从 0 开始），与 offset、limit 互斥
             offset:
               default: 0
               description: 从 0 开始的字符偏移，每份报告独立计算
@@ -2063,8 +1908,8 @@ paths:
               minimum: 0
               type: integer
             include_outline:
-              default: true
-              description: 是否返回报告标题大纲
+              default: false
+              description: 已弃用。仅兼容旧 Markdown 标题大纲
               type: boolean
           required:
           - risk_ids
@@ -2134,7 +1979,7 @@ paths:
                           description: 报告全文字符数
                           type: integer
                         outline:
-                          description: 从已有正文提取的标题，未请求或没有标题时为空列表
+                          description: 已弃用。默认不解析并返回空列表，显式请求仅识别旧 Markdown 标题
                           items:
                             properties:
                               index:
@@ -2160,7 +2005,7 @@ paths:
                           description: 风险唯一标识，可用于查询详情、事件和已有报告
                           type: string
                         content:
-                          description: 按章节或字符范围读取的正文片段
+                          description: 按字符范围读取的原文片段，可能在 HTML 标签中间截断
                           type: string
                         returned_length:
                           description: 本次返回的正文字符数，可能包含多个不连续章节

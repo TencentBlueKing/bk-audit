@@ -54,7 +54,7 @@ class GetRiskDetailsRequest(RiskBatchRequest):
     include_ticket_history: StrictBool = Field(True, description="是否包含流转时间线")
     ticket_history_limit: int = Field(20, strict=True, ge=0, description="每条风险最近的流转节点数，按时间正序展示，0 返回全部")
     include_experiences: StrictBool = Field(True, description="是否包含处理经验")
-    include_report_outline: StrictBool = Field(True, description="是否包含报告标题大纲")
+    include_report_outline: StrictBool = Field(False, description="已弃用。仅兼容旧 Markdown 标题大纲")
 
 
 class HistoryItem(BaseModel):
@@ -113,7 +113,7 @@ class RiskDetail(BaseModel):
     ticket_history_truncated: bool = Field(description="请求流转历史时是否还有更早的节点未返回，未请求时为 false")
     experiences: list[ExperienceItem] = Field(description="已有处理经验，未请求时返回空列表")
     has_report: bool = Field(description="是否已有报告记录")
-    report_summary: ReportSummary = Field(description="已有报告的状态和可选大纲，正文通过报告工具读取")
+    report_summary: ReportSummary = Field(description="已有报告的状态和原文字符总长，正文通过报告工具读取")
 
 
 class GetRiskDetailsResponse(RiskBatchResponse):

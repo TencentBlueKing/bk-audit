@@ -30,11 +30,11 @@ from services.web.risk.models import Risk, RiskReport
 
 class GetRiskReportsRequest(RiskBatchRequest):
     section_indices: list[Annotated[int, Field(strict=True, ge=0)]] | None = Field(
-        None, min_length=1, description="大纲序号（从 0 开始），按原文顺序提取至下一标题前，不能同时指定 offset 或 limit"
+        None, min_length=1, description="已弃用。仅兼容旧 Markdown 章节序号（从 0 开始），与 offset、limit 互斥"
     )
     offset: int = Field(0, strict=True, ge=0, description="从 0 开始的字符偏移，每份报告独立计算")
     limit: int = Field(12000, strict=True, ge=0, description="每份报告最多返回的字符数，0 表示读取至结尾")
-    include_outline: StrictBool = Field(True, description="是否返回报告标题大纲")
+    include_outline: StrictBool = Field(False, description="已弃用。仅兼容旧 Markdown 标题大纲")
 
     @model_validator(mode="after")
     def validate_selection(self):
@@ -57,12 +57,12 @@ class ReportSummary(BaseModel):
     status_label: str | None = Field(description="报告状态显示名")
     updated_at: str | None = Field(description="报告最近更新时间")
     total_length: int = Field(description="报告全文字符数")
-    outline: list[ReportHeading] = Field(description="从已有正文提取的标题，未请求或没有标题时为空列表")
+    outline: list[ReportHeading] = Field(description="已弃用。默认不解析并返回空列表，显式请求仅识别旧 Markdown 标题")
 
 
 class RiskReportItem(ReportSummary):
     risk_id: str = Field(description="风险唯一标识，可用于查询详情、事件和已有报告")
-    content: str = Field(description="按章节或字符范围读取的正文片段")
+    content: str = Field(description="按字符范围读取的原文片段，可能在 HTML 标签中间截断")
     returned_length: int = Field(description="本次返回的正文字符数，可能包含多个不连续章节")
     truncated: bool = Field(description="本段之后是否还有正文可继续读取")
     next_offset: int | None = Field(description="续读偏移，章节提取或已读至末尾时为空")

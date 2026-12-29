@@ -18,7 +18,7 @@ to the current version of the project delivered to anyone in the future.
 from typing import List, Union
 
 from pypika.enums import Order
-from pypika.functions import Avg, Count, Max, Min
+from pypika.functions import Avg, Cast, Count, Max, Min
 from pypika.queries import QueryBuilder
 from pypika.terms import BasicCriterion, Case, Criterion, EmptyCriterion, Function
 
@@ -72,13 +72,19 @@ class BaseDorisSQLBuilder:
         """
         return BkBaseTable(table)
 
+    def get_json_root(self, name: str) -> Union[DorisField, Cast]:
+        """仅在读取子路径时转换根列，保留整列投影的原始类型。"""
+        root = DorisField(name=name, table=self.table)
+        # Doris 的 JSON 函数直接读取持久化 VARIANT 时可能返回 NULL，筛选和统计统一使用文本输入。
+        return Cast(root, "STRING") if name in self.VARIANT_FIELDS else root
+
     def get_pypika_field(self, name: str, keys: List[str] = None) -> Union[DorisField, Function, Case]:
         """
         获取pypika字段
         """
         if keys and name in self.VARIANT_FIELDS | self.JSON_TYPE_FIELDS:
             validate_log_json_keys(keys)
-            root = DorisField(name=name, table=self.table)
+            root = self.get_json_root(name)
             value = DorisJsonTypeExtractFunction(root, keys=keys)
             # JSON/VARIANT 共用字面路径，避免方括号误读业务 Key。
             # JSON_EXTRACT_STRING 会把 JSON null 读成文本 "null"；按实际类型保留 SQL NULL，
