@@ -1724,7 +1724,7 @@ paths:
                         strategy_rule_id:
                           x-nullable: true
                           type: integer
-                          description: 发现规则 ID，用于核对事件归属，历史记录可能为空
+                          description: 风险记录的发现规则 ID，历史记录可能为空，不用于筛选关联事件
                         scene_id:
                           x-nullable: true
                           type: integer
@@ -2383,7 +2383,7 @@ paths:
                               strategy_rule_id:
                                 x-nullable: true
                                 type: integer
-                                description: 发现规则 ID，用于核对事件归属，历史记录可能为空
+                                description: 事件命中的发现规则 ID，历史记录可能为空
                               event_source:
                                 x-nullable: true
                                 type: string

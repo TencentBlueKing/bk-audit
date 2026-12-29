@@ -40,7 +40,7 @@
 | `mcp_list_risks` | 按场景、策略、人员或事件条件分页查询。投影保留 `risk_id`，实际列见 `returned_fields` |
 | `mcp_get_risk_details` | 查看命中事实、展示字段、流转摘要、经验与报告大纲 |
 | `mcp_get_risk_reports` | 按大纲序号或字符偏移读取已有报告，二者互斥 |
-| `mcp_list_risk_events` | 在每条风险自身时间窗内独立分页，排除无法唯一归属的重叠事件 |
+| `mcp_list_risk_events` | 按风险时间窗独立分页。同一策略和原始事件 ID 下，同场景共享事件，跨场景或场景未知时排除重叠时段。发现规则 ID 不参与匹配 |
 | `mcp_get_risk_strategy_contexts` | 读取策略摘要、字段释义和工具绑定，按策略和场景去重 |
 
 例如用 `{"view_type":"scene","scene_ids":[1],"fields":["status","risk_level"]}` 调用列表，再把选中的 ID 传给详情工具。默认 `all` 只含 IAM 授权风险，`scene` 另需场景查看权限并排除待确认。个人分派请分别查询 `todo`、`confirm`、`watch`、`processed`，视图可能重叠。按 ID 读取时同时校验 IAM 和本地票据。单查无法访问的对象返回 404，批量响应统一列出缺失或无权访问的 ID。
