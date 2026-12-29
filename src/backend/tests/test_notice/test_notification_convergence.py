@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 from contextlib import nullcontext
+from datetime import datetime, timedelta
+from datetime import timezone as dt_timezone
 from types import SimpleNamespace
 from unittest import mock
 
@@ -167,7 +169,12 @@ class ConvergenceBucketTests(SimpleTestCase):
         return manager
 
     def test_append_bucket_dedups_same_log_and_caps_log_ids(self):
-        bucket = self._bucket(notice_log_ids=[101], count=1)
+        now = datetime(2026, 12, 28, 10, 0, tzinfo=dt_timezone.utc)
+        bucket = self._bucket(
+            notice_log_ids=[101],
+            count=1,
+            window_end=now + timedelta(minutes=5),
+        )
         manager = self._mock_bucket_manager(bucket)
         rule = SimpleNamespace(id=9, name="规则", window_minutes=5)
         with mock.patch("apps.notice.send_service.NoticeConvergenceBucket.objects", manager):
@@ -178,7 +185,7 @@ class ConvergenceBucketTests(SimpleTestCase):
                 channel="rtx",
                 scene_id=3,
                 log_id=101,
-                now=SimpleNamespace(isoformat=lambda: "now"),
+                now=now,
             )
             self.assertEqual((bucket.count, bucket.notice_log_ids), (1, [101]))
             bucket.notice_log_ids = list(range(1, NOTICE_CONVERGENCE_LOG_ID_LIMIT + 1))
@@ -190,7 +197,7 @@ class ConvergenceBucketTests(SimpleTestCase):
                 channel="rtx",
                 scene_id=3,
                 log_id=999,
-                now=SimpleNamespace(isoformat=lambda: "now"),
+                now=now,
             )
         self.assertEqual(bucket.count, NOTICE_CONVERGENCE_LOG_ID_LIMIT + 1)
         self.assertEqual(len(bucket.notice_log_ids), NOTICE_CONVERGENCE_LOG_ID_LIMIT)

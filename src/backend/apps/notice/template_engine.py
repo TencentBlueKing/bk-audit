@@ -422,8 +422,8 @@ def build_deadline_context(risk_id: str) -> dict:
     return {
         "limit": _format_limit(instance),
         "overdue": _format_overdue(instance),
-        "reminder_count": str(getattr(instance, "reminder_sent_count", 0) + 1),
-        "escalation_notice": "该风险已触发升级通知" if getattr(instance, "escalation_at", None) else "",
+        "reminder_count": str(getattr(instance, "reminder_sent_count", 0) or 0),
+        "escalation_notice": "该风险已触发升级通知" if getattr(instance, "escalation_sent_at", None) else "",
     }
 
 

@@ -419,19 +419,27 @@ def _append_log_to_convergence_bucket(
 ) -> NoticeConvergenceBucket:
     """将源通知行追加到对应接收人的收敛桶。"""
     active_key = _active_bucket_key(event_type, final_recipient, channel, scene_id)
-    bucket = (
-        NoticeConvergenceBucket.objects.select_for_update()
-        .filter(active_key=active_key, status=ConvergeBucketStatus.ACTIVE.value)
-        .first()
-    )
-    if bucket is None:
-        snapshot = {
-            "rule_id": rule.id,
-            "name": rule.name,
-            "window_minutes": rule.window_minutes,
-            "snapshot_at": now.isoformat(),
-        }
-        window_minutes = int(rule.window_minutes or 0) or 5
+    snapshot = {
+        "rule_id": rule.id,
+        "name": rule.name,
+        "window_minutes": rule.window_minutes,
+        "snapshot_at": now.isoformat(),
+    }
+    window_minutes = int(rule.window_minutes or 0) or 5
+    bucket = None
+    for _ in range(3):
+        bucket = (
+            NoticeConvergenceBucket.objects.select_for_update()
+            .filter(active_key=active_key, status=ConvergeBucketStatus.ACTIVE.value)
+            .first()
+        )
+        if bucket is not None:
+            # 窗口已到期但定时结算尚未执行时，释放活跃键并保留旧桶等待结算，不能继续追加新消息
+            if now < bucket.window_end:
+                break
+            bucket.active_key = None
+            bucket.save(update_fields=["active_key", "updated_at"])
+            bucket = None
         try:
             with transaction.atomic():
                 bucket = NoticeConvergenceBucket.objects.create(
@@ -447,14 +455,13 @@ def _append_log_to_convergence_bucket(
                     active_key=active_key,
                     count=0,
                 )
+            break
         except IntegrityError:
-            bucket = (
-                NoticeConvergenceBucket.objects.select_for_update()
-                .filter(active_key=active_key, status=ConvergeBucketStatus.ACTIVE.value)
-                .first()
-            )
-            if bucket is None:
-                raise ValidationError({"bucket": "收敛窗口并发创建失败，请重试"})
+            continue
+    else:
+        raise ValidationError({"bucket": "收敛窗口并发创建失败，请重试"})
+    if bucket is None:
+        raise ValidationError({"bucket": "收敛窗口并发创建失败，请重试"})
 
     log_ids = list(bucket.notice_log_ids or [])
     if log_id in log_ids:
