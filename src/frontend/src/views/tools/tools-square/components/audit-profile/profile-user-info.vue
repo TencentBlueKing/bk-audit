@@ -15,9 +15,16 @@
   to the current version of the project delivered to anyone in the future.
 -->
 <template>
-  <div class="top-search">
+  <div
+    ref="userInfoRootRef"
+    class="top-search">
     <div class="top-search-title">
       {{ t('用户信息') }}
+      <audit-icon
+        v-if="!isEmpty"
+        class="eye-icon"
+        :type="accountVisible ? 'view' : 'unview'"
+        @click="accountVisible = !accountVisible" />
     </div>
     <!-- 空态：左侧居中文案，右侧保留占位卡 -->
     <div
@@ -81,105 +88,173 @@
               <span class="detail-value">{{ userInfo.username }}</span>
             </div>
           </div>
-          <!-- 第2行：微信 | QQ -->
-          <div class="detail-row">
+          <!-- 第2行：微信 | QQ。当前、历史各占一行，标签常驻 -->
+          <div class="detail-row account-row">
             <!-- 微信 -->
-            <div
-              class="detail-group account-field"
-              @mouseenter="hoverField = 'wechat'"
-              @mouseleave="hoverField = ''">
+            <div class="detail-group account-field">
               <span class="detail-label">{{ t('微信') }}：</span>
-              <span class="account-value-wrap">
-                <span class="tag-current">{{ t('当前') }}</span>
-                <span
-                  v-if="wechatCurrentList.length > 0"
-                  class="account-values">{{ wechatCurrentDisplay }}</span>
-                <span
-                  v-if="wechatCurrentOverflow > 0"
-                  v-bk-tooltips="{ content: wechatCurrentOverflowTip, placement: 'top', theme: 'dark' }"
-                  class="overflow-count">; +{{ wechatCurrentOverflow }}</span>
-                <!-- 当前与历史之间的灰色竖线分隔 -->
-                <span
-                  v-if="wechatCurrentList.length > 0 && wechatHistoryList.length > 0"
-                  class="divider-line">|</span>
-                <span
-                  v-if="wechatHistoryList.length > 0"
-                  class="tag-history">{{ t('历史') }}</span>
-                <span
-                  v-if="wechatHistoryList.length > 0"
-                  class="account-values">{{ wechatHistoryDisplay }}</span>
-                <span
-                  v-if="wechatHistoryOverflow > 0"
-                  v-bk-tooltips="{ content: wechatHistoryOverflowTip, placement: 'top', theme: 'dark' }"
-                  class="overflow-count">; +{{ wechatHistoryOverflow }}</span>
-              </span>
-              <audit-icon
-                class="eye-icon"
-                :type="wechatVisible ? 'view' : 'unview'"
-                @click="wechatVisible = !wechatVisible" />
-              <!-- 复制浮层（hover 整个区域时显示，紧跟在眼睛图标后） -->
-              <div class="account-copy-wrap">
+              <div class="account-lines">
                 <div
-                  v-show="hoverField === 'wechat' && (userInfo.wechat || wechatHistoryList.length > 0)"
-                  class="account-copy-panel">
+                  ref="wechatCurrentLineRef"
+                  class="account-line"
+                  :class="{ 'is-expanded': wechatCurrentExpanded }">
+                  <span class="tag-current">{{ t('当前') }}</span>
+                  <span class="account-flow">
                   <span
-                    v-if="userInfo.wechat"
-                    class="copy-link"
-                    @click="handleCopy(wechatRawCurrent)">{{ t('复制当前') }}</span>
+                    v-if="wechatCurrentList.length > 0"
+                    class="account-values">{{ wechatCurrentDisplay }}</span>
+                  <span
+                    v-else
+                    class="account-empty">{{ t('暂无') }}</span>
+                  <span
+                    v-if="wechatCurrentList.length > 0"
+                    class="account-actions"
+                    :class="{ 'is-overflow': wechatCurrentOverflow > 0 }">
+                    <span
+                      v-if="wechatCurrentOverflow > 0"
+                      class="overflow-sep"> ; </span>
+                    <button
+                      v-if="wechatCurrentOverflow > 0 || wechatCurrentExpanded"
+                      class="more-btn"
+                      type="button"
+                      :aria-label="wechatCurrentExpanded ? t('收起') : t('更多')"
+                      @click="wechatCurrentExpanded = !wechatCurrentExpanded">
+                      <span
+                        v-if="wechatCurrentOverflow > 0"
+                        v-bk-tooltips="{ content: wechatCurrentOverflowTip, placement: 'top', theme: 'dark' }"
+                        class="overflow-count">+{{ wechatCurrentOverflow }}</span>
+                      <audit-icon :type="wechatCurrentExpanded ? 'angle-double-up' : 'angle-double-down'" />
+                    </button>
+                    <audit-icon
+                      v-bk-tooltips="{ content: t('复制当前'), placement: 'top' }"
+                      class="copy-icon"
+                      type="copy"
+                      @click="handleCopy(wechatRawCurrent)" />
+                  </span>
+                  </span>
+                </div>
+                <div
+                  ref="wechatHistoryLineRef"
+                  class="account-line"
+                  :class="{ 'is-expanded': wechatHistoryExpanded }">
+                  <span class="tag-history">{{ t('历史') }}</span>
+                  <span class="account-flow">
                   <span
                     v-if="wechatHistoryList.length > 0"
-                    class="copy-link"
-                    @click="handleCopy(wechatRawHistory)">{{ t('复制历史') }}</span>
+                    class="account-values">{{ wechatHistoryDisplay }}</span>
+                  <span
+                    v-else
+                    class="account-empty">{{ t('暂无') }}</span>
+                  <span
+                    v-if="wechatHistoryList.length > 0"
+                    class="account-actions"
+                    :class="{ 'is-overflow': wechatHistoryOverflow > 0 }">
+                    <span
+                      v-if="wechatHistoryOverflow > 0"
+                      class="overflow-sep"> ; </span>
+                    <button
+                      v-if="wechatHistoryOverflow > 0 || wechatHistoryExpanded"
+                      class="more-btn"
+                      type="button"
+                      :aria-label="wechatHistoryExpanded ? t('收起') : t('更多')"
+                      @click="wechatHistoryExpanded = !wechatHistoryExpanded">
+                      <span
+                        v-if="wechatHistoryOverflow > 0"
+                        v-bk-tooltips="{ content: wechatHistoryOverflowTip, placement: 'top', theme: 'dark' }"
+                        class="overflow-count">+{{ wechatHistoryOverflow }}</span>
+                      <audit-icon :type="wechatHistoryExpanded ? 'angle-double-up' : 'angle-double-down'" />
+                    </button>
+                    <audit-icon
+                      v-bk-tooltips="{ content: t('复制历史'), placement: 'top' }"
+                      class="copy-icon"
+                      type="copy"
+                      @click="handleCopy(wechatRawHistory)" />
+                  </span>
+                  </span>
                 </div>
               </div>
             </div>
             <!-- QQ -->
-            <div
-              class="detail-group account-field"
-              @mouseenter="hoverField = 'qq'"
-              @mouseleave="hoverField = ''">
+            <div class="detail-group account-field">
               <span class="detail-label">QQ：</span>
-              <span class="account-value-wrap">
-                <span class="tag-current">{{ t('当前') }}</span>
-                <span
-                  v-if="qqCurrentList.length > 0"
-                  class="account-values">{{ qqCurrentDisplay }}</span>
-                <span
-                  v-if="qqCurrentOverflow > 0"
-                  v-bk-tooltips="{ content: qqCurrentOverflowTip, placement: 'top', theme: 'dark' }"
-                  class="overflow-count">; +{{ qqCurrentOverflow }}</span>
-                <!-- 当前与历史之间的灰色竖线分隔 -->
-                <span
-                  v-if="qqCurrentList.length > 0 && qqHistoryList.length > 0"
-                  class="divider-line">|</span>
-                <span
-                  v-if="qqHistoryList.length > 0"
-                  class="tag-history">{{ t('历史') }}</span>
-                <span
-                  v-if="qqHistoryList.length > 0"
-                  class="account-values">{{ qqHistoryDisplay }}</span>
-                <span
-                  v-if="qqHistoryOverflow > 0"
-                  v-bk-tooltips="{ content: qqHistoryOverflowTip, placement: 'top', theme: 'dark' }"
-                  class="overflow-count">; +{{ qqHistoryOverflow }}</span>
-              </span>
-              <audit-icon
-                class="eye-icon"
-                :type="qqVisible ? 'view' : 'unview'"
-                @click="qqVisible = !qqVisible" />
-              <!-- 复制浮层（hover 整个区域时显示，紧跟在眼睛图标后） -->
-              <div class="account-copy-wrap">
+              <div class="account-lines">
                 <div
-                  v-show="hoverField === 'qq' && (userInfo.qq || qqHistoryList.length > 0)"
-                  class="account-copy-panel">
+                  ref="qqCurrentLineRef"
+                  class="account-line"
+                  :class="{ 'is-expanded': qqCurrentExpanded }">
+                  <span class="tag-current">{{ t('当前') }}</span>
+                  <span class="account-flow">
                   <span
-                    v-if="userInfo.qq"
-                    class="copy-link"
-                    @click="handleCopy(qqRawCurrent)">{{ t('复制当前') }}</span>
+                    v-if="qqCurrentList.length > 0"
+                    class="account-values">{{ qqCurrentDisplay }}</span>
+                  <span
+                    v-else
+                    class="account-empty">{{ t('暂无') }}</span>
+                  <span
+                    v-if="qqCurrentList.length > 0"
+                    class="account-actions"
+                    :class="{ 'is-overflow': qqCurrentOverflow > 0 }">
+                    <span
+                      v-if="qqCurrentOverflow > 0"
+                      class="overflow-sep"> ; </span>
+                    <button
+                      v-if="qqCurrentOverflow > 0 || qqCurrentExpanded"
+                      class="more-btn"
+                      type="button"
+                      :aria-label="qqCurrentExpanded ? t('收起') : t('更多')"
+                      @click="qqCurrentExpanded = !qqCurrentExpanded">
+                      <span
+                        v-if="qqCurrentOverflow > 0"
+                        v-bk-tooltips="{ content: qqCurrentOverflowTip, placement: 'top', theme: 'dark' }"
+                        class="overflow-count">+{{ qqCurrentOverflow }}</span>
+                      <audit-icon :type="qqCurrentExpanded ? 'angle-double-up' : 'angle-double-down'" />
+                    </button>
+                    <audit-icon
+                      v-bk-tooltips="{ content: t('复制当前'), placement: 'top' }"
+                      class="copy-icon"
+                      type="copy"
+                      @click="handleCopy(qqRawCurrent)" />
+                  </span>
+                  </span>
+                </div>
+                <div
+                  ref="qqHistoryLineRef"
+                  class="account-line"
+                  :class="{ 'is-expanded': qqHistoryExpanded }">
+                  <span class="tag-history">{{ t('历史') }}</span>
+                  <span class="account-flow">
                   <span
                     v-if="qqHistoryList.length > 0"
-                    class="copy-link"
-                    @click="handleCopy(qqRawHistory)">{{ t('复制历史') }}</span>
+                    class="account-values">{{ qqHistoryDisplay }}</span>
+                  <span
+                    v-else
+                    class="account-empty">{{ t('暂无') }}</span>
+                  <span
+                    v-if="qqHistoryList.length > 0"
+                    class="account-actions"
+                    :class="{ 'is-overflow': qqHistoryOverflow > 0 }">
+                    <span
+                      v-if="qqHistoryOverflow > 0"
+                      class="overflow-sep"> ; </span>
+                    <button
+                      v-if="qqHistoryOverflow > 0 || qqHistoryExpanded"
+                      class="more-btn"
+                      type="button"
+                      :aria-label="qqHistoryExpanded ? t('收起') : t('更多')"
+                      @click="qqHistoryExpanded = !qqHistoryExpanded">
+                      <span
+                        v-if="qqHistoryOverflow > 0"
+                        v-bk-tooltips="{ content: qqHistoryOverflowTip, placement: 'top', theme: 'dark' }"
+                        class="overflow-count">+{{ qqHistoryOverflow }}</span>
+                      <audit-icon :type="qqHistoryExpanded ? 'angle-double-up' : 'angle-double-down'" />
+                    </button>
+                    <audit-icon
+                      v-bk-tooltips="{ content: t('复制历史'), placement: 'top' }"
+                      class="copy-icon"
+                      type="copy"
+                      @click="handleCopy(qqRawHistory)" />
+                  </span>
+                  </span>
                 </div>
               </div>
             </div>
@@ -244,7 +319,9 @@
 </template>
 
 <script setup lang="ts">
-  import { computed, ref } from 'vue';
+  import {
+    computed, nextTick, onBeforeUnmount, onMounted, ref, watch,
+  } from 'vue';
   import { useI18n } from 'vue-i18n';
 
   import danjvIcon from '@images/danjv.svg';
@@ -259,9 +336,6 @@
   });
 
   const emit = defineEmits<Emits>();
-
-  // 最大显示的账号数量（超出则显示 +n）
-  const MAX_DISPLAY_COUNT = 3;
 
   interface HistoryAccountItem {
     type: string;   // 'wechat' | 'qq' | '微信' | 'QQ'
@@ -294,11 +368,31 @@
   // 用户信息是否为空（无企微且无用户名视为查不到人员）
   const isEmpty = computed(() => !props.userInfo.wecom && !props.userInfo.username);
 
-  // 眼睛图标控制显示/隐藏
-  const wechatVisible = ref(false);
-  const qqVisible = ref(false);
+  // 标题旁的眼睛图标同时控制微信、QQ 账号显隐
+  const accountVisible = ref(false);
 
-  // hover 状态（用于控制复制浮层显示）
+  // 超出默认条数后，点击「更多」展开全部账号
+  const wechatCurrentExpanded = ref(false);
+  const wechatHistoryExpanded = ref(false);
+  const qqCurrentExpanded = ref(false);
+  const qqHistoryExpanded = ref(false);
+
+  // 当前实际展示条数：先展示全部，单行放不下时再逐项收起
+  const wechatCurrentLimit = ref(0);
+  const wechatHistoryLimit = ref(0);
+  const qqCurrentLimit = ref(0);
+  const qqHistoryLimit = ref(0);
+
+  const userInfoRootRef = ref<HTMLElement | null>(null);
+  const wechatCurrentLineRef = ref<HTMLElement | null>(null);
+  const wechatHistoryLineRef = ref<HTMLElement | null>(null);
+  const qqCurrentLineRef = ref<HTMLElement | null>(null);
+  const qqHistoryLineRef = ref<HTMLElement | null>(null);
+
+  let fitToken = 0;
+  let resizeObserver: ResizeObserver | null = null;
+
+  // hover 状态（企业微信复制图标仍在悬停时出现）
   const hoverField = ref('');
 
   // ========== 脱敏 / 格式化工具函数 ==========
@@ -325,32 +419,107 @@
     return props.historyAccounts.filter(item => targetTypes.includes(item.type));
   };
 
-  // 截断显示（最多 MAX_DISPLAY_COUNT 个）
+  // 按当前可展示条数截断；超出部分进「更多」
   const truncateList = (
     list: string[],
-    maxCount: number,
+    shownCount: number,
   ): { display: string[]; overflow: number } => {
-    if (list.length <= maxCount) return { display: list, overflow: 0 };
-    return { display: list.slice(0, maxCount), overflow: list.length - maxCount };
+    const visibleCount = Math.max(0, Math.min(shownCount, list.length));
+    return {
+      display: list.slice(0, visibleCount),
+      overflow: list.length - visibleCount,
+    };
+  };
+
+  const formatOverflowTip = (list: string[], visible: boolean, shownCount: number) => {
+    const overflowItems = list.slice(shownCount);
+    const fn = visible ? (value: string) => value : maskSingle;
+    return overflowItems.map(fn).join(' ; ');
+  };
+
+  const isAccountLineOverflow = (lineEl: HTMLElement) => {
+    if (lineEl.scrollWidth > lineEl.clientWidth + 1) return true;
+    const valuesEl = lineEl.querySelector('.account-values');
+    if (!(valuesEl instanceof HTMLElement)) return false;
+    return valuesEl.scrollWidth > valuesEl.clientWidth + 1;
+  };
+
+  // 先按全部账号测量；单行放不下时再逐项收起
+  const fitAccountLine = async (
+    lineEl: HTMLElement | null,
+    listLength: number,
+    expanded: boolean,
+    limitRef: { value: number },
+    token: number,
+  ) => {
+    if (listLength <= 0) {
+      limitRef.value = 0;
+      return;
+    }
+    limitRef.value = listLength;
+    await nextTick();
+    if (token !== fitToken || !lineEl || expanded) return;
+    while (limitRef.value > 1 && isAccountLineOverflow(lineEl)) {
+      if (token !== fitToken) return;
+      limitRef.value -= 1;
+      await nextTick();
+    }
+  };
+
+  const fitAllAccountLines = async () => {
+    const token = ++fitToken;
+    await nextTick();
+    if (token !== fitToken) return;
+    await fitAccountLine(
+      wechatCurrentLineRef.value,
+      wechatCurrentList.value.length,
+      wechatCurrentExpanded.value,
+      wechatCurrentLimit,
+      token,
+    );
+    await fitAccountLine(
+      wechatHistoryLineRef.value,
+      wechatHistoryList.value.length,
+      wechatHistoryExpanded.value,
+      wechatHistoryLimit,
+      token,
+    );
+    await fitAccountLine(
+      qqCurrentLineRef.value,
+      qqCurrentList.value.length,
+      qqCurrentExpanded.value,
+      qqCurrentLimit,
+      token,
+    );
+    await fitAccountLine(
+      qqHistoryLineRef.value,
+      qqHistoryList.value.length,
+      qqHistoryExpanded.value,
+      qqHistoryLimit,
+      token,
+    );
   };
 
   // ========== 微信数据计算 ==========
   const wechatHistoryList = computed(() => filterHistoryByType('wechat'));
   const wechatCurrentList = computed(() => splitAccounts(props.userInfo.wechat));
 
-  const wechatCurrentTruncated = computed(() => truncateList(wechatCurrentList.value, MAX_DISPLAY_COUNT));
+  const wechatCurrentTruncated = computed(() => truncateList(
+    wechatCurrentList.value,
+    wechatCurrentLimit.value,
+  ));
   const wechatHistoryTruncated = computed(() => truncateList(
     wechatHistoryList.value.map(i => i.account),
-    MAX_DISPLAY_COUNT,
+    wechatHistoryLimit.value,
   ));
 
   const wechatCurrentDisplay = computed(() => {
-    const fn = wechatVisible.value ? (v: string) => v : maskSingle;
+    const fn = accountVisible.value ? (v: string) => v : maskSingle;
     return wechatCurrentTruncated.value.display.map(fn).join(' ; ');
   });
 
   const wechatHistoryDisplay = computed(() => {
-    const fn = wechatVisible.value ? (v: string) => v : maskSingle;
+    const fn = accountVisible.value ? (v: string) => v : maskSingle;
     return wechatHistoryTruncated.value.display.map(fn).join(' ; ');
   });
 
@@ -361,35 +530,40 @@
   const wechatRawCurrent = computed(() => wechatCurrentList.value.join(';'));
   const wechatRawHistory = computed(() => wechatHistoryList.value.map(i => i.account).join(';'));
 
-  // +n tooltip 内容：仅展示溢出的数据（不含前导分号）
+  // 「更多」提示：只展示未展开的账号，并跟随眼睛图标的脱敏状态
   const wechatCurrentOverflowTip = computed(() => {
     if (wechatCurrentOverflow.value <= 0) return '';
-    const overflowItems = wechatCurrentList.value.slice(MAX_DISPLAY_COUNT);
-    return overflowItems.join(';');
+    return formatOverflowTip(wechatCurrentList.value, accountVisible.value, wechatCurrentLimit.value);
   });
   const wechatHistoryOverflowTip = computed(() => {
     if (wechatHistoryOverflow.value <= 0) return '';
-    const overflowItems = wechatHistoryList.value.map(i => i.account).slice(MAX_DISPLAY_COUNT);
-    return overflowItems.join(';');
+    return formatOverflowTip(
+      wechatHistoryList.value.map(i => i.account),
+      accountVisible.value,
+      wechatHistoryLimit.value,
+    );
   });
 
   // ========== QQ数据计算 ==========
   const qqHistoryList = computed(() => filterHistoryByType('qq'));
   const qqCurrentList = computed(() => splitAccounts(props.userInfo.qq));
 
-  const qqCurrentTruncated = computed(() => truncateList(qqCurrentList.value, MAX_DISPLAY_COUNT));
+  const qqCurrentTruncated = computed(() => truncateList(
+    qqCurrentList.value,
+    qqCurrentLimit.value,
+  ));
   const qqHistoryTruncated = computed(() => truncateList(
     qqHistoryList.value.map(i => i.account),
-    MAX_DISPLAY_COUNT,
+    qqHistoryLimit.value,
   ));
 
   const qqCurrentDisplay = computed(() => {
-    const fn = qqVisible.value ? (v: string) => v : maskSingle;
+    const fn = accountVisible.value ? (v: string) => v : maskSingle;
     return qqCurrentTruncated.value.display.map(fn).join(' ; ');
   });
 
   const qqHistoryDisplay = computed(() => {
-    const fn = qqVisible.value ? (v: string) => v : maskSingle;
+    const fn = accountVisible.value ? (v: string) => v : maskSingle;
     return qqHistoryTruncated.value.display.map(fn).join(' ; ');
   });
 
@@ -399,16 +573,65 @@
   const qqRawCurrent = computed(() => qqCurrentList.value.join(';'));
   const qqRawHistory = computed(() => qqHistoryList.value.map(i => i.account).join(';'));
 
-  // +n tooltip 内容：仅展示溢出的数据（不含前导分号）
+  // 「更多」提示：只展示未展开的账号，并跟随眼睛图标的脱敏状态
   const qqCurrentOverflowTip = computed(() => {
     if (qqCurrentOverflow.value <= 0) return '';
-    const overflowItems = qqCurrentList.value.slice(MAX_DISPLAY_COUNT);
-    return overflowItems.join(';');
+    return formatOverflowTip(qqCurrentList.value, accountVisible.value, qqCurrentLimit.value);
   });
   const qqHistoryOverflowTip = computed(() => {
     if (qqHistoryOverflow.value <= 0) return '';
-    const overflowItems = qqHistoryList.value.map(i => i.account).slice(MAX_DISPLAY_COUNT);
-    return overflowItems.join(';');
+    return formatOverflowTip(
+      qqHistoryList.value.map(i => i.account),
+      accountVisible.value,
+      qqHistoryLimit.value,
+    );
+  });
+
+  watch(
+    () => [props.userInfo.wechat, props.userInfo.qq, props.historyAccounts],
+    () => {
+      wechatCurrentExpanded.value = false;
+      wechatHistoryExpanded.value = false;
+      qqCurrentExpanded.value = false;
+      qqHistoryExpanded.value = false;
+    },
+  );
+
+  watch(
+    () => [
+      props.userInfo.wechat,
+      props.userInfo.qq,
+      props.historyAccounts,
+      accountVisible.value,
+      wechatCurrentExpanded.value,
+      wechatHistoryExpanded.value,
+      qqCurrentExpanded.value,
+      qqHistoryExpanded.value,
+      isEmpty.value,
+    ],
+    () => {
+      fitAllAccountLines();
+    },
+  );
+
+  const handleWindowResize = () => {
+    fitAllAccountLines();
+  };
+
+  onMounted(() => {
+    fitAllAccountLines();
+    window.addEventListener('resize', handleWindowResize);
+    if (!userInfoRootRef.value) return;
+    resizeObserver = new ResizeObserver(() => {
+      fitAllAccountLines();
+    });
+    resizeObserver.observe(userInfoRootRef.value);
+  });
+
+  onBeforeUnmount(() => {
+    window.removeEventListener('resize', handleWindowResize);
+    resizeObserver?.disconnect();
+    resizeObserver = null;
   });
 
   // ========== 复制功能 ==========
@@ -452,6 +675,17 @@
     color: var(--bk-theme-text-strong);
     align-items: center;
     gap: var(--bk-theme-space-8);
+
+    .eye-icon {
+      font-size: 14px;
+      font-weight: 400;
+      color: var(--bk-theme-text-weak);
+      cursor: pointer;
+
+      &:hover {
+        color: var(--bk-theme-color-brand-2);
+      }
+    }
   }
 }
 
@@ -459,6 +693,13 @@
 .user-info-content {
   display: flex;
   gap: 80px;
+}
+
+@media (width <= 1280px) {
+  .user-info-content {
+    flex-wrap: wrap;
+    gap: var(--bk-theme-space-16);
+  }
 }
 
 .user-info-left {
@@ -523,18 +764,6 @@
     color: var(--bk-theme-text-strong);
   }
 
-  .eye-icon {
-    margin-left: var(--bk-theme-space-8);
-    font-size: 14px;
-    color: var(--bk-theme-text-weak);
-    cursor: pointer;
-    flex-shrink: 0;
-
-    &:hover {
-      color: var(--bk-theme-color-brand-2);
-    }
-  }
-
   .copy-icon {
     margin-left: var(--bk-theme-space-8);
     font-size: 14px;
@@ -547,18 +776,39 @@
   }
 }
 
-/* 微信 / QQ 账号字段样式 */
-.account-field {
-  position: relative;
+/* 微信 / QQ：当前、历史分成两行，操作按钮不随宽度被裁掉 */
+.account-row {
+  align-items: flex-start;
+}
 
-  .account-value-wrap {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--bk-theme-space-4);
-    max-width: calc(100% - 180px);
+.detail-row .account-field {
+  align-items: flex-start;
+  min-width: 0;
+  max-width: 100%;
+
+  .detail-label {
+    line-height: 22px;
+  }
+
+  .account-lines {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+    max-width: 100%;
     overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    gap: var(--bk-theme-space-4);
+  }
+
+  .account-line {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    overflow: hidden;
+    gap: var(--bk-theme-space-4);
   }
 
   /* 当前标签 - 蓝紫色 */
@@ -593,86 +843,127 @@
     flex-shrink: 0;
   }
 
-  .account-values {
-    font-size: 12px;
-    color: var(--bk-theme-text-strong);
-    white-space: nowrap;
+  .account-flow {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: center;
+    min-width: 0;
+    overflow: hidden;
+    gap: var(--bk-theme-space-4);
   }
 
-  /* 当前/历史之间的灰色竖线分隔 */
-  .divider-line {
-    margin: 0 var(--bk-theme-space-4);
+  .account-values {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
     font-size: 12px;
-    color: var(--bk-theme-border-strong);
+    line-height: 20px;
+    color: var(--bk-theme-text-strong);
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .account-line.is-expanded {
+    align-items: flex-start;
+    overflow: visible;
+
+    .tag-current,
+    .tag-history {
+      margin-top: var(--bk-theme-space-2);
+    }
+
+    .account-flow {
+      display: block;
+      overflow: visible;
+      line-height: 20px;
+    }
+
+    .account-values {
+      display: inline;
+      overflow: visible;
+      white-space: normal;
+      text-overflow: unset;
+    }
+
+    .account-actions {
+      display: inline-flex;
+      margin-left: var(--bk-theme-space-12);
+      vertical-align: middle;
+    }
+  }
+
+  .account-actions {
+    display: inline-flex;
     flex-shrink: 0;
+    align-items: center;
+    gap: var(--bk-theme-space-4);
+    white-space: nowrap;
+
+    &.is-overflow {
+      margin-left: calc(0px - var(--bk-theme-space-4));
+    }
+  }
+
+  .account-empty {
+    font-size: 12px;
+    line-height: 20px;
+    color: var(--bk-theme-text-weak);
   }
 
   .overflow-count {
+    flex-shrink: 0;
     font-size: 12px;
+    line-height: 20px;
+    color: var(--bk-theme-text-default);
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .overflow-sep {
+    flex-shrink: 0;
+    font-size: 12px;
+    line-height: 20px;
     color: var(--bk-theme-text-strong);
     white-space: nowrap;
-    flex-shrink: 0;
   }
 
-  /* 复制浮层包裹容器 - 紧跟在眼睛图标后面 */
-  .account-copy-wrap {
-    position: relative;
-    flex-shrink: 0;
-    filter: drop-shadow(0 1px 4px rgb(0 0 0 / 15%));
-  }
-
-  /* 复制浮层 - 带尖头的白色气泡，紧跟在包裹容器右侧 */
-  .account-copy-panel {
-    position: absolute;
-    top: 50%;
-    left: 4px;
-    z-index: 100;
+  .more-btn {
     display: inline-flex;
-    padding: var(--bk-theme-space-8) var(--bk-theme-space-12);
+    align-items: center;
+    justify-content: center;
+    gap: var(--bk-theme-space-8);
+    min-height: 20px;
+    padding: 0;
+    font-size: 12px;
+    line-height: 12px;
+    color: var(--bk-theme-text-default);
     white-space: nowrap;
-    background: var(--bk-theme-surface-default);
-    border-radius: var(--bk-theme-tag-radius);
-    transform: translateY(-50%);
-    gap: var(--bk-theme-space-16);
+    cursor: pointer;
+    background: transparent;
+    border: 0;
+    flex-shrink: 0;
+  }
 
-    /* 左侧尖头（三角形） */
-    &::before {
-      position: absolute;
-      top: 50%;
-      left: -5px;
-      width: 0;
-      height: 0;
-      border-top: 5px solid transparent;
-      border-right: 5px solid var(--bk-theme-surface-default);
-      border-bottom: 5px solid transparent;
-      content: '';
-      transform: translateY(-50%);
-    }
+  .overflow-sep + .more-btn {
+    margin-left: var(--bk-theme-space-4);
+  }
 
-    .copy-link {
-      position: relative;
-      font-size: 12px;
-      line-height: 20px;
-      color: var(--bk-theme-color-brand-2);
-      white-space: nowrap;
-      cursor: pointer;
+  .copy-icon {
+    font-size: 16px;
+    color: var(--bk-theme-color-brand-2);
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+}
 
-      /* 两个链接之间用灰色竖线分隔 */
-      &:not(:last-child)::after {
-        position: absolute;
-        top: 50%;
-        right: -8px;
-        width: 1px;
-        height: 12px;
-        background: var(--bk-theme-border-default);
-        content: '';
-        transform: translateY(-50%);
-      }
+@media (width <= 1280px) {
+  .account-row {
+    flex-direction: column;
+    gap: var(--bk-theme-space-8);
+  }
 
-      &:hover {
-        color: var(--bk-theme-color-brand-1);
-      }
-    }
+  .account-row .detail-group {
+    width: 100%;
   }
 }
 
@@ -692,7 +983,7 @@
   width: 240px;
   min-width: 200px;padding: var(--bk-theme-space-8) var(--bk-theme-space-16);
   overflow: hidden;
-  border-radius: var(--bk-theme-tag-radius);
+  border-radius: var(--bk-theme-radius-8);
   flex-direction: column;
 
   &.responsibility {
