@@ -1,6 +1,6 @@
 {
   "name": "bk-audit",
-  "version": "1.19.20",
+  "version": "1.19.21",
   "license": "MIT",
   "scripts": {
     "dev": "vite",
