@@ -46,7 +46,7 @@ class RiskStageTimingMetric(Metric):
     }
     dimension_fields = {
         "strategy_id": MetricDimension(documentation="产生风险单的策略 ID"),
-        "stage": MetricDimension(documentation="计时阶段：dispatch 表示从事件发生到完成派发"),
+        "stage": MetricDimension(documentation="计时阶段：dispatch 为派发延迟，new_risk 为派发后等待，approval 为审批停留，auto 为自动处理停留"),
         "sync_method": MetricDimension(documentation="同步方式：首次确认外部任务或工单结束的途径，非同步延迟阶段为空字符串"),
     }
 

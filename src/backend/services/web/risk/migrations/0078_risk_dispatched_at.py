@@ -30,4 +30,20 @@ class Migration(migrations.Migration):
             name="dispatched_at",
             field=models.DateTimeField(blank=True, db_index=True, null=True, verbose_name="风险单进入处理流程时间"),
         ),
+        migrations.AddField(
+            model_name="ticketnode",
+            name="first_confirmed_at",
+            field=models.DateTimeField(blank=True, null=True, verbose_name="首次结果确认时间"),
+        ),
+        migrations.AddField(
+            model_name="ticketnode",
+            name="sync_method",
+            field=models.CharField(
+                blank=True,
+                choices=[("callback", "回调"), ("poll", "轮询"), ("direct", "主动查询"), ("unknown", "未知")],
+                default="",
+                max_length=16,
+                verbose_name="同步方式",
+            ),
+        ),
     ]

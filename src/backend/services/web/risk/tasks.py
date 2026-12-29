@@ -124,8 +124,8 @@ from services.web.risk.utils import (
 )
 from services.web.risk.utils.stage_timings import (
     day_start,
-    dispatch_candidates,
-    summarize_dispatch,
+    stage_candidates,
+    summarize_stages,
 )
 from services.web.strategy_v2.constants import StrategyType
 from services.web.strategy_v2.models import Strategy, StrategyRule
@@ -1741,10 +1741,10 @@ def report_risk_stage_timings():
         return
     day = timezone.localdate() - datetime.timedelta(days=1)
     start, stop = day_start(day), day_start(day + datetime.timedelta(days=1))
-    risks = dispatch_candidates(start, stop)
+    risks = stage_candidates(start, stop)
     strategies = risks.order_by("strategy_id").values_list("strategy_id", flat=True).distinct()
     for strategy_id in strategies:
-        rows = summarize_dispatch(risks, strategy_id)
+        rows = summarize_stages(risks, strategy_id, start, stop)
         records = [
             {
                 "dimension": {

@@ -442,18 +442,19 @@ class RiskFlowBaseHandler:
             )
             return None
         action = self.__class__.__name__
+        now = timezone.now()
         create_params = {
             "risk_id": self.risk.risk_id,
             "operator": self.operator,
             "current_operator": self.risk.current_operator,
             "action": action,
-            "timestamp": datetime.datetime.now().timestamp(),
+            "timestamp": now.timestamp(),
             "time": datetime.datetime.now().strftime(api_settings.DATETIME_FORMAT),
             "process_result": process_result,
             "duration": process_result.get("duration"),
             "pa_id": process_result.get("pa_id"),
             "extra": extra,
-            "last_synced_at": timezone.now(),
+            "last_synced_at": now,
         }
         if action == AutoProcess.__name__:
             create_params["sops_start_time"] = (

@@ -16,13 +16,24 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
+from datetime import timezone as dt_timezone
+from itertools import islice
 from math import ceil
 
+from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
-from services.web.risk.models import Risk
+from apps.itsm.constants import TicketStatus
+from apps.sops.constants import SOPSTaskStatus
+from services.web.risk.constants import RiskStageSyncMethod
+from services.web.risk.models import Risk, TicketNode
+
+STAGES = {"ForApprove": "approval", "AutoProcess": "auto"}
+FLOW_ACTIONS = ("ForApprove", "AutoProcess", "CloseRisk")
 
 
 @dataclass
@@ -30,6 +41,7 @@ class StageInterval:
     stage: str
     started_at: datetime | None
     ended_at: datetime | None
+    interrupted: bool = False
 
     @property
     def duration_seconds(self) -> float | None:
@@ -38,45 +50,112 @@ class StageInterval:
         return None
 
 
-def detail(risk_id: str) -> list[StageInterval]:
-    risk = Risk.objects.get(risk_id=risk_id)
-    return [StageInterval("dispatch", risk.event_time, risk.dispatched_at)]
+def record_confirmation(node_id, confirmed_at: datetime, method: str) -> bool:
+    """首次确认时间与来源一起写入。并发回调或轮询只有第一次能更新"""
+    if method not in RiskStageSyncMethod.values:
+        method = str(RiskStageSyncMethod.UNKNOWN)
+    return bool(
+        TicketNode.objects.filter(pk=node_id, action__in=STAGES, is_test=False, first_confirmed_at__isnull=True).update(
+            first_confirmed_at=confirmed_at, sync_method=method
+        )
+    )
+
+
+def save_approval_times(node_id, started_at: datetime | None, finished_at: datetime | None) -> None:
+    """补齐 ITSM 工单时间，保留已有审批结果和首次取得的时间"""
+    if not started_at and not finished_at:
+        return
+    with transaction.atomic():
+        node = TicketNode.objects.select_for_update().get(pk=node_id, action="ForApprove", is_test=False)
+        result = node.process_result
+        changed = False
+        for key, value in (("external_started_at", started_at), ("external_finished_at", finished_at)):
+            if value and not result.get(key):
+                result[key] = value.isoformat()
+                changed = True
+        if changed:
+            node.save(update_fields=["process_result"])
+
+
+def flow_nodes(risk_ids):
+    return (
+        TicketNode.objects.filter(risk_id__in=risk_ids, action__in=FLOW_ACTIONS, is_test=False)
+        .only("risk_id", "action", "timestamp", "first_confirmed_at", "process_result")
+        .order_by("risk_id", "timestamp", "id")
+    )
+
+
+def interrupted_at_close(node, closed_at: datetime) -> bool:
+    """判断关单是否截断了此前的审批或自动处理"""
+    if node.first_confirmed_at and node.first_confirmed_at > closed_at:
+        return True
+    status = node.process_result.get("status") or {}
+    if node.action == "ForApprove":
+        return status.get("current_status") not in (TicketStatus.FINISHED, TicketStatus.FAILED)
+    return status.get("state") not in (SOPSTaskStatus.FINISHED, SOPSTaskStatus.FAILED)
+
+
+def intervals(risk, nodes):
+    """按有效节点顺序切分停留区间，每个节点的写入时间也是上一阶段的结束时间"""
+    yield StageInterval("dispatch", risk.event_time, risk.dispatched_at)
+    stage, start, previous = "new_risk", risk.dispatched_at, None
+    for node in nodes:
+        at = datetime.fromtimestamp(node.timestamp, tz=dt_timezone.utc)
+        if node.action == "CloseRisk":
+            if start:
+                yield StageInterval(stage, start, at, bool(previous and interrupted_at_close(previous, at)))
+            return
+        if start:
+            yield StageInterval(stage, start, at)
+        stage, start, previous = STAGES[node.action], at, node
+    if start:
+        yield StageInterval(stage, start, None)
 
 
 def day_start(day: date) -> datetime:
     return timezone.make_aware(datetime.combine(day, time.min), timezone.get_default_timezone())
 
 
-def dispatch_candidates(start, stop):
-    return Risk.objects.filter(dispatched_at__gte=start, dispatched_at__lt=stop)
+def stage_candidates(start, stop):
+    # 阶段可能在统计窗口之前开始，按派发或后续节点的时间找候选单据。
+    nodes = TicketNode.objects.filter(
+        action__in=FLOW_ACTIONS, is_test=False, timestamp__gte=start.timestamp(), timestamp__lt=stop.timestamp()
+    )
+    return Risk.objects.filter(
+        Q(dispatched_at__gte=start, dispatched_at__lt=stop) | Q(risk_id__in=nodes.values("risk_id"))
+    )
 
 
 def summary(strategy_id: int, start_date: date, end_date: date):
-    """统计指定策略下，从事件发生到风险单完成派发用了多久。
-
-    按派发完成日期筛选风险单，包含开始日期和结束日期当天。
-    跳过缺少时间或派发早于事件发生的记录，返回有效样本数和耗时的 P50、P90、P95。
-    例如，计算 P95 时，将耗时从小到大排序，将样本数乘以 95% 并向上取整，
-    再按这个序号取出实际耗时。没有有效样本时，三个分位数都为空。
-    """
+    """按阶段结束日汇总，日期范围包含首尾两天"""
     start, stop = day_start(start_date), day_start(end_date + timedelta(days=1))
-    risks = dispatch_candidates(start, stop)
-    return summarize_dispatch(risks, strategy_id)
+    return summarize_stages(stage_candidates(start, stop), strategy_id, start, stop)
 
 
-def summarize_dispatch(risks, strategy_id: int):
-    risks = risks.filter(strategy_id=strategy_id)
-    samples: list[float] = []
-    for risk in risks.only("event_time", "dispatched_at").iterator():
-        seconds = StageInterval("dispatch", risk.event_time, risk.dispatched_at).duration_seconds
-        if seconds is not None:
-            samples.append(seconds)
-    samples.sort()
-    count = len(samples)
-    return [
-        {
-            "stage": "dispatch",
-            "count": count,
-            **{f"p{p}": samples[ceil(count * p / 100) - 1] if count else None for p in (50, 90, 95)},
-        }
-    ]
+def summarize_stages(risks, strategy_id: int, start: datetime, stop: datetime):
+    risks = risks.filter(strategy_id=strategy_id).only("risk_id", "event_time", "dispatched_at").iterator()
+    samples: dict[str, list[float]] = defaultdict(list)
+    samples["dispatch"] = []
+    while batch := list(islice(risks, 200)):
+        nodes = defaultdict(list)
+        for node in flow_nodes([risk.risk_id for risk in batch]):
+            nodes[node.risk_id].append(node)
+        for risk in batch:
+            for row in intervals(risk, nodes[risk.risk_id]):
+                if row.interrupted or not row.ended_at or not start <= row.ended_at < stop:
+                    continue
+                seconds = row.duration_seconds
+                if seconds is not None:
+                    samples[row.stage].append(seconds)
+    result = []
+    for stage, values in samples.items():
+        values.sort()
+        count = len(values)
+        result.append(
+            {
+                "stage": stage,
+                "count": count,
+                **{f"p{p}": values[ceil(count * p / 100) - 1] if count else None for p in (50, 90, 95)},
+            }
+        )
+    return result

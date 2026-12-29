@@ -30,7 +30,6 @@ from services.web.risk.observability import (
     RiskEventProcessMetric,
     build_invalid_reason,
 )
-from services.web.risk.utils.stage_timings import detail
 from services.web.scene.constants import ResourceVisibilityType
 from services.web.scene.models import ResourceBinding, ResourceBindingScene, Scene
 from services.web.strategy_v2.constants import StrategyStatusChoices
@@ -124,7 +123,7 @@ class RiskEventProcessMetricTests(TestCase):
 
         self.assertEqual(self._reported(), {("193", CREATED, ""): 1})
         self.assertEqual(Risk.objects.count(), 1)
-        self.assertIsNotNone(detail(Risk.objects.get().risk_id)[0].duration_seconds)
+        self.assertIsNotNone(Risk.objects.get().dispatched_at)
 
     @mock.patch("core.monitor.report_metric_to_bk_monitor.delay")
     def test_existing_risk_records_updated(self, _delay_mock):

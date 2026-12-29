@@ -407,6 +407,15 @@ class RiskDisplayStatus(TextChoices):
     CLOSED = "closed", gettext_lazy("已关单")
 
 
+class RiskStageSyncMethod(TextChoices):
+    """首次确认外部任务终态的触发方式"""
+
+    CALLBACK = "callback", gettext_lazy("回调")
+    POLL = "poll", gettext_lazy("轮询")
+    DIRECT = "direct", gettext_lazy("主动查询")
+    UNKNOWN = "unknown", gettext_lazy("未知")
+
+
 class TicketNodeStatus(TextChoices):
     """
     单据节点状态
