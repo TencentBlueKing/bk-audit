@@ -31,6 +31,13 @@ from apps.itsm.constants import TicketStatus
 from apps.sops.constants import SOPSTaskStatus
 from services.web.risk.constants import RiskStageSyncMethod
 from services.web.risk.models import Risk, TicketNode
+from services.web.risk.utils import (
+    get_execution_round,
+    iter_status_nodes,
+    parse_sops_time,
+    resolve_task_finish_raw,
+    resolve_task_start_raw,
+)
 
 STAGES = {"ForApprove": "approval", "AutoProcess": "auto"}
 FLOW_ACTIONS = ("ForApprove", "AutoProcess", "CloseRisk")
@@ -42,6 +49,7 @@ class StageInterval:
     started_at: datetime | None
     ended_at: datetime | None
     interrupted: bool = False
+    sync_method: str = ""
 
     @property
     def duration_seconds(self) -> float | None:
@@ -80,7 +88,7 @@ def save_approval_times(node_id, started_at: datetime | None, finished_at: datet
 def flow_nodes(risk_ids):
     return (
         TicketNode.objects.filter(risk_id__in=risk_ids, action__in=FLOW_ACTIONS, is_test=False)
-        .only("risk_id", "action", "timestamp", "first_confirmed_at", "process_result")
+        .only("risk_id", "action", "timestamp", "first_confirmed_at", "process_result", "sync_method", "duration")
         .order_by("risk_id", "timestamp", "id")
     )
 
@@ -95,21 +103,55 @@ def interrupted_at_close(node, closed_at: datetime) -> bool:
     return status.get("state") not in (SOPSTaskStatus.FINISHED, SOPSTaskStatus.FAILED)
 
 
+def sops_intervals(node, closed_at):
+    """只使用最新一轮的外部时间。重试时任务级开始时间仍可能是首次执行时间。"""
+    result = node.process_result
+    status = result.get("status") or {}
+    if status.get("state") not in (SOPSTaskStatus.FINISHED, SOPSTaskStatus.FAILED):
+        return
+    confirmed = node.first_confirmed_at
+    finish = parse_sops_time(resolve_task_finish_raw(status))
+    if get_execution_round(result) > 1:
+        retry_at = result.get("last_retry_at")
+        starts = [
+            start
+            for child in iter_status_nodes(status)
+            if (start := parse_sops_time(child.get("start_time"))) and retry_at and start.timestamp() >= retry_at
+        ]
+        start = min(starts, default=None)
+        if not retry_at or (finish and finish.timestamp() < retry_at):
+            finish = None
+    else:
+        start = parse_sops_time(resolve_task_start_raw(status))
+        if not start and finish and node.duration is not None:
+            start = finish - timedelta(seconds=node.duration)
+    if finish and (not confirmed or finish <= confirmed):
+        yield StageInterval("execution", start, finish)
+        if confirmed:
+            yield StageInterval("sync", finish, confirmed, sync_method=node.sync_method)
+    if closed_at and confirmed:
+        yield StageInterval("wait_close", confirmed, closed_at)
+
+
 def intervals(risk, nodes):
     """按有效节点顺序切分停留区间，每个节点的写入时间也是上一阶段的结束时间"""
     yield StageInterval("dispatch", risk.event_time, risk.dispatched_at)
     stage, start, previous = "new_risk", risk.dispatched_at, None
     for node in nodes:
         at = datetime.fromtimestamp(node.timestamp, tz=dt_timezone.utc)
-        if node.action == "CloseRisk":
-            if start:
-                yield StageInterval(stage, start, at, bool(previous and interrupted_at_close(previous, at)))
-            return
+        closing = node.action == "CloseRisk"
         if start:
-            yield StageInterval(stage, start, at)
+            interrupted = bool(closing and previous and interrupted_at_close(previous, at))
+            yield StageInterval(stage, start, at, interrupted)
+            if stage == "auto" and not interrupted:
+                yield from sops_intervals(previous, at if closing else None)
+        if closing:
+            return
         stage, start, previous = STAGES[node.action], at, node
     if start:
         yield StageInterval(stage, start, None)
+        if stage == "auto":
+            yield from sops_intervals(previous, None)
 
 
 def day_start(day: date) -> datetime:
@@ -118,8 +160,10 @@ def day_start(day: date) -> datetime:
 
 def stage_candidates(start, stop):
     # 阶段可能在统计窗口之前开始，按派发或后续节点的时间找候选单据。
-    nodes = TicketNode.objects.filter(
-        action__in=FLOW_ACTIONS, is_test=False, timestamp__gte=start.timestamp(), timestamp__lt=stop.timestamp()
+    nodes = TicketNode.objects.filter(action__in=FLOW_ACTIONS, is_test=False).filter(
+        Q(timestamp__gte=start.timestamp(), timestamp__lt=stop.timestamp())
+        # 执行结束可能早于首次确认，跨午夜时仍需找到这条任务。
+        | Q(action="AutoProcess", timestamp__lt=stop.timestamp(), first_confirmed_at__gte=start)
     )
     return Risk.objects.filter(
         Q(dispatched_at__gte=start, dispatched_at__lt=stop) | Q(risk_id__in=nodes.values("risk_id"))
@@ -134,8 +178,8 @@ def summary(strategy_id: int, start_date: date, end_date: date):
 
 def summarize_stages(risks, strategy_id: int, start: datetime, stop: datetime):
     risks = risks.filter(strategy_id=strategy_id).only("risk_id", "event_time", "dispatched_at").iterator()
-    samples: dict[str, list[float]] = defaultdict(list)
-    samples["dispatch"] = []
+    samples: dict[tuple[str, str], list[float]] = defaultdict(list)
+    samples["dispatch", ""] = []
     while batch := list(islice(risks, 200)):
         nodes = defaultdict(list)
         for node in flow_nodes([risk.risk_id for risk in batch]):
@@ -146,14 +190,15 @@ def summarize_stages(risks, strategy_id: int, start: datetime, stop: datetime):
                     continue
                 seconds = row.duration_seconds
                 if seconds is not None:
-                    samples[row.stage].append(seconds)
+                    samples[row.stage, row.sync_method].append(seconds)
     result = []
-    for stage, values in samples.items():
+    for (stage, method), values in samples.items():
         values.sort()
         count = len(values)
         result.append(
             {
                 "stage": stage,
+                **({"sync_method": method} if method else {}),
                 "count": count,
                 **{f"p{p}": values[ceil(count * p / 100) - 1] if count else None for p in (50, 90, 95)},
             }

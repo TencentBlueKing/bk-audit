@@ -49,6 +49,8 @@ from services.web.risk.utils.utils import (
     mark_callback_pending,
     parse_sops_time,
     resolve_sops_status_write_decision,
+    resolve_task_finish_raw,
+    resolve_task_start_raw,
     store_callback_retry,
 )
 
@@ -84,5 +86,7 @@ __all__ = [
     "mark_callback_pending",
     "parse_sops_time",
     "resolve_sops_status_write_decision",
+    "resolve_task_finish_raw",
+    "resolve_task_start_raw",
     "store_callback_retry",
 ]

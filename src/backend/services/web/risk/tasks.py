@@ -77,6 +77,7 @@ from services.web.risk.constants import (
     AnalyseReportStatus,
     ContentQualityError,
     ItsmVersion,
+    RiskStageSyncMethod,
     RiskStatus,
     TicketNodeStatus,
 )
@@ -124,6 +125,7 @@ from services.web.risk.utils import (
 )
 from services.web.risk.utils.stage_timings import (
     day_start,
+    record_confirmation,
     stage_candidates,
     summarize_stages,
 )
@@ -1389,7 +1391,7 @@ def _handle_sync_one_failure(
 
 
 @celery_app.task(queue="risk", time_limit=settings.DEFAULT_CACHE_LOCK_TIMEOUT)
-def sync_one_auto_result(node_id: str):
+def sync_one_auto_result(node_id: str, sync_method: str = str(RiskStageSyncMethod.POLL)):
     """单节点状态同步：拉外部状态回写 TicketNode，节点已结束则推进风险流转。
 
     fan-out 补偿子任务与带 node_id 的直调路径（强制撤销等，task 直接调用即
@@ -1472,6 +1474,12 @@ def sync_one_auto_result(node_id: str):
                     node.status = TicketNodeStatus.FINISHED
             node.last_synced_at = timezone.now()
             node.save(update_fields=["process_result", "status", "duration", "sops_start_time", "last_synced_at"])
+            if (
+                node.action == AutoProcess.__name__
+                and node.status == TicketNodeStatus.FINISHED
+                and _is_sops_terminal_state((node.process_result.get("status") or {}).get("state"))
+            ):
+                record_confirmation(node.pk, node.last_synced_at, sync_method)
             cache.delete(_sync_one_fail_key(node_id))
     except _SopsSyncQueryError as query_err:
         original_err = query_err.original
@@ -1544,6 +1552,7 @@ def _apply_callback_terminal(node: TicketNode, callback_success: bool) -> None:
     node.status = TicketNodeStatus.FINISHED
     node.last_synced_at = timezone.now()
     node.save(update_fields=["process_result", "status", "last_synced_at"])
+    record_confirmation(node.pk, node.last_synced_at, str(RiskStageSyncMethod.CALLBACK))
 
 
 def _schedule_callback_detail_refresh(node_id: str, retry: int) -> None:
@@ -1673,6 +1682,8 @@ def apply_sops_task_callback(node_id: str, callback_success: bool, execution_rou
                 finalized = True
                 is_test = node.is_test
                 risk_id = node.risk_id
+            if finalized:
+                record_confirmation(node.pk, node.last_synced_at, str(RiskStageSyncMethod.CALLBACK))
     except Exception as err:  # NOCC:broad-except(回源结果落库失败不写失败终态)
         logger_celery.exception("[SopsTaskCallback] Apply source result error %s %s", node_id, err)
         return
@@ -1807,7 +1818,7 @@ def sync_auto_result(node_id: str = None):
     """
 
     if node_id:
-        sync_one_auto_result(node_id=node_id)
+        sync_one_auto_result(node_id=node_id, sync_method=str(RiskStageSyncMethod.DIRECT))
         return
 
     # 无 node_id 时收窄候选集：只有审批/套餐节点需要跟外部系统（ITSM/SOPS）同步状态，

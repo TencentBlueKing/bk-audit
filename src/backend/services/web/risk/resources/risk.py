@@ -94,6 +94,7 @@ from services.web.risk.constants import (
     RiskDisplayStatus,
     RiskFields,
     RiskLabel,
+    RiskStageSyncMethod,
     RiskStatus,
     RiskViewType,
     TicketNodeStatus,
@@ -228,6 +229,7 @@ from services.web.risk.utils import (
     resolve_sops_status_write_decision,
     store_callback_retry,
 )
+from services.web.risk.utils.stage_timings import record_confirmation
 from services.web.scene.constants import ResourceVisibilityType
 from services.web.scene.models import Scene
 from services.web.strategy_v2.constants import RiskLevel, StrategyFieldSourceEnum
@@ -1599,7 +1601,21 @@ class RetryAutoProcess(RiskMeta):
             process_result["status"] = status
             process_result["status"]["state"] = SOPSTaskStatus.RUNNING
             node.process_result = process_result
-            node.save(update_fields=["status", "process_result", "operator", "last_synced_at"])
+            node.first_confirmed_at = None
+            node.sync_method = ""
+            node.duration = None
+            process_result.pop("duration", None)
+            node.save(
+                update_fields=[
+                    "status",
+                    "process_result",
+                    "operator",
+                    "last_synced_at",
+                    "first_confirmed_at",
+                    "sync_method",
+                    "duration",
+                ]
+            )
             # 若最后一个节点为处理套餐节点，则更新状态为自动处理中，并清理处理人
             if risk.last_history.id == node.id:
                 risk.status = RiskStatus.AUTO_PROCESS
@@ -1637,6 +1653,9 @@ class RetryAutoProcess(RiskMeta):
                             ]
                         )
                         if not locked_node.is_test and locked_node.status == TicketNodeStatus.FINISHED:
+                            record_confirmation(
+                                locked_node.pk, locked_node.last_synced_at, str(RiskStageSyncMethod.DIRECT)
+                            )
                             trigger_flow_node_id = str(locked_node.id)
                     else:
                         logger.info(

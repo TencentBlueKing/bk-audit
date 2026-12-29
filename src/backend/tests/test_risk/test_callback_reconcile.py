@@ -8,6 +8,7 @@ from unittest import mock
 
 from bk_resource import resource
 from django.conf import settings
+from django.test import override_settings
 from django.utils import timezone
 
 from apps.sops.constants import SOPSTaskStatus
@@ -21,9 +22,11 @@ from services.web.risk.tasks import (
     apply_sops_task_callback,
     process_one_risk,
     refresh_auto_process_detail,
+    report_risk_stage_timings,
     sync_auto_result,
     sync_one_auto_result,
 )
+from services.web.risk.utils.stage_timings import summary
 from services.web.strategy_v2.models import Strategy
 from tests.base import TestCase
 
@@ -74,7 +77,7 @@ class CallbackReconcileTest(TestCase):
         risk: Risk,
         action: str,
         *,
-        status: str = TicketNodeStatus.RUNNING,
+        status: str = str(TicketNodeStatus.RUNNING),
         callback_token: str = "",
         last_synced_at=None,
         timestamp: Optional[float] = None,
@@ -248,6 +251,78 @@ class CallbackReconcileTest(TestCase):
         self.assertIsNotNone(node.last_synced_at)
         mock_refresh.assert_called_once_with(str(node.id), 0)
         mock_process.assert_called_once_with(risk_id=risk.risk_id, trigger_node_id=str(node.id))
+
+    @override_settings(LOG_EXPORT_STATUS_DATA_ID=1, LOG_EXPORT_STATUS_ACCESS_TOKEN="test")
+    def test_sops_timing_by_sync_method(self):
+        start = timezone.localtime().replace(hour=12, minute=0, second=0, microsecond=0)
+        finish = start + datetime.timedelta(seconds=10)
+        status = {"state": "FINISHED", "start_time": start.isoformat(), "finish_time": finish.isoformat()}
+        with (
+            mock.patch("django.utils.timezone.now", return_value=finish) as clock,
+            mock.patch("services.web.risk.tasks.api.bk_sops.get_task_status", return_value=status),
+            mock.patch("services.web.risk.tasks.process_one_risk.delay"),
+            mock.patch("services.web.risk.tasks._schedule_callback_detail_refresh"),
+        ):
+            for method, delay in (("callback", 2), ("poll", 60), ("direct", 4)):
+                risk = self._create_risk(RiskStatus.AUTO_PROCESS, method)
+                node = self._create_node(risk, "AutoProcess", timestamp=start.timestamp())
+                node.process_result = {"task": {"task_id": method}, "status": {"state": "RUNNING"}}
+                node.save(update_fields=["process_result"])
+                clock.return_value = finish + datetime.timedelta(seconds=delay)
+                if method == "callback":
+                    apply_sops_task_callback(str(node.id), True)
+                    clock.return_value += datetime.timedelta(seconds=20)
+                    refresh_auto_process_detail(str(node.id))
+                elif method == "poll":
+                    sync_one_auto_result(str(node.id))
+                    apply_sops_task_callback(str(node.id), True)
+                else:
+                    sync_auto_result(node_id=str(node.id))
+                self._create_node(risk, "CloseRisk", timestamp=(finish + datetime.timedelta(seconds=90)).timestamp())
+            clock.return_value = start + datetime.timedelta(days=1)
+            with mock.patch("core.monitor.api.bk_monitor.report_metric", return_value={"results": [True]}) as send:
+                report_risk_stage_timings()
+        send.assert_called_once()
+        records = send.call_args.args[0]["data"]
+        self.assertEqual(
+            {
+                (row["dimension"]["stage"], row["dimension"]["sync_method"]): (
+                    row["metrics"]["risk_stage_duration_count"],
+                    row["metrics"]["risk_stage_duration_p95_seconds"],
+                )
+                for row in records
+            },
+            {
+                ("auto", ""): (3, 100),
+                ("execution", ""): (3, 10),
+                ("sync", "callback"): (1, 2),
+                ("sync", "poll"): (1, 60),
+                ("sync", "direct"): (1, 4),
+                ("wait_close", ""): (3, 88),
+            },
+        )
+
+    def test_sops_cross_day_without_close(self):
+        midnight = timezone.localtime().replace(hour=0, minute=0, second=0, microsecond=0)
+        start = midnight - datetime.timedelta(days=1, seconds=5)
+        risk = self._create_risk(RiskStatus.AUTO_PROCESS, "cross-day")
+        node = self._create_node(risk, "AutoProcess", timestamp=start.timestamp())
+        node.process_result = {
+            "status": {
+                "state": "FINISHED",
+                "start_time": start.isoformat(),
+                "finish_time": (midnight - datetime.timedelta(seconds=1)).isoformat(),
+            }
+        }
+        node.first_confirmed_at = midnight
+        node.sync_method = "poll"
+        node.save()
+        for day, expected in (
+            (midnight.date() - datetime.timedelta(days=1), {"execution"}),
+            (midnight.date(), {"sync"}),
+        ):
+            rows = summary(self.strategy.strategy_id, day, day)
+            self.assertEqual({row["stage"] for row in rows if row["count"]}, expected)
 
     def test_local_save_error_does_not_trigger_long_term_cleanup(self):
         risk = self._create_risk(RiskStatus.AUTO_PROCESS, "long-term-local-save")
@@ -511,11 +586,30 @@ class CallbackReconcileTest(TestCase):
             "children": {"node1": {"id": "node1", "state": SOPSTaskStatus.FAILED.value}},
         }
         node.process_result = {"task": {"task_id": "task-retry3"}, "status": failed_status}
-        node.save(update_fields=["process_result"])
+        node.first_confirmed_at = timezone.now() - datetime.timedelta(hours=1)
+        node.sync_method = "callback"
+        node.save(update_fields=["process_result", "first_confirmed_at", "sync_method"])
+        start = timezone.localtime().replace(hour=12, minute=0, second=0, microsecond=0)
+        finish = start + datetime.timedelta(seconds=10)
+        latest = {
+            "state": "FINISHED",
+            "start_time": (start - datetime.timedelta(hours=1)).isoformat(),
+            "finish_time": finish.isoformat(),
+            "children": {"node1": {"id": "node1", "state": "FINISHED", "start_time": start.isoformat()}},
+        }
+        responses = iter([failed_status, latest])
+
+        def query(**kwargs):
+            status = next(responses)
+            if status is latest:
+                clock.return_value = finish + datetime.timedelta(seconds=2)
+            return status
+
         with (
+            mock.patch("django.utils.timezone.now", return_value=start) as clock,
             mock.patch(
                 "services.web.risk.resources.risk.api.bk_sops.get_task_status",
-                side_effect=[dict(failed_status), {"state": SOPSTaskStatus.FINISHED.value}],
+                side_effect=query,
             ),
             mock.patch(
                 "services.web.risk.resources.risk.api.bk_sops.get_node_data",
@@ -534,6 +628,9 @@ class CallbackReconcileTest(TestCase):
         node.refresh_from_db()
         self.assertEqual(node.status, TicketNodeStatus.FINISHED)
         self.assertEqual(node.process_result["status"]["state"], SOPSTaskStatus.FINISHED.value)
+        self.assertEqual(node.sync_method, "direct")
+        rows = summary(self.strategy.strategy_id, start.date(), start.date())
+        self.assertEqual({row["stage"]: row["p95"] for row in rows if row["count"]}, {"execution": 10, "sync": 2})
         mock_process.assert_called_once_with(risk_id=risk.risk_id, trigger_node_id=str(node.id))
 
     def test_retry_post_query_does_not_overwrite_callback_success(self):
@@ -630,6 +727,31 @@ class CallbackReconcileTest(TestCase):
         self.assertEqual(node.status, TicketNodeStatus.FINISHED)
         self.assertEqual(node.process_result["status"]["state"], SOPSTaskStatus.FINISHED.value)
         mock_process.assert_called_once_with(risk_id=risk.risk_id, trigger_node_id=str(node.id))
+
+    def test_retry_rejected_defers_confirmation_until_node_finished(self):
+        risk = self._create_risk(RiskStatus.AUTO_PROCESS, "retry-finished")
+        node = self._create_node(risk, "AutoProcess")
+        node.process_result = {"task": {"task_id": "task-finished"}, "status": {"state": "RUNNING"}}
+        node.save(update_fields=["process_result"])
+        now = timezone.now()
+        status = {"state": "FINISHED", "finish_time": (now - datetime.timedelta(seconds=5)).isoformat()}
+        with (
+            mock.patch("services.web.risk.resources.risk.api.bk_sops.get_task_status", return_value=status),
+            mock.patch("services.web.risk.tasks.process_one_risk.delay"),
+            mock.patch("django.utils.timezone.now", return_value=now) as clock,
+        ):
+            with self.assertRaises(RiskStatusInvalid):
+                resource.risk.retry_auto_process.perform_request({"risk_id": risk.risk_id, "node_id": node.id})
+            node.refresh_from_db()
+            self.assertEqual(node.status, TicketNodeStatus.RUNNING)
+            self.assertIsNone(node.first_confirmed_at)
+            clock.return_value += datetime.timedelta(seconds=10)
+            sync_one_auto_result(str(node.id))
+        node.refresh_from_db()
+        self.assertEqual(
+            (node.status, node.first_confirmed_at, node.sync_method),
+            (TicketNodeStatus.FINISHED, clock.return_value, "poll"),
+        )
 
     def test_retry_rejected_does_not_overwrite_concurrent_callback_success(self):
         risk = self._create_risk(RiskStatus.AUTO_PROCESS, "retry-reject-concurrent-success")

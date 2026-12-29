@@ -108,7 +108,7 @@ def format_sops_time(value) -> str:
     return parsed.strftime(api_settings.DATETIME_FORMAT)
 
 
-def _resolve_task_start_raw(status_info: dict) -> Optional[str]:
+def resolve_task_start_raw(status_info: dict) -> Optional[str]:
     """任务开始时间：优先任务级 start_time，缺失时取所有节点最早开始时间。"""
     raw = status_info.get("start_time")
     if raw:
@@ -120,7 +120,7 @@ def _resolve_task_start_raw(status_info: dict) -> Optional[str]:
     return min(candidates, key=lambda item: item[0])[1] if candidates else None
 
 
-def _resolve_task_finish_raw(status_info: dict) -> Optional[str]:
+def resolve_task_finish_raw(status_info: dict) -> Optional[str]:
     """任务结束时间：优先任务级 finish_time，缺失时按终态选择节点结束时间。
 
     失败终态优先取失败节点的 finish_time（流程在失败节点处停止）；
@@ -151,8 +151,8 @@ def calc_task_duration(status_info: dict) -> Optional[int]:
     status_info = status_info or {}
     if status_info.get("state") not in SOPSTaskStatus.get_finished_status():
         return None
-    start = parse_sops_time(_resolve_task_start_raw(status_info))
-    finish = parse_sops_time(_resolve_task_finish_raw(status_info))
+    start = parse_sops_time(resolve_task_start_raw(status_info))
+    finish = parse_sops_time(resolve_task_finish_raw(status_info))
     if start and finish:
         return int((finish - start).total_seconds())
     return None
@@ -163,7 +163,7 @@ def calc_task_finish_time(status_info: dict) -> str:
 
     展示输出统一为本地 %Y-%m-%d %H:%M:%S（SOPS 原始串的时区偏移不透传）。
     """
-    finish = _resolve_task_finish_raw(status_info or {})
+    finish = resolve_task_finish_raw(status_info or {})
     return format_sops_time(finish) if finish else ""
 
 
@@ -172,7 +172,7 @@ def calc_task_start_time(status_info: dict) -> str:
 
     展示输出统一为本地 %Y-%m-%d %H:%M:%S（SOPS 原始串的时区偏移不透传）。
     """
-    start = _resolve_task_start_raw(status_info or {})
+    start = resolve_task_start_raw(status_info or {})
     return format_sops_time(start) if start else ""
 
 
@@ -181,7 +181,7 @@ def calc_task_start_timestamp(status_info: dict) -> Optional[float]:
 
     用于把实际开始时间物化到 TicketNode，供执行记录筛选/排序使用；无法解析时返回 None。
     """
-    start = parse_sops_time(_resolve_task_start_raw(status_info or {}))
+    start = parse_sops_time(resolve_task_start_raw(status_info or {}))
     return start.timestamp() if start else None
 
 
@@ -517,8 +517,11 @@ def dispatch_node_sync(node, *, source: str, task_success: Optional[bool] = None
         return {"result": True, "handled": True}
     from services.web.risk.tasks import sync_one_auto_result
 
+    kwargs = {"node_id": str(node.id)}
+    if source == "sops":
+        kwargs["sync_method"] = "callback"
     sync_one_auto_result.apply_async(
-        kwargs={"node_id": str(node.id)},
+        kwargs=kwargs,
         countdown=random.uniform(0, 2),
     )
     return {"result": True, "handled": True}

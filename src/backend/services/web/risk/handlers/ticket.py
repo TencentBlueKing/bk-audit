@@ -49,6 +49,7 @@ from services.web.risk.constants import (
     ItsmVersion,
     RiskDisplayStatus,
     RiskLabel,
+    RiskStageSyncMethod,
     RiskStatus,
     TicketNodeStatus,
 )
@@ -77,6 +78,7 @@ from services.web.risk.utils import (
     mark_callback_pending,
     resolve_sops_status_write_decision,
 )
+from services.web.risk.utils.stage_timings import record_confirmation
 from services.web.risk.whitelist.constants import (
     WHITELIST_NODE_ACTION,
     WHITELIST_NODE_ACTION_LABEL,
@@ -461,7 +463,14 @@ class RiskFlowBaseHandler:
                 calc_task_start_timestamp(process_result.get("status") or {}) or create_params["timestamp"]
             )
         create_params.update(fields)
+        if (
+            action == AutoProcess.__name__
+            and (process_result.get("status") or {}).get("state") in SOPSTaskStatus.get_finished_status()
+        ):
+            create_params["status"] = TicketNodeStatus.FINISHED
         node = TicketNode.objects.create(**create_params)
+        if action == AutoProcess.__name__ and node.status == TicketNodeStatus.FINISHED:
+            record_confirmation(node.pk, now, str(RiskStageSyncMethod.DIRECT))
         token = create_params.get("callback_token") or ""
         if token:
             source = "sops" if action == AutoProcess.__name__ else "itsm"
@@ -1349,6 +1358,7 @@ class AutoProcess(RiskFlowBaseHandler):
             node.duration = process_result["duration"]
             update_fields.append("duration")
         node.save(update_fields=update_fields)
+        record_confirmation(node.pk, node.last_synced_at, str(RiskStageSyncMethod.POLL))
 
     def record_history(self, process_result: dict, **kwargs) -> None:
         # 首次执行记录完整信息
