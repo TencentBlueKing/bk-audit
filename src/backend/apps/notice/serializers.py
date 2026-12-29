@@ -48,6 +48,7 @@ from apps.notice.utils import (
     decrypt_bot_key,
     encrypt_bot_key,
     get_group_references,
+    is_official_bot_key,
     normalize_group_member,
 )
 from apps.permission.handlers.actions import ActionEnum
@@ -136,7 +137,11 @@ class NoticeGroupInfoSerializer(serializers.ModelSerializer):
         if isinstance(groups, list):
             for item in groups:
                 if isinstance(item, dict) and item.get("bot_key"):
-                    item["bot_key"] = decrypt_bot_key(item["bot_key"]) if can_view_secret else MASK_VALUE
+                    decrypted = decrypt_bot_key(item["bot_key"])
+                    item["use_default_bot_key"] = is_official_bot_key(decrypted)
+                    item["bot_key"] = decrypted if can_view_secret else MASK_VALUE
+                else:
+                    item["use_default_bot_key"] = False
         return data
 
 
