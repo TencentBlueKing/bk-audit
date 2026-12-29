@@ -30,7 +30,9 @@
 
 从 `audit-meta` 的 `mcp_list_audit_scenes` 选择当前用户可访问的启用场景，再用 `mcp_get_audit_scene_details` 查看系统、数据表和策略。场景目录包含零风险场景。场景活跃风险数按绑定的有效策略统计近六个月的活跃风险，不能用来代替当前用户有权查看的风险总数。
 
-使用 `event_filters` 时仅统计实际匹配事件的风险，未同步的手工风险不会作为占位项进入列表。字符串值保留首尾空格，事件发生时间 `event_time` 按 `YYYY-MM-DD HH:mm:ss` 传入，`IN` 和 `NOT IN` 逐项校验。
+使用 `event_filters` 时仅统计实际匹配事件的风险，未同步的手工风险不会作为占位项进入列表。字符串值保留首尾空格，基本事件字段 `event_time` 按 `YYYY-MM-DD HH:mm:ss` 传入，`IN` 和 `NOT IN` 逐项校验。
+
+先用概览的 `include_event_fields_for_strategy_ids` 查询可用字段。把返回的 `field_name` 原样填入 `field`，同时传入对应的 `display_name` 和 `type`。例如 `operator` 省略类型或传 `basic_event_field` 时查询责任人，传 `event_data_field` 时查询同名扩展字段。普通扩展字段仍可省略类型。
 
 `audit-risk` 的六个工具均为用户态 JSON POST。请求中不传空间、用户、索引或集群参数。
 

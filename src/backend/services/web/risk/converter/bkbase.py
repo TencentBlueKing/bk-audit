@@ -398,7 +398,13 @@ class BkBaseFieldResolver:
         return normalized in self._numeric_event_filter_fields
 
     def _collect_numeric_event_filter_fields(self) -> Set[str]:
-        return {spec.normalized_field for spec in self.event_filters if spec.requires_numeric}
+        # event_data.xxx 排序优先使用 JSON 条件的类型，避免同名基本列的数值谓词影响文本排序。
+        json_fields = {spec.normalized_field for spec in self.event_filters if spec.column is None}
+        return {
+            spec.normalized_field
+            for spec in self.event_filters
+            if spec.requires_numeric and (spec.column is None or spec.normalized_field not in json_fields)
+        }
 
     def _build_event_filter_specs(self, event_filters: Sequence[Dict[str, Any]]) -> Tuple[EventFilterSpec, ...]:
         specs: List[EventFilterSpec] = []

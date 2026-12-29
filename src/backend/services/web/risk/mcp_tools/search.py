@@ -43,9 +43,11 @@ from services.web.risk.constants import (
     bksec_ticket_status_filter,
 )
 from services.web.risk.mcp_tools.base import project_event_data
+from services.web.risk.mcp_tools.exceptions import InvalidRiskQuery
 from services.web.risk.mcp_tools.search_common import RiskTag, risk_facts
 from services.web.risk.mcp_tools.search_filters import PositiveID, RiskScope, load_view
 from services.web.risk.models import Risk
+from services.web.risk.resources.risk import InvalidEventFilter
 from services.web.risk.serializers import EventFieldFilterItemSerializer
 from services.web.scene.models import Scene
 from services.web.strategy_v2.constants import RiskLevel
@@ -56,19 +58,35 @@ Scalar = Annotated[str, StringConstraints(min_length=1)] | StrictInt | StrictFlo
 
 
 class EventFilter(MCPRequest):
-    field: NonBlank = Field(description="使用概览返回的 field_name，例如 client_ip")
+    field: NonBlank = Field(description="使用概览返回的裸字段名，例如 operator，不拼接 event_data.")
     display_name: NonBlank = Field(description="与事件字段配置一致的显示名")
     operator: EventFilterOperator = Field(description="事件字段的比较运算符")
     value: Scalar | list[Scalar] = Field(
-        description="IN、NOT IN 传非空数组，其余操作符传单值。文本保留首尾空格，event_time 按 YYYY-MM-DD HH:mm:ss 传入。"
+        description="IN、NOT IN 传非空数组，其余操作符传单值。文本保留首尾空格，基本字段 event_time 按 YYYY-MM-DD HH:mm:ss 传入。"
     )
-    type: Literal["basic_event_field"] | None = Field(default=None, description="仅基本事件字段传 basic_event_field")
+    type: Literal["basic_event_field", "event_data_field"] | None = Field(
+        default=None,
+        description="按概览的 type 传入。省略时基本字段优先，例如 operator 查责任人，查同名扩展字段须传 event_data_field。",
+    )
+
+    @property
+    def is_basic(self) -> bool:
+        return self.type == "basic_event_field"
+
+    def sql_condition(self) -> dict:
+        # 策略配置和返回值都使用裸名。仅给查询解析器和对应的值校验器传限定名。
+        condition = self.model_dump(mode="json", exclude_none=True)
+        if self.type == "event_data_field":
+            condition["field"] = f"event_data.{self.field}"
+        return condition
 
     @model_validator(mode="after")
     def validate_condition(self):
-        if self.type and self.field not in EventBasicField.values:
+        if self.field.startswith("event_data."):
+            raise ValueError("请使用概览返回的裸字段名和 type")
+        if self.is_basic and self.field not in EventBasicField.values:
             raise ValueError("基本事件字段不在可用范围内")
-        if self.field in EventBasicField.values:
+        if self.type is None and self.field in EventBasicField.values:
             self.type = "basic_event_field"
         if self.operator in (EventFilterOperator.IN, EventFilterOperator.NOT_IN):
             if not isinstance(self.value, list) or not self.value:
@@ -78,8 +96,8 @@ class EventFilter(MCPRequest):
         values = self.value if isinstance(self.value, list) else [self.value]
         if any(isinstance(value, str) and not value.strip() for value in values):
             raise ValueError("事件筛选值不能为空白")
-        condition = self.model_dump(mode="json", exclude_none=True)
-        if self.field == EventBasicField.EVENT_TIME:
+        condition = self.sql_condition()
+        if self.is_basic and self.field == EventBasicField.EVENT_TIME:
             # BKBase 按 dtEventTime 文本比较，避免将时区偏移或毫秒直接拼入谓词。
             if any(
                 not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", value)
@@ -170,7 +188,7 @@ class ListRisksRequest(RiskScope):
         if set(self.fields or []) - RiskListItem.model_fields.keys():
             raise ValueError("fields 含不可返回字段")
         allowed = {"risk_level", "event_time", "last_operate_time", "risk_id", "display_status"}
-        event_fields = {f"event_data.{item.field}" for item in self.event_filters if not item.type}
+        event_fields = {f"event_data.{item.field}" for item in self.event_filters if not item.is_basic}
         for item in self.sort:
             key = item.removeprefix("-")
             if key not in allowed and not (key in event_fields and len(self.sort) == 1):
@@ -242,13 +260,16 @@ def _retrieve(params, resource, queryset, fields):
     }
     if params.event_filters:
         filters = [item.model_dump(mode="json", exclude_none=True) for item in params.event_filters]
-        queryset, duplicate_fields = resource.prepare_event_query(queryset, filters)
+        try:
+            queryset, duplicate_fields = resource.prepare_event_query(queryset, filters, validate_fields=True)
+        except InvalidEventFilter as exc:
+            raise InvalidRiskQuery(message="当前范围内事件字段或显示名无效，请按风险概览的字段名称、显示名和类型查询") from exc
         # 空权限域、无匹配策略时不进入外部查询，也不将空条件传给上游。
         if not queryset.exists():
             return [], 0
         rows, page, _ = resource.retrieve_via_bkbase(
             base_queryset=queryset,
-            event_filters=filters,
+            event_filters=[item.sql_condition() for item in params.event_filters],
             duplicate_fields=duplicate_fields,
             # MCP 只统计实际命中事件的风险，不沿用 Web 手工录入中的置顶占位。
             prepend_unsynced=False,
@@ -293,7 +314,7 @@ def _render_rows(params, resource, rows, fields):
             source = row.filtered_event_data if params.event_filters else row.event_data
             data, _ = project_event_data(source, row.strategy, "strategy_display", 0)
             if params.event_filters and not params.include_event_data:
-                data = {f.field: data[f.field] for f in params.event_filters if not f.type and f.field in data}
+                data = {f.field: data[f.field] for f in params.event_filters if not f.is_basic and f.field in data}
             item["event_data"] = data
         items.append({key: item[key] for key in fields})
     return items

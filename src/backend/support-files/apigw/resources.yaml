@@ -1012,7 +1012,7 @@ paths:
                         type:
                           x-nullable: true
                           type: string
-                          description: 基本事件字段用 basic_event_field，扩展字段可省略
+                          description: 基本字段为 basic_event_field，同名扩展字段为 event_data_field，筛选时原样传入
                       required:
                       - field_name
                       - display_name
@@ -1240,7 +1240,7 @@ paths:
                 additionalProperties: false
                 properties:
                   field:
-                    description: 使用概览返回的 field_name，例如 client_ip
+                    description: 使用概览返回的裸字段名，例如 operator，不拼接 event_data.
                     minLength: 1
                     type: string
                   display_name:
@@ -1262,13 +1262,14 @@ paths:
                     - <
                     type: string
                   value:
-                    description: IN、NOT IN 传非空数组，其余操作符传单值。文本保留首尾空格，event_time 按 YYYY-MM-DD HH:mm:ss 传入。 允许 string、integer、number、boolean、array，由服务端严格校验。
+                    description: IN、NOT IN 传非空数组，其余操作符传单值。文本保留首尾空格，基本字段 event_time 按 YYYY-MM-DD HH:mm:ss 传入。 允许 string、integer、number、boolean、array，由服务端严格校验。
                   type:
                     x-nullable: true
                     enum:
                     - basic_event_field
+                    - event_data_field
                     type: string
-                    description: 仅基本事件字段传 basic_event_field
+                    description: 按概览的 type 传入。省略时基本字段优先，例如 operator 查责任人，查同名扩展字段须传 event_data_field。
                 required:
                 - field
                 - display_name

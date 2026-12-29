@@ -84,7 +84,7 @@ class StrategyEventField(BaseModel):
     field_name: str = Field(description="字段标识，用于定位原始值")
     display_name: str = Field(description="页面展示的字段名")
     field_type: str | None = Field(description="字段值的数据类型")
-    type: str | None = Field(None, description="基本事件字段用 basic_event_field，扩展字段可省略")
+    type: str | None = Field(None, description="基本字段为 basic_event_field，同名扩展字段为 event_data_field，筛选时原样传入")
 
 
 class GetRiskOverviewResponse(BaseModel):
@@ -193,6 +193,11 @@ def get_risk_overview(params: GetRiskOverviewRequest, username: str) -> dict:
             )
         )
         # 旧接口传空列表会回退到所有策略，权限过滤为空时直接返回。
-        fields = ListEventFieldsByStrategy().perform_request({"strategy_ids": ids}) if ids else []
-        result["strategy_event_fields"] = [{k: v for k, v in field.items() if k != "id"} for field in fields]
+        fields = ListEventFieldsByStrategy.list_fields(ids, include_conflicts=True) if ids else []
+        # 列表只接收裸字段名，避免将旧配置中的限定名作为可查询字段返回。
+        result["strategy_event_fields"] = [
+            {k: v for k, v in field.items() if k != "id"}
+            for field in fields
+            if not field["field_name"].startswith("event_data.")
+        ]
     return result

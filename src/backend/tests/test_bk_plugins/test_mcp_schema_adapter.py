@@ -40,6 +40,9 @@ class TestMCPAdapter(SimpleTestCase):
         self.assertNotIn("enum", body["fields"]["items"])
         self.assertIn("服务端严格校验", body["event_filters"]["items"]["properties"]["value"]["description"])
 
+        source = body["event_filters"]["items"]["properties"]["type"]
+        self.assertCountEqual(source["enum"], ["basic_event_field", "event_data_field"])
+
     def test_scene_and_risk_fields_have_descriptions(self):
         """检查生成结果，避免只给外层参数写说明而遗漏嵌套字段。"""
 
