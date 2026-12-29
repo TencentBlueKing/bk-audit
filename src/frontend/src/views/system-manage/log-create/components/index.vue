@@ -63,10 +63,10 @@
               <bk-radio-button
                 v-bk-tooltips="{
                   content: t('仅可创建一个'),
-                  disabled: !data.enabled,
+                  disabled: !apiPushCreated,
                   placement: 'bottom',
                 }"
-                :disabled="data.enabled"
+                :disabled="apiPushCreated"
                 label="apiPush">
                 {{ t('API PUSH 接入') }}
               </bk-radio-button>
@@ -260,19 +260,30 @@
   }];
 
   // 获取启用状态&上报host （无需单独鉴权）
+  // 只有接口确认已创建时才禁用 API PUSH；加载中和失败都不能当成已创建
+  const apiPushCreated = ref(false);
   const {
     loading,
-    data,
+    run: fetchApiPushHost,
   }  = useRequest(CollectorManageService.fetchApiPushHost, {
     defaultValue: {
-      enabled: true,
+      enabled: false,
       hosts: [],
     },
-    defaultParams: {
-      system_id: systemId,
+    // 本项目 useRequest 在 manual 为 true 时才会于 mounted 自动请求；这里只按 systemId 手动拉取
+    manual: false,
+    onSuccess: (result) => {
+      apiPushCreated.value = Boolean(result?.enabled);
     },
-    manual: true,
   });
+
+  if (systemId) {
+    fetchApiPushHost({
+      system_id: systemId,
+    }).catch(() => {
+      apiPushCreated.value = false;
+    });
+  }
 
 
   const handleNextStep = () => {

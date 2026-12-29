@@ -164,6 +164,8 @@ export default {
     '查看 ITSM 单据': 'View ITSM ticket',
     '查看 TSM 审批': 'View TSM approval',
     申请: 'Apply',
+    '缺少场景信息，暂时无法提交权限申请': 'Scene information is missing, so the permission request cannot be submitted',
+    '场景信息加载失败，暂时无法提交权限申请': 'Scene information failed to load, so the permission request cannot be submitted',
     '需要创建新的业务场景？': 'Need to create a new business scenario?',
   },
 };

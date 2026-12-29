@@ -230,9 +230,15 @@
               </bk-form-item>
             </bk-form>
 
+            <p
+              v-if="applySceneHint"
+              class="apply-scene-hint">
+              {{ applySceneHint }}
+            </p>
             <!-- 申请按钮 -->
             <bk-button
               class="submit-btn"
+              :disabled="!canSubmitApply"
               :loading="isSubmitting"
               theme="primary"
               @click="handleApply">
@@ -279,7 +285,7 @@
   const POLL_INTERVAL = 5000;
 
   const { t } = useI18n();
-  const { messageSuccess } = useMessage();
+  const { messageSuccess, messageWarn } = useMessage();
 
   const sceneList = ref<SceneItem[]>([]);
   const route = useRoute();
@@ -355,12 +361,20 @@
     return 'idle';
   };
 
+  const INTEGER_SCENE_ID = /^[1-9]\d*$/;
+
+  const readQuerySceneId = () => {
+    const raw = route.query.scene_id;
+    const value = Array.isArray(raw) ? raw[0] : raw;
+    return value === undefined || value === null ? '' : String(value);
+  };
+
   const getFetchParams = () => {
-    const sceneId = route.query.scene_id;
+    const sceneId = readQuerySceneId();
     return {
       page: 1,
       page_size: 1000,
-      ...(sceneId ? { scene_id: sceneId as string } : {}),
+      ...(INTEGER_SCENE_ID.test(sceneId) ? { scene_id: sceneId } : {}),
     };
   };
 
@@ -379,6 +393,8 @@
   };
 
   const {
+    loading: isMineListLoading,
+    error: isMineListError,
     run: fetchMineApplicationList,
   } = useRequest(ScenePermissionApplicationService.fetchMineList, {
     defaultValue: {
@@ -389,6 +405,12 @@
     },
     onSuccess: (data) => {
       const results = data.results || [];
+      const querySceneId = readQuerySceneId();
+      // 带了具体场景 ID 但申请列表没有该场景：场景不可用，不能停在空申请页
+      if (INTEGER_SCENE_ID.test(querySceneId) && !results.some(item => String(item.scene_id) === querySceneId)) {
+        router.replace({ name: 'userLandingPage' });
+        return;
+      }
       sceneList.value = results.map(item => ({
         scene_id: item.scene_id,
         name: item.scene_name,
@@ -456,11 +478,47 @@
     });
   };
 
+  const resolveApplySceneId = () => {
+    const fromScene = currentScene.value?.scene_id;
+    if (fromScene !== undefined && fromScene !== null && INTEGER_SCENE_ID.test(String(fromScene))) {
+      return Number(fromScene);
+    }
+    const fromQuery = readQuerySceneId();
+    if (INTEGER_SCENE_ID.test(fromQuery)) {
+      return Number(fromQuery);
+    }
+    return null;
+  };
+
+  const canSubmitApply = computed(() => (
+    !isMineListLoading.value
+    && !isMineListError.value
+    && resolveApplySceneId() !== null
+  ));
+
+  const applySceneHint = computed(() => {
+    if (isMineListLoading.value) {
+      return '';
+    }
+    if (isMineListError.value) {
+      return t('场景信息加载失败，暂时无法提交权限申请');
+    }
+    if (resolveApplySceneId() === null) {
+      return t('缺少场景信息，暂时无法提交权限申请');
+    }
+    return '';
+  });
+
   const handleApply = () => {
-    if (!currentScene.value || isSubmitting.value) return;
+    if (isSubmitting.value) return;
+    const sceneId = resolveApplySceneId();
+    if (sceneId === null || Number.isNaN(sceneId) || isMineListError.value) {
+      messageWarn(applySceneHint.value || t('缺少场景信息，暂时无法提交权限申请'));
+      return;
+    }
     applyFormRef.value?.validate().then(() => {
       submitApply({
-        scene_id: currentScene.value!.scene_id,
+        scene_id: sceneId,
         role: selectedPerm.value,
         reason: applyForm.reason.trim(),
       });
@@ -468,9 +526,7 @@
   };
 
   onMounted(() => {
-    if (route.query.scene_id) {
-      fetchMineApplicationList(getFetchParams());
-    }
+    fetchMineApplicationList(getFetchParams());
   });
 
   onUnmounted(() => {
@@ -834,6 +890,13 @@
     font-size: 15px;
     color: var(--bk-theme-color-warn-2);
   }
+}
+
+.apply-scene-hint {
+  margin: var(--bk-theme-space-16) 0 0;
+  font-size: var(--bk-theme-font-size-base);
+  line-height: 20px;
+  color: var(--bk-theme-text-weak);
 }
 
 .submit-btn {

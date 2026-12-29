@@ -205,11 +205,12 @@
     }
 
     const hasViewOnly = list.some(item => item.permission?.view_scene === true);
+    const applySceneId = sceneId && /^[1-9]\d*$/.test(String(sceneId)) ? String(sceneId) : '';
     router.replace({
-      name: hasViewOnly || list.length > 0 ? 'userLandingPage' : 'permissionsPage',
-      query: hasViewOnly || list.length > 0
-        ? (sceneId ? { scene_id: sceneId } : {})
-        : { role: 'manager', ...(sceneId ? { scene_id: sceneId } : {}) },
+      name: hasViewOnly || list.length > 0 || !applySceneId ? 'userLandingPage' : 'permissionsPage',
+      query: hasViewOnly || list.length > 0 || !applySceneId
+        ? (applySceneId ? { scene_id: applySceneId } : {})
+        : { role: 'manager', scene_id: applySceneId },
     });
     return false;
   };

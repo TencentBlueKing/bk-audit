@@ -24,6 +24,7 @@ import {
 import IamManageService from '@service/iam-manage';
 import RootManageService from '@service/root-manage';
 import SceneManageService from '@service/scene-manage';
+import ScenePermissionApplicationService from '@service/scene-permission-application';
 
 import type ConfigModel from '@model/root/config';
 
@@ -111,6 +112,16 @@ const firstQueryValue = (value: unknown) => {
 };
 
 const isIntegerSceneId = (value: string) => /^[1-9]\d*$/.test(value);
+
+/** 申请列表能返回该场景，才算可申请。整数但场景不存在或不可申请时不能进申请页。 */
+const isApplySceneAvailable = async (sceneId: string) => {
+  const data = await ScenePermissionApplicationService.fetchMineList({
+    page: 1,
+    page_size: 1,
+    scene_id: sceneId,
+  });
+  return (data.results || []).some(item => String(item.scene_id) === sceneId);
+};
 
 /**
  * 申请页只接受整数场景 ID。
@@ -252,8 +263,7 @@ async function resolveSceneConfigSceneAccess(
         };
       }
       return {
-        name: 'permissionsPage',
-        query: { role: 'manager' },
+        name: 'userLandingPage',
       };
     }
 
@@ -295,12 +305,18 @@ async function resolveSceneConfigSceneAccess(
     // 列表拉取失败时也拦截，避免页面先打业务接口弹出权限申请窗
   }
 
+  if (sceneId && sceneId !== 'allSecen' && isIntegerSceneId(String(sceneId))) {
+    return {
+      name: 'permissionsPage',
+      query: {
+        ...buildSceneContextQuery(String(sceneId)),
+        role: 'manager',
+      },
+    };
+  }
+
   return {
-    name: 'permissionsPage',
-    query: {
-      ...(sceneId && sceneId !== 'allSecen' ? buildSceneContextQuery(String(sceneId)) : {}),
-      role: 'manager',
-    },
+    name: 'userLandingPage',
   };
 }
 
@@ -367,6 +383,23 @@ export default (config: ConfigModel) => {
   // 全局前置守卫（统一处理所有路由跳转）
   router.beforeEach(async (to, from, next) => {
     try {
+      // 申请页必须带可申请的场景；缺 ID、非整数，或场景不可用时进引导页
+      if (to.name === 'permissionsPage') {
+        const applySceneId = firstQueryValue(to.query.scene_id);
+        if (!isIntegerSceneId(applySceneId)) {
+          next({ name: 'userLandingPage' });
+          return;
+        }
+        try {
+          if (!await isApplySceneAvailable(applySceneId)) {
+            next({ name: 'userLandingPage' });
+            return;
+          }
+        } catch {
+          // 申请列表校验失败时不把场景判成不可用，交给申请页自己处理
+        }
+      }
+
       const userRole = JSON.parse(sessionStorage.getItem('userRole') || '["risk_handler"]') as string[];
 
       // 场景角色（scene_user / scene_admin）可访问报表和工具，不受其他角色限制

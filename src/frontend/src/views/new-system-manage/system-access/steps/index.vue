@@ -75,12 +75,10 @@
           {{ t("上一步") }}
         </bk-button>
         <bk-button
-          v-bk-tooltips="t('请先配置权限模型')"
           class="ml10"
-          disabled
           theme="primary"
           @click="handlerStep2Submit">
-          {{ t("提交并下一步") }}
+          {{ t("下一步") }}
         </bk-button>
         <bk-button
           class="ml10"
@@ -95,15 +93,10 @@
           {{ t("上一步") }}
         </bk-button>
         <bk-button
-          v-bk-tooltips="{
-            disabled: !isStep2Disabled,
-            content: t('请先配置权限模型')
-          }"
           class="ml10"
-          :disabled="isStep2Disabled"
           theme="primary"
           @click="handlerStep2Submit">
-          {{ t("提交并下一步") }}
+          {{ t("下一步") }}
         </bk-button>
         <bk-button
           class="ml10"
@@ -177,7 +170,7 @@
   const { messageSuccess } = useMessage();
 
   const isStep3Disabled = ref(true);
-  const isStep2Disabled = ref(false);
+  const isStep2Disabled = ref(true);
   const stepRef = ref();
   const stepsTitle = ref([
     {
@@ -343,21 +336,26 @@
     stepRef.value.previousStep();
   };
 
+  const goLogCollectStep = () => {
+    router.push({
+      query: {
+        ...route.query,
+        step: 3,
+      },
+      params: {
+        ...route.params,
+      },
+    });
+  };
+
   const handlerStep2Submit = () => {
     window.changeConfirm = false;
-    if ('systemId' in route.query) {
-      router.push({
-        query: {
-          ...route.query,
-          step: 3,
-        },
-        params: {
-          ...route.params,
-        },
-      });
-    } else {
-      stepRef.value.handlerSubmit();
+    // 未配置权限模型时直接进入日志采集，不弹确认、不提交空模型
+    if (Number(curStep.value) === 1.5 || isStep2Disabled.value || 'systemId' in route.query) {
+      goLogCollectStep();
+      return;
     }
+    stepRef.value.handlerSubmit();
   };
 
   const handlerStep3Cancel = () => {

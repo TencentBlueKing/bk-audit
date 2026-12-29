@@ -198,15 +198,19 @@
           :rules="rules">
           <bk-form-item
             class="form-item-line form-item-top"
-            property="clients"
-            required>
+            property="clients">
             <template #label>
               <span>{{ t("可访问客户端") }}({{ t('应用 ID') }})</span>
               <bk-popover
                 placement="top"
                 theme="dark">
                 <span
+                  v-bk-tooltips="{
+                    content: t('暂未配置新建地址'),
+                    disabled: Boolean(v3SystemCreateUrl),
+                  }"
                   class="item-right-tips"
+                  :class="{ 'is-disabled': !v3SystemCreateUrl }"
                   @click="handlerJumpLink">
                   <audit-icon
                     class="jump-link"
@@ -256,8 +260,7 @@
 
           <bk-form-item
             class="form-item-line"
-            property="callback_url"
-            required>
+            property="callback_url">
             <template #label>
               <bk-popover
                 placement="top"
@@ -395,6 +398,7 @@
   const router = useRouter();
   const { t } = useI18n();
   const hrefLink = JSON.parse(sessionStorage.getItem('BK_AUDIT_CONFIG') || '{}');
+  const v3SystemCreateUrl = String(hrefLink.third_party_system?.v3_system_create_url || '').trim();
   const formData = ref<FormData>({
     name: '',
     instance_id: '',
@@ -480,17 +484,31 @@
     ],
     clients: [
       {
-        validator: (value: string[]) => value.every(item => item.trim()),
-        trigger: 'blur',
-        message: t('可访问客户端存在空值'),
-      },
-      {
         validator: (value: string[]) => {
-          const uniqueValues = new Set(value.map(v => v.toLowerCase()));
-          return uniqueValues.size === value.length;
+          const filled = (value || []).map(item => item.trim()).filter(Boolean);
+          const uniqueValues = new Set(filled.map(v => v.toLowerCase()));
+          return uniqueValues.size === filled.length;
         },
         trigger: 'blur',
         message: t('可访问客户端存在重复值'),
+      },
+    ],
+    callback_url: [
+      {
+        validator: (value: string) => {
+          const trimmed = (value || '').trim();
+          if (!trimmed) {
+            return true;
+          }
+          try {
+            const parsed = new URL(trimmed);
+            return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && Boolean(parsed.host);
+          } catch {
+            return false;
+          }
+        },
+        trigger: 'blur',
+        message: t('回调地址格式要求为 scheme://netloc，例如 http://cmdb.consul'),
       },
     ],
   };
@@ -511,11 +529,10 @@
     isShowNameTip.value = false;
   };
   const handlerJumpLink = () => {
-    const configStr = sessionStorage.getItem('BK_AUDIT_CONFIG');
-    if (configStr) {
-      const link = JSON.parse(sessionStorage.getItem('BK_AUDIT_CONFIG') || '{}').third_party_system?.v3_system_create_url;
-      window.open(link, '_blank');
+    if (!v3SystemCreateUrl) {
+      return;
     }
+    window.open(v3SystemCreateUrl, '_blank');
   };
 
   const {
@@ -585,7 +602,11 @@
         baseFormRef.value.validate(),
         callFormRef.value.validate(),
       ]);
-      emit('handlerValidates', formData.value);
+      emit('handlerValidates', {
+        ...formData.value,
+        clients: formData.value.clients.map(item => item.trim()).filter(Boolean),
+        callback_url: formData.value.callback_url?.trim() || '',
+      });
       return true; // 返回验证成功状态
     } catch (error) {
       return false; // 返回验证失败状态
@@ -595,7 +616,8 @@
   watch(() => props.systemDetail, (newVal) => {
     if (newVal) {
       isDisabled.value = !(newVal.source_type === 'bk_audit');
-      clientList.value = newVal.clients.map((item: string, index: number) => ({
+      const clients = (newVal.clients || []).filter((item: string) => item);
+      clientList.value = (clients.length ? clients : ['']).map((item: string, index: number) => ({
         id: index,
         value: item,
       }));
@@ -770,6 +792,15 @@
               font-size: inherit;
               color: var(--bk-theme-color-brand-2);
               vertical-align: middle;
+            }
+
+            &.is-disabled {
+              color: var(--bk-theme-text-weak);
+              cursor: not-allowed;
+
+              .jump-link {
+                color: var(--bk-theme-text-weak);
+              }
             }
           }
 

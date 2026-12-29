@@ -255,7 +255,7 @@
         },
         query: {
           ...route.query,
-          routeTitleTp: t('SDK 接入'),
+          routeTitleTp: t('日志采集接入'),
         },
       });
     });

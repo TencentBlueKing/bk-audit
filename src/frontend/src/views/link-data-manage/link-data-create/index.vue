@@ -356,9 +356,18 @@
         const decodeRtId = (tableType: string, pathOrId: string | string[]) => {
           const last = Array.isArray(pathOrId) ? _.last(pathOrId) : pathOrId;
           if (!last) return '';
-          if (tableType === 'EventLog' || tableType === 'LinkTable') return String(last);
-          const prefix = `${tableType}__`;
-          return String(last).startsWith(prefix) ? String(last).slice(prefix.length) : String(last);
+          const raw = String(last);
+          const resolvedType = tableType || (Array.isArray(pathOrId) ? String(pathOrId[0] || '') : '');
+          if (resolvedType === 'EventLog' || resolvedType === 'LinkTable') return raw;
+          if (resolvedType) {
+            const prefix = `${resolvedType}__`;
+            if (raw.startsWith(prefix)) return raw.slice(prefix.length);
+          }
+          const sepIndex = raw.indexOf('__');
+          if (sepIndex > 0 && /^[A-Za-z][A-Za-z0-9]*$/.test(raw.slice(0, sepIndex))) {
+            return raw.slice(sepIndex + 2);
+          }
+          return raw;
         };
         const item =  {
           ...link,

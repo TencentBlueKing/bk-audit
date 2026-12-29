@@ -90,7 +90,8 @@
         systemInfo.value = systemData;
         isShow.value = (systemData.system_stage !== 'completed');
         isPending.value = (systemData.system_stage === 'pending');
-        isPermissionModel.value = (systemData.system_stage === 'permission_model');
+        // 权限模型可跳过：进入日志上报阶段后仍保留补配入口
+        isPermissionModel.value = (systemData.system_stage === 'permission_model' || systemData.system_stage === 'collector');
         isCollector.value = (systemData.system_stage === 'collector' || systemData.system_stage === 'permission_model');
       }
     });

@@ -84,7 +84,7 @@ export default function (props: Props) {
 
   onMounted(() => {
   // 初始没有权限信息，需要主动鉴权一次
-    if (props.permission === 'normal') {
+    if (unref(props.permission) === 'normal') {
       checkPermission();
     }
   });
