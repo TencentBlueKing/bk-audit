@@ -43,6 +43,10 @@ class TestMCPAdapter(SimpleTestCase):
         source = body["event_filters"]["items"]["properties"]["type"]
         self.assertCountEqual(source["enum"], ["basic_event_field", "event_data_field"])
 
+        for path, option in (("details", "include_report_outline"), ("reports", "include_outline")):
+            request = sections["paths"][f"/mcp/risk/{path}/"]["post"]["parameters"][0]["schema"]
+            self.assertIs(request["properties"][option]["default"], False)
+
     def test_scene_and_risk_fields_have_descriptions(self):
         """检查生成结果，避免只给外层参数写说明而遗漏嵌套字段。"""
 

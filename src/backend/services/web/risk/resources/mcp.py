@@ -113,7 +113,7 @@ class MCPListRisks(RiskTool):
 
 
 class MCPGetRiskDetails(RiskTool):
-    """批量获取可查看风险的事实、策略展示数据、流转时间线、经验和报告大纲。单查不可访问的风险返回 404，批量汇总缺失或无权访问的 ID。"""
+    """批量获取可查看风险的事实、策略展示数据、流转时间线、经验和报告状态及字符总长。单查不可访问的风险返回 404，批量汇总缺失或无权访问的 ID。"""
 
     name = "MCP 风险详情"
     load_snapshots = True
@@ -127,7 +127,7 @@ class MCPGetRiskDetails(RiskTool):
 
 
 class MCPGetRiskReports(RiskTool):
-    """读取已有风险报告。可按大纲章节或字符偏移续读，limit 为 0 时读取余下全文，不触发报告生成。"""
+    """按字符偏移读取已有风险报告原文，按每份报告的 next_offset 续读，limit 为 0 时读至末尾，不触发报告生成。"""
 
     name = "MCP 风险报告"
     query = staticmethod(reports.get_risk_reports)

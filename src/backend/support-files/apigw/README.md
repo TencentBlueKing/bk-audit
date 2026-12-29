@@ -40,8 +40,8 @@
 | --- | --- |
 | `mcp_get_risk_overview` | 获取风险总数、状态分布、筛选口径和可选的策略事件字段 |
 | `mcp_list_risks` | 按场景、策略、人员或事件条件分页查询。投影保留 `risk_id`，实际列见 `returned_fields` |
-| `mcp_get_risk_details` | 查看命中事实、展示字段、流转摘要、经验与报告大纲 |
-| `mcp_get_risk_reports` | 按大纲序号或字符偏移读取已有报告，二者互斥 |
+| `mcp_get_risk_details` | 查看命中事实、展示字段、流转摘要、经验与报告状态及原文字符总长 |
+| `mcp_get_risk_reports` | 按字符偏移分段读取已有报告原文 |
 | `mcp_list_risk_events` | 按风险时间窗独立分页。同一策略和原始事件 ID 下，同场景共享事件，跨场景或场景未知时排除重叠时段。发现规则 ID 不参与匹配 |
 | `mcp_get_risk_strategy_contexts` | 读取策略摘要、字段释义和工具绑定，按策略和场景去重 |
 
@@ -52,6 +52,8 @@
 风险基本信息（`risk_meta_field_config`）、事件基础信息、事件数据和事件证据四类字段的 `drill_config` 仅列出风险所属场景可见的绑定，包含下钻名称、工具名称（`tool_name`）、类型（`tool_type`）、工具标识与版本及参数映射。查看绑定不代表拥有执行权限，`audit-risk` 不提供工具执行能力。
 
 风险等级取自风险快照。列表与详情将历史小写等级统一为大写，缺失或无法识别的等级返回 `null`。概览中 `summary.by_risk_level` 各档数量与 `summary.unclassified_risk_level_count`（未定级）之和等于 `summary.total_risks`。
+
+报告从 `offset=0` 开始，默认每份读取 12000 个字符，`limit=0` 读取剩余全文，仍受响应大小限制。按每份报告的 `next_offset` 分别续读，读至末尾时该值为 `null`。详情的 `include_report_outline` 和报告的 `include_outline` 默认关闭。旧 Markdown 大纲和 `section_indices` 仅供兼容，按章节读取时不能同时指定字符范围。
 
 截断标记用于判断是否需要续读。字段长度、时间线条数、枚举映射数和报告读取长度可传 0 关闭相应截断。业务数据默认最多 3 MiB，可用 Django 设置 `MCP_MAX_RESPONSE_BYTES` 调整。发生 413 时减少页大小、风险数或展开字段。
 

@@ -1560,7 +1560,7 @@ paths:
   /mcp/risk/details/:
     post:
       operationId: mcp_get_risk_details
-      description: 批量获取可查看风险的事实、策略展示数据、流转时间线、经验和报告大纲。单查不可访问的风险返回 404，批量汇总缺失或无权访问的 ID。
+      description: 批量获取可查看风险的事实、策略展示数据、流转时间线、经验和报告状态及字符总长。单查不可访问的风险返回 404，批量汇总缺失或无权访问的 ID。
       tags: []
       parameters:
       - in: body
@@ -1603,8 +1603,8 @@ paths:
               description: 是否包含处理经验
               type: boolean
             include_report_outline:
-              default: true
-              description: 是否包含报告标题大纲
+              default: false
+              description: 已弃用。仅兼容旧 Markdown 标题大纲
               type: boolean
           required:
           - risk_ids
@@ -1904,7 +1904,7 @@ paths:
                               description: 报告全文字符数
                               type: integer
                             outline:
-                              description: 从已有正文提取的标题，未请求或没有标题时为空列表
+                              description: 已弃用。默认不解析并返回空列表，显式请求仅识别旧 Markdown 标题
                               items:
                                 properties:
                                   index:
@@ -1935,7 +1935,7 @@ paths:
                           - total_length
                           - outline
                           type: object
-                          description: 已有报告的状态和可选大纲，正文通过报告工具读取
+                          description: 已有报告的状态和原文字符总长，正文通过报告工具读取
                       required:
                       - risk_id
                       - title
@@ -2029,7 +2029,7 @@ paths:
   /mcp/risk/reports/:
     post:
       operationId: mcp_get_risk_reports
-      description: 读取已有风险报告。可按大纲章节或字符偏移续读，limit 为 0 时读取余下全文，不触发报告生成。
+      description: 按字符偏移读取已有风险报告原文，按每份报告的 next_offset 续读，limit 为 0 时读至末尾，不触发报告生成。
       tags: []
       parameters:
       - in: body
@@ -2052,7 +2052,7 @@ paths:
                 type: integer
               minItems: 1
               type: array
-              description: 大纲序号（从 0 开始），按原文顺序提取至下一标题前，不能同时指定 offset 或 limit
+              description: 已弃用。仅兼容旧 Markdown 章节序号（从 0 开始），与 offset、limit 互斥
             offset:
               default: 0
               description: 从 0 开始的字符偏移，每份报告独立计算
@@ -2064,8 +2064,8 @@ paths:
               minimum: 0
               type: integer
             include_outline:
-              default: true
-              description: 是否返回报告标题大纲
+              default: false
+              description: 已弃用。仅兼容旧 Markdown 标题大纲
               type: boolean
           required:
           - risk_ids
@@ -2135,7 +2135,7 @@ paths:
                           description: 报告全文字符数
                           type: integer
                         outline:
-                          description: 从已有正文提取的标题，未请求或没有标题时为空列表
+                          description: 已弃用。默认不解析并返回空列表，显式请求仅识别旧 Markdown 标题
                           items:
                             properties:
                               index:
@@ -2161,7 +2161,7 @@ paths:
                           description: 风险唯一标识，可用于查询详情、事件和已有报告
                           type: string
                         content:
-                          description: 按章节或字符范围读取的正文片段
+                          description: 按字符范围读取的原文片段，可能在 HTML 标签中间截断
                           type: string
                         returned_length:
                           description: 本次返回的正文字符数，可能包含多个不连续章节
