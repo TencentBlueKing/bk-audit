@@ -13,8 +13,10 @@ from rest_framework.exceptions import ValidationError
 from apps.permission.handlers.actions import ActionEnum
 from services.web.risk.constants import RiskDisplayStatus, RiskStatus
 from services.web.risk.resources.whitelist import (
+    ApproveRiskWhitelist,
     BatchCreateRiskWhitelist,
     CreateRiskWhitelist,
+    RejectRiskWhitelist,
     RiskWhitelistCallback,
 )
 from services.web.risk.whitelist.constants import (
@@ -2423,7 +2425,7 @@ class WhitelistReviewTests(SimpleTestCase):
         from services.web.risk.whitelist.service import _whitelist_approvers
 
         # 平台管理员但对该场景无 MANAGE_SCENE → 不列进建单 approver。
-        # 平台管理员点通过立即生效走 can_access_whitelist / review_whitelist，不依赖 approver。
+        # 平台管理员可发起操作，最终以 ITSM 的处理结果为准。
         with patch("services.web.risk.whitelist.service._scene_admin_usernames", return_value=["alice"]), patch(
             "services.web.risk.whitelist.service.get_request_username", return_value="root"
         ), patch("services.web.risk.whitelist.service._has_manage_scene", return_value=False), patch(
@@ -2479,8 +2481,10 @@ class WhitelistReviewTests(SimpleTestCase):
             with self.assertRaises(ValidationError):
                 get_rule_for_admin(1, "bob")
         # 鉴权通过后 review_whitelist 直接走工单，不再自带权限校验
-        with patch("services.web.risk.whitelist.service.operate_itsm", return_value={"success": False}):
-            review_whitelist(rule, "approve", "alice")
+        with patch("services.web.risk.whitelist.service.operate_itsm", return_value={"success": False}) as handle:
+            with self.assertRaisesRegex(ValidationError, "ITSM 操作失败"):
+                review_whitelist(rule, "approve", "alice")
+            handle.assert_called_once_with(rule, "approve", "alice")
 
     @patch("services.web.risk.whitelist.service.is_scene_admin", return_value=True)
     @patch("services.web.risk.whitelist.service.apply_whitelist_result", side_effect=lambda rule, ticket: ticket)
@@ -2510,18 +2514,51 @@ class WhitelistReviewTests(SimpleTestCase):
             operate_itsm(rule, "approve", "alice")
         self.assertEqual(ticket_handle.call_args.kwargs["portal_id"], "portal-x")
 
-    @patch("services.web.risk.whitelist.service.is_scene_admin", return_value=True)
     @patch("services.web.risk.whitelist.service.apply_whitelist_result")
-    @patch(
-        "services.web.risk.whitelist.service.api.bk_itsm_v4.ticket_handle",
-        return_value={"success": False, "message": "操作失败"},
-    )
-    def test_success_false_keeps_status(self, ticket_handle, apply_result, is_admin):
-        rule = SimpleNamespace(id=1, itsm_ticket_id="ticket-1", scene_id=3)
-        returned = review_whitelist(rule, "approve", "alice")
-        self.assertIs(returned, rule)
+    @patch("services.web.risk.whitelist.service.api.bk_itsm_v4.ticket_handle")
+    @patch("services.web.risk.resources.whitelist.get_request_username", return_value="alice")
+    @patch("services.web.risk.resources.whitelist.get_rule_for_admin")
+    def test_review_failure_never_applies_or_returns_pending(self, get_rule, username, handle, apply_result):
+        rule = SimpleNamespace(id=1, itsm_ticket_id="ticket-1", status=WhitelistStatus.PENDING)
+        get_rule.return_value = rule
+        cases = [
+            ({"success": False, "message": "操作人 alice 没有权限操作任务 123"}, "没有权限"),
+            ({"success": False, "message": "操作 审批 未找到可用的任务，请确认工单状态或指定 task_id"}, "未找到可操作"),
+            ({"success": False, "message": "任务 123 状态为 DONE，不允许执行操作"}, "任务状态"),
+            ({"success": False, "message": "工单不存在: 123"}, "工单或审批任务不存在"),
+            ({"success": False, "message": "unexpected private-detail"}, "ITSM 操作失败"),
+            ({"success": False, "message": None}, "ITSM 操作失败"),
+            (None, "无法确认"),
+            ([], "无法确认"),
+            ({}, "无法确认"),
+            ({"success": "true"}, "无法确认"),
+            ({"success": 1}, "无法确认"),
+        ]
+        for method, resource, params in (
+            ("approve", ApproveRiskWhitelist(), {"id": 1}),
+            ("refuse", RejectRiskWhitelist(), {"id": 1, "reason": "不同意"}),
+        ):
+            for payload, expected in cases:
+                with self.subTest(method=method, payload=payload):
+                    handle.return_value = payload
+                    with self.assertLogs("services.web.risk.whitelist.service", level="WARNING") as logs:
+                        with self.assertRaisesRegex(ValidationError, expected) as error:
+                            resource.request(params.copy())
+                    self.assertEqual(handle.call_args.kwargs["operator"], "alice")
+                    self.assertEqual(handle.call_args.kwargs["action"]["method"], method)
+                    self.assertEqual(rule.status, WhitelistStatus.PENDING)
+                    apply_result.assert_not_called()
+                    self.assertIn("ticket-1", logs.output[0])
+                    self.assertNotIn("private-detail", str(error.exception) + str(logs.output))
+
+    @patch("services.web.risk.whitelist.service.apply_whitelist_result")
+    @patch("services.web.risk.whitelist.service.operate_itsm", side_effect=TimeoutError)
+    def test_review_preserves_transport_error(self, handle, apply_result):
+        rule = SimpleNamespace(id=1, itsm_ticket_id="ticket-1")
+        with self.assertLogs("services.web.risk.whitelist.service", level="WARNING"):
+            with self.assertRaises(TimeoutError):
+                review_whitelist(rule, "approve", "alice")
         apply_result.assert_not_called()
-        ticket_handle.assert_called_once()
 
 
 class WhitelistSnapshotTimeTests(SimpleTestCase):

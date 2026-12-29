@@ -8,6 +8,7 @@ import re
 import uuid
 
 from bk_resource import api
+from blueapps.utils.request_provider import get_or_create_local_request_id
 from dateutil.relativedelta import relativedelta
 from django.conf import settings
 from django.db import transaction
@@ -664,12 +665,38 @@ def operate_itsm(rule: RiskWhitelist, method: str, operator: str):
     )
 
 
+def _review_error(payload) -> str:
+    # ticket_handle 外层成功只代表请求成功。只映射已知业务原因，避免回显任意外部错误。
+    if not isinstance(payload, dict) or payload.get("success") is not False:
+        return gettext("无法确认 ITSM 操作结果，请刷新并核对工单状态")
+    message = payload.get("message")
+    if isinstance(message, str):
+        if "没有权限" in message or "无审批权限" in message:
+            return gettext("当前用户没有权限处理该 ITSM 审批任务")
+        if "未找到可用的任务" in message:
+            return gettext("ITSM 未找到可操作的任务，请核对审批人和工单状态")
+        if "不允许执行操作" in message:
+            return gettext("当前 ITSM 任务状态不允许审批，请刷新后确认")
+        if "工单不存在" in message or "任务不存在" in message:
+            return gettext("ITSM 工单或审批任务不存在，请核对工单")
+    return gettext("ITSM 操作失败，请核对工单状态或联系管理员")
+
+
 def review_whitelist(rule: RiskWhitelist, method: str, operator: str, reject_reason: str = "") -> RiskWhitelist:
     """场景管理员或平台管理员点击通过或驳回。"""
 
-    payload = operate_itsm(rule, method, operator)
+    context = (rule.id, rule.itsm_ticket_id, method, operator, get_or_create_local_request_id())
+    log_format = "[RiskWhitelist] id=%s ticket_id=%s method=%s operator=%s request_id=%s result=%s"
+    try:
+        payload = operate_itsm(rule, method, operator)
+    except Exception as exc:
+        logger.warning(log_format, *context, type(exc).__name__)
+        raise
     if not (isinstance(payload, dict) and payload.get("success") is True):
-        return rule
+        error = _review_error(payload)
+        logger.warning(log_format, *context, error)
+        raise ValidationError(error)
+    logger.info(log_format, *context, "success")
     approved = method == "approve"
     return apply_whitelist_result(
         rule,
