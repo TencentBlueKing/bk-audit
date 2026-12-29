@@ -91,7 +91,7 @@ class RiskConfirmPermissionDenied(RiskException):
     ERROR_CODE = "007"
 
 
-class RiskEventRuleMismatch(RiskException):
-    MESSAGE = gettext_lazy("事件与风险的命中规则不一致，请刷新后重试")
+class RiskEventSceneConflict(RiskException):
+    MESSAGE = gettext_lazy("事件场景信息尚未同步，请稍后重试")
     STATUS_CODE = 409
     ERROR_CODE = "008"

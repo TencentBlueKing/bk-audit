@@ -116,7 +116,7 @@ class EventAggregateSqlBuilder:
         self.end_time = end_time
 
         self._table = Table(table_name=table_name, alias=self.TABLE_ALIAS)
-        self._ownership = None
+        self._scene_condition = None
         self._base_where = self._build_base_where()
 
     def _build_base_where(self) -> WhereCondition:
@@ -169,8 +169,8 @@ class EventAggregateSqlBuilder:
         # 生成器会保存本次查询的表映射，不在不同字段的查询间共享。
         generator = BkbaseDorisSqlGenerator(BKBaseQueryBuilder())
         query = generator.generate_count(config) if count else generator.generate(config)
-        if self._ownership is not None:
-            query = query.where(self._ownership)
+        if self._scene_condition is not None:
+            query = query.where(self._scene_condition)
         return str(query)
 
     def build_count_sql(self) -> str:
@@ -309,4 +309,4 @@ class RiskEventAggregateSqlBuilder(EventAggregateSqlBuilder):
             end_time=end_time,
         )
         # 同一构造器生成的计数、聚合、首末事件共用一次主库判重结果。
-        self._ownership = single_risk_condition(risk, start_time, end_time)
+        self._scene_condition = single_risk_condition(risk, start_time, end_time)

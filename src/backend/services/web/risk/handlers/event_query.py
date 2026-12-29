@@ -139,7 +139,7 @@ class RiskEventDorisQueryService:
         risk: Risk | None = None,
         **fields: Any,
     ) -> dict:
-        """调用方负责风险授权和限定事件标识，传入 risk 时按时间、发现规则和重叠风险限定归属。"""
+        """调用方负责风险授权和限定事件标识，传入 risk 时限定时间范围并隔离其他场景。"""
         start_ms, stop_ms = event_query_bounds(start_time, end_time, include_end_time, risk)
         filters = cls._build_field_filters(fields)
         order = cls._build_ordering(sort_list)
@@ -148,7 +148,9 @@ class RiskEventDorisQueryService:
 
         builder = cls.build_query(cls._get_event_table(namespace), start_ms, stop_ms, page, page_size, filters, order)
         if risk is not None:
-            builder.query = builder.query.where(single_risk_condition(risk, start_ms, stop_ms))
+            condition = single_risk_condition(risk, start_ms, stop_ms)
+            if condition is not None:
+                builder.query = builder.query.where(condition)
         data_response, count_response = bkbase_query.query_sync_bulk(
             [
                 {"sql": sql, "prefer_storage": StorageType.DORIS.value}

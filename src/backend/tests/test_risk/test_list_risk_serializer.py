@@ -384,7 +384,7 @@ class TestBkBaseEventOrdering(SimpleTestCase):
             table_name="risk_event",
         )
         components = components_builder.build(base_expression)
-        assembler = FinalSelectAssembler(resolver, use_asset_rule=True)
+        assembler = FinalSelectAssembler(resolver)
         data_query = assembler.assemble_data_query(
             components.base_query,
             components.matched_event,
@@ -429,7 +429,7 @@ class TestBkBaseEventOrdering(SimpleTestCase):
             thedate_range=None,
             table_name="risk_event",
         ).build(base_expression)
-        assembler = FinalSelectAssembler(resolver, use_asset_rule=True)
+        assembler = FinalSelectAssembler(resolver)
         count_query = assembler.assemble_count_query(components.base_query, components.matched_event)
         data_query = assembler.assemble_data_query(
             components.base_query,
@@ -472,9 +472,8 @@ class TestBkBaseEventOrdering(SimpleTestCase):
 
     @classmethod
     def _matched_risks_sql(cls, where_sql):
-        # 从未裁剪的资产表排除归属冲突，不能只在当前用户能看到的风险中查找。
+        # 从未裁剪的资产表排除跨场景重叠，不能只在当前用户能看到的风险中查找。
         def match(risk):
-            unknown_rule = "OR NULLIF(other_risk.strategy_rule, '') IS NULL" if risk == "other_risk" else ""
             return f"""
               matched_event.strategy_id = {risk}.strategy_id
               AND matched_event.raw_event_id = {risk}.raw_event_id
@@ -486,24 +485,25 @@ class TestBkBaseEventOrdering(SimpleTestCase):
                 CASE WHEN {risk}.status = 'closed'
                      THEN COALESCE({risk}.event_time_timestamp, (UNIX_TIMESTAMP({risk}.event_time) * 1000) + 999)
                      ELSE (UNIX_TIMESTAMP(CURRENT_TIMESTAMP()) * 1000) + 999 END)
-              AND (matched_event.strategy_rule_id IS NULL
-                   OR {risk}.strategy_rule = CAST(matched_event.strategy_rule_id AS CHAR) {unknown_rule})
             """
 
         return f"""
         FROM (
           SELECT risk.risk_id, risk.strategy_id, risk.raw_event_id, risk.event_time, risk.event_end_time,
                  risk.last_operate_time, risk.event_time_timestamp, risk.event_end_time_timestamp,
-                 risk.status, risk.strategy_rule
+                 risk.status, risk.scene_id
           FROM risk
         ) AS base_query
         INNER JOIN (
-          SELECT matched_event_src.strategy_id, matched_event_src.raw_event_id, matched_event_src.strategy_rule_id,
+          SELECT matched_event_src.strategy_id, matched_event_src.raw_event_id, matched_event_src.event_id,
                  matched_event_src.event_data, matched_event_src.dteventtimestamp
           FROM risk_event AS matched_event_src
           WHERE {where_sql}
         ) AS matched_event ON {match('base_query')}
-        LEFT JOIN risk AS other_risk ON other_risk.risk_id <> base_query.risk_id AND ({match('other_risk')})
+        LEFT JOIN risk AS other_risk ON other_risk.risk_id <> base_query.risk_id
+          AND (other_risk.scene_id IS NULL OR base_query.scene_id IS NULL
+               OR other_risk.scene_id <> base_query.scene_id)
+          AND ({match('other_risk')})
         WHERE other_risk.risk_id IS NULL
         """
 
@@ -522,10 +522,11 @@ class TestBkBaseEventOrdering(SimpleTestCase):
         return f"""
         SELECT *
         FROM (
-          SELECT base_query.*, matched_event.strategy_rule_id AS __matched_rule_id,
+          SELECT base_query.*,
                  matched_event.event_data AS __matched_event_data,
                  matched_event.dteventtimestamp AS dteventtimestamp{extras},
-                 ROW_NUMBER() OVER (PARTITION BY base_query.risk_id ORDER BY matched_event.dteventtimestamp DESC)
+                 ROW_NUMBER() OVER (PARTITION BY base_query.risk_id ORDER BY matched_event.dteventtimestamp DESC,
+                                             matched_event.event_id DESC)
                  AS _risk_row_number
           {cls._matched_risks_sql(where_sql)}
         ) AS ranked_risk

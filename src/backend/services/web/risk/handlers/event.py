@@ -286,7 +286,7 @@ class EventHandler(ElasticHandler):
             if not scroll_id:
                 raise ApiResultError(message=gettext("风险事件滚动查询缺少游标。"))
             resp = FuncRunner(
-                func=api.bk_log.es_query_scroll,  # scene=risk_event_scroll
+                func=api.bk_log.es_query_scroll,
                 kwargs={
                     "indices": target.table_id,
                     "scenario_id": "log",
@@ -353,7 +353,7 @@ class EventHandler(ElasticHandler):
     def _query_event_index(target: EventSearchTarget, **kwargs):
         params = EsQueryAttrSerializer().run_validation(kwargs)
         return FuncRunner(
-            func=api.bk_log.es_query_search,  # scene=risk_event_search
+            func=api.bk_log.es_query_search,
             kwargs={
                 **params,
                 "index_set_id": target.index_set_id,
