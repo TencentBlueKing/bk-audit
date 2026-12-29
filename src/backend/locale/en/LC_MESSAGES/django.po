@@ -119,6 +119,9 @@ msgstr "Update Flow Node"
 msgid "删除Flow节点"
 msgstr "Delete Flow Node"
 
+msgid "结果表或其关联资源不存在，请重新选择结果表"
+msgstr "The result table or a related resource does not exist. Select another result table."
+
 msgid "获取结果表字段"
 msgstr "Get Rt Fields"
 

@@ -26,7 +26,7 @@ from typing import Any, Dict, List, Optional
 
 from bk_resource import CacheResource, api, resource
 from bk_resource.base import Empty
-from bk_resource.exceptions import APIRequestError
+from bk_resource.exceptions import APIRequestError, ValidateException
 from bk_resource.utils.cache import CacheTypeItem
 from bk_resource.utils.common_utils import get_md5
 from blueapps.utils.logger import logger
@@ -2199,7 +2199,12 @@ class GetRTFields(StrategyV2Base):
     many_response_data = True
 
     def perform_request(self, validated_request_data):
-        fields = bkbase_metadata.get_rt_fields(result_table_id=validated_request_data["table_id"])
+        try:
+            fields = bkbase_metadata.get_rt_fields(result_table_id=validated_request_data["table_id"])
+        except APIRequestError as error:
+            if get_bkbase_version() == BKBaseVersion.V4 and bkbase_metadata.is_missing_table_or_binding(error):
+                raise ValidateException(gettext("结果表或其关联资源不存在，请重新选择结果表")) from error
+            raise
         result = enhance_rt_fields(fields, validated_request_data["table_id"])
         return result
 

@@ -7,13 +7,14 @@ import datetime
 from types import SimpleNamespace
 from unittest import mock
 
-from bk_resource.exceptions import ValidateException
+from bk_resource.exceptions import APIRequestError, ValidateException
 from django.core.cache import cache, caches
 from django.test import SimpleTestCase, override_settings
 from iam.eval.constants import KEYWORD_BK_IAM_PATH
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 
+from api.bk_base_v4.default import ResultTableInfo
 from apps.meta.constants import ConfigLevelChoices
 from apps.meta.models import GlobalMetaConfig, Tag
 from apps.meta.utils.fields import EXTEND_DATA, SNAPSHOT_USER_INFO
@@ -50,6 +51,58 @@ from tests.base import TestCase
 
 @override_settings(BKBASE_API_VERSION="v4")
 class RTFieldsRequestTest(SimpleTestCase):
+    @mock.patch.object(GlobalMetaConfig, "get", return_value=None)
+    @mock.patch("services.web.strategy_v2.resources.bkbase_metadata.get_rt_fields")
+    def test_missing_table_returns_bad_request_for_single_and_bulk(self, get_fields, get_config):
+        def lookup(result_table_id):
+            if result_table_id == "11_missing":
+                response = mock.Mock(status_code=200, history=[])
+                response.json.return_value = {
+                    "result": False,
+                    "code": "1558025",
+                    "data": "Resource not found.",
+                    "message": "资源不存在.",
+                }
+                return ResultTableInfo().parse_response(response)
+            return []
+
+        get_fields.side_effect = lookup
+        for resource, params in (
+            (GetRTFields(), {"table_id": "11_missing"}),
+            (BulkGetRTFields(), {"table_ids": "11_event,11_missing"}),
+        ):
+            with self.subTest(params=params), self.assertRaises(ValidateException) as error:
+                resource.request(params)
+            response = exception_handler(error.exception, {})
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual(response.data["code"], 107)
+            self.assertIn("重新选择", response.data["message"])
+            self.assertNotIn("11_missing", response.data["message"])
+        get_config.assert_called_once()
+
+    @mock.patch("services.web.strategy_v2.resources.bkbase_metadata.get_rt_fields")
+    def test_missing_binding_and_other_upstream_errors(self, get_fields):
+        missing = {"result": False, "code": "1500102", "data": {"err": "resource not exists"}}
+        get_fields.side_effect = APIRequestError(result=missing.copy())
+        with self.assertRaises(ValidateException):
+            GetRTFields().request({"table_id": "11_event"})
+        for version, status, payload in (
+            ("v4", 403, missing),
+            ("v4", 404, missing),
+            ("v4", 500, missing),
+            ("v4", 200, {"result": False, "code": "1558025"}),
+            ("v4", 200, {"result": False, "code": "1500102", "data": {"err": "invalid"}}),
+            ("v3", 200, missing),
+        ):
+            error = APIRequestError(result=payload.copy())
+            error.http_status = status
+            get_fields.side_effect = error
+            with self.subTest(version=version, status=status, payload=payload), override_settings(
+                BKBASE_API_VERSION=version
+            ), self.assertRaises(APIRequestError) as caught:
+                GetRTFields().request({"table_id": "11_event"})
+            self.assertIs(caught.exception, error)
+
     @mock.patch("services.web.strategy_v2.resources.enhance_rt_fields", return_value=[])
     @mock.patch("services.web.strategy_v2.resources.bkbase_metadata.get_rt_fields", return_value=[])
     def test_invalid_table_id_rejected_before_metadata_lookup(self, get_fields, enhance):

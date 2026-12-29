@@ -61,27 +61,31 @@ def _unavailable_candidate(rt_id, reason, *, incomplete=True):
     )
 
 
+def is_missing_table_or_binding(error: APIRequestError) -> bool:
+    """仅识别 V4 业务缺失响应，不能据此判定结果表已删除或允许接管资源。"""
+    payload = error.data
+    return (
+        getattr(error, "http_status", None) in (None, 200)
+        and isinstance(payload, dict)
+        and payload.get("result") is False
+        and "data" in payload
+        and (
+            str(payload.get("code")) == "1558025"
+            or (
+                str(payload.get("code")) == "1500102"
+                and isinstance(payload["data"], dict)
+                and payload["data"].get("err") == "resource not exists"
+            )
+        )
+    )
+
+
 def read_candidate_or_none(resource, **params):
     """候选读取可排除资源/绑定目标缺失；不能据此推断RT已删除或允许创建接管。"""
     try:
         return get_resource_or_none(resource, **params)
     except APIRequestError as error:
-        # ResultTableInfo保留严格失败标记；只有候选投影可接受已知缺失响应。
-        payload = error.data
-        if (
-            getattr(error, "http_status", None) in (None, 200)
-            and isinstance(payload, dict)
-            and payload.get("result") is False
-            and "data" in payload
-            and (
-                str(payload.get("code")) == "1558025"
-                or (
-                    str(payload.get("code")) == "1500102"
-                    and isinstance(payload["data"], dict)
-                    and payload["data"].get("err") == "resource not exists"
-                )
-            )
-        ):
+        if is_missing_table_or_binding(error):
             return None
         raise
 

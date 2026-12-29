@@ -119,6 +119,9 @@ msgstr "更新Flow节点"
 msgid "删除Flow节点"
 msgstr "删除Flow节点"
 
+msgid "结果表或其关联资源不存在，请重新选择结果表"
+msgstr "结果表或其关联资源不存在，请重新选择结果表"
+
 msgid "获取结果表字段"
 msgstr "获取结果表字段"
 
