@@ -473,9 +473,6 @@
       query: {
         type: getCreateType(),
       },
-      query: {
-        type: getCreateType(),
-      },
     }).href;
     window.open(url, '_blank');
   };
