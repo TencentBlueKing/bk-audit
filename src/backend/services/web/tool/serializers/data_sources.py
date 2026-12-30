@@ -126,7 +126,7 @@ class ToolDataSourceCandidateValueField(serializers.JSONField):
 
 class ToolDataSourceCandidateSerializer(serializers.Serializer):
     value = ToolDataSourceCandidateValueField()
-    label = serializers.CharField()
+    label = serializers.CharField(help_text="展示文本，数据源标签为空时使用 value 的文本形式")
 
 
 class ToolDataSourceQueryResponseSerializer(serializers.Serializer):

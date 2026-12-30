@@ -1484,6 +1484,34 @@ def test_empty_optional_person_and_dynamic_selection_are_not_sent(candidate_perm
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("management", [True, False], ids=["management", "execution"])
+def test_candidate_blank_labels_fall_back_to_value(candidate_permissions, management):
+    scene = Scene.objects.create(name="Candidate labels")
+    source, _ = _source("Business", scene)
+    rows = [
+        {"value": "game", "label": ""},
+        {"value": 0, "label": "  "},
+        {"value": False, "label": None},
+        {"value": 1.5, "label": "Named"},
+        {"value": "zero", "label": 0},
+        {"value": "flag", "label": False},
+    ]
+    with patch("services.web.bkbase.query.query_sync", return_value={"list": rows}):
+        if management:
+            result = resources.QueryToolDataSource().request(
+                {"namespace": NAMESPACE, "data_source_uid": source.uid, "params": {}}
+            )
+        else:
+            tool = _tool("Candidate labels", scene, fields=[_dynamic_field("game_biz", source)])
+            result = _query(tool, "game_biz", scope_id=scene.scene_id)
+
+    assert [item["label"] for item in result["items"]] == ["game", "0", "False", "Named", "0", "False"]
+    for item, row in zip(result["items"], rows):
+        assert item["value"] == row["value"]
+        assert type(item["value"]) is type(row["value"])
+
+
+@pytest.mark.django_db
 @pytest.mark.parametrize("candidate", ["", "   ", float("inf"), float("nan"), None, [], {}])
 def test_invalid_candidate_values_are_not_selectable(candidate_permissions, candidate):
     scene = Scene.objects.create(name="Invalid candidates")
