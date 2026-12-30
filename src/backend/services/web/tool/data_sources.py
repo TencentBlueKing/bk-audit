@@ -470,11 +470,14 @@ class ToolDataSources(ToolInputPermissionMixin):
             raise _field_error(field, gettext("候选查询失败，请稍后重试")) from None
 
         rows = result.get("list", [])
-        if not isinstance(rows, list) or any(
-            not isinstance(row, dict) or not _is_candidate_value(row.get("value")) or row.get("label") is None
-            for row in rows
-        ):
-            raise _field_error(field, gettext("候选查询必须返回标量 value 和 label"))
-        items = [{"value": row["value"], "label": str(row["label"])} for row in rows]
+        if not isinstance(rows, list):
+            raise _field_error(field, gettext("候选查询必须返回列表"))
+        items = []
+        for row in rows:
+            if not isinstance(row, dict) or not _is_candidate_value(row.get("value")) or "label" not in row:
+                raise _field_error(field, gettext("候选查询必须返回标量 value 和 label"))
+            # 仅补齐展示文本，避免将 0 和 False 当成空标签或改变后续依赖绑定的值类型。
+            label = "" if row["label"] is None else str(row["label"]).strip()
+            items.append({"value": row["value"], "label": label or str(row["value"])})
         self._candidates[cache_key] = items
         return items
