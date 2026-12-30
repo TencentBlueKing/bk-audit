@@ -17,7 +17,7 @@ to the current version of the project delivered to anyone in the future.
 """
 import hashlib
 from collections import defaultdict
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from django.core.exceptions import ValidationError
 
@@ -242,6 +242,69 @@ def get_group_references(group_id: int) -> List[Dict[str, Any]]:
     引用数按同策略去重后的策略条数计算。
     """
     return get_group_references_map([group_id]).get(group_id, [])
+
+
+def get_scene_referenced_strategies(scene_id: Optional[int] = None) -> List[Dict[str, Any]]:
+    """
+    查询「引用了通知组」的策略清单，供通知组列表按引用策略筛选的下拉候选。
+
+    口径：
+    - 传 scene_id：候选 = 绑定到该场景的策略 ∩ 至少引用一个通知组的策略。
+      Strategy 保存时序列化器已强制「策略引用的通知组必须属于策略所在场景」
+      （services/web/strategy_v2/serializers.py::_validate_notice_groups），
+      所以候选里的策略必然引用了同场景下的通知组，用其 strategy_id 回筛
+      本场景通知组一定非空，无需再对通知组做二次场景交集。
+    - 不传 scene_id：平台管理视角，返回全部引用了通知组的策略（跨场景），
+      与 ListNoticeGroup 不传 scene_id 时展示全部通知组保持一致。
+
+    返回 [{"id": strategy_id, "name": strategy_name}]，按策略 ID 升序去重。
+    """
+    from services.web.scene.constants import ResourceVisibilityType
+    from services.web.scene.filters import SceneScopeFilter
+    from services.web.strategy_v2.models import DispatchRule, Strategy, StrategyRule
+
+    strategy_ids_in_scene: Optional[set] = None
+    if scene_id is not None:
+        # ResourceBindingScene.resource_id 存的是 str，转 int 与 JSON 中的引用 ID 一致比较
+        strategy_ids_in_scene = {
+            int(sid)
+            for sid in SceneScopeFilter.get_bound_resource_ids(
+                scene_id=scene_id, resource_type=ResourceVisibilityType.STRATEGY
+            )
+        }
+        if not strategy_ids_in_scene:
+            return []
+
+    # 场景内策略集合下推到每张引用表，避免全表扫描；显式 is_deleted=False 让软删过滤意图清晰。
+    def _scope(queryset):
+        queryset = queryset.filter(is_deleted=False)
+        if strategy_ids_in_scene is not None:
+            queryset = queryset.filter(strategy_id__in=strategy_ids_in_scene)
+        return queryset.order_by()
+
+    referenced: set = set()
+
+    def _scan(rows, json_field_count: int) -> None:
+        for row in rows:
+            strategy_id = row[0]
+            for index in range(1, json_field_count + 1):
+                if row[index]:
+                    referenced.add(strategy_id)
+                    break
+
+    _scan(_scope(StrategyRule.objects).values_list("strategy_id", "processor", "follower"), 2)
+    _scan(_scope(DispatchRule.objects).values_list("strategy_id", "processor", "follower", "confirmer"), 3)
+    _scan(_scope(Strategy.objects).values_list("strategy_id", "processor_groups", "notice_groups"), 2)
+
+    if not referenced:
+        return []
+
+    return [
+        {"id": strategy.strategy_id, "name": strategy.strategy_name}
+        for strategy in Strategy.objects.filter(strategy_id__in=referenced)
+        .only("strategy_id", "strategy_name")
+        .order_by("strategy_id")
+    ]
 
 
 def validate_wecom_group_unique(wecom_groups: List[Dict]) -> None:

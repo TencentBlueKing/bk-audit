@@ -224,6 +224,24 @@ class RetrieveNoticeGroupRequestSerializer(serializers.Serializer):
     group_id = serializers.IntegerField(label=gettext_lazy("通知组ID"))
 
 
+class ListReferencedStrategiesRequestSerializer(serializers.Serializer):
+    """通知组列表「引用策略」筛选的下拉候选"""
+
+    scene_id = serializers.IntegerField(
+        label=gettext_lazy("场景ID"),
+        required=False,
+        allow_null=True,
+        help_text="按场景过滤候选策略，不传时返回全部引用了通知组的策略（平台管理视角）",
+    )
+
+
+class ReferencedStrategyOptionSerializer(serializers.Serializer):
+    """引用策略候选项（与 ListAllNoticeGroupResponseSerializer 的 id/name 约定一致）"""
+
+    id = serializers.IntegerField(label=gettext_lazy("策略ID"))
+    name = serializers.CharField(label=gettext_lazy("策略名称"))
+
+
 class RetrieveNoticeGroupResponseSerializer(NoticeGroupInfoSerializer):
     """
     通知组详情

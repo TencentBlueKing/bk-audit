@@ -58,12 +58,14 @@ from apps.notice.serializers import (
     ListNoticeGroupResponseSerializer,
     ListNotificationTemplateVariablesRequestSerializer,
     ListPlatformTemplatesRequestSerializer,
+    ListReferencedStrategiesRequestSerializer,
     NoticeGroupInfoSerializer,
     NotificationSettingsResponseSerializer,
     NotificationTemplateVariableSerializer,
     PlatformTemplateItemSerializer,
     PreviewPlatformTemplateRequestSerializer,
     PreviewPlatformTemplateResponseSerializer,
+    ReferencedStrategyOptionSerializer,
     RestorePlatformTemplateRequestSerializer,
     RetrieveNoticeGroupRequestSerializer,
     RetrieveNoticeGroupResponseSerializer,
@@ -88,6 +90,7 @@ from apps.notice.utils import (
     encrypt_bot_key,
     get_group_references,
     get_group_references_map,
+    get_scene_referenced_strategies,
     is_email_only_group,
     mask_sensitive_data,
     resolve_wecom_bot_key,
@@ -285,6 +288,22 @@ class ListAllNoticeGroup(NoticeMeta):
             if email_only_ids:
                 queryset = queryset.exclude(group_id__in=email_only_ids)
         return queryset
+
+
+class ListReferencedStrategies(NoticeMeta):
+    """
+    通知组列表「引用策略」筛选的下拉候选。
+
+    返回场景下（或平台全量）至少引用了一个通知组的策略清单（策略 ID + 名称）
+    """
+
+    name = gettext_lazy("通知组引用策略候选")
+    RequestSerializer = ListReferencedStrategiesRequestSerializer
+    ResponseSerializer = ReferencedStrategyOptionSerializer
+    many_response_data = True
+
+    def perform_request(self, validated_request_data):
+        return get_scene_referenced_strategies(scene_id=validated_request_data.get("scene_id"))
 
 
 class RetrieveNoticeGroup(NoticeMeta):

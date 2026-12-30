@@ -88,7 +88,7 @@ class NoticeGroupsViewSet(ResourceViewSet):
         )
 
     def get_permissions(self):
-        if self.action in ["list", "all"]:
+        if self.action in ["list", "all", "referenced_strategies"]:
             scene_id = get_request_permission_value(self.request, "scene_id")
             if scene_id:
                 return [
@@ -153,6 +153,7 @@ class NoticeGroupsViewSet(ResourceViewSet):
             ],
         ),
         ResourceRoute("GET", resource.notice.list_all_notice_group, endpoint="all"),
+        ResourceRoute("GET", resource.notice.list_referenced_strategies, endpoint="referenced_strategies"),
         ResourceRoute("GET", resource.notice.retrieve_notice_group, pk_field="group_id"),
         ResourceRoute("POST", resource.notice.create_notice_group),
         ResourceRoute("PUT", resource.notice.update_notice_group, pk_field="group_id"),
