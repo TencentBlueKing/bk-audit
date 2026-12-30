@@ -27,7 +27,6 @@ from tests.test_tool.test_api_tool_files import file_tool as _file_tool
 
 async_tool = _async_tool
 file_tool = _file_tool
-pytestmark = pytest.mark.django_db
 
 
 @pytest.fixture
@@ -97,6 +96,7 @@ def _assert_terminal(record, *, source, mode, status, count=1, duration_ms=None)
     assert record["target"] == "bk_audit"
 
 
+@pytest.mark.django_db
 def test_empty_scan_reports_one_heartbeat(monitor):
     with patch.object(poll_api_tool_execution, "apply_async") as dispatch:
         scan_api_tool_executions.run()
@@ -106,6 +106,7 @@ def test_empty_scan_reports_one_heartbeat(monitor):
     _scan_record(monitor, status="success")
 
 
+@pytest.mark.django_db
 def test_scan_reports_counts_and_oldest_due_from_ordered_dispatch_batch(monitor, settings):
     now = timezone.now()
     settings.API_TOOL_POLL_SCAN_BATCH = 2
@@ -133,6 +134,7 @@ def test_scan_reports_counts_and_oldest_due_from_ordered_dispatch_batch(monitor,
     _scan_record(monitor, status="success", dispatched=1, dispatch_failed=1, oldest_due_ms=2500)
 
 
+@pytest.mark.django_db
 def test_redis_outage_still_converges_deadlines_and_dispatches_across_batches(monitor, settings):
     settings.API_TOOL_POLL_SCAN_BATCH = 1
     now = timezone.now()
@@ -153,6 +155,7 @@ def test_redis_outage_still_converges_deadlines_and_dispatches_across_batches(mo
     assert expired.status == "timed_out" and expired.next_poll_at is None and expired.finished_at == now
 
 
+@pytest.mark.django_db
 def test_failed_send_cannot_restore_due_after_early_worker_reschedules(monitor):
     now = timezone.now()
     record = _execution(ToolExecutionStatus.PROCESSING, due=now)
@@ -173,6 +176,7 @@ def test_failed_send_cannot_restore_due_after_early_worker_reschedules(monitor):
     assert record.next_poll_at == new_due
 
 
+@pytest.mark.django_db
 def test_two_scans_with_same_due_snapshot_publish_one_message(monitor):
     from services.web.tool.execution_state import claim_poll_dispatch
 
@@ -194,6 +198,7 @@ def test_two_scans_with_same_due_snapshot_publish_one_message(monitor):
     dispatch.assert_called_once_with(args=(record.pk,))
 
 
+@pytest.mark.django_db
 def test_database_failure_reports_safe_event_and_preserves_original_exception(monitor):
     database_error = OperationalError("fixture-private SQL with credential")
     with (
@@ -224,6 +229,7 @@ def test_database_failure_reports_safe_event_and_preserves_original_exception(mo
     assert raised.value is database_error
 
 
+@pytest.mark.django_db
 def test_scan_abandonment_aggregates_every_committed_terminal_even_beyond_dispatch_limit(
     monitor, settings, django_capture_on_commit_callbacks
 ):
@@ -258,6 +264,7 @@ def test_scan_abandonment_aggregates_every_committed_terminal_even_beyond_dispat
     monitor.event.assert_not_called()
 
 
+@pytest.mark.django_db
 def test_terminal_rollbacks_nonterminal_writes_and_stale_publishers_have_no_sample(
     monitor, django_capture_on_commit_callbacks
 ):
@@ -286,6 +293,7 @@ def test_terminal_rollbacks_nonterminal_writes_and_stale_publishers_have_no_samp
     monitor.event.assert_not_called()
 
 
+@pytest.mark.django_db
 def test_web_incomplete_and_poll_terminal_reports(async_tool, monitor, django_capture_on_commit_callbacks):
     tool, scene = async_tool
     with (
@@ -321,6 +329,7 @@ def test_web_incomplete_and_poll_terminal_reports(async_tool, monitor, django_ca
     monitor.event.assert_not_called()
 
 
+@pytest.mark.django_db
 def test_sync_observes_only_persisted_execution_and_ignores_monitor_delivery_failure(
     file_tool, monitor, django_capture_on_commit_callbacks
 ):
@@ -344,7 +353,7 @@ def test_sync_observes_only_persisted_execution_and_ignores_monitor_delivery_fai
     monitor.event.assert_not_called()
 
 
-@pytest.mark.django_db(transaction=True, available_apps=["services.web.scene", "services.web.tool"])
+@pytest.mark.usefixtures("fast_transactional_db")
 def test_commit_interruption_before_callback_keeps_published_object(file_tool, monitor):
     from billiard.exceptions import SoftTimeLimitExceeded
 
@@ -365,7 +374,7 @@ def test_commit_interruption_before_callback_keeps_published_object(file_tool, m
     delete.assert_not_called()
 
 
-@pytest.mark.django_db(transaction=True, available_apps=["services.web.scene", "services.web.tool"])
+@pytest.mark.usefixtures("fast_transactional_db")
 @pytest.mark.parametrize("tool_fixture", ["file_tool", "async_tool"])
 @pytest.mark.parametrize("committed", [False, True], ids=["during-write", "during-report"])
 def test_attachment_cleanup_respects_commit_when_interrupted(tool_fixture, committed, request, monitor, monkeypatch):
@@ -442,7 +451,7 @@ def test_attachment_cleanup_respects_commit_when_interrupted(tool_fixture, commi
         assert len(_terminal_records(monitor)) == 1
 
 
-@pytest.mark.django_db(transaction=True, available_apps=["services.web.scene", "services.web.tool"])
+@pytest.mark.usefixtures("fast_transactional_db")
 def test_hidden_sync_upload_loses_to_timeout_and_discards_unpublished_file(file_tool, monitor, settings):
     tool, scene = file_tool
 
@@ -482,6 +491,7 @@ def test_hidden_sync_upload_loses_to_timeout_and_discards_unpublished_file(file_
     _assert_terminal(terminal, source="square", mode="sync", status="timed_out")
 
 
+@pytest.mark.django_db
 def test_scan_recovers_only_old_sync_debug_without_deadline(monitor, django_capture_on_commit_callbacks):
     now = timezone.now()
     old, recent = [
@@ -502,6 +512,7 @@ def test_scan_recovers_only_old_sync_debug_without_deadline(monitor, django_capt
     _assert_terminal(terminal, source="debug", mode="sync", status="timed_out", duration_ms=86400000)
 
 
+@pytest.mark.django_db
 def test_missing_poll_result_emits_only_bounded_protocol_failure_fields(
     async_tool, monitor, django_capture_on_commit_callbacks
 ):
@@ -540,6 +551,7 @@ def test_missing_poll_result_emits_only_bounded_protocol_failure_fields(
     monitor.event.assert_not_called()
 
 
+@pytest.mark.django_db
 def test_expired_before_request_only_reports_terminal(monitor, django_capture_on_commit_callbacks):
     now = timezone.now()
     record = _execution(ToolExecutionStatus.PROCESSING, due=now, deadline=now)
@@ -554,6 +566,7 @@ def test_expired_before_request_only_reports_terminal(monitor, django_capture_on
     assert not any("api_tool_stage_count" in item["metrics"] for item in _metric_records(monitor))
 
 
+@pytest.mark.django_db
 @pytest.mark.parametrize(
     "status,body",
     [

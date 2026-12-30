@@ -18,7 +18,7 @@ from services.web.ai_assistant.models import Attachment
 from tests.test_ai_assistant.celery_integration import wait_for_snapshot
 from tests.test_ai_assistant.http_integration import start_http_sse_collector
 
-pytestmark = pytest.mark.django_db(transaction=True, reset_sequences=True)
+pytestmark = pytest.mark.django_db(transaction=True, reset_sequences=True, available_apps=["services.web.ai_assistant"])
 
 
 def completed(attachment):

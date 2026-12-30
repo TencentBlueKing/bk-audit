@@ -26,6 +26,7 @@ from api.bk_base.default import DataflowBatchStatusList, GetFlowGraph
 from api.bk_iam.default import GetSystemInfo, GetSystemRoles, GetSystems
 from api.bk_iam_v4.default import ListSystemResource, RetrieveSystemResource
 from api.bk_paas.default import UniAppsQuery
+from tests.base import FastTransactionTestCase
 from tests.constants import MOCK_PROCESSING_ID, RISK_EVENT_TIMESTAMP
 
 
@@ -39,6 +40,18 @@ def pytest_configure(config: pytest.Config) -> None:
     from django.conf import settings
 
     importlib.import_module(settings.ROOT_URLCONF)
+
+
+@pytest.fixture
+def fast_transactional_db(django_db_setup, django_db_blocker):
+    """让函数用例复用 Django 事务测试的清库和连接回收，不再叠加 pytest-django 的事务夹具。"""
+    with django_db_blocker.unblock():
+        case = FastTransactionTestCase()
+        case._pre_setup()
+        try:
+            yield
+        finally:
+            case._post_teardown()
 
 
 def mock_bk_base_get_flow_graph():

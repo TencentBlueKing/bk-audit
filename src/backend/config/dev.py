@@ -143,8 +143,23 @@ def _disable_test_trace_export():
 
 
 def _apply_test_runtime_settings():
-    """轻量哈希、关闭 Jaeger / OTLP 导出，并在 local_settings 之后隔离 xdist worker 的 Celery 队列。"""
+    """在个人开发配置之后统一测试运行方式，保留各工作树的独立资源。"""
     global PASSWORD_HASHERS, CELERY_TEST_QUEUE_PREFIX
+    global BROKER_URL, BROKER_READ_URL, BROKER_WRITE_URL, CELERY_ALWAYS_EAGER, CELERY_EAGER_PROPAGATES_EXCEPTIONS
+
+    # 普通测试只入进程内队列，真实 Worker 用例会显式切换到测试 RabbitMQ。
+    # Celery 直接读取的环境变量优先于 Django 配置，也会阻止用例切换 Broker。
+    for key in ("CELERY_BROKER_URL", "CELERY_BROKER_READ_URL", "CELERY_BROKER_WRITE_URL"):
+        os.environ.pop(key, None)
+    BROKER_READ_URL = BROKER_WRITE_URL = None
+    BROKER_URL = "memory://"
+    CELERY_ALWAYS_EAGER = False
+    CELERY_EAGER_PROPAGATES_EXCEPTIONS = False
+
+    database = DATABASES["default"]
+    if database["ENGINE"] == "django.db.backends.mysql":
+        database.setdefault("OPTIONS", {})["isolation_level"] = "read committed"
+
     _disable_test_trace_export()
     PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
     worker = os.getenv("PYTEST_XDIST_WORKER", "")
