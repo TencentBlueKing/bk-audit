@@ -289,7 +289,42 @@ def get_variable_definitions(template_type: str, extra_variables: Optional[set] 
 def _variable_group(token: str) -> str:
     if token.startswith("event.") or token.startswith("event_data["):
         return "event"
+    from apps.notice.event_aggregation import parse_event_aggregate_token
+
+    if parse_event_aggregate_token(token):
+        return "event"
     return token.split(".", 1)[0]
+
+
+def collect_event_aggregate_variable_definitions(
+    field_tokens: Optional[set] = None, field_definitions: Optional[dict] = None
+) -> dict:
+    """为可聚合的事件字段生成报告同款聚合变量定义。"""
+    from apps.notice.event_aggregation import (
+        AGGREGATE_SAMPLE_VALUES,
+        build_event_aggregate_token,
+        parse_aggregatable_event_field_token,
+    )
+    from services.web.risk.constants import AggregationFunction
+
+    definitions = {}
+    field_definitions = field_definitions or {}
+    for token in field_tokens or []:
+        field_name = parse_aggregatable_event_field_token(token)
+        if not field_name:
+            continue
+        field_definition = field_definitions.get(token) or VARIABLE_DEFINITIONS.get(
+            token, {"label": field_name, "description": "", "sample": ""}
+        )
+        field_label = field_definition.get("label") or field_name
+        for function in AggregationFunction:
+            aggregate_token = build_event_aggregate_token(function.value, field_name)
+            definitions[aggregate_token] = {
+                "label": f"{function.label}:{field_label}",
+                "description": f"对关联事件字段 {field_name} 做{function.label}",
+                "sample": AGGREGATE_SAMPLE_VALUES.get(function.value, ""),
+            }
+    return definitions
 
 
 def collect_event_field_variable_definitions(strategy=None, event_fields: Optional[list] = None) -> dict:
@@ -363,6 +398,11 @@ def get_notification_template_variables(
     """返回指定模板类型可用的模板变量定义，按变量分组排序。"""
     extra_definitions = collect_event_field_variable_definitions(strategy=strategy, event_fields=event_fields)
     allowed = get_allowed_variables(template_type, extra_variables=set(extra_definitions))
+    aggregate_definitions = collect_event_aggregate_variable_definitions(
+        field_tokens=allowed, field_definitions=extra_definitions
+    )
+    extra_definitions.update(aggregate_definitions)
+    allowed.update(aggregate_definitions)
     group_order = {"risk": 0, "event": 1, "deadline": 2, "convergence": 3}
     result = []
     for token in sorted(allowed, key=lambda item: (group_order.get(_variable_group(item), 9), item)):

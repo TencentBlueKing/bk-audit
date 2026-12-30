@@ -143,6 +143,7 @@ def send_notice_log(
             resolved.get("title", ""),
             resolved.get("body", ""),
             render_context,
+            risk_id=None if template_type == TemplateType.CONVERGENCE.value else str(log.relate_id or ""),
         )
         title, body = rendered["title"], rendered["body"]
     result = send_channel_batch(channel, log.receivers or [], title, body)
@@ -731,9 +732,20 @@ def _compact_summary_line(text: Any) -> str:
     return ""
 
 
+def _stored_notice_summary(log: NoticeLogV2) -> str:
+    """优先使用已落库的通知标题或正文摘要，避免收敛阶段重复渲染。"""
+    stored_title = str(getattr(log, "title", "") or "").strip()
+    if stored_title:
+        return stored_title
+    return _compact_summary_line(getattr(log, "content", "") or "")
+
+
 def _summary_source_title(log: NoticeLogV2) -> str:
     """渲染源通知标题，空标题时回退正文或风险标题。"""
     """按最新模板渲染单条源通知标题；企业微信无标题时回退正文首行/风险标题。"""
+    stored_summary = _stored_notice_summary(log)
+    if stored_summary:
+        return stored_summary
     try:
         msg_type = log.msg_type or []
         if not isinstance(msg_type, list) or len(msg_type) != 1:
@@ -753,6 +765,7 @@ def _summary_source_title(log: NoticeLogV2) -> str:
             resolved.get("title", ""),
             resolved.get("body", ""),
             context,
+            risk_id=str(log.relate_id or ""),
         )
         title = str(rendered.get("title") or "").strip()
         if title:

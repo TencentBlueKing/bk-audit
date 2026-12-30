@@ -28,6 +28,11 @@ from jinja2 import TemplateSyntaxError
 
 from apps.notice.builtin_templates import BUILTIN_TEMPLATES
 from apps.notice.constants import ConvergeStatus, MsgType, TemplateChannel, TemplateType
+from apps.notice.event_aggregation import (
+    apply_event_aggregations,
+    build_event_aggregate_token,
+    parse_event_aggregate_token,
+)
 from apps.notice.models import NoticePlatformTemplate
 from apps.notice.template_variables import (
     DEFAULT_SAMPLE_CONTEXT,
@@ -125,7 +130,10 @@ def extract_template_variables(text: str) -> Tuple[List[str], List[str]]:
     for match in _VARIABLE_EXPR_RE.finditer(text or ""):
         expression = match.group(1).strip()
         token = expression.split("|", 1)[0].strip()
-        if not _VARIABLE_TOKEN_RE.match(token):
+        parsed_aggregate = parse_event_aggregate_token(token)
+        if parsed_aggregate:
+            token = build_event_aggregate_token(parsed_aggregate[0], parsed_aggregate[1], source=parsed_aggregate[2])
+        elif not _VARIABLE_TOKEN_RE.match(token):
             errors.append(f"非法模板变量表达式: {expression}")
             continue
         if token not in tokens:
@@ -179,6 +187,15 @@ def validate_template(
         tokens, token_errors = extract_template_variables(value)
         errors.extend(token_errors)
         for token in tokens:
+            parsed_aggregate = parse_event_aggregate_token(token)
+            if parsed_aggregate:
+                if parsed_aggregate[2] == "event_data":
+                    field_token = build_event_variable_token(parsed_aggregate[1])
+                else:
+                    field_token = f"event.{parsed_aggregate[1]}"
+                if template_type == TemplateType.CONVERGENCE.value or field_token not in allowed:
+                    errors.append(f"{field_name} 中的变量 {token} 不适用于 {template_type}")
+                continue
             if _normalize_variable_token(token) not in allowed:
                 errors.append(f"{field_name} 中的变量 {token} 不适用于 {template_type}")
 
@@ -207,6 +224,7 @@ def render_template(
     title: Optional[str],
     body: Optional[str],
     context: dict,
+    risk_id: Optional[str] = None,
 ) -> dict:
     mapped_channel = _normalize_channel(channel)
     title_renderer = Jinja2Renderer(undefined=VariableUndefined, autoescape=False)
@@ -214,7 +232,10 @@ def render_template(
         undefined=VariableUndefined,
         autoescape=mapped_channel == TemplateChannel.MAIL.value,
     )
-    render_context = dict(context or {})
+    try:
+        title, body, render_context = apply_event_aggregations(title, body, context, risk_id=risk_id)
+    except Exception as error:  # NOCC:broad-except(事件聚合查询失败需阻断渲染，不能回退样例)
+        raise TemplateRenderError(str(error)) from error
     for namespace_key in ("event", "event_data"):
         if namespace_key in render_context:
             render_context[namespace_key] = _wrap_template_value(render_context[namespace_key])
@@ -636,13 +657,17 @@ def preview_platform_template(
             context["deadline"] = build_deadline_context(risk_id)
         except TemplateRenderError as error:
             raise TemplateValidationError([str(error)]) from error
-    rendered = render_template(
-        template_type,
-        channel,
-        validated["title"],
-        validated["body"],
-        context,
-    )
+    try:
+        rendered = render_template(
+            template_type,
+            channel,
+            validated["title"],
+            validated["body"],
+            context,
+            risk_id=risk_id if sample_type == "risk" else None,
+        )
+    except TemplateRenderError as error:
+        raise TemplateValidationError([str(error)]) from error
     sample_source = "risk" if sample_type == "risk" and risk_id else "system"
     return {
         "title": rendered["title"],
