@@ -62,7 +62,7 @@ class ToolExecutionDetailRequestSerializer(serializers.Serializer):
 
 class ToolExecutionInputSummarySerializer(serializers.Serializer):
     raw_name = serializers.CharField()
-    display_name = serializers.CharField()
+    display_name = serializers.CharField(allow_blank=True, help_text="历史显示名可为空，展示时回退到 raw_name")
     hidden = serializers.BooleanField()
     refillable = serializers.BooleanField()
     value = serializers.JSONField(required=False, allow_null=True)
