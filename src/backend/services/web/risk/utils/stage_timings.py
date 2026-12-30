@@ -29,7 +29,7 @@ from django.utils import timezone
 
 from apps.itsm.constants import TicketStatus
 from apps.sops.constants import SOPSTaskStatus
-from services.web.risk.constants import RiskStageSyncMethod
+from services.web.risk.constants import ItsmVersion, RiskStageSyncMethod
 from services.web.risk.models import Risk, TicketNode
 from services.web.risk.utils import (
     get_execution_round,
@@ -69,6 +69,28 @@ def record_confirmation(node_id, confirmed_at: datetime, method: str) -> bool:
     )
 
 
+def record_approval_result(node: TicketNode, method: str) -> None:
+    """记录首次审批终态。V4 复用详情回包，V3 在提交后补查工单时间"""
+    if node.is_test:
+        return
+    result = node.process_result
+    status = result.get("status") or {}
+    current_status = status.get("current_status")
+    if current_status not in TicketStatus.get_finished_status():
+        return
+    first = record_confirmation(node.pk, node.last_synced_at, method)
+    if current_status not in (TicketStatus.FINISHED, TicketStatus.FAILED):
+        return
+    if node.itsm_version == ItsmVersion.V4:
+        save_approval_times(node.pk, parse_sops_time(status.get("created_at")), parse_sops_time(status.get("end_at")))
+        return
+    sn = (result.get("ticket") or {}).get("sn")
+    if first and sn:
+        from services.web.risk.tasks import fetch_approval_times
+
+        transaction.on_commit(lambda: fetch_approval_times.delay(str(node.pk), sn, current_status), robust=True)
+
+
 def save_approval_times(node_id, started_at: datetime | None, finished_at: datetime | None) -> None:
     """补齐 ITSM 工单时间，保留已有审批结果和首次取得的时间"""
     if not started_at and not finished_at:
@@ -88,7 +110,15 @@ def save_approval_times(node_id, started_at: datetime | None, finished_at: datet
 def flow_nodes(risk_ids):
     return (
         TicketNode.objects.filter(risk_id__in=risk_ids, action__in=FLOW_ACTIONS, is_test=False)
-        .only("risk_id", "action", "timestamp", "first_confirmed_at", "process_result", "sync_method", "duration")
+        .only(
+            "risk_id",
+            "action",
+            "timestamp",
+            "first_confirmed_at",
+            "process_result",
+            "sync_method",
+            "duration",
+        )
         .order_by("risk_id", "timestamp", "id")
     )
 
@@ -133,6 +163,19 @@ def sops_intervals(node, closed_at):
         yield StageInterval("wait_close", confirmed, closed_at)
 
 
+def approval_intervals(node):
+    status = (node.process_result.get("status") or {}).get("current_status")
+    if status not in (TicketStatus.FINISHED, TicketStatus.FAILED):
+        return
+    start = parse_sops_time(node.process_result.get("external_started_at"))
+    finish = parse_sops_time(node.process_result.get("external_finished_at"))
+    confirmed = node.first_confirmed_at
+    if finish and (not confirmed or finish <= confirmed):
+        yield StageInterval("approval_external", start, finish)
+        if confirmed:
+            yield StageInterval("approval_sync", finish, confirmed, sync_method=node.sync_method)
+
+
 def intervals(risk, nodes):
     """按有效节点顺序切分停留区间，每个节点的写入时间也是上一阶段的结束时间"""
     yield StageInterval("dispatch", risk.event_time, risk.dispatched_at)
@@ -145,6 +188,8 @@ def intervals(risk, nodes):
             yield StageInterval(stage, start, at, interrupted)
             if stage == "auto" and not interrupted:
                 yield from sops_intervals(previous, at if closing else None)
+            elif stage == "approval" and not interrupted:
+                yield from approval_intervals(previous)
         if closing:
             return
         stage, start, previous = STAGES[node.action], at, node
@@ -152,6 +197,8 @@ def intervals(risk, nodes):
         yield StageInterval(stage, start, None)
         if stage == "auto":
             yield from sops_intervals(previous, None)
+        elif stage == "approval":
+            yield from approval_intervals(previous)
 
 
 def day_start(day: date) -> datetime:
@@ -162,8 +209,8 @@ def stage_candidates(start, stop):
     # 阶段可能在统计窗口之前开始，按派发或后续节点的时间找候选单据。
     nodes = TicketNode.objects.filter(action__in=FLOW_ACTIONS, is_test=False).filter(
         Q(timestamp__gte=start.timestamp(), timestamp__lt=stop.timestamp())
-        # 执行结束可能早于首次确认，跨午夜时仍需找到这条任务。
-        | Q(action="AutoProcess", timestamp__lt=stop.timestamp(), first_confirmed_at__gte=start)
+        # 外部结束可能早于首次确认，跨午夜时仍需找到对应节点。
+        | Q(action__in=STAGES, timestamp__lt=stop.timestamp(), first_confirmed_at__gte=start)
     )
     return Risk.objects.filter(
         Q(dispatched_at__gte=start, dispatched_at__lt=stop) | Q(risk_id__in=nodes.values("risk_id"))

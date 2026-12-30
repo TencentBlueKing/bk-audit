@@ -22,13 +22,13 @@ from services.web.risk.tasks import (
     apply_sops_task_callback,
     process_one_risk,
     refresh_auto_process_detail,
-    report_risk_stage_timings,
     sync_auto_result,
     sync_one_auto_result,
 )
 from services.web.risk.utils.stage_timings import summary
 from services.web.strategy_v2.models import Strategy
 from tests.base import TestCase
+from tests.test_risk.test_tickets.base import reported_stages
 
 LONG_TERM_DATA_ERROR = "task[id=old-task] add node name error: 'NoneType' object has no attribute 'data'"
 
@@ -78,6 +78,7 @@ class CallbackReconcileTest(TestCase):
         action: str,
         *,
         status: str = str(TicketNodeStatus.RUNNING),
+        process_result=None,
         callback_token: str = "",
         last_synced_at=None,
         timestamp: Optional[float] = None,
@@ -88,7 +89,7 @@ class CallbackReconcileTest(TestCase):
             action=action,
             timestamp=timezone.now().timestamp() if timestamp is None else timestamp,
             time="2026-12-18 00:00:00",
-            process_result={},
+            process_result=process_result or {},
             status=status,
             callback_token=callback_token,
             last_synced_at=last_synced_at,
@@ -265,9 +266,12 @@ class CallbackReconcileTest(TestCase):
         ):
             for method, delay in (("callback", 2), ("poll", 60), ("direct", 4)):
                 risk = self._create_risk(RiskStatus.AUTO_PROCESS, method)
-                node = self._create_node(risk, "AutoProcess", timestamp=start.timestamp())
-                node.process_result = {"task": {"task_id": method}, "status": {"state": "RUNNING"}}
-                node.save(update_fields=["process_result"])
+                node = self._create_node(
+                    risk,
+                    "AutoProcess",
+                    timestamp=start.timestamp(),
+                    process_result={"task": {"task_id": method}, "status": {"state": "RUNNING"}},
+                )
                 clock.return_value = finish + datetime.timedelta(seconds=delay)
                 if method == "callback":
                     apply_sops_task_callback(str(node.id), True)
@@ -280,17 +284,11 @@ class CallbackReconcileTest(TestCase):
                     sync_auto_result(node_id=str(node.id))
                 self._create_node(risk, "CloseRisk", timestamp=(finish + datetime.timedelta(seconds=90)).timestamp())
             clock.return_value = start + datetime.timedelta(days=1)
-            with mock.patch("core.monitor.api.bk_monitor.report_metric", return_value={"results": [True]}) as send:
-                report_risk_stage_timings()
-        send.assert_called_once()
-        records = send.call_args.args[0]["data"]
+            records = reported_stages()
         self.assertEqual(
             {
-                (row["dimension"]["stage"], row["dimension"]["sync_method"]): (
-                    row["metrics"]["risk_stage_duration_count"],
-                    row["metrics"]["risk_stage_duration_p95_seconds"],
-                )
-                for row in records
+                key: (metrics["risk_stage_duration_count"], metrics["risk_stage_duration_p95_seconds"])
+                for key, metrics in records.items()
             },
             {
                 ("auto", ""): (3, 100),
@@ -318,11 +316,17 @@ class CallbackReconcileTest(TestCase):
         node.sync_method = "poll"
         node.save()
         for day, expected in (
-            (midnight.date() - datetime.timedelta(days=1), {"execution"}),
-            (midnight.date(), {"sync"}),
+            (midnight.date() - datetime.timedelta(days=1), {"execution": 86404}),
+            (midnight.date(), {"sync": 1}),
         ):
             rows = summary(self.strategy.strategy_id, day, day)
-            self.assertEqual({row["stage"] for row in rows if row["count"]}, expected)
+            self.assertEqual({row["stage"]: row["p95"] for row in rows if row["count"]}, expected)
+
+        node.process_result["status"].pop("start_time")
+        node.duration = 10
+        node.save(update_fields=["process_result", "duration"])
+        rows = summary(self.strategy.strategy_id, midnight.date() - datetime.timedelta(days=1), midnight.date())
+        self.assertEqual({row["stage"]: row["p95"] for row in rows if row["count"]}, {"execution": 10, "sync": 1})
 
     def test_local_save_error_does_not_trigger_long_term_cleanup(self):
         risk = self._create_risk(RiskStatus.AUTO_PROCESS, "long-term-local-save")
@@ -730,9 +734,9 @@ class CallbackReconcileTest(TestCase):
 
     def test_retry_rejected_defers_confirmation_until_node_finished(self):
         risk = self._create_risk(RiskStatus.AUTO_PROCESS, "retry-finished")
-        node = self._create_node(risk, "AutoProcess")
-        node.process_result = {"task": {"task_id": "task-finished"}, "status": {"state": "RUNNING"}}
-        node.save(update_fields=["process_result"])
+        node = self._create_node(
+            risk, "AutoProcess", process_result={"task": {"task_id": "task-finished"}, "status": {"state": "RUNNING"}}
+        )
         now = timezone.now()
         status = {"state": "FINISHED", "finish_time": (now - datetime.timedelta(seconds=5)).isoformat()}
         with (

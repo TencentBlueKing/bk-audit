@@ -95,6 +95,7 @@
 | `GetServiceDetail`    | `GET`  | APIGW `/v2/itsm/get_service_detail/`；ESB `/get_service_detail/`         | 多：租户管理员；单：平台 | [代码](../../apps/itsm/resources.py)               |
 | `CreateTicket`        | `POST` | APIGW `/v2/itsm/create_ticket/`；ESB `/create_ticket/`                   | 多：租户管理员；单：平台 | [代码](../../services/web/risk/handlers/ticket.py) |
 | `TicketApproveResult` | `POST` | APIGW `/v2/itsm/ticket_approval_result/`；ESB `/ticket_approval_result/` | 多：租户管理员；单：平台 | [代码](../../services/web/risk/handlers/ticket.py) |
+| `GetTicketInfo`       | `GET`  | APIGW `/v2/itsm/get_ticket_info/`；ESB `/get_ticket_info/`              | 多：租户管理员；单：平台 | [代码](../../services/web/risk/tasks.py)           |
 | `OperateTicket`       | `POST` | APIGW `/v2/itsm/operate_ticket/`；ESB `/operate_ticket/`                 | 多：租户管理员；单：平台 | [代码](../../services/web/risk/resources/risk.py)  |
 
 ## bk_itsm_v4

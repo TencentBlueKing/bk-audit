@@ -100,6 +100,17 @@ class GetTicketStatus(BKITSM):
         return "/get_ticket_status/" if not APIGW_ENABLED else "/v2/itsm/get_ticket_status/"
 
 
+class GetTicketInfo(BKITSM):
+    name = gettext_lazy("查询工单详情")
+    method = "GET"
+
+    @property
+    def action(self):
+        if self.use_multi_tenant_mode() or APIGW_ENABLED:
+            return "/v2/itsm/get_ticket_info/"
+        return "/get_ticket_info/"
+
+
 class TicketApproveResult(BKITSM):
     name = gettext_lazy("查询审批结果")
     method = "POST"

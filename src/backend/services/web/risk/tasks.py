@@ -121,11 +121,14 @@ from services.web.risk.utils import (
     SOP_STATUS_WRITE_TERMINAL_KEEP,
     apply_sops_status_to_node,
     get_retry_grace_remaining,
+    parse_sops_time,
     resolve_sops_status_write_decision,
 )
 from services.web.risk.utils.stage_timings import (
     day_start,
+    record_approval_result,
     record_confirmation,
+    save_approval_times,
     stage_candidates,
     summarize_stages,
 )
@@ -950,7 +953,7 @@ def process_one_risk(*, risk_id: str, chain_depth: int = 0, trigger_node_id: Opt
             logger_celery.exception("[ProcessRiskTicket] Schedule next step failed %s %s", risk_id, err)
 
 
-def _sync_approve_node_status(node: TicketNode, ticket: dict) -> None:
+def _sync_approve_node_status(node: TicketNode, ticket: dict) -> bool:
     """同步审批类节点（ForApprove）的 ITSM 工单状态到节点。"""
     status = None
     if node.itsm_version == ItsmVersion.V4:
@@ -964,7 +967,7 @@ def _sync_approve_node_status(node: TicketNode, ticket: dict) -> None:
 
     if status is None:
         node.status = TicketNodeStatus.FINISHED
-        return
+        return False
 
     existing_status = (node.process_result or {}).get("status") or {}
     if (
@@ -973,7 +976,7 @@ def _sync_approve_node_status(node: TicketNode, ticket: dict) -> None:
     ):
         # 终态单调保护：已结束审批不因随后一次 RUNNING 响应被降级。
         node.status = TicketNodeStatus.FINISHED
-        return
+        return False
 
     node.process_result["status"] = status
     node.status = (
@@ -981,6 +984,15 @@ def _sync_approve_node_status(node: TicketNode, ticket: dict) -> None:
         if status["current_status"] in TicketStatus.get_finished_status()
         else TicketNodeStatus.RUNNING
     )
+    return True
+
+
+@celery_app.task(queue="risk", time_limit=settings.DEFAULT_CACHE_LOCK_TIMEOUT)
+def fetch_approval_times(node_id: str, sn: str, current_status: str) -> None:
+    """按 V3 工单编号补齐审批起止时间"""
+    detail = api.bk_itsm.get_ticket_info(sn=sn)
+    if detail.get("sn") == sn and detail.get("current_status") == current_status:
+        save_approval_times(node_id, parse_sops_time(detail.get("create_at")), parse_sops_time(detail.get("end_at")))
 
 
 def _apply_auto_process_status(node: TicketNode, status: dict, task_id: str) -> None:
@@ -1403,10 +1415,11 @@ def sync_one_auto_result(node_id: str, sync_method: str = str(RiskStageSyncMetho
     try:
         with transaction.atomic():
             node = TicketNode.objects.select_for_update().get(id=node_id)
+            approval_synced = False
             # 审批节点
             if node.action == ForApprove.__name__:
                 ticket = node.process_result.get("ticket") or {}
-                _sync_approve_node_status(node, ticket)
+                approval_synced = _sync_approve_node_status(node, ticket)
             # 自动处理套餐节点
             elif node.action == AutoProcess.__name__:
                 task_id = node.process_result.get("task", {}).get("task_id", "")
@@ -1480,6 +1493,8 @@ def sync_one_auto_result(node_id: str, sync_method: str = str(RiskStageSyncMetho
                 and _is_sops_terminal_state((node.process_result.get("status") or {}).get("state"))
             ):
                 record_confirmation(node.pk, node.last_synced_at, sync_method)
+            if approval_synced:
+                record_approval_result(node, sync_method)
             cache.delete(_sync_one_fail_key(node_id))
     except _SopsSyncQueryError as query_err:
         original_err = query_err.original

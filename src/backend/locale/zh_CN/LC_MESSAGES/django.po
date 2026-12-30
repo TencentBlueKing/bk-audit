@@ -5738,6 +5738,27 @@ msgstr "【审计中心】执行自动处理套餐审批"
 msgid "%s 操作关单"
 msgstr "%s 操作关单"
 
+msgid "查询工单详情"
+msgstr "查询工单详情"
+
+msgid "回调"
+msgstr "回调"
+
+msgid "轮询"
+msgstr "轮询"
+
+msgid "主动查询"
+msgstr "主动查询"
+
+msgid "风险单进入处理流程时间"
+msgstr "风险单进入处理流程时间"
+
+msgid "首次结果确认时间"
+msgstr "首次结果确认时间"
+
+msgid "同步方式"
+msgstr "同步方式"
+
 #~ msgid "BKVision 更新时间"
 #~ msgstr "更新时间"
 

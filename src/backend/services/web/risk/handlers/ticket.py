@@ -78,7 +78,10 @@ from services.web.risk.utils import (
     mark_callback_pending,
     resolve_sops_status_write_decision,
 )
-from services.web.risk.utils.stage_timings import record_confirmation
+from services.web.risk.utils.stage_timings import (
+    record_approval_result,
+    record_confirmation,
+)
 from services.web.risk.whitelist.constants import (
     WHITELIST_NODE_ACTION,
     WHITELIST_NODE_ACTION_LABEL,
@@ -468,9 +471,16 @@ class RiskFlowBaseHandler:
             and (process_result.get("status") or {}).get("state") in SOPSTaskStatus.get_finished_status()
         ):
             create_params["status"] = TicketNodeStatus.FINISHED
+        if (
+            action == ForApprove.__name__
+            and (process_result.get("status") or {}).get("current_status") in TicketStatus.get_finished_status()
+        ):
+            create_params["status"] = TicketNodeStatus.FINISHED
         node = TicketNode.objects.create(**create_params)
         if action == AutoProcess.__name__ and node.status == TicketNodeStatus.FINISHED:
             record_confirmation(node.pk, now, str(RiskStageSyncMethod.DIRECT))
+        elif action == ForApprove.__name__ and node.status == TicketNodeStatus.FINISHED:
+            record_approval_result(node, str(RiskStageSyncMethod.DIRECT))
         token = create_params.get("callback_token") or ""
         if token:
             source = "sops" if action == AutoProcess.__name__ else "itsm"
@@ -941,14 +951,20 @@ class ForApprove(RiskFlowBaseHandler):
         # 首次发起需要记录
         if process_result.get("ticket"):
             return super().record_history(process_result, **kwargs)
-        # 已有单据且状态不同则更新状态
         if "status" in process_result:
-            history_status = self.risk.last_history.process_result.get("status") or {}
-            current_status = process_result.get("status") or {}
-            if current_status.get("current_status") != history_status.get("current_status"):
-                self.risk.last_history.process_result.update(process_result)
-                self.risk.last_history.last_synced_at = timezone.now()
-                self.risk.last_history.save(update_fields=["process_result", "last_synced_at"])
+            node = TicketNode.objects.select_for_update().get(pk=self.risk.last_history.pk)
+            history_status = (node.process_result.get("status") or {}).get("current_status")
+            current_status = (process_result.get("status") or {}).get("current_status")
+            if current_status == history_status:
+                return
+            if history_status in TicketStatus.get_finished_status():
+                return
+            node.process_result.update(process_result)
+            node.last_synced_at = timezone.now()
+            if current_status in TicketStatus.get_finished_status():
+                node.status = TicketNodeStatus.FINISHED
+            node.save(update_fields=["process_result", "status", "last_synced_at"])
+            record_approval_result(node, str(RiskStageSyncMethod.POLL))
 
     def build_history(self, process_result: dict, *args, **kwargs) -> dict:
         return kwargs
@@ -1001,6 +1017,8 @@ def get_itsm_ticket_status(ticket_id: str) -> dict:
         "id": detail.get("id"),
         "sn": detail.get("sn"),
         "title": detail.get("title") or "",
+        "created_at": detail.get("created_at"),
+        "end_at": detail.get("end_at"),
         "update_at": detail.get("updated_at") or "",
         "ticket_url": detail.get("frontend_url") or "",
         "updated_by": extract_current_processor(detail),

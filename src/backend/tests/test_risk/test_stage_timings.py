@@ -22,7 +22,7 @@ from unittest.mock import patch
 from django.test import override_settings
 from django.utils import timezone
 
-from services.web.risk.constants import RiskStatus
+from services.web.risk.constants import ItsmVersion, RiskStatus
 from services.web.risk.handlers.ticket import (
     AutoProcess,
     CloseRisk,
@@ -34,16 +34,35 @@ from services.web.risk.handlers.ticket import (
     TransOperator,
 )
 from services.web.risk.models import Risk, TicketNode
-from services.web.risk.tasks import report_risk_stage_timings
+from services.web.risk.tasks import (
+    fetch_approval_times,
+    report_risk_stage_timings,
+    sync_auto_result,
+    sync_one_auto_result,
+)
 from services.web.risk.utils.stage_timings import (
     record_confirmation,
     save_approval_times,
     summary,
 )
-from tests.test_risk.test_tickets.base import RiskContext, RuleContext, TicketTest
+from tests.test_risk.test_tickets.base import (
+    RiskContext,
+    RuleContext,
+    TicketTest,
+    reported_stages,
+)
 
 
 class StageTimingTest(TicketTest):
+    def _approval_node(self, risk, start, version, ticket):
+        return TicketNode.objects.create(
+            risk_id=risk.pk,
+            action="ForApprove",
+            timestamp=start.timestamp(),
+            itsm_version=version,
+            process_result={"ticket": ticket, "status": {"current_status": "RUNNING"}},
+        )
+
     @override_settings(LOG_EXPORT_STATUS_DATA_ID=1, LOG_EXPORT_STATUS_ACCESS_TOKEN="test")
     def test_dispatch_and_daily_report(self):
         midnight = (timezone.localtime() + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
@@ -207,22 +226,15 @@ class StageTimingTest(TicketTest):
                 with patch("services.web.risk.handlers.ticket.resource.risk.force_revoke_auto_process"):
                     CloseRisk(**args).run(description="close")
                 clock.return_value = start + timedelta(days=1)
-                with patch("core.monitor.api.bk_monitor.report_metric", return_value={"results": [True]}) as send:
-                    report_risk_stage_timings()
-                send.assert_called_once()
                 reported = {
-                    item["dimension"]["stage"]: (
-                        item["metrics"]["risk_stage_duration_count"],
-                        item["metrics"]["risk_stage_duration_p50_seconds"],
-                        item["metrics"]["risk_stage_duration_p95_seconds"],
+                    stage: (
+                        metrics["risk_stage_duration_count"],
+                        metrics["risk_stage_duration_p50_seconds"],
+                        metrics["risk_stage_duration_p95_seconds"],
                     )
-                    for item in send.call_args.args[0]["data"]
+                    for (stage, _), metrics in reported_stages().items()
                 }
-                expected = (
-                    {"dispatch": (1, 5, 5), "new_risk": (1, 10, 10)}
-                    if approval
-                    else {"dispatch": (1, 5, 5), "new_risk": (1, 13, 13)}
-                )
+                expected = {"dispatch": (1, 5, 5), "new_risk": (1, 10, 10) if approval else (1, 13, 13)}
                 if approval:
                     expected["approval"] = (2, 20, 30)
                 self.assertEqual(reported, expected)
@@ -230,24 +242,117 @@ class StageTimingTest(TicketTest):
     def test_first_confirmation_and_late_details(self):
         now = timezone.now()
         with RiskContext() as risk:
-            for action, method, expected in (
-                ("AutoProcess", "callback", "callback"),
-                ("ForApprove", "poll", "poll"),
-                ("AutoProcess", "direct", "direct"),
-                ("ForApprove", "unexpected", "unknown"),
+            node = self._approval_node(risk, now, ItsmVersion.V3, {"sn": "one"})
+            self.assertTrue(record_confirmation(node.pk, now, "unexpected"))
+            self.assertFalse(record_confirmation(node.pk, now + timedelta(seconds=1), "direct"))
+            save_approval_times(node.pk, now - timedelta(seconds=10), None)
+            save_approval_times(node.pk, now, now - timedelta(seconds=1))
+            node.refresh_from_db()
+            self.assertEqual((node.first_confirmed_at, node.sync_method), (now, "unknown"))
+            self.assertEqual(node.process_result["external_started_at"], (now - timedelta(seconds=10)).isoformat())
+            self.assertEqual(node.process_result["external_finished_at"], (now - timedelta(seconds=1)).isoformat())
+
+    @override_settings(LOG_EXPORT_STATUS_DATA_ID=1, LOG_EXPORT_STATUS_ACCESS_TOKEN="test")
+    def test_itsm_v3_times_follow_first_confirmation(self):
+        start = timezone.localtime().replace(hour=12, minute=0, second=0, microsecond=0)
+        confirmed = start + timedelta(seconds=25)
+        with RiskContext({"dispatched_at": start, "event_time": start, "status": RiskStatus.FOR_APPROVE}) as risk:
+            for method, overrides in (
+                ("callback", {}),
+                ("direct", {}),
+                ("poll", {"sn": "other"}),
+                ("poll", {"current_status": "FAILED"}),
             ):
-                node = TicketNode.objects.create(risk_id=risk.pk, action=action, timestamp=now.timestamp())
-                self.assertTrue(record_confirmation(node.pk, now, method))
-                self.assertFalse(record_confirmation(node.pk, now + timedelta(seconds=1), "direct"))
-                if action == "ForApprove":
-                    save_approval_times(node.pk, now - timedelta(seconds=10), None)
-                    save_approval_times(node.pk, now, now - timedelta(seconds=1))
+                node = self._approval_node(risk, start, ItsmVersion.V3, {"sn": method})
+                status = {"current_status": "FINISHED", "approve_result": method == "callback"}
+                ticket_info = {
+                    "sn": method,
+                    "current_status": "FINISHED",
+                    "update_at": (start + timedelta(seconds=24)).isoformat(),
+                }
+                if method != "direct":
+                    ticket_info.update(create_at=start.isoformat(), end_at=(start + timedelta(seconds=20)).isoformat())
+                ticket_info.update(overrides)
+                with (
+                    patch("services.web.risk.tasks.api.bk_itsm.ticket_approve_result", return_value=[status]),
+                    patch("services.web.risk.tasks.api.bk_itsm.get_ticket_info", return_value=ticket_info) as fetch,
+                    patch("services.web.risk.tasks.fetch_approval_times.delay", side_effect=fetch_approval_times.run),
+                    patch("services.web.risk.tasks.process_one_risk.delay"),
+                    patch("django.utils.timezone.now", return_value=confirmed) as clock,
+                    self.captureOnCommitCallbacks(execute=True),
+                ):
+                    if method == "direct":
+                        sync_auto_result(node_id=str(node.pk))
+                    else:
+                        sync_one_auto_result(str(node.pk), sync_method=method)
+                        clock.return_value += timedelta(seconds=2)
+                        sync_one_auto_result(str(node.pk))
+                    fetch.assert_not_called()
+                fetch.assert_called_once_with(sn=method)
                 node.refresh_from_db()
-                self.assertEqual((node.first_confirmed_at, node.sync_method), (now, expected))
-                if action == "ForApprove":
-                    self.assertEqual(
-                        node.process_result["external_started_at"], (now - timedelta(seconds=10)).isoformat()
-                    )
-                    self.assertEqual(
-                        node.process_result["external_finished_at"], (now - timedelta(seconds=1)).isoformat()
-                    )
+                self.assertEqual((node.first_confirmed_at, node.sync_method), (confirmed, method))
+                TicketNode.objects.create(
+                    risk_id=risk.pk,
+                    action="CloseRisk",
+                    timestamp=(start + timedelta(seconds=40)).timestamp(),
+                )
+                with patch("django.utils.timezone.now", return_value=start + timedelta(days=1)):
+                    reported = {
+                        key: metrics["risk_stage_duration_p95_seconds"] for key, metrics in reported_stages().items()
+                    }
+                self.assertEqual(reported[("approval", "")], 40)
+                if method == "callback":
+                    self.assertEqual(reported[("approval_external", "")], 20)
+                    self.assertEqual(reported[("approval_sync", "callback")], 5)
+                else:
+                    self.assertNotIn(("approval_sync", method), reported)
+                    self.assertNotIn(("approval_external", ""), reported)
+                TicketNode.objects.filter(risk_id=risk.pk).delete()
+
+            node = self._approval_node(risk, start, ItsmVersion.V3, {"sn": "pending"})
+            with (
+                patch("services.web.risk.tasks.api.bk_itsm.ticket_approve_result") as query,
+                patch("services.web.risk.tasks.process_one_risk.delay"),
+                self.captureOnCommitCallbacks() as callbacks,
+            ):
+                for state in ("RUNNING", "TERMINATED"):
+                    query.return_value = [{"current_status": state}]
+                    sync_one_auto_result(str(node.pk))
+                    node.refresh_from_db()
+                    self.assertEqual(node.first_confirmed_at is None, state == "RUNNING")
+                    rows = summary(risk.strategy_id, start.date(), start.date())
+                    self.assertFalse(any(row["stage"].startswith("approval") for row in rows))
+            self.assertFalse(callbacks)
+
+    def test_itsm_v4_uses_end_at_and_preserves_first_confirmation(self):
+        start = timezone.localtime().replace(hour=15, minute=38, second=51, microsecond=0)
+        end = start + timedelta(seconds=51, microseconds=931800)
+        confirmed = start + timedelta(seconds=55)
+        detail = {
+            "id": "v4-ticket",
+            "status": "finished",
+            "approve_result": True,
+            "created_at": start.strftime("%Y-%m-%d %H:%M:%S"),
+            "end_at": end.isoformat(),
+            "updated_at": (start + timedelta(seconds=52)).isoformat(),
+        }
+        with RiskContext({"status": RiskStatus.FOR_APPROVE}) as risk:
+            node = self._approval_node(risk, start, ItsmVersion.V4, {"id": detail["id"]})
+            with (
+                patch("services.web.risk.handlers.ticket.api.bk_itsm_v4.ticket_detail", return_value=detail),
+                patch("services.web.risk.tasks.process_one_risk.delay"),
+                patch("services.web.risk.tasks.fetch_approval_times.delay") as fetch,
+                patch("django.utils.timezone.now", return_value=confirmed) as clock,
+                self.captureOnCommitCallbacks(execute=True),
+            ):
+                sync_one_auto_result(str(node.pk), sync_method="callback")
+                clock.return_value += timedelta(seconds=10)
+                sync_one_auto_result(str(node.pk))
+            fetch.assert_not_called()
+            node.refresh_from_db()
+            self.assertEqual((node.first_confirmed_at, node.sync_method), (confirmed, "callback"))
+            rows = summary(risk.strategy_id, start.date(), start.date())
+            self.assertEqual(
+                {(row["stage"], row.get("sync_method", "")): row["p95"] for row in rows if row["count"]},
+                {("approval_external", ""): 51.9318, ("approval_sync", "callback"): 3.0682},
+            )

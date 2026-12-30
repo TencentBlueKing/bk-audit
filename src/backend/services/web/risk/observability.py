@@ -48,7 +48,8 @@ class RiskStageTimingMetric(Metric):
         "strategy_id": MetricDimension(documentation="产生风险单的策略 ID"),
         "stage": MetricDimension(
             documentation="dispatch 派发延迟，new_risk 派发后等待，approval 审批停留，auto 自动处理停留，"
-            "execution SOPS 执行，sync 执行同步延迟，wait_close 确认后等待关单"
+            "execution SOPS 执行，sync 执行同步延迟，wait_close 确认后等待关单，"
+            "approval_external ITSM 审批耗时，approval_sync 审批同步延迟"
         ),
         "sync_method": MetricDimension(documentation="同步方式：首次确认外部任务或工单结束的途径，非同步延迟阶段为空字符串"),
     }
