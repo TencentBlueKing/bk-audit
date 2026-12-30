@@ -61,11 +61,21 @@ from services.web.common.monitor import (
 )
 from services.web.databus.collector.check.handlers import ReportCheckHandler
 from services.web.databus.collector.check.log_flow_sampler import (
-    SAMPLE_CUSTOM_TYPES,
     STORAGE_TYPES,
     build_storage_sample,
+    fetch_direct_tails,
+    resolve_watermark_type,
     sample_source,
     sample_storage_watermarks,
+)
+from services.web.databus.collector.check.log_flow_scope import (
+    TRACE_CUSTOM_TYPE,
+    WATERMARK_EVENT_TIME,
+    WATERMARK_RECEIVE_TIME,
+    WATERMARK_TYPES,
+    classify_collector,
+    confirm_watermark_types,
+    load_mode_contracts,
 )
 from services.web.databus.collector.etl.base import EtlClean
 from services.web.databus.collector.handlers import TailLogHandler
@@ -99,7 +109,6 @@ from services.web.databus.constants import (
     JoinDataType,
     PluginSceneChoices,
     SnapshotRunningStatus,
-    SourcePlatformChoices,
 )
 from services.web.databus.models import (
     CollectorConfig,
@@ -1038,89 +1047,234 @@ def poll_bkbase_v4_clean_operations():
     bkbase_source.poll_source_operations()
 
 
-# BK Log -> Doris 水位监控：只上报指标，不判定断流、不写阈值、不落库、不发事件。
-# 并发采样后按 BKM 批量上限统一上报；字段口径见 LogCollectFlowMetric。
+# 只上报指标，不判告警、不写阈值。
+
+FLOW_SAMPLE_WORKERS = 8
+
+_EMPTY_SNAPSHOT = {
+    "watermark_type": None,
+    "query_ok": 1,
+    "watermarks": {},
+    "present_ids": set(),
+    "failed_ids": set(),
+    "executed_ids": set(),
+    "duration_seconds": 0,
+    "mode_query_ok": 1,
+}
 
 
-def _build_flow_dimension(collector: CollectorConfig, storage_type: Optional[str] = None) -> Dict[str, str]:
+def _unknown_sample() -> Dict[str, Any]:
+    """组装失败时的空结果。"""
+    return {
+        "watermark_type": None,
+        "executed": 0,
+        "query_ok": None,
+        "has_data": None,
+        "watermark": None,
+        "age_seconds": None,
+    }
+
+
+def _build_flow_dimension(
+    collector: CollectorConfig,
+    scope: Dict[str, Any],
+    storage_type: Optional[str] = None,
+    stage: Optional[str] = None,
+) -> Dict[str, str]:
     """维度统一转字符串并补空串：Metric 会静默丢弃 None 维度，避免维度集不一致。"""
     dimension = {
         "system_id": collector.system_id or "",
         "collector_config_id": str(collector.collector_config_id),
         "bk_data_id": "" if collector.bk_data_id is None else str(collector.bk_data_id),
+        "source_platform": scope["source_platform"] or "",
+        "custom_type": scope["custom_type"] or "",
+        "clean_status": scope["clean_status"],
     }
+    if scope["watermark_type"]:
+        dimension["watermark_type"] = scope["watermark_type"]
     if storage_type:
         dimension["storage_type"] = storage_type
+    if stage:
+        dimension["stage"] = stage
     return dimension
 
 
-def _build_flow_records(
-    collector: CollectorConfig,
-    source: Dict[str, Any],
-    storage_type: str,
-    storage: Dict[str, Any],
-) -> List[Dict[str, Any]]:
-    """组装单个采集项的单条存储记录（源端记录由调用方单独组装一次）。"""
-    dimension = _build_flow_dimension(collector, storage_type)
-    metrics: Dict[str, int] = {
-        "log_collect_storage_query_ok": storage["query_ok"],
-        "log_collect_storage_has_watermark": storage["has_watermark"],
-    }
-    if storage["receive_time"] is not None:
-        metrics["log_collect_storage_receive_time"] = storage["receive_time"]
-    # 至少两侧均查询成功且有可用水位才计算延迟；算不出就不报（缺值不补 0）
-    if (
-        source["query_ok"] == 1
-        and storage["query_ok"] == 1
-        and source["receive_time"] is not None
-        and storage["receive_time"] is not None
-    ):
-        metrics["log_collect_lag_seconds"] = source["receive_time"] - storage["receive_time"]
-        metrics["log_collect_lag_source_receive_time"] = source["receive_time"]
-    return [{"target": str(collector.collector_config_id), "metrics": metrics, "dimension": dimension}]
-
-
-FLOW_SAMPLE_WORKERS = 8
-
-
-def _sample_flow_collector(collector: CollectorConfig, storage_snapshot: Dict[str, Any]) -> Dict[str, Any]:
-    """一个采集项一个工作单元：1 次 tail + 内存水位查表；任何异常都返回失败状态。"""
-    source = {"query_ok": 0, "receive_time": None, "age_seconds": None}
-    records: List[Dict[str, Any]] = []
-    try:
-        try:
-            source = sample_source(collector, timeout=settings.LOG_FLOW_SOURCE_QUERY_TIMEOUT)
-        except Exception:  # NOCC:broad-except(单采集项失败不能中断整轮)
-            logger.exception("[CollectorLogFlowCheck] source failed, collector=%s", collector.collector_config_id)
-
-        # sample_source 会将请求异常转为查询失败，成功但无水位仍算采样成功。
-        failed = source["query_ok"] == 0
-        source_metrics: Dict[str, int] = {"log_collect_source_query_ok": source["query_ok"]}
-        if source["receive_time"] is not None:
-            source_metrics["log_collect_source_receive_time"] = source["receive_time"]
+def _build_flow_source_records(collector, scope, source) -> List[Dict[str, Any]]:
+    """源端记录；查不到的字段不报。"""
+    metrics: Dict[str, int] = {"log_collect_source_query_executed": source["executed"]}
+    if source["executed"]:
+        metrics["log_collect_source_query_ok"] = source["query_ok"]
+    if source["query_ok"] == 1:
+        metrics["log_collect_source_has_data"] = source["has_data"]
+        metrics["log_collect_source_has_watermark"] = int(source["watermark"] is not None)
+        if source["watermark"] is not None:
+            metrics["log_collect_source_watermark"] = source["watermark"]
+            # 旧指标名只在这个模式写。
+            if scope["watermark_type"] == WATERMARK_RECEIVE_TIME:
+                metrics["log_collect_source_receive_time"] = source["watermark"]
         if source["age_seconds"] is not None:
-            source_metrics["log_collect_source_age_seconds"] = source["age_seconds"]
+            metrics["log_collect_source_age_seconds"] = source["age_seconds"]
+    if scope["created_at"] is not None:
+        metrics["log_collect_collector_created_at"] = scope["created_at"]
+    return [
+        {
+            "target": str(collector.collector_config_id),
+            "metrics": metrics,
+            "dimension": _build_flow_dimension(collector, scope),
+        }
+    ]
+
+
+def _build_flow_storage_records(collector, scope, source, storage_type, storage) -> List[Dict[str, Any]]:
+    """存储记录；两端同模式且有水位才算差值。"""
+    metrics: Dict[str, int] = {"log_collect_storage_query_executed": storage["executed"]}
+    if storage["executed"]:
+        metrics["log_collect_storage_query_ok"] = storage["query_ok"]
+    if storage["query_ok"] == 1:
+        metrics["log_collect_storage_has_data"] = storage["has_data"]
+        metrics["log_collect_storage_has_watermark"] = int(storage["watermark"] is not None)
+        if storage["watermark"] is not None:
+            metrics["log_collect_storage_watermark"] = storage["watermark"]
+            if scope["watermark_type"] == WATERMARK_RECEIVE_TIME:
+                metrics["log_collect_storage_receive_time"] = storage["watermark"]
+        if storage["age_seconds"] is not None:
+            metrics["log_collect_storage_age_seconds"] = storage["age_seconds"]
+    lag_ready = (
+        scope["watermark_type"] is not None
+        and source["watermark_type"] == storage["watermark_type"]
+        and source["executed"]
+        and storage["executed"]
+        and source["query_ok"] == 1
+        and storage["query_ok"] == 1
+        and source["watermark"] is not None
+        and storage["watermark"] is not None
+    )
+    if lag_ready:
+        lag = source["watermark"] - storage["watermark"]
+        metrics["log_collect_lag_seconds"] = lag
+        metrics["log_collect_lag_source_watermark"] = source["watermark"]
+        if scope["watermark_type"] == WATERMARK_RECEIVE_TIME:
+            metrics["log_collect_lag_source_receive_time"] = source["watermark"]
+    return [
+        {
+            "target": str(collector.collector_config_id),
+            "metrics": metrics,
+            "dimension": _build_flow_dimension(collector, scope, storage_type),
+        }
+    ]
+
+
+def _build_flow_access_record(collector, scope) -> Dict[str, Any]:
+    """接入状态记录，只报当前状态。"""
+    metrics: Dict[str, int] = {"log_collect_access_state": 1}
+    if scope["created_at"] is not None:
+        metrics["log_collect_collector_created_at"] = scope["created_at"]
+    return {
+        "target": str(collector.collector_config_id),
+        "metrics": metrics,
+        "dimension": _build_flow_dimension(collector, scope, stage="access"),
+    }
+
+
+def _build_flow_mode_records(snapshots: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """每个模式一条记录，报这一组的耗时和成功状态。"""
+    records = []
+    for mode, snapshot in snapshots.items():
+        if not snapshot["executed"]:
+            continue
         records.append(
             {
-                "target": str(collector.collector_config_id),
-                "metrics": source_metrics,
-                "dimension": _build_flow_dimension(collector),
+                "target": "collector_log_flow_check",
+                "metrics": {
+                    "log_collect_storage_mode_duration_seconds": snapshot["duration_seconds"],
+                    "log_collect_storage_mode_query_ok": int(snapshot["mode_query_ok"]),
+                },
+                "dimension": {"watermark_type": mode, "stage": "mode"},
             }
         )
+    return records
 
+
+def _storage_result_tables(collectors: List[CollectorConfig]) -> Dict[int, Optional[str]]:
+    """批量取采集项绑定的插件结果表。"""
+    plugin_ids = {c.collector_plugin_id for c in collectors if c.collector_plugin_id}
+    if not plugin_ids:
+        return {}
+    try:
+        plugins = CollectorPlugin.objects.filter(collector_plugin_id__in=plugin_ids)
+        tables = {p.collector_plugin_id: p.result_table_id for p in plugins}
+    except Exception:  # NOCC:broad-except(取不到就回退默认插件)
+        logger.exception("[CollectorLogFlowCheck] collector plugin tables failed")
+        return {}
+    return {c.collector_config_id: tables.get(c.collector_plugin_id) for c in collectors}
+
+
+def _fetch_source(collector: CollectorConfig, scopes: Dict[int, Dict[str, Any]]) -> Dict[str, Any]:
+    """并发阶段：拉一次 Tail，认模式，再取源端水位。"""
+    scope = scopes[collector.collector_config_id]
+    tails_result, detected, failed = None, None, False
+    try:
+        if scope["watermark_type"] != WATERMARK_RECEIVE_TIME:
+            tails_result = fetch_direct_tails(collector, timeout=settings.LOG_FLOW_SOURCE_QUERY_TIMEOUT)
+            scope, detected = resolve_watermark_type(scope, tails_result)
+        source = sample_source(
+            collector,
+            timeout=settings.LOG_FLOW_SOURCE_QUERY_TIMEOUT,
+            scope=scope,
+            tails_result=tails_result,
+        )
+    except Exception:  # NOCC:broad-except(单采集项失败不能中断整轮)
+        failed = True
+        logger.exception("[CollectorLogFlowCheck] source failed, collector=%s", collector.collector_config_id)
+        source = _unknown_sample()
+    # 首次没认出模式时，本轮按 event_time 单独看 Doris，不写回契约。
+    storage_mode = WATERMARK_EVENT_TIME if scope["watermark_type"] is None else None
+    return {
+        "collector": collector,
+        "scope": scope,
+        "source": source,
+        "detected": detected,
+        "failed": failed,
+        "storage_mode": storage_mode,
+    }
+
+
+def _sample_flow_collector(
+    collector: CollectorConfig,
+    snapshots: Dict[str, Dict[str, Any]],
+    scopes: Dict[int, Dict[str, Any]],
+    source: Optional[Dict[str, Any]] = None,
+    storage_mode: Optional[str] = None,
+) -> Dict[str, Any]:
+    """内存组装；Tail 已在并发阶段取过。"""
+    scope = scopes[collector.collector_config_id]
+    records: List[Dict[str, Any]] = []
+    failed = False
+    try:
+        if source is None:
+            source = _unknown_sample()
+            try:
+                source = sample_source(collector, timeout=settings.LOG_FLOW_SOURCE_QUERY_TIMEOUT, scope=scope)
+            except Exception:  # NOCC:broad-except(单采集项失败不能中断整轮)
+                failed = True
+                logger.exception("[CollectorLogFlowCheck] source failed, collector=%s", collector.collector_config_id)
+        # 采样器吞掉的查询失败也要计数。
+        failed = failed or source["query_ok"] == 0
+        snapshot = snapshots.get(storage_mode or scope["watermark_type"], _EMPTY_SNAPSHOT)
+        records.extend(_build_flow_source_records(collector, scope, source))
         for storage_type in STORAGE_TYPES:
-            storage = build_storage_sample(storage_snapshot, collector, storage_type)
-            records.extend(_build_flow_records(collector, source, storage_type, storage))
+            storage = build_storage_sample(snapshot, collector, storage_type)
+            records.extend(_build_flow_storage_records(collector, scope, source, storage_type, storage))
+        records.append(_build_flow_access_record(collector, scope))
     except Exception:  # NOCC:broad-except(结果组装异常也不能中断整轮)
         failed = True
         logger.exception("[CollectorLogFlowCheck] work unit failed, collector=%s", collector.collector_config_id)
-
     return {"records": records, "failed": failed}
 
 
-def _report_flow_records(records: List[Dict[str, Any]]) -> int:
-    """轮末按 BKM 批量上限统一上报，返回失败批次数。"""
-    metric = LogCollectFlowMetric(records=records)
+def _report_flow_records(records: List[Dict[str, Any]], round_timestamp: int) -> int:
+    """轮末分批上报，所有批次共用一个时间戳。"""
+    metric = LogCollectFlowMetric(records=records, timestamp=round_timestamp)
     if not metric.is_configured:
         logger.warning("[CollectorLogFlowCheck] metric skipped, data_id/access_token unset")
         return 0
@@ -1128,7 +1282,7 @@ def _report_flow_records(records: List[Dict[str, Any]]) -> int:
     failed = 0
     for start in range(0, len(metric.records), chunk_size):
         chunk = metric.records[start : start + chunk_size]
-        if Metric(records=chunk).report() is None:
+        if Metric(records=chunk, timestamp=round_timestamp).report() is None:
             failed += 1
             logger.warning("[CollectorLogFlowCheck] metric report failed, records=%s", len(chunk))
     return failed
@@ -1141,52 +1295,90 @@ def _report_flow_records(records: List[Dict[str, Any]]) -> int:
 )
 @lock(lock_name="celery:collector_log_flow_check", timeout=settings.LOG_FLOW_LOCK_TIMEOUT)
 def collector_log_flow_check():
-    """BK Log -> Doris 水位监控（并发采样、轮末统一上报）"""
+    """每小时采样一轮并上报。"""
     started_at = time.time()
-    # SoftDeleteModelManager 自动过滤 is_deleted=False
+    # 先 all() 才过滤软删除。
     collectors = sorted(
-        CollectorConfig.objects.filter(
-            source_platform=SourcePlatformChoices.BKLOG.value,
-            custom_type__in=SAMPLE_CUSTOM_TYPES,
-        ),
+        CollectorConfig.objects.all().exclude(custom_type=TRACE_CUSTOM_TYPE),
         key=lambda collector: collector.collector_config_id,
     )
     total = len(collectors)
-    # 轮首一次聚合，工作单元只做 tail + 查表；空轮不查。
-    if collectors:
-        storage_snapshot = sample_storage_watermarks([c.collector_config_id for c in collectors])
-    else:
-        storage_snapshot = {"query_ok": 1, "watermarks": {}}
-    if not storage_snapshot["query_ok"]:
-        logger.warning("[CollectorLogFlowCheck] storage watermark query failed, collectors=%s", total)
-    worker = partial(_sample_flow_collector, storage_snapshot=storage_snapshot)
+    # 契约表一轮只读一次，后面按 ID 查字典。
+    contracts = load_mode_contracts()
+    scopes = {
+        c.collector_config_id: classify_collector(c, mode_contract=contracts.get(str(c.collector_config_id), {}))
+        for c in collectors
+    }
+    # 先 8 并发拉一次 Tail，认模式并取源端水位。
+    fetcher = partial(_fetch_source, scopes=scopes)
     # map_async 继承 local/时区/DB；chunksize=1 动态分派。
     with ThreadPool(processes=FLOW_SAMPLE_WORKERS) as pool:
-        results = pool.map_async(worker, collectors, chunksize=1).get()
+        fetched = pool.map_async(fetcher, collectors, chunksize=1).get()
+    # 认出来的模式写回契约，后续空轮或失败都不会再切换。
+    detected = {str(r["collector"].collector_config_id): r["detected"] for r in fetched if r["detected"]}
+    if detected:
+        try:
+            confirm_watermark_types(detected)
+        except Exception:  # NOCC:broad-except(登记失败不影响本轮上报)
+            logger.exception("[CollectorLogFlowCheck] watermark type confirm failed")
+    for item in fetched:
+        scopes[item["collector"].collector_config_id] = item["scope"]
+    # 按认出来的模式和实际 RT 分组查 Doris。
+    tables = _storage_result_tables([item["collector"] for item in fetched])
+    groups: Dict[str, Dict[str, List[int]]] = {mode: {} for mode in WATERMARK_TYPES}
+    for item in fetched:
+        scope = item["scope"]
+        mode = scope["watermark_type"]
+        collector = item["collector"]
+        table = scope["storage_result_table_id"] or tables.get(collector.collector_config_id)
+        if mode is None:
+            # 首次没认出模式也看 Doris 有没有数据，临时兜底不写契约、不算 lag。
+            groups[WATERMARK_EVENT_TIME].setdefault(table, []).append(collector.collector_config_id)
+            continue
+        groups[mode].setdefault(table, []).append(collector.collector_config_id)
+    # 空轮不查 Doris。
+    snapshots = sample_storage_watermarks(groups) if collectors else {}
+    if any(snapshot["mode_query_ok"] == 0 for snapshot in snapshots.values()):
+        logger.warning("[CollectorLogFlowCheck] storage watermark group failed, collectors=%s", total)
 
     records: List[Dict[str, Any]] = []
     failed = 0
-    for result in results:
+    for item in fetched:
+        result = _sample_flow_collector(
+            item["collector"], snapshots, scopes, source=item["source"], storage_mode=item["storage_mode"]
+        )
         records.extend(result["records"])
-        failed += int(result["failed"])
+        failed += int(result["failed"]) + int(item["failed"])
+    if collectors:
+        records.extend(_build_flow_mode_records(snapshots))
+    # 全轮共用一个时间戳。
+    round_timestamp = int(time.time() * 1000)
+    # 先拿到上报失败数，再发心跳。
+    metric_report_failed = _report_flow_records(records, round_timestamp)
     heartbeat: Dict[str, int] = {
         "log_collect_check_heartbeat": 1,
         "log_collect_check_duration_seconds": int(time.time() - started_at),
         "log_collect_collector_total": total,
         "log_collect_collector_failed": failed,
+        "log_collect_metric_report_failed": metric_report_failed,
     }
-    # 空轮未查询，不报聚合状态
-    if collectors:
-        heartbeat["log_collect_storage_round_query_ok"] = int(storage_snapshot["query_ok"])
-    records.append({"target": "collector_log_flow_check", "metrics": heartbeat, "dimension": {"stage": "round"}})
-
-    metric_report_failed = _report_flow_records(records)
+    # 整轮健康只算实际执行过的组。
+    executed_snapshots = [s for s in snapshots.values() if s["executed"]]
+    if executed_snapshots:
+        heartbeat["log_collect_storage_round_query_ok"] = int(all(s["mode_query_ok"] == 1 for s in executed_snapshots))
+    # 心跳批的失败数也记到日志。
+    heartbeat_report_failed = _report_flow_records(
+        [{"target": "collector_log_flow_check", "metrics": heartbeat, "dimension": {"stage": "round"}}],
+        round_timestamp,
+    )
+    metric_report_failed += heartbeat_report_failed
     logger.info(
-        "[CollectorLogFlowCheck] finished: collectors=%s failed=%s storage_query_ok=%s "
+        "[CollectorLogFlowCheck] finished: round=%s collectors=%s failed=%s storage_query_ok=%s "
         "metric_report_failed=%s cost=%ss",
+        round_timestamp,
         total,
         failed,
-        int(storage_snapshot["query_ok"]) if collectors else "skipped",
+        int(all(s["mode_query_ok"] == 1 for s in executed_snapshots)) if executed_snapshots else "skipped",
         metric_report_failed,
         int(time.time() - started_at),
     )

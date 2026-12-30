@@ -21,6 +21,8 @@ from django.core.exceptions import ImproperlyConfigured
 from django.db import transaction
 from django.db.models import Q
 
+from api.bk_base.default import GetRawdataTail
+from api.bk_base_v4.default import READ_DEADLINE
 from apps.meta.models import ResourceType, System
 from apps.meta.utils.builtin_assets import is_audit_asset_system
 from core.exceptions import LockError
@@ -500,10 +502,12 @@ def poll_source_operations():
             continue
 
 
-def tail_source(context, data_id_ref):
+def tail_source(context, data_id_ref, request_only=False):
     """取样使用DataId；把V4原文数组还原为审计value结构，不推断topic或时间。"""
     params = resource_params(context, data_id_ref, kind="DataId")
-    result = api.bk_base_v4.data_id_tail(namespace=params["namespace"], name=params["name"])
+    resource = api.bk_base_v4.data_id_tail
+    call = resource.request if request_only else resource
+    result = call(namespace=params["namespace"], name=params["name"])
     if not isinstance(result, list) or not all(isinstance(value, str) for value in result):
         raise BKBaseResourceMappingError(message="Unsupported Kafka sample response")
     return [{"value": value} for value in result]
@@ -2863,20 +2867,32 @@ def get_rawdata_list(*, include_binding=False, **params):
     ]
 
 
-def get_rawdata_tail(*, owner=None, **params):
+def get_rawdata_tail(*, owner=None, request_only=False, request_timeout=None, **params):
     if get_bkbase_version() == BKBaseVersion.V3:
-        return api.bk_base.get_rawdata_tail(**params)
-    context = get_bkbase_context()
-    if owner is not None:
-        raw_id = _positive_raw_data_id(params.get("bk_data_id"))
-        if raw_id is None or raw_id != getattr(owner, "bk_data_id", None):
-            raise BKBaseResourceMappingError(message="DataId owner does not match raw_data_id")
-        binding = getattr(owner, "bkbase_v4_resources", None) or {}
-        if binding.get("source_raw_data_id") not in (None, raw_id):
-            raise BKBaseResourceMappingError(message="DataId binding does not match raw_data_id")
-        if binding.get("data_id"):
-            return tail_source(context, binding["data_id"])
-    binding = _synced_source_binding(
-        context, params["bk_data_id"], search_bklog=_search_bklog_projects(owner, for_tail=True)
-    )
-    return tail_source(context, binding["data_id"])
+        if request_only and request_timeout is not None:
+            resource = GetRawdataTail()
+            resource.TIMEOUT = request_timeout
+            return resource.request(**params)
+        resource = api.bk_base.get_rawdata_tail
+        return (resource.request if request_only else resource)(**params)
+    token = None
+    if request_timeout is not None and READ_DEADLINE.get() is None:
+        token = READ_DEADLINE.set(time.monotonic() + request_timeout)
+    try:
+        context = get_bkbase_context()
+        if owner is not None:
+            raw_id = _positive_raw_data_id(params.get("bk_data_id"))
+            if raw_id is None or raw_id != getattr(owner, "bk_data_id", None):
+                raise BKBaseResourceMappingError(message="DataId owner does not match raw_data_id")
+            binding = getattr(owner, "bkbase_v4_resources", None) or {}
+            if binding.get("source_raw_data_id") not in (None, raw_id):
+                raise BKBaseResourceMappingError(message="DataId binding does not match raw_data_id")
+            if binding.get("data_id"):
+                return tail_source(context, binding["data_id"], request_only=request_only)
+        binding = _synced_source_binding(
+            context, params["bk_data_id"], search_bklog=_search_bklog_projects(owner, for_tail=True)
+        )
+        return tail_source(context, binding["data_id"], request_only=request_only)
+    finally:
+        if token is not None:
+            READ_DEADLINE.reset(token)

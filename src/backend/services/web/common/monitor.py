@@ -181,44 +181,72 @@ class BkSecConfigSyncFailedEvent(Event):
 
 
 class LogCollectFlowMetric(Metric):
-    """BK Log -> Doris 水位与可信度指标。
+    """每个采集项报源端、存储、接入状态三条；每轮再报心跳和三条模式记录。"""
 
-    每采集项 1 条源端记录（``source_*``）+ 1 条存储记录（``storage_*``/``lag``）。
-    Doris 水位来自整轮聚合，查询状态见心跳 ``log_collect_storage_round_query_ok``。
-    """
-
-    documentation = "审计日志接入链路水位、Doris 延迟、源端停滞与查询可信度"
+    documentation = "审计日志接入状态、源端与存储可用性、数据存在性、水位及两端进度差"
 
     metric_fields = {
         "log_collect_source_receive_time": MetricField(
-            documentation="源端最大有效 origin.time（BK Log 已收日志的上报时间，Unix 秒）", unit="s"
+            documentation="receive_time 模式的源端最大有效 origin.time（兼容旧序列，Unix 秒）", unit="s"
         ),
         "log_collect_source_age_seconds": MetricField(documentation="源端停滞秒数 = 当前时间 - 源端水位", unit="s"),
-        "log_collect_source_query_ok": MetricField(documentation="本轮源端 tail 查询结果：1 成功（含成功但无有效水位），0 失败", unit="count"),
+        "log_collect_source_query_ok": MetricField(documentation="本轮源端查询结果：1 成功（含成功但无有效水位），0 失败", unit="count"),
         "log_collect_storage_receive_time": MetricField(
-            documentation="Doris 窗口内最新一条日志的 bk_receive_time（Unix 秒）", unit="s"
+            documentation="receive_time 模式的 Doris 窗口内 MAX(bk_receive_time)（兼容旧序列，Unix 秒）", unit="s"
         ),
         "log_collect_storage_query_ok": MetricField(
-            documentation="本轮整轮 Doris 聚合查询结果（每采集项复用）：1 成功（含成功但无水位），0 失败", unit="count"
+            documentation="本轮该采集项所在模式组 Doris 查询结果：1 成功（含成功但无水位），0 失败", unit="count"
         ),
         "log_collect_storage_round_query_ok": MetricField(
-            documentation="整轮 Doris 聚合状态：1 全成功，0 有批次失败；空轮不报", unit="count"
+            documentation="整轮 Doris 聚合状态：三组 mode_query_ok 全 1 才为 1，任一为 0 报 0；空轮不报", unit="count"
         ),
-        "log_collect_storage_has_watermark": MetricField(
-            documentation="最近 7 个 thedate 分区日内是否有水位：1 有，0 无", unit="count"
+        "log_collect_storage_has_watermark": MetricField(documentation="本模式窗口内是否有有效水位：1 有，0 无", unit="count"),
+        "log_collect_lag_seconds": MetricField(documentation="两端进度差 = 源端水位 - 存储水位；同轮同模式且两侧均有水位才算，负值原样上报", unit="s"),
+        "log_collect_lag_source_receive_time": MetricField(
+            documentation="receive_time 模式算出该延迟所用的源端水位（兼容旧序列）", unit="s"
         ),
-        "log_collect_lag_seconds": MetricField(documentation="Doris 延迟 = 源端水位 - Doris 水位；两侧均有水位才算，负值原样上报", unit="s"),
-        "log_collect_lag_source_receive_time": MetricField(documentation="算出该延迟所用的源端水位，用于事后校验口径", unit="s"),
         "log_collect_check_heartbeat": MetricField(documentation="一轮采样结束的心跳样本，固定为 1；缺失代表任务未运行", unit="count"),
         "log_collect_check_duration_seconds": MetricField(documentation="本轮任务总耗时", unit="s"),
-        "log_collect_collector_total": MetricField(documentation="本轮纳入采样的合格采集项数量（log + otlp_log）", unit="count"),
+        "log_collect_collector_total": MetricField(documentation="本轮纳入采样的全部未删除日志采集项数量（排除 Trace）", unit="count"),
         "log_collect_collector_failed": MetricField(documentation="本轮采样异常的采集项数量", unit="count"),
+        "log_collect_source_query_executed": MetricField(
+            documentation="本轮是否发起源端查询：1 发起，0 未执行（能力不支持或预算耗尽）", unit="count"
+        ),
+        "log_collect_source_has_data": MetricField(documentation="源端取样是否有记录（含有效时间全空）：1 有，0 无；查询失败时不报", unit="count"),
+        "log_collect_source_has_watermark": MetricField(
+            documentation="源端是否有有效水位：1 有，0 无；无水位仍保留 has_data", unit="count"
+        ),
+        "log_collect_source_watermark": MetricField(
+            documentation="该模式源端水位（origin.time / value.localTime / 映射的 start_time），Unix 秒", unit="s"
+        ),
+        "log_collect_storage_query_executed": MetricField(
+            documentation="该采集项所在模式组本轮是否执行 Doris 查询：1 执行，0 未执行", unit="count"
+        ),
+        "log_collect_storage_has_data": MetricField(
+            documentation="Doris 分组返回是否有该采集项记录（过滤无效 MAX 前判定）：1 有，0 无", unit="count"
+        ),
+        "log_collect_storage_watermark": MetricField(documentation="该模式 Doris 水位，Unix 秒", unit="s"),
+        "log_collect_storage_age_seconds": MetricField(documentation="存储停滞秒数 = 当前时间 - 存储水位", unit="s"),
+        "log_collect_lag_source_watermark": MetricField(documentation="计算 lag_seconds 所用的源端水位，供事后校验口径", unit="s"),
+        "log_collect_access_state": MetricField(documentation="接入状态样本，固定 1；配合 clean_status 维度，旧状态序列停止上报", unit="count"),
+        "log_collect_collector_created_at": MetricField(documentation="采集项创建时间（Unix 秒），供接入治理使用", unit="s"),
+        "log_collect_storage_mode_duration_seconds": MetricField(
+            documentation="该 watermark_type 组本轮 Doris 查询耗时", unit="s"
+        ),
+        "log_collect_storage_mode_query_ok": MetricField(
+            documentation="该 watermark_type 组本轮查询成功状态：1 全成功，0 有批次失败", unit="count"
+        ),
+        "log_collect_metric_report_failed": MetricField(documentation="本轮指标上报失败批次数，必有（含 0）", unit="count"),
     }
 
     dimension_fields = {
         "system_id": MetricDimension(documentation="审计系统 ID，来自 CollectorConfig.system_id"),
-        "collector_config_id": MetricDimension(documentation="BK Log 采集项 ID，定位到具体采集项"),
+        "collector_config_id": MetricDimension(documentation="采集项 ID，定位到具体采集项；直连为负数"),
         "bk_data_id": MetricDimension(documentation="BkBase RawData 入口 ID，未接入时为空字符串"),
-        "storage_type": MetricDimension(documentation="存储类型：首轮固定 doris；源端记录不带该维度"),
-        "stage": MetricDimension(documentation="上报阶段：round 为整轮心跳，其余为空"),
+        "storage_type": MetricDimension(documentation="存储类型：固定 doris；源端记录不带该维度"),
+        "stage": MetricDimension(documentation="记录类型：round 轮次心跳 / access 接入状态 / mode 按模式记录"),
+        "source_platform": MetricDimension(documentation="数据来源：bk_log / bk_base / 空串"),
+        "custom_type": MetricDimension(documentation="采集项类型：log / otlp_log / data_scenario 的具体场景值"),
+        "clean_status": MetricDimension(documentation="接入状态：unconfigured / configuring / ready / failed"),
+        "watermark_type": MetricDimension(documentation="水位模式：receive_time / process_time / event_time"),
     }
