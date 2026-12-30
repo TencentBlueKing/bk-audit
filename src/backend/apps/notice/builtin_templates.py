@@ -28,7 +28,7 @@ BUILTIN_TEMPLATES = {
             "title": "【蓝鲸审计中心】风险待处理：{{risk.title}}",
             "body": "<h2>{{risk.title}}</h2><p>请尽快处理该风险，以降低风险可能造成的损失</p><h3>风险信息</h3><ul><li><p>风险ID：{{risk.id}}</p></li><li><p>风险等级：{{risk.level}}</p></li><li><p>处理状态：{{risk.status}}</p></li><li><p>风险命中策略：{{risk.strategy}}</p></li><li><p>所属场景：{{risk.scene}}</p></li><li><p>当前处理人：{{risk.processors}}</p></li><li><p>责任人：{{risk.responsible}}</p></li><li><p>首次发现时间：{{risk.event_time}}</p></li><li><p>风险描述：{{risk.description}}</p></li></ul><h3>风险危害</h3><p>{{ risk.hazard | default('请登录审计中心查看详情') }}</p><h3>处理指引</h3><p>{{ risk.guidance | default('请登录审计中心查看详情') }}</p><p><a target=\"_blank\" rel=\"noopener noreferrer\" href=\"{{risk.url}}\">查看风险单详情</a></p><hr><p>本邮件由蓝鲸审计中心自动发送，请勿直接回复。</p>",
         },
-        "sms": {"title": "", "body": "【蓝鲸审计中心】您有一条风险标题为：{{risk.title}}的审计风险待处理，请尽快处理 {{risk.url}}"},
+        "sms": {"title": "【蓝鲸审计中心】", "body": "【蓝鲸审计中心】您有一条风险标题为：{{risk.title}}的审计风险待处理，请尽快处理 {{risk.url}}"},
         "voice": {"title": "", "body": "蓝鲸审计中心提醒您，您有一条风险标题为：{{risk.title}}的审计风险待处理，请尽快处理。"},
     },
     "confirm": {
@@ -40,7 +40,7 @@ BUILTIN_TEMPLATES = {
             "title": "【蓝鲸审计中心】风险待确认：{{risk.title}}",
             "body": "<h2>{{risk.title}}</h2><p>该风险单已进入待确认，请确认是否为真实风险。确认通过后将分派给处理人。</p><h3>风险信息</h3><ul><li><p>风险ID：{{risk.id}}</p></li><li><p>风险等级：{{risk.level}}</p></li><li><p>处理状态：{{risk.status}}</p></li><li><p>风险命中策略：{{risk.strategy}}</p></li><li><p>所属场景：{{risk.scene}}</p></li><li><p>当前处理人：{{risk.processors}}</p></li><li><p>责任人：{{risk.responsible}}</p></li><li><p>首次发现时间：{{risk.event_time}}</p></li><li><p>风险描述：{{risk.description}}</p></li><li><p>确认人：{{risk.confirmers}}</p></li></ul><h3>风险危害</h3><p>{{ risk.hazard | default('请登录审计中心查看详情') }}</p><h3>处理指引</h3><p>{{ risk.guidance | default('请登录审计中心查看详情') }}</p><p><a target=\"_blank\" rel=\"noopener noreferrer\" href=\"{{risk.url}}\">查看风险单详情</a></p><hr><p>本邮件由蓝鲸审计中心自动发送，请勿直接回复。</p>",
         },
-        "sms": {"title": "", "body": "【蓝鲸审计中心】您有一条风险标题为：{{risk.title}}的审计风险待确认，请尽快确认 {{risk.url}}"},
+        "sms": {"title": "【蓝鲸审计中心】", "body": "【蓝鲸审计中心】您有一条风险标题为：{{risk.title}}的审计风险待确认，请尽快确认 {{risk.url}}"},
         "voice": {"title": "", "body": "蓝鲸审计中心提醒您，您有一条风险标题为：{{risk.title}}的审计风险待确认，请尽快处理。"},
     },
     "overdue": {
@@ -53,7 +53,7 @@ BUILTIN_TEMPLATES = {
             "body": "<h2>{{risk.title}}</h2><p>该风险已超过完成时限，请尽快处理。</p><p>{{deadline.escalation_notice}}</p><h3>超时信息</h3><ul><li><p>风险ID：{{risk.id}}</p></li><li><p>风险等级：{{risk.level}}</p></li><li><p>处理状态：{{risk.status}}</p></li><li><p>所属场景：{{risk.scene}}</p></li><li><p>当前处理人：{{risk.processors}}</p></li><li><p>完成时限：{{deadline.limit}}</p></li><li><p>已超时时长：{{deadline.overdue}}</p></li><li><p>本次催单：第{{deadline.reminder_count}}次</p></li></ul><p><a target=\"_blank\" rel=\"noopener noreferrer\" href=\"{{risk.url}}\">查看并处理风险</a></p><hr><p>本邮件由蓝鲸审计中心自动发送，请勿直接回复。</p>",
         },
         "sms": {
-            "title": "",
+            "title": "【蓝鲸审计中心】",
             "body": "【蓝鲸审计中心】风险{{risk.id}}已超时{{deadline.overdue}}，本次为第{{deadline.reminder_count}}次催单，请尽快处理\n{{deadline.escalation_notice}}\n{{risk.url}}",
         },
         "voice": {"title": "", "body": "蓝鲸审计中心提醒您，风险{{risk.title}}已超过完成时限，请尽快处理。\n{{deadline.escalation_notice}}"},
@@ -68,7 +68,7 @@ BUILTIN_TEMPLATES = {
             "body": "<h2>{{risk.title}}</h2><p>该风险处理超时后仍未完成，请关注并推动 {{risk.processors}} 处理。</p><h3>升级信息</h3><ul><li><p>风险ID：{{risk.id}}</p></li><li><p>风险等级：{{risk.level}}</p></li><li><p>处理状态：{{risk.status}}</p></li><li><p>所属场景：{{risk.scene}}</p></li><li><p>当前处理人：{{risk.processors}}</p></li><li><p>完成时限：{{deadline.limit}}</p></li><li><p>已超时时长：{{deadline.overdue}}</p></li></ul><p><a target=\"_blank\" rel=\"noopener noreferrer\" href=\"{{risk.url}}\">查看风险单详情</a></p><hr><p>本邮件由蓝鲸审计中心自动发送，请勿直接回复。</p>",
         },
         "sms": {
-            "title": "",
+            "title": "【蓝鲸审计中心】",
             "body": "【蓝鲸审计中心】风险{{risk.id}}已超时{{deadline.overdue}}，请关注并推动 {{risk.processors}} 处理 {{risk.url}}",
         },
         "voice": {"title": "", "body": "蓝鲸审计中心提醒您，风险{{risk.title}}已超时并升级，请关注并推动 {{risk.processors}} 处理。"},
@@ -79,7 +79,7 @@ BUILTIN_TEMPLATES = {
             "title": "蓝鲸审计中心提醒您，您有一条风险标题为：{{risk.title}}的审计风险已关闭或标记误报",
             "body": "<h2>{{risk.title}}</h2><p>该风险单已关闭或标记误报。</p><h3>风险信息</h3><ul><li><p>风险ID：{{risk.id}}</p></li><li><p>风险等级：{{risk.level}}</p></li><li><p>处理状态：{{risk.status}}</p></li><li><p>风险命中策略：{{risk.strategy}}</p></li><li><p>所属场景：{{risk.scene}}</p></li><li><p>当前处理人：{{risk.processors}}</p></li><li><p>责任人：{{risk.responsible}}</p></li><li><p>风险描述：{{risk.description}}</p></li><li><p>风险标记：{{risk.risk_label}}</p></li><li><p>首次发现时间：{{risk.event_time}}</p></li><li><p>最后一次处理时间：{{risk.last_operate_time}}</p></li></ul><p><a target=\"_blank\" rel=\"noopener noreferrer\" href=\"{{risk.url}}\">查看风险单详情</a></p><hr><p>本邮件由蓝鲸审计中心自动发送，请勿直接回复。</p>",
         },
-        "sms": {"title": "", "body": "【蓝鲸审计中心】您有一条风险标题为：{{risk.title}}的审计风险已关闭或标记误报 {{risk.url}}"},
+        "sms": {"title": "【蓝鲸审计中心】", "body": "【蓝鲸审计中心】您有一条风险标题为：{{risk.title}}的审计风险已关闭或标记误报 {{risk.url}}"},
         "voice": {"title": "", "body": "蓝鲸审计中心提醒您，您有一条风险标题为：{{risk.title}}的审计风险已关闭或标记误报"},
     },
     "package_failed": {
@@ -91,7 +91,7 @@ BUILTIN_TEMPLATES = {
             "title": "【蓝鲸审计中心】处理套餐执行失败：{{risk.title}}",
             "body": "<h2>{{risk.title}}</h2><p>该风险单的处理套餐执行失败，请人工处理。</p><h3>风险信息</h3><ul><li><p>风险ID：{{risk.id}}</p></li><li><p>风险等级：{{risk.level}}</p></li><li><p>处理状态：{{risk.status}}</p></li><li><p>风险命中策略：{{risk.strategy}}</p></li><li><p>所属场景：{{risk.scene}}</p></li><li><p>当前处理人：{{risk.processors}}</p></li><li><p>责任人：{{risk.responsible}}</p></li><li><p>首次发现时间：{{risk.event_time}}</p></li><li><p>最后一次处理时间：{{risk.last_operate_time}}</p></li><li><p>处理规则：{{risk.rule}}</p></li></ul><p><a target=\"_blank\" rel=\"noopener noreferrer\" href=\"{{risk.url}}\">查看风险单详情</a></p><hr><p>本邮件由蓝鲸审计中心自动发送，请勿直接回复。</p>",
         },
-        "sms": {"title": "", "body": "【蓝鲸审计中心】您有一条风险标题为：{{risk.title}}的审计风险处理套餐执行失败，请人工处理 {{risk.url}}"},
+        "sms": {"title": "【蓝鲸审计中心】", "body": "【蓝鲸审计中心】您有一条风险标题为：{{risk.title}}的审计风险处理套餐执行失败，请人工处理 {{risk.url}}"},
         "voice": {"title": "", "body": "蓝鲸审计中心提醒您，您有一条风险标题为：{{risk.title}}的审计风险处理套餐执行失败，请人工处理。"},
     },
     "convergence": {
@@ -104,7 +104,7 @@ BUILTIN_TEMPLATES = {
             "body": "<h2>消息收敛通知</h2><p>在 {{convergence.window}} 内共收到 {{convergence.count}} 条同类消息，已为您合并展示。</p><h3>收敛信息</h3><ul><li><p>通知类型：{{convergence.event_type}}</p></li><li><p>场景空间：{{convergence.scene}}</p></li><li><p>收敛规则：{{convergence.rule_name}}</p></li><li><p>统计时段：{{convergence.start_time}} 至 {{convergence.end_time}}</p></li></ul><h3>消息摘要</h3><p>{{convergence.item_list}}</p><p><a target=\"_blank\" rel=\"noopener noreferrer\" href=\"{{convergence.url}}\">查看全部消息</a></p><hr><p>本邮件由蓝鲸审计中心自动发送，请勿直接回复。</p>",
         },
         "sms": {
-            "title": "",
+            "title": "【蓝鲸审计中心】",
             "body": "【蓝鲸审计中心】{{convergence.scene}}在{{convergence.window}}内产生{{convergence.count}}条{{convergence.event_type}}，已合并发送，请查看 {{convergence.url}}",
         },
         "voice": {
