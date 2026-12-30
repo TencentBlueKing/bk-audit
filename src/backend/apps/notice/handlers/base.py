@@ -93,6 +93,9 @@ class NoticeHandler:
 
         # 逐个处理
         for notice_log in self.notice_logs:
+            # 新链路行由新发送任务处理，旧聚合/完成逻辑均不处理
+            if getattr(notice_log, "event_type", None):
+                continue
             # 已有聚合通知记录不再发送
             if agg_notice_log is not None:
                 self.done(
@@ -117,9 +120,14 @@ class NoticeHandler:
         发送消息
         """
 
+        # 新链路行由新发送任务处理，旧 handler 不修改
+        if getattr(notice_log, "event_type", None):
+            return
+
         # 没有接收人或没有通知方式直接完成
         if not notice_log.receivers or not notice_log.msg_type:
             self.done(notice_log=notice_log)
+            return
 
         # 获取构造器
         builder_cls: Optional[Type[Builder]] = BUILDERS.get(self.relate_type.lower(), None)
@@ -140,7 +148,9 @@ class NoticeHandler:
                     logger.warning("[NoticeChannelRetired] notice_log=%s channel=weixin", notice_log.id)
                     raise ValueError(str(WEIXIN_UNAVAILABLE_MESSAGE))
                 # 获取发送器
-                sender: Type[Sender] = SENDERS[msg_type]
+                sender: Optional[Type[Sender]] = SENDERS.get(msg_type)
+                if not sender:
+                    raise ValueError(gettext("不支持的通知渠道: %s") % msg_type)
                 # 构造消息内容
                 title, content, button, configs = builder.build_msg(msg_type=msg_type)
                 # 发送消息
