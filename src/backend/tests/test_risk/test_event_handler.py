@@ -429,19 +429,23 @@ class TestEventHandlerSearch(TestCase):
         for sql in (self.doris.call_args.args[0][0]["sql"], RiskEventAggregateSqlBuilder(self.risk).build_count_sql()):
             self.assertIn("`dtEventTimeStamp`<1782273600001", sql)
 
-    def test_manual_event_sync_checks_event_index_and_updates_matched_record(self):
-        manual_event = ManualEvent.objects.create(
+    def test_manual_event_sync_uses_configured_doris_table(self):
+        event = ManualEvent.objects.create(
             raw_event_id="manual-event", strategy=self.strategy, event_time=self.risk.event_time
         )
-        self.search.return_value = self.response({"manual_event_id": manual_event.pk})
-
-        _sync_manual_event_status()
-
-        manual_event.refresh_from_db()
-        self.assertTrue(manual_event.manual_synced)
-        sent = self.search.call_args.kwargs
-        self.assertEqual(sent["index_set_id"], self.index_set_id)
-        self.assertEqual(sent["filter"][0]["value"], [str(manual_event.pk)])
+        row = {
+            "manual_event_id": event.pk,
+            "strategy_id": event.strategy_id,
+            "raw_event_id": event.raw_event_id,
+            "event_ms": int(event.event_time.timestamp() * 1000),
+        }
+        with mock.patch("services.web.bkbase.query.query_sync", return_value={"list": [row]}) as query:
+            _sync_manual_event_status()
+        event.refresh_from_db()
+        self.assertTrue(event.manual_synced)
+        self.search.assert_not_called()
+        self.assertIn("FROM 591_events", query.call_args.kwargs["sql"])
+        self.assertEqual(query.call_args.kwargs["prefer_storage"], "doris")
 
     @override_settings(DEFAULT_NAMESPACE="space_a")
     def test_update_or_create_rt_uses_only_event_plugin_from_current_space(self):

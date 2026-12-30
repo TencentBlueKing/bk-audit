@@ -118,8 +118,8 @@ from services.web.risk.exceptions import (
     ExportRiskNoPermission,
     NL2RiskFilterServiceError,
 )
-from services.web.risk.handlers import EventHandler
-from services.web.risk.handlers.event_ownership import verify_event_scenes
+from services.web.risk.handlers.event_ownership import find_overlaps, verify_event_scenes
+from services.web.risk.handlers.manual_event_sync import confirm_manual_events
 from services.web.risk.handlers.nl2riskfilter import (
     attach_datetime_origin,
     build_nl2risk_user_message,
@@ -210,7 +210,6 @@ from services.web.risk.serializers import (
     UpdateRiskRequestSerializer,
 )
 from services.web.risk.tasks import (
-    _build_manual_event_time_range,
     export_risks_to_mail,
     process_one_risk,
     sync_auto_result,
@@ -228,6 +227,7 @@ from services.web.risk.utils import (
     resolve_sops_status_write_decision,
     store_callback_retry,
 )
+from services.web.risk.utils.event_time import event_millis, window_end
 from services.web.scene.constants import ResourceVisibilityType
 from services.web.scene.models import Scene
 from services.web.strategy_v2.constants import RiskLevel, StrategyFieldSourceEnum
@@ -326,66 +326,27 @@ class RetrieveRisk(RiskMeta):
 
     def _load_unsynced_manual_events(self, risk_obj: Risk) -> List[dict]:
         start = risk_obj.event_time
-        end = risk_obj.event_end_time
-        queryset = ManualEvent.objects.filter(
-            manual_synced=False,
-            strategy_id=risk_obj.strategy_id,
-            raw_event_id=risk_obj.raw_event_id,
-            event_time__gte=start,
+        end = window_end(start, risk_obj.event_end_time, risk_obj.status, timezone.now())
+        manual_events = list(
+            ManualEvent.objects.select_related("strategy").filter(
+                manual_synced=False,
+                strategy_id=risk_obj.strategy_id,
+                raw_event_id=risk_obj.raw_event_id,
+                event_time__gte=start,
+                event_time__lte=end,
+            )
         )
-        if end is not None:
-            queryset = queryset.filter(event_time__lte=end)
-        manual_events = list(queryset)
         if not manual_events:
             return []
 
-        start_times: List[str] = []
-        end_times: List[str] = []
-        manual_event_ids: List[str] = []
-        for event in manual_events:
-            start_time, end_time = _build_manual_event_time_range(event.event_time, timedelta(hours=1))
-            start_times.append(start_time)
-            end_times.append(end_time)
-            manual_event_ids.append(str(event.manual_event_id))
-
-        search_start = min(start_times)
-        search_end = max(end_times)
-        manual_event_id_param = ",".join(manual_event_ids)
-        page_size = max(len(manual_events), 10)
-
-        try:
-            resp = (
-                EventHandler.search_event_es(
-                    namespace=settings.DEFAULT_NAMESPACE,
-                    start_time=search_start,
-                    end_time=search_end,
-                    page=1,
-                    page_size=page_size,
-                    manual_event_id=manual_event_id_param,
-                )
-                or {}
-            )
-        except Exception as err:  # NOCC:broad-except(需要兜底，详情接口不应因查询失败报错)
-            logger.warning(
-                "[RetrieveRisk] search manual_event_ids=%s failed when confirming manual_synced: %s",
-                manual_event_id_param,
-                err,
-            )
-            return ManualEventSerializer(instance=manual_events, many=True).data
-
-        results = resp.get("results") or []
-        synced_ids = {
-            int(item["manual_event_id"])
-            for item in results
-            if isinstance(item, dict) and item.get("manual_event_id") is not None
-        }
-
-        if synced_ids:
-            ManualEvent.objects.filter(manual_event_id__in=synced_ids, manual_synced=False).update(manual_synced=True)
-            manual_events = [event for event in manual_events if event.manual_event_id not in synced_ids]
-
-        if not manual_events:
-            return []
+        # 本地回退也不能展示被 ListEvent 排除的跨场景交集。
+        overlaps = find_overlaps({risk_obj.pk: (risk_obj, start, end)}).get(risk_obj.pk, ())
+        if overlaps:
+            manual_events = [
+                e for e in manual_events if not any(lo <= event_millis(e.event_time) <= hi for lo, hi in overlaps)
+            ]
+        confirmed = confirm_manual_events(manual_events)
+        manual_events = [event for event in manual_events if event.pk not in confirmed]
         return ManualEventSerializer(instance=manual_events, many=True).data
 
 

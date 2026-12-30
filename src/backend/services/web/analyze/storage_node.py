@@ -170,7 +170,7 @@ class DorisStorageNode(BaseStorageNode):
 
     def build_node_config(self, bk_biz_id: int, raw_table_name: str, from_result_table_ids: List[str]) -> dict:
         fields = []
-        for field in EventMappingFields().fields:
+        for field in EventMappingFields().storage_fields:
             field_type = BKDATA_ES_TYPE_MAP.get(field.field_type, field.field_type)
             fields.append(
                 {

@@ -517,7 +517,7 @@ class EventCollectorEtlHandler(PluginEtlHandler):
         """
 
         fields: List[dict] = []
-        event_fields = EventMappingFields().fields
+        event_fields = EventMappingFields().storage_fields
         for index, field in enumerate(event_fields, 1):
             field_dict = {
                 "field_name": field.field_name,
