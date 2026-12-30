@@ -202,6 +202,31 @@ class ConvergenceBucketTests(SimpleTestCase):
         self.assertEqual(bucket.count, NOTICE_CONVERGENCE_LOG_ID_LIMIT + 1)
         self.assertEqual(len(bucket.notice_log_ids), NOTICE_CONVERGENCE_LOG_ID_LIMIT)
 
+    def test_summary_title_prefers_stored_title_or_content(self):
+        titled = SimpleNamespace(
+            id=1,
+            msg_type=["mail"],
+            event_type="risk_process",
+            title="已落库标题",
+            content="已落库正文",
+            relate_id="risk-1",
+        )
+        with mock.patch("apps.notice.send_service.render_template") as mocked_render:
+            self.assertEqual(_summary_source_title(titled), "已落库标题")
+            mocked_render.assert_not_called()
+
+        body_only = SimpleNamespace(
+            id=2,
+            msg_type=["rtx"],
+            event_type="risk_process",
+            title="",
+            content="**【待处理】风险A**\n> 详情",
+            relate_id="risk-1",
+        )
+        with mock.patch("apps.notice.send_service.render_template") as mocked_render:
+            self.assertEqual(_summary_source_title(body_only), "【待处理】风险A")
+            mocked_render.assert_not_called()
+
     def test_rtx_summary_title_falls_back_to_rendered_body_or_risk_title(self):
         log = SimpleNamespace(id=1, msg_type=["rtx"], event_type="risk_process", title="", relate_id="risk-1")
         with (
