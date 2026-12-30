@@ -719,6 +719,22 @@ def test_history_summaries_do_not_load_deferred_fields_per_row(history_scope, dj
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("detail", [False, True], ids=["list", "detail"])
+def test_execution_history_accepts_blank_display_names(history_scope, detail):
+    tool, scene, _, _ = history_scope
+    summary = [
+        {"raw_name": "visible", "display_name": "", "hidden": False, "refillable": True, "value": "alice"},
+        {"raw_name": "secret", "display_name": "", "hidden": True, "refillable": False},
+    ]
+    record = _execution(tool, scene, input_data={"summary": summary})
+
+    response = _get(f"executions/{record.uid}/") if detail else _get("executions/", {"tool_uid": str(tool.uid)})
+    assert response.status_code == 200, response.data
+    result = response.data if detail else response.data["results"][0]
+    assert result["input_summary"] == summary
+
+
+@pytest.mark.django_db
 def test_failed_execution_lists_the_same_message_as_detail(history_scope):
     tool, scene, _, _ = history_scope
     record = _execution(tool, scene, status="failed", execution_mode="async", message="任务未找到")
