@@ -15,6 +15,7 @@ from services.web.analyze.constants import (
 from services.web.analyze.controls.aiops import AIOpsController
 from services.web.analyze.controls.rule_audit import RuleAuditController
 from services.web.analyze.storage_node import DorisStorageNode, ESStorageNode
+from services.web.databus.collector_plugin.handlers import EventCollectorEtlHandler
 from services.web.databus.constants import (
     DEFAULT_REPLICA_WRITE_STORAGE_CONFIG_KEY,
     DEFAULT_RETENTION,
@@ -40,6 +41,14 @@ def build_expected_doris_fields():
                 "alias": str(field.description or field.alias_name or field.field_name),
             }
         )
+    fields.append(
+        {
+            "type": "long",
+            "config": "",
+            "field": "manual_event_id",
+            "alias": str(EventMappingFields.MANUAL_EVENT_ID.description),
+        }
+    )
     return fields
 
 
@@ -56,6 +65,11 @@ class DummyStrategy(SimpleNamespace):
 
 
 class RuleAuditStorageNodeTests(TestCase):
+    def test_manual_id_is_a_storage_only_long(self):
+        self.assertNotIn("manual_event_id", [field.field_name for field in EventMappingFields().fields])
+        for fields in (EventCollectorEtlHandler.get_fields(), EventCollectorEtlHandler.get_doris_fields()):
+            self.assertEqual([f["field_type"] for f in fields if f["field_name"] == "manual_event_id"], ["long"])
+
     def _mock_global_meta_get(self, config_key, *args, **kwargs):
         mapping = {
             DEFAULT_STORAGE_CONFIG_KEY: 100,

@@ -38,7 +38,6 @@ from django.db.models import OuterRef, Q, Subquery
 from django.utils import timezone
 from django.utils.translation import gettext
 from django_redis.client import DefaultClient
-from rest_framework.settings import api_settings
 
 from api.bk_plugins_ai_agent.exceptions import AgentRateLimited
 from api.constants import AIAgentCode
@@ -89,6 +88,7 @@ from services.web.risk.handlers import (
     EventHandler,
     RiskReportHandler,
 )
+from services.web.risk.handlers.manual_event_sync import confirm_manual_events
 from services.web.risk.handlers.risk import RiskHandler
 from services.web.risk.handlers.risk_export_service import RiskExportService
 from services.web.risk.handlers.ticket import (
@@ -408,16 +408,6 @@ def manual_add_event(data: list):
     logger_celery.info("[ManualAddEvent] Saved %s manual events", len(manual_events))
 
 
-def _build_manual_event_time_range(event_time: datetime.datetime, window: datetime.timedelta) -> tuple[str, str]:
-    aware_time = event_time
-    if timezone.is_naive(aware_time):
-        aware_time = timezone.make_aware(aware_time, timezone.get_default_timezone())
-    local_time = timezone.localtime(aware_time)
-    start_time = (local_time - window).strftime(api_settings.DATETIME_FORMAT)
-    end_time = (local_time + window).strftime(api_settings.DATETIME_FORMAT)
-    return start_time, end_time
-
-
 def report_risk_export_failed_event(username: str, risk_count: int, error: Exception) -> None:
     """风险导出耗尽重试后上报监控事件。"""
 
@@ -562,55 +552,17 @@ def export_risks_to_mail(self, username: str, risk_ids: list[str], risk_view_typ
                 raise exc
 
 
-def _sync_manual_event_status(batch_size: int = 100, window: datetime.timedelta = datetime.timedelta(hours=1)) -> None:
-    events = list(ManualEvent.objects.filter(manual_synced=False).order_by("manual_event_id")[:batch_size])
-    if not events:
-        return
-
-    start_times: list[str] = []
-    end_times: list[str] = []
-    manual_event_ids: list[str] = []
-    for event in events:
-        start_time, end_time = _build_manual_event_time_range(event.event_time, window)
-        start_times.append(start_time)
-        end_times.append(end_time)
-        manual_event_ids.append(str(event.manual_event_id))
-
-    search_start = min(start_times)
-    search_end = max(end_times)
-    manual_event_id_param = ",".join(manual_event_ids)
-    page_size = max(len(events), 10)
-
-    try:
-        resp = (
-            EventHandler.search_event_es(
-                namespace=settings.DEFAULT_NAMESPACE,
-                start_time=search_start,
-                end_time=search_end,
-                page=1,
-                page_size=page_size,
-                manual_event_id=manual_event_id_param,
-            )
-            or {}
-        )
-    except Exception as err:  # NOCC:broad-except(需要处理所有错误)
-        logger_celery.warning(
-            "[SyncManualEventStatus] search failed for manual_event_ids=%s: %s",
-            manual_event_id_param,
-            err,
-        )
-        return
-
-    results = resp.get("results") or []
-    synced_ids = {
-        int(item["manual_event_id"])
-        for item in results
-        if isinstance(item, dict) and item.get("manual_event_id") is not None
-    }
-
-    if synced_ids:
-        ManualEvent.objects.filter(manual_event_id__in=synced_ids, manual_synced=False).update(manual_synced=True)
-        logger_celery.info("[SyncManualEventStatus] Updated %s manual events", len(synced_ids))
+def _sync_manual_event_status(batch_size: int = 100) -> None:
+    # 旧分区可能永远没有新列。游标仅用于轮转，丢失后从头开始，不能作为已同步凭据。
+    key = "risk:sync_manual_event_status:cursor"
+    cursor = cache.get(key) or 0
+    pending = ManualEvent.objects.filter(manual_synced=False).select_related("strategy").order_by("pk")
+    events = list(pending.filter(pk__gt=cursor)[:batch_size])
+    if cursor and not events:
+        events = list(pending[:batch_size])
+    if events:
+        confirm_manual_events(events)
+    cache.set(key, events[-1].pk if events and len(events) == batch_size else 0, timeout=3600)
 
 
 @periodic_task(
@@ -620,7 +572,7 @@ def _sync_manual_event_status(batch_size: int = 100, window: datetime.timedelta 
 )
 @lock(lock_name="celery:sync_manual_event_status", timeout=30)
 def sync_manual_event_status():
-    """同步已入 ES 的手工事件状态"""
+    """核对手工事件在 Doris 事件表中的可见性"""
 
     _sync_manual_event_status()
 

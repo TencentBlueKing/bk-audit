@@ -16,6 +16,7 @@
 */
 export default class Event {
   event_id: string;
+  manual_event_id?: string | number | null;
   event_content: string;
   raw_event_id: string;
   strategy_id: number | string;
@@ -29,6 +30,7 @@ export default class Event {
   constructor(payload = {} as Event) {
     this.event_content = payload.event_content;
     this.event_id = payload.event_id;
+    this.manual_event_id = payload.manual_event_id;
     this.raw_event_id = payload.raw_event_id;
     this.strategy_id = payload.strategy_id;
     this.event_time = payload.event_time;

@@ -313,7 +313,7 @@ class EventHandler(ElasticHandler):
     def search_event_es(
         cls, namespace: str, start_time: str, end_time: str, page: int, page_size: int, **kwargs: Any
     ) -> dict:
-        """手工事件的同步标识尚未写入 Doris，保留独立的索引集核对路径。"""
+        """保留显式 ES 查询接口，不用于确认手工事件同步状态。"""
         return cls._search_event(
             cls._get_search_target(),
             {

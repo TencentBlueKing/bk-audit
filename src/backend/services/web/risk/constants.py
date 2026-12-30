@@ -158,6 +158,21 @@ class EventMappingFields:
             self.OPERATOR,
         ]
 
+    @property
+    def storage_fields(self):
+        # 手工快照的主键仅用于存储和内部核对，不扩展公开检索和排序字段。
+        return [*self.fields, self.MANUAL_EVENT_ID]
+
+    MANUAL_EVENT_ID = Field(
+        field_name="manual_event_id",
+        alias_name="manual_event_id",
+        description=gettext_lazy("手工事件ID"),
+        field_type=FIELD_TYPE_LONG,
+        option=dict(),
+        is_required=False,
+        is_dimension=False,
+    )
+
     @classmethod
     def dynamic_json_fields(cls):
         """

@@ -860,12 +860,14 @@
       type: '',
     };
   };
-  const getLinkEventKey = (item: EventModel & { manual_event_id?: string | number }) => {
+  const getLinkEventKey = (item: EventModel) => {
+    // 同一手工事件写入后才有 event_id，普通事件可能带空值或 0。
+    const id = item.manual_event_id;
+    if (typeof id === 'number' ? Number.isSafeInteger(id) && id > 0 : /^[1-9]\d*$/.test(id || '')) {
+      return `manual:${id}`;
+    }
     if (item.event_id) {
       return `event:${item.event_id}`;
-    }
-    if (item.manual_event_id !== undefined && item.manual_event_id !== null && item.manual_event_id !== '') {
-      return `manual:${item.manual_event_id}`;
     }
     return `raw:${item.raw_event_id || ''}_${item.event_time || ''}`;
   };
@@ -912,111 +914,93 @@
     }, 5000);
   };
 
-  const {
-    data: addEventData,
-    run: getAddEventList,
-  } = useRequest(RiskManageService.fetchAddEventList, {
-    defaultValue: {
-      di: '',
-    },
-    onSuccess() {
-    },
-  });
+  const linkEventData = ref({ total: 0, num_pages: 0 });
+  let requestSeq = 0;
+  let polling = false;
+  let disposed = false;
 
-  const {
-    data: linkEventData,
-    run: fetchLinkEvent,
-  } = useRequest(EventManageService.fetchEventList, {
-    defaultValue: {
-      results: [],
-      page: 1,
-      num_pages: 1,
-      total: 1,
-    },
-    onSuccess() {
-      getAddEventList({
-        id: props.data.risk_id,
-      }).then(() => {
-        // 触底加载，拼接 - 使用动态去重字段
+  // 使用同一轮列表请求之前的详情快照。列表返回后再次查详情会提前丢掉本地事件。
+  const fetchLinkEvent = async (page: number) => {
+    const riskId = props.data.risk_id;
+    if (!riskId || disposed) {
+      return;
+    }
+    const seq = ++requestSeq;
+    const isCurrent = () => !disposed && seq === requestSeq && props.data.risk_id === riskId;
+    const wasPolling = polling;
+    clearRefreshTimeout();
+    try {
+      const detail = await RiskManageService.fetchAddEventList({ id: String(riskId) });
+      if (!isCurrent()) {
+        return;
+      }
+      const pending: EventModel[] = detail.unsynced_events || [];
+      if (pending.length) {
+        polling = true;
+        linkEventList.value = mergeUnsyncedEvents(pending, linkEventList.value);
+        updateNewEvents();
+      }
+      const params = {
+        start_time: detail.event_time || props.data.event_time,
+        end_time: detail.event_end_time || props.data.event_end_time,
+        risk_id: riskId,
+        page,
+        page_size: 50,
+        scope_id: props.data.scene_id,
+        scope_type: 'scene',
+      };
+      const result = await EventManageService.fetchEventList(params);
+      if (!isCurrent()) {
+        return;
+      }
+      linkEventData.value = { total: result.total, num_pages: result.num_pages };
+      currentPage.value = page;
+      let allEvents = page === 1
+        ? result.results
+        : mergeLinkEvents(linkEventList.value, result.results);
+      if (distinctEventDataKeyArr.value.length) {
+        // 根据指定字段组合进行去重（包含关系）
+        allEvents = allEvents.filter((event, index, self) => {
+          // 根据 distinctEventDataKeyArr 中的字段生成当前事件的字段值数组
+          const currentValues = distinctEventDataKeyArr.value.map(key => event[key as keyof EventModel] || event.event_data?.[key] || '');
+
+          // 查找第一个具有包含关系的事件索引
+          const firstIndex = self.findIndex((e) => {
+            const eValues = distinctEventDataKeyArr.value.map(key => e[key as keyof EventModel] || e.event_data?.[key] || '');
+            // 检查所有字段值都完全相同（转换为字符串比较）
+            return currentValues.every((currentValue, i) => {
+              // 将值转换为字符串进行比较，处理各种特殊类型
+              const currentStr = convertToString(currentValue);
+              const eValueStr = convertToString(eValues[i]);
+              return currentStr === eValueStr;
+            });
+          });
+
+          // 只保留第一次出现的事件（去重）
+          return index === firstIndex;
+        });
+      }
+      linkEventList.value = mergeUnsyncedEvents(pending, allEvents);
+      updateNewEvents();
+      polling = pending.length > 0 || newIndex.value.length > 0;
+      if (polling) {
+        scheduleNewEventPoll();
+      } else if (wasPolling) {
+        emits('updatedData');
+      }
+    } catch {
+      // 请求层负责报错。保留已渲染的内容，不能把失败视为同步完成。
+      if (isCurrent() && polling) {
+        scheduleNewEventPoll();
+      }
+    } finally {
+      if (isCurrent()) {
         isLoadingMore.value = false;
-
-        // 如果是第一页，重置新事件索引；保留当前列表避免弹层闪闭
-        if (currentPage.value === 1) {
-          newIndex.value = [];
-        }
-
-        nextTick(() => {
-          const wasPollingNewEvents = Boolean(timeout) || activeStatus.value === 'new';
-
-          if (linkEventData.value.results.length) {
-            activeStatus.value = '';
-            // 触底加载时追加数据，首次加载时替换数据
-            let allEvents = currentPage.value === 1
-              ? linkEventData.value.results
-              : mergeLinkEvents(linkEventList.value, linkEventData.value.results);
-            if (distinctEventDataKeyArr.value.length) {
-              // 根据指定字段组合进行去重（包含关系）
-              allEvents = allEvents.filter((event, index, self) => {
-                // 根据 distinctEventDataKeyArr 中的字段生成当前事件的字段值数组
-                const currentValues = distinctEventDataKeyArr.value.map(key => event[key as keyof EventModel] || event.event_data?.[key] || '');
-
-                // 查找第一个具有包含关系的事件索引
-                const firstIndex = self.findIndex((e) => {
-                  const eValues = distinctEventDataKeyArr.value.map(key => e[key as keyof EventModel] || e.event_data?.[key] || '');
-                  // 检查所有字段值都完全相同（转换为字符串比较）
-                  return currentValues.every((currentValue, i) => {
-                    // 将值转换为字符串进行比较，处理各种特殊类型
-                    const currentStr = convertToString(currentValue);
-                    const eValueStr = convertToString(eValues[i]);
-                    return currentStr === eValueStr;
-                  });
-                });
-
-                // 只保留第一次出现的事件（去重）
-                return index === firstIndex;
-              });
-            }
-            linkEventList.value = allEvents;
-          }
-          if (addEventData.value.unsynced_events?.length > 0) {
-            linkEventList.value = mergeUnsyncedEvents(
-              addEventData.value.unsynced_events,
-              linkEventList.value,
-            );
-            activeStatus.value = linkEventList.value[0]?.status || '';
-          }
-
-          newIndex.value = linkEventList.value.map((item, index) => {
-            if (item.status === 'new') {
-              return index;
-            }
-            return -1;
-          }).filter(item => item !== -1);
-
-          if (linkEventList.value.some(item => item.status === 'new')) {
-            // 仍有未同步事件，继续轮询（先清旧定时器，避免叠加）
-            activeStatus.value = 'new';
-            scheduleNewEventPoll();
-          } else {
-            // 同步完成，停止轮询；仅在此前处于轮询态时通知父组件刷新一次
-            clearRefreshTimeout();
-            activeStatus.value = '';
-            if (wasPollingNewEvents) {
-              emits('updatedData');
-            }
-          }
-          // 默认获取第一个
-          [eventItem.value] = linkEventList.value;
-          // 列表写入后再结束加载，避免加载动画和空态同时出现
-          hasLoadedData.value = true;
-          loading.value = false;
-        });
-      })
-        .catch(() => {
-          loading.value = false;
-        });
-    },
-  });
+        hasLoadedData.value = true;
+        loading.value = false;
+      }
+    }
+  };
 
   const hasMoreTimelineEvents = computed(() => {
     const { total, num_pages: numPages } = linkEventData.value;
@@ -1032,57 +1016,16 @@
     return true;
   });
 
-  // 执行定时器刷新列表
-  const buildLinkEventFetchParams = (page = 1) => ({
-    start_time: props.data.event_time,
-    end_time: props.data.event_end_time,
-    risk_id: props.data.risk_id,
-    page,
-    page_size: 50,
-    scope_id: props.data.scene_id,
-    scope_type: 'scene',
-  });
-
-  const applyUnsyncedEvents = () => {
-    if (!(addEventData.value.unsynced_events?.length > 0)) {
-      return;
-    }
-    linkEventList.value = mergeUnsyncedEvents(
-      addEventData.value.unsynced_events,
-      linkEventList.value,
-    );
-    activeStatus.value = linkEventList.value[0]?.status || '';
-    [eventItem.value] = linkEventList.value;
-    hasLoadedData.value = true;
-    newIndex.value = linkEventList.value.map((item, index) => {
-      if (item.status === 'new') {
-        return index;
-      }
-      return -1;
-    }).filter(item => item !== -1);
-    if (linkEventList.value.some(item => item.status === 'new')) {
-      activeStatus.value = 'new';
-      scheduleNewEventPoll();
-    }
+  const updateNewEvents = () => {
+    newIndex.value = linkEventList.value.map((item, index) => (item.status === 'new' ? index : -1))
+      .filter(index => index !== -1);
+    activeStatus.value = newIndex.value.length ? 'new' : '';
+    eventItem.value = linkEventList.value[0] || new EventModel();
   };
 
-  /** 刷新关联事件列表（添加事件 / 创建报告后由父组件或内部成功回调调用） */
   const refreshLinkEvents = async () => {
-    if (!props.data.risk_id) {
-      return;
-    }
-    currentPage.value = 1;
     active.value = 0;
-    // 不开关外层 bk-loading：父级详情刷新时常并发，避免出现双 loading
-    try {
-      await getAddEventList({
-        id: props.data.risk_id,
-      });
-      applyUnsyncedEvents();
-      await fetchLinkEvent(buildLinkEventFetchParams(1));
-    } finally {
-      hasLoadedData.value = true;
-    }
+    await fetchLinkEvent(1);
   };
 
   const timeoutRefresh = () => {
@@ -1093,8 +1036,7 @@
       return;
     }
     isLoadingMore.value = true;
-    currentPage.value += 1;
-    fetchLinkEvent(buildLinkEventFetchParams(currentPage.value));
+    fetchLinkEvent(currentPage.value + 1);
   };
 
   const handlerSelectByIndex = (index: number) => {
@@ -1204,15 +1146,8 @@
   // 添加事件成功
   const handleAddSuccess = () => {
     active.value = 0;
-    // 先本地刷新列表；父级 updatedData 会再拉风险详情（不要在子级再开 loading，避免双转圈）
-    refreshLinkEvents().then(() => {
-      if (
-        linkEventList.value.length === 0
-        || linkEventList.value.some(item => item.status === 'new')
-      ) {
-        scheduleNewEventPoll();
-      }
-    });
+    polling = true;
+    refreshLinkEvents();
     emits('updatedData');
   };
   // 防抖处理
@@ -1225,17 +1160,15 @@
         clearTimeout(fetchTimeout);
       }
 
-      fetchTimeout = setTimeout(() => {
-        fetchLinkEvent({
-          start_time: data.event_time,
-          end_time: data.event_end_time,
-          risk_id: data.risk_id,
-          page: currentPage.value,
-          page_size: 50,
-          scope_id: props.data.scene_id,
-          scope_type: 'scene',
-        });
-      }, 100); // 100ms 防抖延迟
+      requestSeq += 1;
+      clearRefreshTimeout();
+      polling = false;
+      linkEventList.value = [];
+      linkEventData.value = { total: 0, num_pages: 0 };
+      currentPage.value = 1;
+      active.value = 0;
+      updateNewEvents();
+      fetchTimeout = setTimeout(() => fetchLinkEvent(1), 100);
     }
   }, {
     immediate: true,
@@ -1268,6 +1201,7 @@
   });
 
   onBeforeUnmount(() => {
+    disposed = true;
     if (fetchTimeout) {
       clearTimeout(fetchTimeout);
     }
