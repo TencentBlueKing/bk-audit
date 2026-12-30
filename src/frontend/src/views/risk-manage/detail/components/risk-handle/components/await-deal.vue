@@ -338,7 +338,7 @@
     const list = Array.isArray(memberVariableSource.value) ? memberVariableSource.value : [];
     return list.map((item: { value?: string; label?: string }) => ({
       id: String(item.value || ''),
-      name: `${item.value}(${item.label})`,
+      name: String(item.label || item.value || ''),
     })).filter(item => item.id);
   });
 

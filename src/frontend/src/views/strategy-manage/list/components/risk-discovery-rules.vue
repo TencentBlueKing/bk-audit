@@ -75,34 +75,6 @@
                 </span>
               </div>
             </template>
-            <div class="rule-field-row">
-              <span class="rule-field-label">{{ t('风险单处理人') }}：</span>
-              <div class="rule-field-value notice-group-tags">
-                <template v-if="rule.processorTags.length">
-                  <bk-tag
-                    v-for="item in rule.processorTags"
-                    :key="`processor-${item.id}`"
-                    class="notice-group-tag">
-                    {{ item.name }}
-                  </bk-tag>
-                </template>
-                <span v-else>--</span>
-              </div>
-            </div>
-            <div class="rule-field-row">
-              <span class="rule-field-label">{{ t('关注人') }}：</span>
-              <div class="rule-field-value notice-group-tags">
-                <template v-if="rule.followerTags.length">
-                  <bk-tag
-                    v-for="item in rule.followerTags"
-                    :key="`follower-${item.id}`"
-                    class="notice-group-tag">
-                    {{ item.name }}
-                  </bk-tag>
-                </template>
-                <span v-else>--</span>
-              </div>
-            </div>
           </template>
         </div>
       </div>
@@ -135,7 +107,6 @@
     type NoticeGroupOption,
     readRuleDeadline,
     resolveNoticeGroupTags,
-    toNoticeGroupIds,
     useStrategyDetailRules,
   } from './use-strategy-detail-rules';
 
@@ -179,14 +150,10 @@
   const pickDispatchNotice = (rule?: Record<string, any>) => {
     if (!rule) {
       return {
-        processor: [] as Array<string | number>,
-        follower: [] as Array<string | number>,
         deadline: emptyDeadline(),
       };
     }
     return {
-      processor: toNoticeGroupIds(rule.processor ?? rule.processors),
-      follower: toNoticeGroupIds(rule.follower ?? rule.notice_users),
       deadline: readRuleDeadline({ deadline: fromDeadlineAndTemplate(rule) }, t),
     };
   };
@@ -244,16 +211,10 @@
     return Array.from(map.values());
   });
 
-  const displayRulesWithTags = computed(() => displayRules.value.map((rule) => {
-    const processor = sceneDispatchNotice.value?.processor ?? rule.processor;
-    const follower = sceneDispatchNotice.value?.follower ?? rule.follower;
-    return {
-      ...rule,
-      deadline: sceneDispatchNotice.value?.deadline ?? rule.deadline,
-      processorTags: resolveNoticeGroupTags(processor, noticeGroupList.value),
-      followerTags: resolveNoticeGroupTags(follower, noticeGroupList.value),
-    };
-  }));
+  const displayRulesWithTags = computed(() => displayRules.value.map(rule => ({
+    ...rule,
+    deadline: sceneDispatchNotice.value?.deadline ?? rule.deadline,
+  })));
 
   const upgradeNoticeText = (rule: { deadline: { upgradeLead: string; upgradeGroupIds: Array<string | number> } }) => {
     const names = resolveNoticeGroupTags(rule.deadline.upgradeGroupIds, noticeGroupList.value)
@@ -357,16 +318,6 @@
     white-space: pre-line;
     word-break: normal;
     overflow-wrap: break-word;
-  }
-
-  .notice-group-tags {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-  }
-
-  .notice-group-tag {
-    margin: 0 var(--bk-theme-space-4) var(--bk-theme-space-4) 0;
   }
 
   .risk-level-tag {

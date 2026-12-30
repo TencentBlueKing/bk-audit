@@ -15,6 +15,13 @@
   to the current version of the project delivered to anyone in the future.
 */
 
+export interface VariableAggregationOption {
+  id: string;
+  name: string;
+  token: string;
+  sample: string;
+}
+
 export interface VariableItem {
   token: string;
   label: string;
@@ -22,6 +29,8 @@ export interface VariableItem {
   insertText: string;
   /** 有值时，聚合选项按 supported_field_types 过滤 */
   fieldType?: string;
+  /** 通知模板事件字段：该字段在变量接口中返回的聚合项 */
+  aggregations?: VariableAggregationOption[];
   /**
    * 值展示开关。未设置时继承分组。
    * 关闭时不展示 sample，也不出现空值占位。

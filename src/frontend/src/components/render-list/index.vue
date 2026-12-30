@@ -824,8 +824,6 @@
       }
       if (recordParams) {
         pagination.current = normalizePage(recordParams.page);
-      } else {
-        isUserSelectedPageSize.value = false;
       }
       applyHeightBasedPageSize();
       isLoading.value = true;

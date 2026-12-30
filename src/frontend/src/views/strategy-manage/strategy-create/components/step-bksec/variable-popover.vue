@@ -70,14 +70,13 @@
             placement="top" />
           <show-tooltips-text
             class="bksec-var-token"
-            :data="item.insertText"
+            :data="displayToken(item)"
             :line="1"
             placement="top" />
         </span>
         <div
           v-if="showAggregateColumn"
           class="bksec-var-aggregate"
-          :class="{ 'is-collect': collectOn(item) }"
           @click="guardAggregateEvent($event, item)"
           @mousedown="guardAggregateEvent($event, item)">
           <bk-select
@@ -97,20 +96,6 @@
               :key="option.id"
               :name="aggregateOptionName(option)" />
           </bk-select>
-          <bk-select
-            v-if="collectOn(item)"
-            class="bksec-var-delimiter-select"
-            :clearable="false"
-            data-testid="bksec-variable-delimiter"
-            :filterable="false"
-            :model-value="selectedDelimiter(item)"
-            :popover-options="aggregatePopoverOptions"
-            size="small"
-            @change="setDelimiter(item, $event)">
-            <bk-option
-              :id="NOTICE_COLLECT_DELIMITER.id"
-              :name="t(NOTICE_COLLECT_DELIMITER.name)" />
-          </bk-select>
         </div>
         <span
           v-if="showSampleColumn"
@@ -118,7 +103,7 @@
           :data-testid="sampleOn(item) ? 'bksec-variable-sample' : undefined">
           <show-tooltips-text
             v-if="sampleOn(item)"
-            :data="displaySample(item.sample)"
+            :data="displayItemSample(item)"
             :line="1"
             placement="top" />
         </span>
@@ -138,16 +123,13 @@
   import ShowTooltipsText from '@/components/show-tooltips-text/index.vue';
 
   import {
-    NOTICE_COLLECT_DELIMITER,
     defaultNoticeAggregationId,
-    insertNoticeEventAggregate,
-    noticeAggregationOptions,
-    type NoticeAggregateOption,
-  } from '@/components/notification-template/cite-aggregate';
-  import { noticeEventFieldName } from '@/components/notification-template/cite-variables';
+    noticeVariableInsertText,
+  } from '@/components/notification-template/cite-variables';
 
   import {
     type AggregationFunctionOption,
+    type VariableAggregationOption,
     type VariableGroup,
     type VariableItem,
     aggregationOptionsForField,
@@ -194,7 +176,6 @@
   const keyword = ref('');
   const activeKey = ref<VariableGroup['key']>('risk');
   const aggregateSelections = ref<Record<string, string>>({});
-  const delimiterSelections = ref<Record<string, string>>({});
   const aggregatePopoverOptions = { boundary: 'parent' };
 
   const {
@@ -207,7 +188,12 @@
   );
 
   const matchItem = (item: VariableGroup['items'][number], rule: RegExp) => (
-    rule.test(item.label) || rule.test(item.token) || rule.test(item.insertText)
+    rule.test(item.label)
+    || rule.test(item.token)
+    || rule.test(item.insertText)
+    || (item.aggregations || []).some(option => (
+      rule.test(option.id) || rule.test(option.name) || rule.test(option.token)
+    ))
   );
 
   const filteredGroups = computed(() => {
@@ -244,19 +230,20 @@
   ));
   const aggregationOptions = (item: VariableItem) => (
     noticeAggregation.value
-      ? noticeAggregationOptions(item.fieldType, eventFieldName(item))
+      ? (item.aggregations || [])
       : aggregationOptionsForField(aggregationList.value, item.fieldType)
   );
-  const aggregateOptionName = (option: AggregationFunctionOption | NoticeAggregateOption) => (
-    noticeAggregation.value ? t(option.name) : `${option.name}(${option.id})`
+  const aggregateOptionName = (option: AggregationFunctionOption | VariableAggregationOption) => (
+    noticeAggregation.value ? option.name : `${option.name}(${option.id})`
   );
-  const eventFieldName = (item: VariableItem) => noticeEventFieldName(item.token);
   const selectionKey = (item: VariableItem) => `${activeKey.value}:${item.token}`;
   const selectedAggregate = (item: VariableItem) => {
     const options = aggregationOptions(item);
     const saved = aggregateSelections.value[selectionKey(item)];
     if (saved && options.some(option => option.id === saved)) return saved;
-    return noticeAggregation.value ? defaultNoticeAggregationId() : defaultAggregationId(options);
+    return noticeAggregation.value
+      ? defaultNoticeAggregationId(options.map(option => option.id))
+      : defaultAggregationId(options);
   };
   const setAggregate = (item: VariableItem, value: unknown) => {
     const id = typeof value === 'string' || typeof value === 'number' ? String(value) : '';
@@ -266,33 +253,26 @@
       [selectionKey(item)]: id,
     };
   };
-  const collectOn = (item: VariableItem) => (
-    noticeAggregation.value && aggregateOn(item) && selectedAggregate(item) === 'collect'
+  const selectedNoticeAggregation = (item: VariableItem) => (
+    (item.aggregations || []).find(option => option.id === selectedAggregate(item))
   );
-  const selectedDelimiter = (item: VariableItem) => (
-    delimiterSelections.value[selectionKey(item)] || NOTICE_COLLECT_DELIMITER.id
-  );
-  const setDelimiter = (item: VariableItem, value: unknown) => {
-    const id = typeof value === 'string' || typeof value === 'number' ? String(value) : '';
-    if (!id) return;
-    delimiterSelections.value = {
-      ...delimiterSelections.value,
-      [selectionKey(item)]: id,
-    };
+  const displayItemSample = (item: VariableItem) => {
+    if (noticeAggregation.value && aggregateOn(item)) {
+      return displaySample(selectedNoticeAggregation(item)?.sample ?? item.sample);
+    }
+    return displaySample(item.sample);
   };
   const resolveInsert = (item: VariableItem) => {
     if (!aggregateOn(item)) return item.insertText;
     if (noticeAggregation.value) {
-      return insertNoticeEventAggregate(
-        item.insertText,
-        selectedAggregate(item),
-        item.fieldType,
-        eventFieldName(item),
-        selectedDelimiter(item),
-      );
+      const option = selectedNoticeAggregation(item);
+      return option ? noticeVariableInsertText(option.token) : item.insertText;
     }
     return insertTextWithAggregate(item.insertText, selectedAggregate(item));
   };
+  const displayToken = (item: VariableItem) => (
+    noticeAggregation.value ? item.insertText : resolveInsert(item)
+  );
   const guardAggregateEvent = (event: MouseEvent, item: VariableItem) => {
     if (!aggregateOn(item)) return;
     event.stopPropagation();
@@ -353,14 +333,15 @@
 .bksec-var-panel.is-single-line.has-aggregate .bksec-var-row {
   display: grid;
   grid-column: auto;
-  grid-template-columns: 205px 146px 46px 122px minmax(0, 1fr);
+  grid-template-columns: 240px 146px 122px minmax(0, 1fr);
   width: 100%;
   padding: 0;
-  gap: 0;
+  column-gap: var(--bk-theme-space-8);
+  row-gap: 0;
 }
 
 .bksec-var-panel.is-single-line.has-aggregate .bksec-var-sample {
-  grid-column: 4;
+  grid-column: 3;
 }
 
 .bksec-var-panel.is-single-line.has-sample .bksec-var-insert,
@@ -370,7 +351,7 @@
 }
 
 .bksec-var-panel.is-single-line.has-aggregate .bksec-var-insert {
-  grid-column: 5;
+  grid-column: 4;
 }
 
 .bksec-var-panel.is-single-line.has-sample .bksec-var-name,
@@ -588,22 +569,8 @@
   gap: var(--bk-theme-space-6);
 }
 
-.bksec-var-aggregate-select,
-.bksec-var-delimiter-select {
+.bksec-var-aggregate-select {
   width: 100%;
-}
-
-.bksec-var-aggregate.is-collect .bksec-var-aggregate-select {
-  width: 84px;
-}
-
-.bksec-var-aggregate.is-collect .bksec-var-delimiter-select {
-  width: 56px;
-}
-
-.bksec-var-aggregate.is-collect :deep(.bk-input--text) {
-  padding-left: var(--bk-theme-space-4);
-  padding-right: calc(var(--bk-theme-space-16) + var(--bk-theme-space-4));
 }
 
 .bksec-var-aggregate :deep(.bk-input),
