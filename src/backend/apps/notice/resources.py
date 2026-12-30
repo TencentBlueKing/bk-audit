@@ -87,7 +87,6 @@ from apps.notice.template_engine import (
     save_platform_template,
 )
 from apps.notice.utils import (
-    encrypt_bot_key,
     get_group_references,
     get_group_references_map,
     get_scene_referenced_strategies,
@@ -108,7 +107,7 @@ def _ensure_wecom_group_bot_keys(wecom_groups):
     """校验并补齐企业微信群机器人 Key：空 Key 回退到默认官方机器人，仍为空才拒绝。
 
     与测试发送共用 resolve_wecom_bot_key 的默认凭证解析，保证「可测试即可保存」。
-    解析出的明文 Key 统一加密后写回，落库不含平台明文密钥。
+    解析出的机器人 Key 明文写回落库。
     """
     for item in wecom_groups or []:
         if not isinstance(item, dict):
@@ -118,7 +117,7 @@ def _ensure_wecom_group_bot_keys(wecom_groups):
             bot_key = resolve_wecom_bot_key("")
         if not bot_key:
             raise ValidationError({"wecom_groups": "企业微信群机器人 Key 不能为空"})
-        item["bot_key"] = encrypt_bot_key(bot_key)
+        item["bot_key"] = bot_key
 
 
 class NoticeMeta(AuditMixinResource, abc.ABC):
@@ -396,7 +395,7 @@ class UpdateNoticeGroup(NoticeMeta):
                 if not item.get("bot_key"):
                     old_bot_key = existing_bot_keys.get(item.get("chat_id"))
                     if old_bot_key:
-                        item["bot_key"] = encrypt_bot_key(old_bot_key)
+                        item["bot_key"] = old_bot_key
                 merged_wecom_groups.append(item)
             _ensure_wecom_group_bot_keys(merged_wecom_groups)
             validate_wecom_group_unique(merged_wecom_groups)
@@ -690,7 +689,7 @@ class SendTestPlatformTemplate(NoticeMeta):
                 bot_key = resolve_wecom_bot_key(item.get("bot_key"))
                 if not bot_key:
                     raise ValidationError({"wecom_groups": "企业微信群机器人 Key 不能为空"})
-                receivers.append({"chat_id": str(item["chat_id"]), "bot_key": encrypt_bot_key(bot_key)})
+                receivers.append({"chat_id": str(item["chat_id"]), "bot_key": bot_key})
             receivers_values = [item["chat_id"] for item in receivers]
             preview_channel = TemplateChannel.RTX.value
         else:

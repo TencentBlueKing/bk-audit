@@ -160,7 +160,6 @@ class RiskFlowBaseHandler:
     allowed_status = []
     # 自动流转 dispatcher 的匹配状态；与 allowed_status 分开，避免手动操作状态被自动调度。
     flow_statuses = ()
-    enable_notice = True
 
     @classmethod
     def match(cls, risk: Risk) -> bool:
@@ -447,9 +446,25 @@ class RiskFlowBaseHandler:
         return ["processor", "follower"]
 
     def get_notice_event_type(self) -> Optional[str]:
-        """按 handler 类别映射业务事件类型；无对应事件返回 None。"""
+        """按 handler 类别映射业务事件类型；无对应事件返回 None。
+
+        落点门控：处理类事件（risk_process）的语义是"风险需要人处理"，
+        仅在本次流转实际落点为待处理时发送。套餐轮询/审批轮询等状态刷新流转
+        （update_status 幂等回写当前状态）同样适用，避免处理中/审批中的单重复提醒。
+        """
         name = self.__class__.__name__
         if name in ("NewRisk", "ReOpen", "ReOpenMisReport", "TransOperator"):
+            if name in ("NewRisk", "ReOpenMisReport") and not self._enters_await_process():
+                # 有处理套餐：NewRisk 流向审批中/自动处理，无人工处理动作，不发风险处理通知；
+                # 由 AutoProcess/ForApprove 在实际转待处理（失败/拒绝）时补发。
+                return None
+            return EventType.RISK_PROCESS.value
+        if name in ("ForApprove", "AutoProcess", "OperateFailed"):
+            # 审批拒绝、套餐失败（或成功不自动关单）、流转异常均落点待处理，需补发风险处理通知；
+            # 审批轮询中、套餐执行中不发（OperateFailed 落点恒为待处理）。
+            # 落点待处理后同一节点被重复推进的幂等风险由 risk_process 幂等键（含本次节点 ID）兜底。
+            if not self._enters_await_process():
+                return None
             return EventType.RISK_PROCESS.value
         if name in ("CloseRisk", "MisReport", "ConfirmAsMisReport"):
             # 仅 manual_close / misreport 发通知；auto_close / whitelist_close 只停计时
@@ -458,8 +473,19 @@ class RiskFlowBaseHandler:
             return EventType.CLOSE_MISREPORT.value
         return None
 
+    def _enters_await_process(self) -> bool:
+        """本次流转（update_status 后）风险是否处于待处理状态。"""
+
+        return self.risk.status == RiskStatus.AWAIT_PROCESS
+
     def get_notice_source_id(self) -> Optional[str]:
-        return None
+        """risk_process / package_failed 的幂等来源：本次流转节点 ID。
+
+        幂等键按事件类型分桶（见 send_service._build_emit_dedup_key），同一 cycle 内
+        建单提醒与套餐失败/审批拒绝的落点补发来源不同，互不吞没；其余事件类型不消费该值。
+        """
+        last = self.risk.last_history
+        return str(last.id) if last else None
 
     def pre_check(self, *args, **kwargs) -> None:
         """
@@ -735,7 +761,6 @@ class CloseRisk(RiskFlowBaseHandler):
     """
 
     name = gettext_lazy("关单")
-    enable_notice = False
 
     def pre_check(self, *args, **kwargs) -> None:
 
@@ -1576,7 +1601,6 @@ class MisReport(RiskFlowBaseHandler):
     """
 
     name = gettext_lazy("误报")
-    enable_notice = False
 
     def pre_check(self, *args, **kwargs) -> None:
         if self.risk.status == RiskStatus.PENDING_CONFIRM:
@@ -1656,7 +1680,6 @@ class CustomProcess(RiskFlowBaseHandler):
     """
 
     name = gettext_lazy("人工处理")
-    enable_notice = False
 
     def process(self, *args, **kwargs) -> dict:
         return {}
@@ -1677,7 +1700,6 @@ class RiskExperienceRecord(CustomProcess):
     """
 
     name = gettext_lazy("风险处理经验")
-    enable_notice = False
     # 每次保存都是一次独立留痕，不做历史去重
     allow_duplicate_history = True
 
@@ -1697,7 +1719,6 @@ class TransOperator(CustomProcess):
     """
 
     name = gettext_lazy("转单")
-    enable_notice = True
 
     def process(self, **kwargs) -> dict:
         return {}
@@ -1715,11 +1736,6 @@ class TransOperator(CustomProcess):
         self.risk.status = RiskStatus.AWAIT_PROCESS
         self.risk.save(update_fields=["status"])
 
-    def get_notice_source_id(self) -> Optional[str]:
-        """转单为可重复事件，用本次流转节点 ID 作为幂等来源。"""
-        last = self.risk.last_history
-        return str(last.id) if last else None
-
 
 class OperateFailed(RiskFlowBaseHandler):
     """
@@ -1727,7 +1743,6 @@ class OperateFailed(RiskFlowBaseHandler):
     """
 
     name = gettext_lazy("自动处理异常")
-    enable_notice = False
 
     def process(self, description: str, *args, **kwargs) -> dict:
         return {}
