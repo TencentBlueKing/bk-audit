@@ -2,9 +2,11 @@
 import os
 from unittest import mock
 
+import pytest
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group, Permission
+from django.db import transaction
 from django.test import SimpleTestCase
 
 from apps.meta.models import GlobalMetaConfig
@@ -12,6 +14,8 @@ from apps.notice.constants import ADMIN_NOTICE_GROUP_ID
 from apps.notice.models import NoticeGroup
 from config.default import _resolve_redis_db
 from services.web.risk.constants import SECURITY_PERSON_KEY
+from services.web.scene.constants import DEFAULT_SCENE_NAME
+from services.web.scene.models import Scene
 from services.web.version.models import VersionLog
 from tests.base import FastTransactionTestCase, TestCase
 
@@ -62,6 +66,7 @@ class FastFlushSeedTests(FastTransactionTestCase):
         version.save(update_fields=["content"])
         NoticeGroup._objects.filter(group_id=ADMIN_NOTICE_GROUP_ID).update(group_name="fast-flush-sentinel")
         NoticeGroup.objects.create(group_name="fast-flush-extra-notice", group_member=["admin"], notice_config=[])
+        Scene.objects.filter(name=DEFAULT_SCENE_NAME).update(name="fast-flush-sentinel")
         GlobalMetaConfig.objects.filter(config_key=SECURITY_PERSON_KEY).delete()
         Group.objects.create(name="fast-flush-not-a-seed")
 
@@ -74,6 +79,18 @@ class FastFlushSeedTests(FastTransactionTestCase):
         self.assertEqual(restored_version.content, version_content)
         self.assertEqual(restored_notice.group_name, notice_name)
         self.assertTrue(GlobalMetaConfig.objects.filter(config_key=SECURITY_PERSON_KEY).exists())
+        self.assertTrue(Scene.objects.filter(name=DEFAULT_SCENE_NAME).exists())
         self.assertFalse(Permission.objects.filter(codename="fast_flush_sentinel").exists())
         self.assertFalse(NoticeGroup._objects.filter(group_name="fast-flush-extra-notice").exists())
         self.assertFalse(Group.objects.filter(name="fast-flush-not-a-seed").exists())
+
+
+# 两轮复用同一组名，验证上一轮提交的业务数据已清除、迁移种子已恢复。
+@pytest.mark.parametrize("_run", [1, 2])
+def test_fast_transactional_db_isolates_commits(fast_transactional_db, _run):
+    assert transaction.get_autocommit()
+    assert GlobalMetaConfig.objects.filter(config_key=SECURITY_PERSON_KEY).exists()
+    assert Scene.objects.filter(name=DEFAULT_SCENE_NAME).exists()
+    assert not Group.objects.filter(name="fixture-transient-group").exists()
+    Group.objects.create(name="fixture-transient-group")
+    GlobalMetaConfig.objects.filter(config_key=SECURITY_PERSON_KEY).delete()

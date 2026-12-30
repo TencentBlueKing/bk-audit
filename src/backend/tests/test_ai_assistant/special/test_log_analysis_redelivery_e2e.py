@@ -13,7 +13,7 @@ from tests.test_ai_assistant.special.process_worker import (
     running_worker_process,
 )
 
-pytestmark = pytest.mark.django_db(transaction=True, reset_sequences=True)
+pytestmark = pytest.mark.django_db(transaction=True, reset_sequences=True, available_apps=["services.web.ai_assistant"])
 
 
 def test_log_analysis_sigkill_redelivers_production_task(log_analysis_redelivery_stack):

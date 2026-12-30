@@ -9,7 +9,7 @@ from bk_resource.exceptions import APIRequestError
 from django.conf import settings
 from django.core.management.base import CommandError
 from django.db import connection
-from django.test import SimpleTestCase, TransactionTestCase, override_settings
+from django.test import SimpleTestCase, override_settings
 
 from api.bk_base_v4.default import BkBaseV4Resource
 from apps.exceptions import SnapshotPreparingException
@@ -821,7 +821,7 @@ class SnapshotCleanProvisionTests(SnapshotCleanProvisionFixture, FastTransaction
 @override_settings(
     BKBASE_API_VERSION="v4", BKBASE_V4_TENANT="default", BKBASE_V4_NAMESPACE="project_a", HIGH_RISK_PORTS=[]
 )
-class SnapshotDeployDiagnosisTests(SnapshotCleanProvisionFixture, TransactionTestCase):
+class SnapshotDeployDiagnosisTests(SnapshotCleanProvisionFixture, FastTransactionTestCase):
     reset_sequences = True
     resource_type_id = ResourceEnum.RISK.id
     raw_data_id = 524293

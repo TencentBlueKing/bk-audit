@@ -28,17 +28,18 @@ SPECIAL_TASK_POSTRUN_ENV = "BKAPP_AI_ASSISTANT_SPECIAL_TASK_POSTRUN"
 LOG_ANALYSIS_TASK_NAME = "ai_assistant.execute_log_analysis"
 
 
-def _bind_test_database() -> None:
-    """让独立 Worker 使用 pytest 已创建的 MySQL 测试库。"""
+def _bind_test_resources() -> None:
+    """独立 Worker 继承 pytest 环境，需要显式切换到测试 RabbitMQ 和测试库。"""
 
     database_name = os.environ.get(TEST_DATABASE_ENV)
     if not database_name:
         return
+    celery_app.conf.broker_url = settings.CELERY_TEST_BROKER_URL
     settings.DATABASES["default"]["NAME"] = database_name
     connections.close_all()
 
 
-_bind_test_database()
+_bind_test_resources()
 
 
 def process_task_postrun_key(task_id: str) -> str:

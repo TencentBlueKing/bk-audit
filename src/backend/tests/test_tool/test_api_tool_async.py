@@ -449,7 +449,7 @@ def test_default_poll_result_preserves_complete_json(async_tool):
 
 
 @pytest.mark.special
-@pytest.mark.django_db(transaction=True, available_apps=["services.web.scene", "services.web.tool"])
+@pytest.mark.usefixtures("fast_transactional_db")
 @pytest.mark.parametrize(
     "interruption",
     [None, "task_soft_timeout", "result_interrupted"],

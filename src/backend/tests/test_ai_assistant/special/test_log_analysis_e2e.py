@@ -25,7 +25,7 @@ from tests.test_ai_assistant.special.process_worker import (
 )
 from tests.test_ai_assistant.stream_cleanup import delete_attachment_stream_keys
 
-pytestmark = pytest.mark.django_db(transaction=True, reset_sequences=True)
+pytestmark = pytest.mark.django_db(transaction=True, reset_sequences=True, available_apps=["services.web.ai_assistant"])
 
 
 @pytest.mark.parametrize("log_analysis_stack", [1], indirect=True)

@@ -7,7 +7,7 @@ from unittest import mock
 
 import requests
 from django.db import connection
-from django.test import TransactionTestCase, override_settings
+from django.test import override_settings
 
 from api.bk_base_v4.default import BkBaseV4Resource, InitDeadlineBeforeSend
 from services.web.bkbase import clean, flow, storage
@@ -28,6 +28,7 @@ from services.web.databus.constants import (
     PluginSceneChoices,
 )
 from services.web.databus.models import CollectorPlugin
+from tests.base import FastTransactionTestCase
 
 _NO_DEFAULT = object()
 
@@ -39,7 +40,7 @@ _NO_DEFAULT = object()
     BKBASE_V4_STREAM_CLUSTER="synthetic_stream",
     DEFAULT_BK_BIZ_ID=1,
 )
-class EventDorisInitializationTests(TransactionTestCase):
+class EventDorisInitializationTests(FastTransactionTestCase):
     def setUp(self):
         self.logical = "1_bklog.events"
         self.rt_ref = {"kind": "ResultTable", "tenant": "tenant_a", "namespace": "inputs", "name": "native_events"}
