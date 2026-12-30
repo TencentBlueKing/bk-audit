@@ -20,7 +20,14 @@ from typing import List, Union
 from pypika.enums import Order
 from pypika.functions import Avg, Cast, Count, Max, Min
 from pypika.queries import QueryBuilder
-from pypika.terms import BasicCriterion, Case, Criterion, EmptyCriterion, Function
+from pypika.terms import (
+    BasicCriterion,
+    Case,
+    Criterion,
+    EmptyCriterion,
+    Function,
+    ValueWrapper,
+)
 
 from apps.meta.utils.fields import COLLECTOR_CONFIG_ID, REPORT_TIME, STANDARD_FIELDS
 from core.constants import OrderTypeChoices
@@ -161,15 +168,30 @@ class DorisQuerySQLBuilder(BaseDorisSQLBuilder):
 
 
 class DorisWatermarkSQLBuilder(BaseDorisSQLBuilder):
-    """整轮一次聚合：窗口内按采集项取最大 bk_receive_time。"""
+    """按模式生成聚合 SQL。"""
 
-    def build_watermark_sql(self, collector_config_ids: List[int]) -> str:
+    WATERMARK_EXPRESSIONS = {
+        "receive_time": lambda field: Max(field),
+        "event_time": lambda field: Max(field),
+        # 路径包成字面量，避免被重复加引号。
+        "process_time": lambda field: Max(
+            Function("UNIX_TIMESTAMP", Function("GET_JSON_STRING", field, ValueWrapper("$.localTime")))
+        ),
+    }
+
+    WATERMARK_FIELDS = {
+        "receive_time": REPORT_TIME.field_name,
+        "process_time": "log",
+        "event_time": "start_time",
+    }
+
+    def build_watermark_sql(self, collector_config_ids: List[int], watermark_type: str) -> str:
         collector_field = self.get_pypika_field(name=COLLECTOR_CONFIG_ID.field_name)
-        receive_field = self.get_pypika_field(name=REPORT_TIME.field_name)
+        field = self.get_pypika_field(name=self.WATERMARK_FIELDS[watermark_type])
         query = self._build_where(self.query)
         if collector_config_ids:
             query = query.where(collector_field.isin(collector_config_ids))
-        query = query.select(collector_field, Max(receive_field).as_("receive_time"))
+        query = query.select(collector_field, self.WATERMARK_EXPRESSIONS[watermark_type](field).as_("watermark"))
         return str(query.groupby(collector_field))
 
 
