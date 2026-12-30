@@ -1,4 +1,7 @@
 # -*- coding: utf-8 -*-
+from types import SimpleNamespace
+from unittest import mock
+
 from django.test import SimpleTestCase
 from iam.eval.constants import KEYWORD_BK_IAM_PATH
 from rest_framework.request import Request
@@ -6,7 +9,10 @@ from rest_framework.test import APIRequestFactory
 
 from apps.notice.models import NoticeGroup
 from apps.notice.resources import GetNoticeCommon
-from apps.notice.views import NoticeGroupsViewSet
+from apps.notice.views import (
+    NoticeGroupsViewSet,
+    PlatformNotificationTemplateVariablesView,
+)
 from apps.permission.handlers.actions import ActionEnum
 from apps.permission.handlers.drf import InstanceActionPermission
 from apps.permission.handlers.resource_types import ResourceEnum
@@ -75,6 +81,35 @@ class TestNoticeGroupViewPermissions(TestCase):
         resources = ResourceEnum.NOTICE_GROUP.batch_create_instance([notice_group.group_id])
 
         self.assertEqual(resources[0][0].attribute[KEYWORD_BK_IAM_PATH], f"/scene,{scene.scene_id}/")
+
+
+class TestPlatformNotificationTemplateVariablesPermissions(SimpleTestCase):
+    def test_normalized_risk_id_is_shared_between_permission_and_resource(self):
+        from services.web.risk.permissions import RiskViewPermission
+
+        risk = SimpleNamespace(risk_id="risk-1", strategy_id=1, scene_id=10)
+        view = PlatformNotificationTemplateVariablesView()
+        view.request = Request(
+            APIRequestFactory().get("/", {"strategy_id": "1", "scene_id": "10", "risk_id": " risk-1 "})
+        )
+
+        def fake_filter(**kwargs):
+            self.assertEqual(kwargs.get("risk_id"), "risk-1")
+            return SimpleNamespace(first=lambda: risk)
+
+        with mock.patch("services.web.risk.models.Risk.objects.filter", side_effect=fake_filter):
+            permissions = view.get_permissions()
+        risk_permissions = [item for item in permissions if isinstance(item, RiskViewPermission)]
+        self.assertEqual(len(risk_permissions), 1)
+        self.assertEqual(risk_permissions[0].get_instance_id(), "risk-1")
+
+        with mock.patch("apps.notice.views.AnyOfPermissions.has_permission", return_value=True), mock.patch(
+            "services.web.risk.permissions.RiskViewPermission.has_permission", return_value=False
+        ):
+            self.assertFalse(all(item.has_permission(view.request, view) for item in permissions))
+        self.assertEqual(view._resolved_template_params["risk_id"], "risk-1")
+        self.assertEqual(view._resolved_template_params["scene_id"], "10")
+        self.assertIs(view._resolved_template_risk, risk)
 
 
 class TestListAllNoticeGroup(TestCase):
