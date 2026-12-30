@@ -31,7 +31,6 @@ from django.db import transaction
 from apps.notice.constants import MsgType
 from apps.notice.feature import is_external_email_enabled, is_wecom_group_enabled
 from apps.notice.models import NoticeGroup
-from apps.notice.utils import decrypt_bot_key
 from core.lock import CacheLock
 
 
@@ -169,7 +168,7 @@ def _record_wecom_group_error(group_id: Any, chat_id: str, message: str) -> None
 
 
 def _normalize_group_target(receiver: Any) -> tuple:
-    """解析并解密企微群接收目标。"""
+    """解析企微群接收目标。"""
     if not isinstance(receiver, dict):
         return "", "", None
     chat_id = str(receiver.get("chat_id") or receiver.get("value") or "")
@@ -177,7 +176,7 @@ def _normalize_group_target(receiver: Any) -> tuple:
     group_id = receiver.get("group_id")
     if not bot_key:
         return chat_id, "", group_id
-    return chat_id, decrypt_bot_key(str(bot_key)), group_id
+    return chat_id, str(bot_key), group_id
 
 
 def _send_wecom_group(receivers: List[Any], body: str) -> ChannelSendResult:

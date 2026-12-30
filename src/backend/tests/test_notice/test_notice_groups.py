@@ -8,7 +8,11 @@ from django.test import SimpleTestCase
 from apps.notice.constants import NoticeChannel
 from apps.notice.models import NoticeGroup
 from apps.notice.parser import IgnoreMemberVariableParser
-from apps.notice.serializers import EditNoticeGroupSerializer, NoticeGroupInfoSerializer
+from apps.notice.serializers import (
+    CreateNoticeGroupRequestSerializer,
+    EditNoticeGroupSerializer,
+    NoticeGroupInfoSerializer,
+)
 from apps.notice.utils import mask_sensitive_data
 from services.web.risk import deadline as deadline_module
 from services.web.risk import tasks as tasks_module
@@ -124,7 +128,7 @@ class NoticeGroupCompatibilityTests(SimpleTestCase):
             )
             self.assertTrue(cleanup.is_valid(), cleanup.errors)
 
-    def test_wecom_group_switch_and_bot_key_encryption(self):
+    def test_wecom_group_switch_and_bot_key_plaintext(self):
         data = {
             "group_name": "synthetic_notice",
             "group_member": ["alice"],
@@ -135,19 +139,18 @@ class NoticeGroupCompatibilityTests(SimpleTestCase):
             serializer = EditNoticeGroupSerializer(data=data)
             self.assertFalse(serializer.is_valid())
             self.assertIn("wecom_groups", serializer.errors)
-        with mock.patch("apps.notice.serializers.is_wecom_group_enabled", return_value=True), mock.patch(
-            "apps.notice.serializers.encrypt_bot_key", return_value="enc:secret"
-        ):
+        with mock.patch("apps.notice.serializers.is_wecom_group_enabled", return_value=True):
             serializer = EditNoticeGroupSerializer(data=data)
             self.assertTrue(serializer.is_valid(), serializer.errors)
-            self.assertEqual(serializer.validated_data["wecom_groups"][0]["bot_key"], "enc:secret")
+            # bot_key 明文存储，序列化器不再加密
+            self.assertEqual(serializer.validated_data["wecom_groups"][0]["bot_key"], "secret")
 
     def test_channel_constraints_by_member_type(self):
         base = {"group_name": "synthetic_notice"}
         with mock.patch("apps.notice.serializers.is_wecom_group_enabled", return_value=True), mock.patch(
             "apps.notice.serializers.is_external_email_enabled", return_value=True
         ):
-            # 含邮箱成员：渠道只能是 mail
+            # 仅含邮箱成员：渠道只能是 mail，不能声明其他个人渠道或绑定企微群
             ok = EditNoticeGroupSerializer(
                 data={
                     **base,
@@ -172,6 +175,32 @@ class NoticeGroupCompatibilityTests(SimpleTestCase):
                 serializer = EditNoticeGroupSerializer(data=payload)
                 self.assertFalse(serializer.is_valid())
                 self.assertIn("notice_config", serializer.errors)
+
+            # 混合成员（邮箱 + 内部用户）：渠道可混合选择，邮箱成员仅在邮件渠道投递
+            mixed = EditNoticeGroupSerializer(
+                data={
+                    **base,
+                    "group_member": [
+                        {"type": "user", "value": "alice"},
+                        {"type": "email", "value": "a@example.com"},
+                    ],
+                    "notice_config": [{"msg_type": "mail"}, {"msg_type": "rtx"}],
+                }
+            )
+            self.assertTrue(mixed.is_valid(), mixed.errors)
+            # 混合成员含内部用户时可绑定企微群
+            mixed_wecom = EditNoticeGroupSerializer(
+                data={
+                    **base,
+                    "group_member": [
+                        {"type": "user", "value": "alice"},
+                        {"type": "email", "value": "a@example.com"},
+                    ],
+                    "notice_config": [{"msg_type": "mail"}, {"msg_type": "wecom_group"}],
+                    "wecom_groups": [{"chat_id": "chat-1", "bot_key": "secret"}],
+                }
+            )
+            self.assertTrue(mixed_wecom.is_valid(), mixed_wecom.errors)
 
             # 非邮箱成员：渠道不限（个人渠道与企微群渠道均可）
             normal = EditNoticeGroupSerializer(
@@ -209,25 +238,48 @@ class NoticeGroupCompatibilityTests(SimpleTestCase):
                 self.assertFalse(serializer.is_valid())
                 self.assertIn(error_field, serializer.errors)
 
-    def test_bot_key_display_permission_and_audit_sanitization(self):
+    def test_create_wecom_group_only_without_group_member(self):
+        # 创建通知组仅绑定企业微信群时，不校验、不要求 group_member
+        payload = {
+            "group_name": "synthetic_notice",
+            "scene_id": 1,
+            "notice_config": [{"msg_type": "wecom_group"}],
+            "wecom_groups": [{"chat_id": "chat-1", "bot_key": "bot-key-1"}],
+        }
+        with mock.patch("apps.notice.serializers.is_wecom_group_enabled", return_value=True), mock.patch(
+            "apps.notice.models.NoticeGroup.objects"
+        ) as objects:
+            objects.filter.return_value.exists.return_value = False
+            create = CreateNoticeGroupRequestSerializer(data=payload)
+            self.assertTrue(create.is_valid(), create.errors)
+            self.assertNotIn("group_member", create.validated_data)
+            # 绑群但未显式声明渠道时，会自动补齐 wecom_group 渠道
+            self.assertIn("wecom_group", {c["msg_type"] for c in create.validated_data["notice_config"]})
+            # 编辑序列化器同样接受缺省成员
+            edit = EditNoticeGroupSerializer(data={k: v for k, v in payload.items() if k != "scene_id"})
+            self.assertTrue(edit.is_valid(), edit.errors)
+
+    def test_bot_key_plaintext_display_and_audit(self):
         group = NoticeGroup(
             group_id=1,
             group_name="group",
             group_member=[],
             notice_config=[],
-            wecom_groups=[{"chat_id": "chat-1", "bot_key": "enc:secret"}],
+            wecom_groups=[{"chat_id": "chat-1", "bot_key": "secret"}],
         )
-        with mock.patch("apps.notice.serializers._can_view_wecom_secret", return_value=True), mock.patch(
-            "apps.notice.serializers.decrypt_bot_key", return_value="secret"
-        ):
-            self.assertEqual(NoticeGroupInfoSerializer(group).data["wecom_groups"][0]["bot_key"], "secret")
-        with mock.patch("apps.notice.serializers._can_view_wecom_secret", return_value=False):
-            self.assertEqual(NoticeGroupInfoSerializer(group).data["wecom_groups"][0]["bot_key"], "******")
+        # bot_key 明文存储、明文回显，不再按权限打码
+        data = NoticeGroupInfoSerializer(group).data
+        self.assertEqual(data["wecom_groups"][0]["bot_key"], "secret")
+        self.assertFalse(data["wecom_groups"][0]["use_default_bot_key"])
 
-        request_data = {"wecom_groups": [{"chat_id": "chat-1", "bot_key": "secret"}]}
+        # bot_key 已移出审计脱敏名单，按原文记录；其它密钥字段仍脱敏
+        request_data = {
+            "wecom_groups": [{"chat_id": "chat-1", "bot_key": "secret"}],
+            "password": "p@ss",
+        }
         masked = mask_sensitive_data(request_data)
-        self.assertEqual(masked["wecom_groups"][0]["bot_key"], "******")
-        self.assertEqual(request_data["wecom_groups"][0]["bot_key"], "secret")
+        self.assertEqual(masked["wecom_groups"][0]["bot_key"], "secret")
+        self.assertEqual(masked["password"], "******")
 
 
 class NoticeConfigValidatorTests(SimpleTestCase):
@@ -448,7 +500,7 @@ class NoticeBatchTests(SimpleTestCase):
                         "group_id": 1,
                         "members": [{"type": "user", "value": "alice"}],
                         "channels": [{"msg_type": "mail"}],
-                        "wecom_groups": [{"chat_id": "chat-1", "bot_key": "enc:xxx"}],
+                        "wecom_groups": [{"chat_id": "chat-1", "bot_key": "bot-key-1"}],
                     }
                 ]
             }
@@ -1012,13 +1064,14 @@ class NoticeLifecycleTests(SimpleTestCase):
             "risk_id": "risk-1",
             "scene_id": 1,
             "is_deleted": False,
-            "status": "await_process",
+            "status": "await_deal",
             "risk_label": "normal",
             "current_operator": ["bob"],
             "operator": ["alice"],
             "confirmer": [],
             "notice_group_snapshot": [],
             "notice_users": ["fan"],
+            "last_history": None,
             "save": mock.Mock(),
             "notice_target_snapshot": {
                 "processor": [
@@ -1063,6 +1116,7 @@ class NoticeLifecycleTests(SimpleTestCase):
         handler._resolve_notice_operators = RiskFlowBaseHandler._resolve_notice_operators.__get__(handler)
         handler.get_notice_roles = RiskFlowBaseHandler.get_notice_roles.__get__(handler)
         handler.get_notice_event_type = RiskFlowBaseHandler.get_notice_event_type.__get__(handler)
+        handler._enters_await_process = RiskFlowBaseHandler._enters_await_process.__get__(handler)
         handler.get_notice_source_id = RiskFlowBaseHandler.get_notice_source_id.__get__(handler)
         return handler
 
@@ -1116,7 +1170,7 @@ class NoticeLifecycleTests(SimpleTestCase):
         emit.assert_not_called()
 
     def test_confirm_event_only_confirmer(self):
-        risk = self._risk(status="await_process", confirmer=["carol"])
+        risk = self._risk(status="await_deal", confirmer=["carol"])
         handler = type("Dummy", (), {"risk": risk})()
         from services.web.risk.handlers.ticket import RiskFlowBaseHandler
 
@@ -1127,6 +1181,70 @@ class NoticeLifecycleTests(SimpleTestCase):
         self.assertEqual(handler.get_notice_roles("risk_process"), ["processor", "follower"])
         self.assertEqual(handler.get_notice_roles("close_misreport"), ["processor", "follower"])
         self.assertEqual(handler.get_notice_roles("package_failed"), ["processor", "follower"])
+
+    def _assert_lifecycle_emit(self, handler, *, emitted, event_type=None):
+        emit = mock.Mock()
+        with mock.patch("apps.notice.send_service.emit_notice_event", emit), mock.patch(
+            "services.web.risk.deadline.start_deadline"
+        ), mock.patch("services.web.risk.deadline.stop_deadline"), mock.patch(
+            "services.web.risk.deadline.get_current_cycle_no", return_value=1
+        ), mock.patch(
+            "services.web.risk.notice_target.is_wecom_group_enabled", return_value=False
+        ), mock.patch(
+            "services.web.risk.notice_target.is_external_email_enabled", return_value=False
+        ):
+            handler.sync_notice_lifecycle()
+        if not emitted:
+            emit.assert_not_called()
+            return
+        self.assertEqual(emit.call_args.kwargs["event_type"], event_type)
+        return emit
+
+    def test_new_risk_emits_only_when_lands_await_process(self):
+        # 无套餐落点待处理：发风险处理通知
+        self._assert_lifecycle_emit(
+            self._make_handler("NewRisk", self._risk(status="await_deal")), emitted=True, event_type="risk_process"
+        )
+        # 有套餐流向自动处理/审批中：无人工处理动作，不发
+        self._assert_lifecycle_emit(
+            self._make_handler("NewRisk", self._risk(status="auto_process", current_operator=[])), emitted=False
+        )
+        self._assert_lifecycle_emit(
+            self._make_handler("NewRisk", self._risk(status="for_approve", current_operator=[])), emitted=False
+        )
+
+    def test_auto_process_landing_await_process_emits_risk_process(self):
+        # 套餐失败/成功不自动关单转待处理：补发风险处理通知，source_id 用本次流转节点做幂等
+        risk = self._risk(status="await_deal", current_operator=["bob"], last_history=SimpleNamespace(id=88))
+        emit = self._assert_lifecycle_emit(
+            self._make_handler("AutoProcess", risk), emitted=True, event_type="risk_process"
+        )
+        self.assertEqual(emit.call_args.kwargs["source_id"], "88")
+        # 套餐执行中（状态刷新轮询）：不发
+        self._assert_lifecycle_emit(
+            self._make_handler("AutoProcess", self._risk(status="auto_process", current_operator=[])), emitted=False
+        )
+
+    def test_for_approve_emits_only_on_reject(self):
+        # 审批通过流转自动处理 / 审批中轮询：不发
+        self._assert_lifecycle_emit(
+            self._make_handler("ForApprove", self._risk(status="auto_process", current_operator=[])), emitted=False
+        )
+        self._assert_lifecycle_emit(
+            self._make_handler("ForApprove", self._risk(status="for_approve", current_operator=[])), emitted=False
+        )
+        # 审批不通过/单据异常落点待处理：发
+        self._assert_lifecycle_emit(
+            self._make_handler("ForApprove", self._risk(status="await_deal")), emitted=True, event_type="risk_process"
+        )
+
+    def test_operate_failed_emits_risk_process(self):
+        # 自动处理异常落点恒为待处理：发风险处理通知
+        self._assert_lifecycle_emit(
+            self._make_handler("OperateFailed", self._risk(status="await_deal")),
+            emitted=True,
+            event_type="risk_process",
+        )
 
 
 class DispatchOneInstanceTests(SimpleTestCase):

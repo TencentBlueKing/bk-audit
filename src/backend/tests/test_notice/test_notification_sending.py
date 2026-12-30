@@ -57,10 +57,9 @@ class ChannelSenderTests(SimpleTestCase):
         self.assertEqual(result.failed_receivers, ["user@example.com"])
 
     def test_wecom_group_registers_once_sends_markdown_and_limits_bytes(self):
-        target = {"group_id": 1, "chat_id": "chat-1", "bot_key": "enc:robot-key"}
+        target = {"group_id": 1, "chat_id": "chat-1", "bot_key": "robot-key"}
         with (
             mock.patch("apps.notice.channel_senders.is_wecom_group_enabled", return_value=True),
-            mock.patch("apps.notice.channel_senders.decrypt_bot_key", return_value="robot-key"),
             mock.patch(
                 "apps.notice.channel_senders.api.bk_cmsi.new_wecom_sender", return_value={"result": True}
             ) as register,

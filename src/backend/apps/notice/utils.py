@@ -97,9 +97,6 @@ def is_email_only_group(group_member: object) -> bool:
     return bool(members) and all(member["type"] == MemberType.EMAIL.value for member in members)
 
 
-BOT_KEY_PREFIX = "enc:"
-
-
 def resolve_wecom_bot_key(value: str = "") -> str:
     """获取企业微信群机器人 Key：优先请求值，否则使用环境变量配置的官方 Key。"""
     from django.conf import settings
@@ -121,28 +118,8 @@ def is_official_bot_key(value: str = "") -> bool:
     return bool(bot_key) and bot_key == official
 
 
-def encrypt_bot_key(value: str) -> str:
-    if not value:
-        return ""
-    if value.startswith(BOT_KEY_PREFIX):
-        return value
-    from apps.bk_crypto.crypto import asymmetric_cipher
-
-    return f"{BOT_KEY_PREFIX}{asymmetric_cipher.encrypt(value)}"
-
-
-def decrypt_bot_key(value: str) -> str:
-    if not value or not isinstance(value, str) or not value.startswith(BOT_KEY_PREFIX):
-        return value or ""
-    from apps.bk_crypto.crypto import asymmetric_cipher
-
-    try:
-        return asymmetric_cipher.decrypt(value[len(BOT_KEY_PREFIX) :])
-    except Exception:
-        return ""
-
-
-SENSITIVE_KEYS = frozenset({"bot_key", "webhook_key", "password", "token"})
+# 审计事件脱敏字段；bot_key 已改为明文存储，不再列入脱敏（回显/审计均按原文）。
+SENSITIVE_KEYS = frozenset({"webhook_key", "password", "token"})
 MASK_VALUE = "******"
 
 

@@ -135,7 +135,7 @@ class EmitNoticeEventTests(SimpleTestCase):
                         {
                             "channel": "wecom_group",
                             "batch_key": "processor",
-                            "receivers": [{"chat_id": "chat-1", "bot_key": "enc:key"}],
+                            "receivers": [{"chat_id": "chat-1", "bot_key": "key-1"}],
                         }
                     ],
                 )

@@ -19,7 +19,6 @@ to the current version of the project delivered to anyone in the future.
 import re
 from typing import List
 
-from blueapps.utils.request_provider import get_local_request
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.utils.translation import gettext, gettext_lazy
 from rest_framework import serializers
@@ -44,16 +43,11 @@ from apps.notice.exceptions import NoticeGroupNameDuplicate
 from apps.notice.feature import is_external_email_enabled, is_wecom_group_enabled
 from apps.notice.models import NoticeGroup, NoticeLogV2
 from apps.notice.utils import (
-    MASK_VALUE,
-    decrypt_bot_key,
-    encrypt_bot_key,
     get_group_references,
+    is_email_only_group,
     is_official_bot_key,
     normalize_group_member,
 )
-from apps.permission.handlers.actions import ActionEnum
-from apps.permission.handlers.resource_types import ResourceEnum
-from apps.permission.handlers.service import PermissionService
 from core.serializers import ChoiceListSerializer
 
 
@@ -74,34 +68,6 @@ class GetMsgTypeResponseSerializer(serializers.Serializer):
         return super().to_internal_value(
             {"id": data.get("type"), "name": data.get("label") or data.get("name"), "icon": data.get("icon")}
         )
-
-
-def _can_view_wecom_secret(instance: NoticeGroup) -> bool:
-    """仅平台管理员或该通知组编辑权限用户可查看完整 bot_key。"""
-    try:
-        request = get_local_request()
-        if not request:
-            return False
-        cache = getattr(request, "_notice_group_secret_permission", None)
-        if cache is None:
-            cache = {}
-            setattr(request, "_notice_group_secret_permission", cache)
-        if "platform_admin" not in cache:
-            cache["platform_admin"] = PermissionService(request=request).has_action_any_permission(
-                ActionEnum.MANAGE_PLATFORM
-            )
-        if cache["platform_admin"]:
-            return True
-        group_id = str(instance.group_id)
-        if group_id not in cache:
-            cache[group_id] = PermissionService(request=request).is_allowed(
-                ActionEnum.EDIT_NOTICE_GROUP_V2,
-                resources=[ResourceEnum.NOTICE_GROUP.create_instance(group_id)],
-                raise_exception=False,
-            )
-        return cache[group_id]
-    except Exception:
-        return False
 
 
 class GroupMemberField(serializers.Field):
@@ -132,16 +98,12 @@ class NoticeGroupInfoSerializer(serializers.ModelSerializer):
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
-        can_view_secret = _can_view_wecom_secret(instance)
         groups = data.get("wecom_groups")
         if isinstance(groups, list):
             for item in groups:
-                if isinstance(item, dict) and item.get("bot_key"):
-                    decrypted = decrypt_bot_key(item["bot_key"])
-                    item["use_default_bot_key"] = is_official_bot_key(decrypted)
-                    item["bot_key"] = decrypted if can_view_secret else MASK_VALUE
-                else:
-                    item["use_default_bot_key"] = False
+                if isinstance(item, dict):
+                    # bot_key 明文存储、明文回显，仅标识是否为官方默认机器人
+                    item["use_default_bot_key"] = is_official_bot_key(item.get("bot_key"))
         return data
 
 
@@ -231,7 +193,7 @@ class ListReferencedStrategiesRequestSerializer(serializers.Serializer):
         label=gettext_lazy("场景ID"),
         required=False,
         allow_null=True,
-        help_text="按场景过滤候选策略，不传时返回全部引用了通知组的策略（平台管理视角）",
+        help_text="按场景过滤候选策略，不传时返回全部引用了通知组的策略",
     )
 
 
@@ -298,8 +260,6 @@ class WecomGroupSerializer(serializers.Serializer):
             raise serializers.ValidationError({"mode": gettext("一键拉群暂不支持")})
         if not data.get("chat_id"):
             raise serializers.ValidationError({"chat_id": gettext("绑定已有群时群会话ID不能为空")})
-        if data.get("bot_key"):
-            data["bot_key"] = encrypt_bot_key(data["bot_key"])
         return data
 
 
@@ -309,7 +269,7 @@ class EditNoticeGroupSerializer(serializers.ModelSerializer):
     """
 
     group_name = serializers.CharField(label=gettext_lazy("通知组名称"))
-    group_member = serializers.ListField(label=gettext_lazy("通知组成员"), child=GroupMemberField())
+    group_member = serializers.ListField(label=gettext_lazy("通知组成员"), child=GroupMemberField(), required=False)
     notice_config = NoticeConfigSerializer(label=gettext_lazy("通知配置"), many=True)
     wecom_groups = WecomGroupSerializer(label=gettext_lazy("群聊绑定"), many=True, required=False)
 
@@ -341,14 +301,15 @@ class EditNoticeGroupSerializer(serializers.ModelSerializer):
         if (wecom_groups or wecom_channel in channels) and not is_wecom_group_enabled():
             raise serializers.ValidationError({"wecom_groups": gettext("企业微信群通知未启用")})
 
-        # 含邮箱成员：外部邮箱受开关约束，关闭时拒绝保存（投递阶段会静默过滤邮箱成员导致空批次）；
-        # 邮箱仅支持邮件渠道，不能声明其他渠道或绑定企微群。
+        # 邮箱成员受外部邮箱开关约束，关闭时拒绝保存（投递阶段会静默过滤邮箱成员导致空批次）。
         has_email = any(member.get("type") == MemberType.EMAIL.value for member in group_member)
-        if has_email:
-            if not is_external_email_enabled():
-                raise serializers.ValidationError({"group_member": gettext("外部邮箱通知未启用，不能添加外部邮箱成员")})
+        if has_email and not is_external_email_enabled():
+            raise serializers.ValidationError({"group_member": gettext("外部邮箱通知未启用，不能添加外部邮箱成员")})
+        # 仅含邮箱成员：邮箱只能走邮件渠道，不能声明其他个人渠道或绑定企微群。
+        # 混合成员（邮箱 + 内部用户/角色）：渠道可混合选择，邮箱成员仅在邮件渠道投递
+        if is_email_only_group(group_member):
             if personal_channels != {MsgType.MAIL.value} or wecom_channel in channels or wecom_groups:
-                raise serializers.ValidationError({"notice_config": gettext("包含邮箱成员时通知渠道只能选择邮件")})
+                raise serializers.ValidationError({"notice_config": gettext("仅含邮箱成员时通知渠道只能选择邮件")})
             return data
 
         # 声明了企业微信群渠道时须提供群绑定，避免空渠道声明
