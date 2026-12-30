@@ -213,9 +213,9 @@ class MetaManage extends ModuleBase {
       params,
     });
   }
-  // 获取通知组变量列表
+  // 获取通知组内置对象列表
   getVariableList() {
-    return Request.get<{member_variable: Array<{
+    return Request.get<{member_role: Array<{
       label: string,
       value: string
     }>}>('/api/v1/notice/common/');

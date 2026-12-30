@@ -120,7 +120,8 @@
       padding: 0 var(--bk-theme-space-8);
       font-size: var(--bk-theme-font-size-sm);
       line-height: 22px;
-      color: var(--bk-theme-text-default);background: var(--bk-theme-surface-muted);
+      color: var(--bk-theme-text-default);
+      background: var(--bk-theme-surface-soft);
       border-radius: var(--bk-theme-tag-radius);
     }
 
@@ -140,7 +141,7 @@
       font-size: var(--bk-theme-font-size-sm);
       line-height: 22px;
       color: var(--bk-theme-text-default);
-      background: var(--bk-theme-surface-muted);
+      background: var(--bk-theme-surface-soft);
       border-radius: var(--bk-theme-tag-radius);
     }
   }

@@ -2038,8 +2038,7 @@
   .source-toolbar,
   .editor-actions,
   .preview-toolbar,
-  .subject-row,
-  .message-field {
+  .subject-row {
     display: flex;
     align-items: center;
   }
@@ -2803,13 +2802,14 @@
   }
 
   .message-field {
-    align-items: flex-start;
+    display: block;
   }
 
   .message-title,
   .message-field,
   .message-text {
     overflow-wrap: anywhere;
+    line-break: anywhere;
 
     :deep(a) {
       color: var(--bk-theme-color-brand-2);
@@ -2827,13 +2827,16 @@
     }
   }
 
+  .message-field :deep(.field-label),
+  .message-field :deep(.field-value) {
+    display: inline;
+  }
+
   .message-field :deep(.field-label) {
-    flex-shrink: 0;
     color: var(--bk-theme-text-weak);
   }
 
   .message-field :deep(.field-value) {
-    min-width: 0;
     color: var(--bk-theme-text-default);
   }
 

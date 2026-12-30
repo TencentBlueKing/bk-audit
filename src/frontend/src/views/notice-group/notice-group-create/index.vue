@@ -36,7 +36,8 @@
             <bk-input
               v-model="formData.group_name"
               :maxlength="50"
-              :placeholder="t('请输入用户组名称')" />
+              :placeholder="t('请输入用户组名称')"
+              show-word-limit />
           </bk-form-item>
           <bk-form-item
             :class="{ 'is-required': !wecomEnabled }"
@@ -52,7 +53,7 @@
             <bk-alert
               v-if="hasEmailMember"
               theme="info"
-              :title="t('仅通过邮件通知，且无法登录审计中心')"
+              :title="t('邮箱成员仅通过邮件通知，且无法登录审计中心')"
               style="margin-top: var(--bk-theme-space-8)" />
             <bk-alert
               v-if="hasEmailMember && !externalEmailEnabled"
@@ -105,15 +106,15 @@
                 <div class="channel-body wecom-actions">
                   <span
                     v-bk-tooltips="{
-                      content: t('含邮箱成员时不能绑定企微群'),
-                      disabled: !hasEmailMember,
+                      content: t('仅含邮箱成员时不能绑定企微群'),
+                      disabled: !isEmailOnlyGroup,
                     }">
                     <bk-popover
                       v-if="boundCount"
                       :content="boundTip"
                       placement="top">
                       <bk-button
-                        :disabled="hasEmailMember"
+                        :disabled="isEmailOnlyGroup"
                         text
                         theme="primary"
                         @click="openBind">
@@ -123,7 +124,7 @@
                     </bk-popover>
                     <bk-button
                       v-else
-                      :disabled="hasEmailMember"
+                      :disabled="isEmailOnlyGroup"
                       text
                       theme="primary"
                       @click="openBind">
@@ -224,7 +225,7 @@
         <bk-input
           v-model="row.key"
           type="password"
-          :placeholder="t('请输入机器人 Key')" />
+          :placeholder="t('不填则使用默认机器人')" />
         <bk-input
           v-model="row.groupIds"
           :placeholder="t('多个群 ID 用逗号分隔')" />
@@ -295,8 +296,12 @@
   interface NoticeWay{
     [key: string|number]: boolean
   }
+  interface GroupUpdatePayload {
+    created: boolean;
+    groupId?: number;
+  }
   interface Emits {
-    (e:'update'):void
+    (e:'update', payload?: GroupUpdatePayload):void
   }
   interface Exposes {
     show(id?: number): void;
@@ -305,6 +310,7 @@
   interface WecomRow {
     key: string;
     groupIds: string;
+    requireKey?: boolean;
   }
   const MAIL_CHANNEL_IDS = ['mail', 'email'];
   const emits = defineEmits<Emits>();
@@ -373,7 +379,7 @@
           if (!members.length) {
             return wecomBound && !personalSelected.length;
           }
-          if (hasEmailMember.value) {
+          if (isEmailOnlyGroup.value) {
             return personalSelected.length === 1
               && MAIL_CHANNEL_IDS.includes(personalSelected[0])
               && !wecomBound;
@@ -394,12 +400,15 @@
     run: addGroup,
     loading: isSubmiting,
   } = useRequest(NoticeManageService.addGroup, {
-    defaultValue: {},
-    onSuccess: () => {
+    defaultValue: {} as { group_id?: number },
+    onSuccess: (data) => {
       window.changeConfirm = false;
       isEditMode.value ? messageSuccess(t('编辑成功')) : messageSuccess(t('新建成功'));
       showCreate.value = false;
-      emits('update');
+      emits('update', {
+        created: !isEditMode.value,
+        groupId: data?.group_id,
+      });
     },
   });
   const {
@@ -411,7 +420,7 @@
       window.changeConfirm = false;
       messageSuccess(t('编辑成功'));
       showCreate.value = false;
-      emits('update');
+      emits('update', { created: false });
     },
   });
 
@@ -448,13 +457,13 @@
 
   // 可使用变量
   const variableList = ref<{id:string, name:string}[]>([]);
-  useRequest(MetaManageService.fetchVariableList, {
+  const { run: fetchVariableList } = useRequest(MetaManageService.fetchVariableList, {
     manual: true,
     defaultValue: [],
     onSuccess: (data) => {
-      variableList.value = data.map(item => ({
+      variableList.value = (Array.isArray(data) ? data : []).map(item => ({
         id: item.value,
-        name: `${item.value}(${item.label})`,
+        name: item.label || item.value,
       }));
     },
   });
@@ -485,24 +494,28 @@
     return enabled.length > 0;
   };
   const hasEmailMember = computed(() => (formData.value.group_member || []).some(isEmailMember));
+  const isEmailOnlyGroup = computed(() => {
+    const members = formData.value.group_member || [];
+    return members.length > 0 && members.every(isEmailMember);
+  });
   const channelDisabled = (id: string) => {
     if (!(formData.value.group_member || []).length) {
       return true;
     }
-    return hasEmailMember.value && !MAIL_CHANNEL_IDS.includes(id);
+    return isEmailOnlyGroup.value && !MAIL_CHANNEL_IDS.includes(id);
   };
   const channelDisabledTip = (id: string) => {
     if (!(formData.value.group_member || []).length) {
       return t('无成员时仅支持企业微信群通知');
     }
-    if (hasEmailMember.value && !MAIL_CHANNEL_IDS.includes(id)) {
-      return t('含邮箱成员时仅支持邮件通知');
+    if (isEmailOnlyGroup.value && !MAIL_CHANNEL_IDS.includes(id)) {
+      return t('仅含邮箱成员时只支持邮件通知');
     }
     return '';
   };
   const applyMemberChannelConstraint = () => {
     const members = formData.value.group_member || [];
-    if (members.some(isEmailMember)) {
+    if (isEmailOnlyGroup.value) {
       personalChannelIds().forEach((id) => {
         formData.value.notice_config[id] = MAIL_CHANNEL_IDS.includes(id);
       });
@@ -518,32 +531,54 @@
     if (!personalChannelIds().some(id => formData.value.notice_config[id])) {
       applyDefaultChannels();
     }
+    // 邮箱成员只能收邮件，混合组需保留邮件渠道
+    if (hasEmailMember.value) {
+      personalChannelIds()
+        .filter(id => MAIL_CHANNEL_IDS.includes(id))
+        .forEach((id) => {
+          formData.value.notice_config[id] = true;
+        });
+    }
   };
 
   const splitGroupIds = (value: string) => value.split(/[,，]/).map(item => item.trim()).filter(Boolean);
-  const validWecomRows = (rows = wecomRows.value) => rows.filter(row => row.key.trim() && splitGroupIds(row.groupIds).length);
+  const validWecomRows = (rows = wecomRows.value) => rows.filter(row => splitGroupIds(row.groupIds).length);
   const boundCount = computed(() => validWecomRows().reduce((sum, row) => sum + splitGroupIds(row.groupIds).length, 0));
   const boundTip = computed(() => t('群 ID：{ids}', {
     ids: validWecomRows().flatMap(row => splitGroupIds(row.groupIds)).join(', '),
   }));
 
   const emptyWecomRow = (): WecomRow => ({ key: '', groupIds: '' });
-  const toWecomRows = (groups: Array<{ chat_id?: string; bot_key?: string }>, cloned: boolean) => {
+  const toWecomRows = (
+    groups: Array<{ chat_id?: string; bot_key?: string; use_default_bot_key?: boolean }>,
+    cloned: boolean,
+  ) => {
     if (!groups.length) {
       return [emptyWecomRow()];
     }
-    const grouped = new Map<string, string[]>();
+    const grouped = new Map<string, { key: string; ids: string[]; requireKey: boolean }>();
     groups.forEach((item) => {
-      const key = cloned && item.bot_key === BOT_KEY_MASK ? '' : (item.bot_key || '');
-      const ids = grouped.get(key) || [];
-      if (item.chat_id) {
-        ids.push(item.chat_id);
+      const isDefault = item.use_default_bot_key === true;
+      let key = '';
+      let requireKey = false;
+      if (!isDefault) {
+        if (cloned && item.bot_key === BOT_KEY_MASK) {
+          requireKey = true;
+        } else {
+          key = item.bot_key || '';
+        }
       }
-      grouped.set(key, ids);
+      const groupKey = `${isDefault ? 'default' : 'custom'}:${requireKey ? 'masked' : key}`;
+      const current = grouped.get(groupKey) || { key, ids: [], requireKey };
+      if (item.chat_id) {
+        current.ids.push(item.chat_id);
+      }
+      grouped.set(groupKey, current);
     });
-    return [...grouped.entries()].map(([key, ids]) => ({
-      key,
-      groupIds: ids.join(', '),
+    return [...grouped.values()].map(item => ({
+      key: item.key,
+      groupIds: item.ids.join(', '),
+      requireKey: item.requireKey,
     }));
   };
   const toWecomGroups = (isUpdate: boolean) => validWecomRows().flatMap(row => splitGroupIds(row.groupIds).map((chatId) => {
@@ -554,7 +589,7 @@
     if (row.key && row.key !== BOT_KEY_MASK) {
       item.bot_key = row.key;
     } else if (!isUpdate) {
-      item.bot_key = row.key;
+      item.bot_key = '';
     }
     return item;
   }));
@@ -578,12 +613,12 @@
   };
 
   const openBind = () => {
-    if (hasEmailMember.value) {
+    if (isEmailOnlyGroup.value) {
       return;
     }
     bindError.value = '';
     bindDraft.value = (wecomRows.value.length ? wecomRows.value : [emptyWecomRow()])
-      .map(row => ({ key: row.key, groupIds: row.groupIds }));
+      .map(row => ({ key: row.key, groupIds: row.groupIds, requireKey: row.requireKey }));
     bindVisible.value = true;
   };
   const addBindRow = (index: number) => {
@@ -597,10 +632,18 @@
     bindDraft.value.splice(index, 1);
   };
   const confirmBind = () => {
-    const rows = bindDraft.value.map(row => ({ key: row.key.trim(), groupIds: row.groupIds.trim() }));
+    const rows = bindDraft.value.map(row => ({
+      key: row.key.trim(),
+      groupIds: row.groupIds.trim(),
+      requireKey: row.requireKey,
+    }));
     const meaningful = rows.filter(row => row.key || row.groupIds);
-    if (!meaningful.length || meaningful.some(row => !row.key || !splitGroupIds(row.groupIds).length)) {
-      bindError.value = t('请填写机器人 Key 和群 ID');
+    if (!meaningful.length || meaningful.some(row => !splitGroupIds(row.groupIds).length)) {
+      bindError.value = t('请输入群 ID');
+      return;
+    }
+    if (meaningful.some(row => row.requireKey && !row.key)) {
+      bindError.value = t('请输入机器人 Key');
       return;
     }
     const seen = new Map<string, Set<string>>();
@@ -616,7 +659,7 @@
       });
     });
     if (duplicated) {
-      bindError.value = t('相同机器人 Key 下群 ID 不能重复');
+      bindError.value = t('同一机器人 Key 下群 ID 不能重复');
       return;
     }
     wecomRows.value = meaningful;
@@ -627,12 +670,12 @@
   let confirmingEmailMember = false;
   // InfoBox 为单例，确认期间关闭侧栏会覆盖当前确认框
   const beforeSidesliderClose = () => (confirmingEmailMember ? false : changeConfirm());
-  const confirmEmailMember = async () => {
+  const confirmEmailMember = async (previousMembers: string[]) => {
     confirmingEmailMember = true;
     const confirmed = await openAuditConfirm({
       kind: 'danger',
-      title: t('确认添加邮箱成员？'),
-      description: t('含邮箱成员时仅支持邮件通知，已绑定的企微群将被清空。'),
+      title: t('确认修改组内成员？'),
+      description: t('仅含邮箱成员时只支持邮件通知，已绑定的企微群将被清空。'),
     }).promise;
     if (!showCreate.value) {
       confirmingEmailMember = false;
@@ -643,21 +686,21 @@
       applyMemberChannelConstraint();
       return;
     }
-    formData.value.group_member = (formData.value.group_member || []).filter(member => !isEmailMember(member));
+    formData.value.group_member = previousMembers;
     await nextTick();
     confirmingEmailMember = false;
   };
 
-  watch(() => formData.value.group_member, () => {
+  watch(() => [...(formData.value.group_member || [])], (_members, previousMembers) => {
     if (!showCreate.value || hydrating.value || confirmingEmailMember) {
       return;
     }
-    if (hasEmailMember.value && wecomEnabled.value && boundCount.value) {
-      confirmEmailMember();
+    if (isEmailOnlyGroup.value && wecomEnabled.value && boundCount.value) {
+      confirmEmailMember(previousMembers);
       return;
     }
     applyMemberChannelConstraint();
-  }, { deep: true });
+  });
   // 单个 checkbox 和人员选择器不会触发表单项校验
   watch([() => formData.value.notice_config, () => formData.value.group_member, wecomRows], () => {
     if (!showCreate.value || hydrating.value || !formRef.value) {
@@ -741,15 +784,19 @@
       }
       const saveGroup = isEditMode.value ? updateGroup : addGroup;
       const members = formData.value.group_member || [];
-      const wecomGroups = wecomEnabled.value && !hasEmailMember.value
+      const wecomGroups = wecomEnabled.value && !isEmailOnlyGroup.value
         ? toWecomGroups(isEditMode.value)
         : [];
+      if (wecomGroups.length && validWecomRows().some(row => row.requireKey && !row.key.trim())) {
+        messageError(t('请输入机器人 Key'));
+        return;
+      }
       let noticeConfig = personalChannelIds()
         .filter(id => formData.value.notice_config[id])
         .map(msgTypeId => ({ msg_type: msgTypeId }));
       if (!members.length) {
         noticeConfig = [];
-      } else if (hasEmailMember.value) {
+      } else if (isEmailOnlyGroup.value) {
         noticeConfig = [{ msg_type: 'mail' }];
       }
       // 存量微信渠道需由用户手动移除，未移除时交给后端校验
@@ -792,6 +839,9 @@
       cloneAfterLoad.value = false;
       resetForm();
       loadFeatureFlags();
+      if (!variableList.value.length) {
+        fetchVariableList();
+      }
       showCreate.value = true;
       isEditMode.value = !!id;
       if (isEditMode.value) {
@@ -810,6 +860,9 @@
       cloneAfterLoad.value = true;
       resetForm();
       loadFeatureFlags();
+      if (!variableList.value.length) {
+        fetchVariableList();
+      }
       showCreate.value = true;
       isEditMode.value = false;
       awaitingDetail.value = true;

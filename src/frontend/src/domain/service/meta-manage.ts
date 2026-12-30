@@ -300,12 +300,12 @@ export default {
       }));
   },
   /**
-   * @desc 获取通知组变量列表
+   * @desc 获取通知组内置对象列表
    * @param { Object } params
    */
   fetchVariableList() {
     return MetaManageSource.getVariableList()
-      .then(({ data }) => data.member_variable);
+      .then(({ data }) => data.member_role);
   },
   /**
    * @desc 获取标准字段

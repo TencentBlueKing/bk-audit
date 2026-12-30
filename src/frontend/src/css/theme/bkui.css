@@ -712,6 +712,40 @@
   border-color: var(--bk-theme-color-brand-2);
 }
 
+/* 搜索下拉挂到 body。细滚动条，隐藏系统上下箭头。 */
+.bk-search-select-popover .bk-search-select-menu .menu-content {
+  scrollbar-width: thin;
+  scrollbar-color: var(--bk-theme-border-strong) transparent;
+}
+
+.bk-search-select-popover .bk-search-select-menu .menu-content::-webkit-scrollbar {
+  width: var(--bk-theme-space-4);
+  appearance: none;
+}
+
+.bk-search-select-popover .bk-search-select-menu .menu-content::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.bk-search-select-popover .bk-search-select-menu .menu-content::-webkit-scrollbar-thumb {
+  background-color: var(--bk-theme-border-strong);
+  border-radius: var(--bk-theme-radius-full);
+}
+
+.bk-search-select-popover .bk-search-select-menu .menu-content::-webkit-scrollbar-thumb:hover {
+  background-color: var(--bk-theme-text-weak);
+}
+
+.bk-search-select-popover .bk-search-select-menu .menu-content::-webkit-scrollbar-button,
+.bk-search-select-popover .bk-search-select-menu .menu-content::-webkit-scrollbar-button:single-button,
+.bk-search-select-popover .bk-search-select-menu .menu-content::-webkit-scrollbar-corner {
+  display: none;
+  width: 0;
+  height: 0;
+  background: transparent;
+  appearance: none;
+}
+
 /* Collapse 块样式。bkui 2.0.2-beta.71 把头背景和 2px 圆角写死 */
 .bk-collapse-block .bk-collapse-item .bk-collapse-header {
   background: var(--bk-theme-collapse-bg);

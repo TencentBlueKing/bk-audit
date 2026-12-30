@@ -46,6 +46,7 @@ export default {
     keyword?: string;
     group_id?: string | number;
     group_name?: string;
+    description?: string;
     member?: string;
     notice_config?: string;
     strategy_id?: string | number;
@@ -92,6 +93,16 @@ export default {
     return NoticeGroupSource.getGroupSelectList(params)
       .then(({ data }) => (data || []).map(item => ({
         id: item.id,
+        name: item.name,
+      })));
+  },
+  /**
+   * @desc 获取通知组引用策略候选
+   */
+  fetchReferencedStrategies(params?: { scene_id?: string | number }) {
+    return NoticeGroupSource.getReferencedStrategies(params)
+      .then(({ data }) => (data || []).map(item => ({
+        id: String(item.id),
         name: item.name,
       })));
   },

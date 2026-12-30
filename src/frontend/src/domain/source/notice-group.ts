@@ -45,6 +45,7 @@ class NoticeGroup extends ModuleBase {
     keyword?: string;
     group_id?: string | number;
     group_name?: string;
+    description?: string;
     member?: string;
     notice_config?: string;
     strategy_id?: string | number;
@@ -99,6 +100,21 @@ class NoticeGroup extends ModuleBase {
       is_system?: boolean;
       notice_config?: Array<{ msg_type: string }>;
     }>>(`${this.module}/all/`, {
+      params: query,
+    });
+  }
+
+  // 获取通知组引用策略候选
+  getReferencedStrategies(params?: { scene_id?: string | number }) {
+    const query: Record<string, string | number> = {};
+    const sceneId = params?.scene_id ?? getSceneSystemParams().scope_id;
+    if (sceneId !== undefined && sceneId !== null && sceneId !== '') {
+      query.scene_id = sceneId;
+    }
+    return Request.get<Array<{
+      id: string | number;
+      name: string;
+    }>>(`${this.module}/referenced_strategies/`, {
       params: query,
     });
   }

@@ -26,6 +26,7 @@ export interface WecomGroupBinding {
   chat_id: string;
   name?: string;
   bot_key?: string;
+  use_default_bot_key?: boolean;
   last_error?: string;
 }
 
