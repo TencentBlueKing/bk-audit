@@ -250,11 +250,22 @@ def get_template_risk_permissions(data, risk=None):
     ]
 
 
-def get_template_permissions(data, write=False):
-    """解析模板预览/测试发送上下文；仅带 risk_id 时按风险固化的策略/场景反查权限。"""
-    risk_id = data.get("risk_id")
-    risk = None
+def _normalize_template_params(data):
+    """规范化模板示例参数，确保权限判断与资源取数使用同一份风险 ID。"""
+    normalized = dict(data or {})
+    risk_id = str(normalized.get("risk_id") or "").strip()
     if risk_id:
+        normalized["risk_id"] = risk_id
+    else:
+        normalized.pop("risk_id", None)
+    return normalized
+
+
+def get_template_permissions(data, write=False, risk=None):
+    """解析模板预览/测试发送上下文；仅带 risk_id 时按风险固化的策略/场景反查权限。"""
+    data = _normalize_template_params(data)
+    risk_id = data.get("risk_id")
+    if risk_id and risk is None:
         from services.web.risk.models import Risk
 
         risk = Risk.objects.filter(risk_id=risk_id).first()
@@ -300,18 +311,32 @@ class PlatformNotificationSettingsView(PlatformNotificationBaseView):
 
 
 class PlatformNotificationTemplateVariablesView(APIView):
-    def get_permissions(self):
-        data = {
-            key: self.request.query_params.get(key)
-            for key in ("strategy_id", "scene_id", "risk_id")
-            if self.request.query_params.get(key)
-        }
-        if data.get("risk_id"):
+    def _resolve_request_params(self):
+        """统一解析并缓存当前请求参数与风险实例，供权限校验和取数共用。"""
+        if hasattr(self, "_resolved_template_params"):
+            return self._resolved_template_params
+        data = _normalize_template_params(
+            {
+                key: self.request.query_params.get(key)
+                for key in ("template_type", "strategy_id", "scene_id", "risk_id")
+                if key in self.request.query_params
+            }
+        )
+        risk = None
+        risk_id = data.get("risk_id")
+        if risk_id:
             from services.web.risk.models import Risk
 
-            if not Risk.objects.filter(risk_id=data["risk_id"]).exists():
-                data.pop("risk_id", None)
-        return get_template_permissions(data, write=False)
+            risk = Risk.objects.filter(risk_id=risk_id).first()
+        if risk is None:
+            data.pop("risk_id", None)
+        self._resolved_template_params = data
+        self._resolved_template_risk = risk
+        return data
+
+    def get_permissions(self):
+        data = self._resolve_request_params()
+        return get_template_permissions(data, write=False, risk=self._resolved_template_risk)
 
     @extend_schema(
         parameters=[
@@ -355,10 +380,8 @@ class PlatformNotificationTemplateVariablesView(APIView):
         responses=NotificationTemplateVariableSerializer(many=True),
     )
     def get(self, request):
-        data = {}
-        for key in ("template_type", "strategy_id", "risk_id"):
-            if key in request.query_params:
-                data[key] = request.query_params.get(key)
+        data = dict(self._resolve_request_params())
+        data.pop("scene_id", None)
         event_fields = []
         for raw in request.query_params.getlist("event_fields"):
             event_fields.extend(item.strip() for item in raw.split(",") if item.strip())

@@ -29,6 +29,26 @@ class ChannelSenderTests(SimpleTestCase):
         self.assertTrue(result.success)
         send.assert_called_once_with(title="title", receiver__username=["alice", "bob"], content="body")
 
+    def test_partial_failure_response_records_failed_receivers(self):
+        payload = {"data": {"summary": {"failed": 1}, "failed": ["bob"]}}
+        with mock.patch("apps.notice.channel_senders.api.bk_cmsi.send_rtx", return_value=payload):
+            result = send_channel_batch("rtx", ["alice", "bob"], "title", "body")
+        self.assertFalse(result.success)
+        self.assertTrue(result.retryable)
+        self.assertEqual(result.failed_receivers, ["bob"])
+        self.assertIn("bob", result.error)
+        self.assertEqual(result.debug_info[1]["error_type"], "PartialSendFailure")
+        self.assertEqual(result.debug_info[1]["failed_receivers"], ["bob"])
+
+    def test_mail_summary_only_failure_is_not_recorded_as_success(self):
+        payload = {"data": {"summary": {"failed": 1}, "failed": []}}
+        with mock.patch("apps.notice.channel_senders.api.bk_cmsi.send_mail", return_value=payload):
+            result = send_channel_batch("mail", ["alice"], "title", "body")
+        self.assertFalse(result.success)
+        self.assertFalse(result.retryable)
+        self.assertEqual(result.failed_receivers, [])
+        self.assertIn("failed=1", result.error)
+
     def test_mail_splits_internal_external_and_respects_switch(self):
         with (
             mock.patch("apps.notice.channel_senders.api.bk_cmsi.send_mail", return_value={"result": True}) as internal,
@@ -317,6 +337,28 @@ class TaskAndConfigTests(SimpleTestCase):
         ) as settle:
             self.assertEqual(settle_notice_convergence_buckets.run(), {"settled": 1, "recovered": 2})
         settle.assert_called_once()
+
+    def test_send_task_retries_each_log_independently(self):
+        from apps.notice.tasks import send_notice_batch
+
+        processed = []
+
+        def fake_process(**kwargs):
+            processed.append(kwargs["log_ids"])
+            if kwargs["log_ids"] == [1]:
+                raise RetryableNoticeBatchError(log_id=1, message="temporary")
+            return [{"log_id": 2, "success": True}]
+
+        with mock.patch("apps.notice.tasks.process_notice_batch", side_effect=fake_process), mock.patch.object(
+            send_notice_batch, "apply_async"
+        ) as apply_async:
+            result = send_notice_batch.run([1, 2], context={"risk": {}})
+        self.assertEqual(processed, [[1], [2]])
+        self.assertEqual(result, [{"log_id": 2, "success": True}])
+        apply_async.assert_called_once()
+        retry_kwargs = apply_async.call_args.kwargs["kwargs"]
+        self.assertEqual(retry_kwargs["log_ids"], [1])
+        self.assertEqual(retry_kwargs["retry_attempt"], 1)
 
     def test_tof_default_url_uses_component_tof_path(self):
         from api.domains import BK_TOF_API_URL

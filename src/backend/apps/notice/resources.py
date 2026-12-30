@@ -580,6 +580,21 @@ def _collect_preview_extra_variables(validated_request_data: dict) -> set:
     return extra_variables
 
 
+def _load_preview_strategy(validated_request_data: dict):
+    """加载预览/测试发送所关联的策略，用于事件字段类型校验。"""
+    from services.web.risk.models import Risk
+    from services.web.strategy_v2.models import Strategy
+
+    strategy_id = validated_request_data.get("strategy_id")
+    if not strategy_id and validated_request_data.get("risk_id"):
+        risk = Risk.objects.filter(risk_id=validated_request_data["risk_id"]).only("strategy_id").first()
+        if risk is not None:
+            strategy_id = getattr(risk, "strategy_id", None)
+    if not strategy_id:
+        return None
+    return Strategy.objects.filter(strategy_id=strategy_id).first()
+
+
 class PreviewPlatformTemplate(NoticeMeta):
     name = gettext_lazy("预览平台通知模板")
     RequestSerializer = PreviewPlatformTemplateRequestSerializer
@@ -587,6 +602,7 @@ class PreviewPlatformTemplate(NoticeMeta):
 
     def perform_request(self, validated_request_data):
         extra_allowed_variables = _collect_preview_extra_variables(validated_request_data)
+        strategy = _load_preview_strategy(validated_request_data)
         try:
             return preview_platform_template(
                 template_type=validated_request_data["template_type"],
@@ -596,6 +612,7 @@ class PreviewPlatformTemplate(NoticeMeta):
                 sample_type=validated_request_data.get("sample_type", "default"),
                 risk_id=validated_request_data.get("risk_id"),
                 extra_allowed_variables=extra_allowed_variables,
+                strategy=strategy,
             )
         except TemplateValidationError as error:
             raise ValidationError(error.errors)
@@ -707,6 +724,7 @@ class SendTestPlatformTemplate(NoticeMeta):
         if sample_type == "risk" and not risk_id:
             raise ValidationError({"risk_id": "使用风险样例时必须选择风险"})
         extra_allowed_variables = _collect_preview_extra_variables(validated_request_data)
+        strategy = _load_preview_strategy(validated_request_data)
         try:
             rendered = preview_platform_template(
                 template_type=template_type,
@@ -716,6 +734,7 @@ class SendTestPlatformTemplate(NoticeMeta):
                 sample_type=sample_type,
                 risk_id=risk_id or None,
                 extra_allowed_variables=extra_allowed_variables,
+                strategy=strategy,
             )
         except TemplateValidationError as error:
             raise ValidationError(error.errors)

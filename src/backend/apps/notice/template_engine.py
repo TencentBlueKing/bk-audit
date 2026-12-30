@@ -31,7 +31,9 @@ from apps.notice.constants import ConvergeStatus, MsgType, TemplateChannel, Temp
 from apps.notice.event_aggregation import (
     apply_event_aggregations,
     build_event_aggregate_token,
+    collect_event_aggregate_tokens,
     parse_event_aggregate_token,
+    validate_event_aggregate_types,
 )
 from apps.notice.models import NoticePlatformTemplate
 from apps.notice.template_variables import (
@@ -171,6 +173,7 @@ def validate_template(
     title: Optional[str],
     body: Optional[str],
     extra_allowed_variables: Optional[set] = None,
+    strategy=None,
 ) -> dict:
     title = title or ""
     body = body or ""
@@ -198,6 +201,8 @@ def validate_template(
                 continue
             if _normalize_variable_token(token) not in allowed:
                 errors.append(f"{field_name} 中的变量 {token} 不适用于 {template_type}")
+
+    errors.extend(validate_event_aggregate_types(collect_event_aggregate_tokens(title, body), strategy=strategy))
 
     if channel == TemplateChannel.MAIL.value and not title.strip():
         errors.append("邮件主题不能为空")
@@ -521,9 +526,13 @@ def collect_risk_event_field_names(risk) -> set:
     names = set()
     event_data = _parse_event_data(getattr(risk, "event_data", None))
     event_evidence = _parse_event_evidence(getattr(risk, "event_evidence", None))
-    for key in list(event_data.keys()) + list(event_evidence.keys()):
+    for key in event_data.keys():
         if key:
             names.add(str(key))
+    for key in event_evidence.keys():
+        # 证据字段暂不支持非标识符写法，避免生成指向 event_data 的错误变量/聚合候选
+        if isinstance(key, str) and EVENT_FIELD_IDENTIFIER_RE.match(key):
+            names.add(key)
     return names
 
 
@@ -634,6 +643,7 @@ def preview_platform_template(
     sample_type: str = "default",
     risk_id: Optional[str] = None,
     extra_allowed_variables: Optional[set] = None,
+    strategy=None,
 ) -> dict:
     if template_type not in TemplateType.values or channel not in TemplateChannel.values:
         raise TemplateValidationError(["不支持的模板类型或渠道"])
@@ -648,6 +658,7 @@ def preview_platform_template(
         effective_title,
         effective_body,
         extra_allowed_variables=extra_allowed_variables,
+        strategy=strategy,
     )
     if validated["errors"]:
         raise TemplateValidationError(validated["errors"])
