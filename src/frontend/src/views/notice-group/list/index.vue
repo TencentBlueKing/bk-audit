@@ -289,9 +289,9 @@
         order_field: orderField,
         order_type: orderType || 'asc',
       });
-    return request.then(async (data: Groups) => ({
+    return request.then((data: Groups) => ({
       ...data,
-      results: await pinHighlightRow(data.results || []),
+      results: data.results || [],
     }));
   };
   const groupItem = ref({} as NoticeGroupsModel);
@@ -302,38 +302,11 @@
   });
   const moreOpenId = ref<number | null>(null);
   const highlightNewId = ref<number | null>(null);
-  const pinnedNewRow = ref<NoticeGroupsModel | null>(null);
   const getRowClass = (row: NoticeGroupsModel) => (
     highlightNewId.value != null && String(row?.group_id) === String(highlightNewId.value)
       ? 'new-row'
       : ''
   );
-  const pinHighlightRow = async (results: Array<NoticeGroupsModel>) => {
-    const highlightId = highlightNewId.value;
-    if (highlightId == null) return results;
-    const list = [...results];
-    const idx = list.findIndex(item => String(item?.group_id) === String(highlightId));
-    let pinned = idx >= 0 ? list.splice(idx, 1)[0] : null;
-    if (!pinned && pinnedNewRow.value && String(pinnedNewRow.value.group_id) === String(highlightId)) {
-      pinned = pinnedNewRow.value;
-    }
-    if (!pinned) {
-      pinned = await NoticeManageService.getGroupDetail({
-        group_id: String(highlightId),
-      }).catch(() => null);
-      if (pinned && !pinned.permission) {
-        pinned.permission = {};
-      }
-      if (pinned) {
-        pinnedNewRow.value = pinned;
-      }
-    } else {
-      pinnedNewRow.value = pinned;
-    }
-    if (!pinned) return results;
-    list.unshift(pinned);
-    return list;
-  };
   const wecomChatIds = (group: NoticeGroupsModel) => {
     // 同一个群可同时绑定多个机器人，展示时按群 ID 去重
     const ids = new Set((group.wecom_groups || []).map(item => item.chat_id).filter(Boolean));
@@ -617,6 +590,7 @@
   } = useRequest(NoticeManageService.deleteGroup, {
     defaultValue: {},
     onSuccess: () => {
+      highlightNewId.value = null;
       listRef.value.refreshList();
       messageSuccess(t('删除成功'));
     },
@@ -817,6 +791,7 @@
   };
   // 搜索
   const handleSearch = (list: SearchKey[] = searchValue.value) => {
+    highlightNewId.value = null;
     listRef.value.fetchData(collectSearchParams(list));
   };
   // 新建
@@ -827,7 +802,6 @@
     if (payload?.created) {
       if (payload.groupId) {
         highlightNewId.value = payload.groupId;
-        pinnedNewRow.value = null;
       }
       listRef.value.fetchData(collectSearchParams());
       return;
@@ -843,6 +817,7 @@
   };
   // 清空搜索
   const handleClearSearch = () => {
+    highlightNewId.value = null;
     searchValue.value = [];
     listRef.value.fetchData({});
   };
@@ -891,6 +866,7 @@
     }
   };
   const handleSceneChange = () => {
+    highlightNewId.value = null;
     if (strategyScopeId !== String(getSceneSystemParams().scope_id || '')) {
       searchValue.value = [];
       loadStrategyOptions();

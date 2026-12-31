@@ -71,7 +71,7 @@
       @success="refresh" />
     <delete-dialog
       ref="deleteRef"
-      @success="refresh" />
+      @success="handleDeleteSuccess" />
     <hit-record-sideslider ref="hitRef" />
   </div>
 </template>
@@ -141,10 +141,17 @@
   const hasSearch = ref(false);
   /** 场景下已使用的条件字段，供「包含条件」多选 */
   const containsFields = ref<ContainsFieldOption[]>([]);
-  /** 新建成功后绿底高亮，刷新后消失；高亮期间前端临时置顶，避免排序后看不到绿底 */
+  /** 新建成功后绿底高亮，刷新后消失；按行 ID 匹配，排序不影响绿底 */
   const highlightNewId = ref<string | null>(null);
-  const pinnedNewRow = ref<RiskWhitelist | null>(null);
   const NEW_ROW_STORAGE_KEY = 'risk_whitelist_new_id';
+  const clearHighlight = () => {
+    highlightNewId.value = null;
+    try {
+      sessionStorage.removeItem(NEW_ROW_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+  };
 
   const readCachedSceneList = (): CachedSceneItem[] => {
     try {
@@ -328,21 +335,6 @@
       return String(rowData?.id) === String(highlightId) ? 'new-row' : '';
     };
   });
-
-  /** 高亮期间把新建行临时置顶，排序后仍能看到绿底 */
-  const pinHighlightRow = (results: RiskWhitelist[]) => {
-    const highlightId = highlightNewId.value;
-    if (!highlightId) return results;
-    const list = [...results];
-    const idx = list.findIndex(item => String(item.id) === highlightId);
-    let pinned = idx >= 0 ? list.splice(idx, 1)[0] : null;
-    if (!pinned && pinnedNewRow.value && String(pinnedNewRow.value.id) === highlightId) {
-      pinned = pinnedNewRow.value;
-    }
-    if (!pinned) return results;
-    list.unshift(pinned);
-    return list;
-  };
 
   const filterList = (map: Record<string, string>) => Object.entries(map).map(([value, label]) => ({
     label: t(label),
@@ -676,7 +668,7 @@
       ...params,
       ...search,
     }).then((data) => {
-      const results = pinHighlightRow(data.results || []);
+      const results = data.results || [];
       prefetchFlows(results);
       return {
         ...data,
@@ -688,11 +680,13 @@
   const handleSearch = () => {
     if (syncingTableFilter) return;
     if (!ensureManageAccessBeforeFetch()) return;
+    clearHighlight();
     // resetSearch：删除某一搜索条件后必须清掉 paramsMemo 里旧字段，否则列表不恢复
     listRef.value?.fetchData(buildSearchParams(), { resetSearch: true });
   };
 
   const handleClearSearch = () => {
+    clearHighlight();
     searchValue.value = [];
     hasSearch.value = false;
     if (!ensureManageAccessBeforeFetch()) return;
@@ -720,15 +714,19 @@
     if (created?.id != null && created.id !== '') {
       const id = String(created.id);
       highlightNewId.value = id;
-      pinnedNewRow.value = created;
       try {
         sessionStorage.setItem(NEW_ROW_STORAGE_KEY, id);
       } catch {
         // ignore
       }
     } else {
-      pinnedNewRow.value = null;
+      clearHighlight();
     }
+    refresh();
+  };
+
+  const handleDeleteSuccess = () => {
+    clearHighlight();
     refresh();
   };
 
@@ -737,7 +735,10 @@
     editRef.value?.open();
   };
 
-  const handleSceneChange = () => refresh(false);
+  const handleSceneChange = () => {
+    clearHighlight();
+    refresh(false);
+  };
 
   const handleSceneListReady = () => {
     // 场景列表就绪后再判定权限，避免首屏用旧 scene_id 打出裸 toast

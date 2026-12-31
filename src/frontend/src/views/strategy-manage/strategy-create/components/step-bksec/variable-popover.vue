@@ -275,6 +275,12 @@
     previewingSampleKey.value = visible ? key : '';
     emit('sample-preview-change', visible);
   };
+  // 切换分组会重建示例行，旧弹层卸载时的关闭事件 key 已变化，主动复位外层 disable-outside-click
+  watch(activeKey, () => {
+    if (!previewingSampleKey.value) return;
+    previewingSampleKey.value = '';
+    emit('sample-preview-change', false);
+  });
   const resolveInsert = (item: VariableItem) => {
     if (!aggregateOn(item)) return item.insertText;
     if (noticeAggregation.value) {

@@ -38,8 +38,6 @@ export interface NoticeGroupReference {
 
 export const NOTICE_ROLE_VALUES = ['责任人', '责任人上级', '场景管理员', '场景使用者', '系统管理员'];
 
-export const BOT_KEY_MASK = '******';
-
 export const NOTICE_TYPE_TO_API: Record<string, string> = {
   risk_handle: 'risk_process',
   risk_confirm: 'confirm',
