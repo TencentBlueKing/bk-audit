@@ -5734,6 +5734,27 @@ msgstr "[BKAudit] Process waiting for approve"
 msgid "%s 操作关单"
 msgstr "%s close risk"
 
+msgid "查询工单详情"
+msgstr "Get Ticket Details"
+
+msgid "回调"
+msgstr "Callback"
+
+msgid "轮询"
+msgstr "Polling"
+
+msgid "主动查询"
+msgstr "Direct Query"
+
+msgid "风险单进入处理流程时间"
+msgstr "Risk Dispatch Time"
+
+msgid "首次结果确认时间"
+msgstr "First Result Confirmation Time"
+
+msgid "同步方式"
+msgstr "Sync Method"
+
 #~| msgid "更新时间"
 #~ msgid "BKVision 更新时间"
 #~ msgstr "Update Time"

@@ -49,6 +49,7 @@ from services.web.risk.constants import (
     ItsmVersion,
     RiskDisplayStatus,
     RiskLabel,
+    RiskStageSyncMethod,
     RiskStatus,
     TicketNodeStatus,
 )
@@ -62,6 +63,7 @@ from services.web.risk.models import (
     TicketNode,
     UserType,
 )
+from services.web.risk.observability import trace_flow_node
 from services.web.risk.parser import RiskNoticeParser
 from services.web.risk.utils import (
     SOP_STATUS_WRITE_CONFLICT,
@@ -76,6 +78,10 @@ from services.web.risk.utils import (
     is_user_input_constant,
     mark_callback_pending,
     resolve_sops_status_write_decision,
+)
+from services.web.risk.utils.stage_timings import (
+    record_approval_result,
+    record_confirmation,
 )
 from services.web.risk.whitelist.constants import (
     WHITELIST_NODE_ACTION,
@@ -336,6 +342,7 @@ class RiskFlowBaseHandler:
                 )
                 self.next_step_required = False
                 return
+            trace_flow_node(current_history)
         self.pre_check(*args, **kwargs)
         process_result = self.process(*args, **kwargs)
         self.update_operator(process_result=process_result, *args, **kwargs)
@@ -442,25 +449,44 @@ class RiskFlowBaseHandler:
             )
             return None
         action = self.__class__.__name__
+        now = timezone.now()
         create_params = {
             "risk_id": self.risk.risk_id,
             "operator": self.operator,
             "current_operator": self.risk.current_operator,
             "action": action,
-            "timestamp": datetime.datetime.now().timestamp(),
+            "timestamp": now.timestamp(),
             "time": datetime.datetime.now().strftime(api_settings.DATETIME_FORMAT),
             "process_result": process_result,
             "duration": process_result.get("duration"),
             "pa_id": process_result.get("pa_id"),
             "extra": extra,
-            "last_synced_at": timezone.now(),
+            "last_synced_at": now,
         }
         if action == AutoProcess.__name__:
+            # 建节点时套餐已结束，转人工与节点创建共用同一时间边界。
+            if "manual_handoff_at" in process_result:
+                process_result["manual_handoff_at"] = timezone.localtime(now).isoformat()
             create_params["sops_start_time"] = (
                 calc_task_start_timestamp(process_result.get("status") or {}) or create_params["timestamp"]
             )
         create_params.update(fields)
+        if (
+            action == AutoProcess.__name__
+            and (process_result.get("status") or {}).get("state") in SOPSTaskStatus.get_finished_status()
+        ):
+            create_params["status"] = TicketNodeStatus.FINISHED
+        if (
+            action == ForApprove.__name__
+            and (process_result.get("status") or {}).get("current_status") in TicketStatus.get_finished_status()
+        ):
+            create_params["status"] = TicketNodeStatus.FINISHED
         node = TicketNode.objects.create(**create_params)
+        trace_flow_node(node)
+        if action == AutoProcess.__name__ and node.status == TicketNodeStatus.FINISHED:
+            record_confirmation(node.pk, now, str(RiskStageSyncMethod.DIRECT))
+        elif action == ForApprove.__name__ and node.status == TicketNodeStatus.FINISHED:
+            record_approval_result(node, str(RiskStageSyncMethod.DIRECT))
         token = create_params.get("callback_token") or ""
         if token:
             source = "sops" if action == AutoProcess.__name__ else "itsm"
@@ -639,7 +665,8 @@ class NewRisk(RiskFlowBaseHandler):
         # 人工处理
         else:
             self.risk.status = RiskStatus.AWAIT_PROCESS
-        self.risk.save(update_fields=["status"])
+        self.risk.dispatched_at = timezone.now()
+        self.risk.save(update_fields=["status", "dispatched_at"])
 
 
 class CloseRisk(RiskFlowBaseHandler):
@@ -930,14 +957,20 @@ class ForApprove(RiskFlowBaseHandler):
         # 首次发起需要记录
         if process_result.get("ticket"):
             return super().record_history(process_result, **kwargs)
-        # 已有单据且状态不同则更新状态
         if "status" in process_result:
-            history_status = self.risk.last_history.process_result.get("status") or {}
-            current_status = process_result.get("status") or {}
-            if current_status.get("current_status") != history_status.get("current_status"):
-                self.risk.last_history.process_result.update(process_result)
-                self.risk.last_history.last_synced_at = timezone.now()
-                self.risk.last_history.save(update_fields=["process_result", "last_synced_at"])
+            node = TicketNode.objects.select_for_update().get(pk=self.risk.last_history.pk)
+            history_status = (node.process_result.get("status") or {}).get("current_status")
+            current_status = (process_result.get("status") or {}).get("current_status")
+            if current_status == history_status:
+                return
+            if history_status in TicketStatus.get_finished_status():
+                return
+            node.process_result.update(process_result)
+            node.last_synced_at = timezone.now()
+            if current_status in TicketStatus.get_finished_status():
+                node.status = TicketNodeStatus.FINISHED
+            node.save(update_fields=["process_result", "status", "last_synced_at"])
+            record_approval_result(node, str(RiskStageSyncMethod.POLL))
 
     def build_history(self, process_result: dict, *args, **kwargs) -> dict:
         return kwargs
@@ -990,6 +1023,8 @@ def get_itsm_ticket_status(ticket_id: str) -> dict:
         "id": detail.get("id"),
         "sn": detail.get("sn"),
         "title": detail.get("title") or "",
+        "created_at": detail.get("created_at"),
+        "end_at": detail.get("end_at"),
         "update_at": detail.get("updated_at") or "",
         "ticket_url": detail.get("frontend_url") or "",
         "updated_by": extract_current_processor(detail),
@@ -1174,6 +1209,9 @@ class AutoProcess(RiskFlowBaseHandler):
             or (process_result["status"]["state"] in SOPSTaskStatus.get_success_status() and not auto_close_risk)
         ):
             self.risk.status = RiskStatus.AWAIT_PROCESS
+            # 终态确认后还可能等待流转任务，按实际转人工时间切分停留区间。
+            if self.risk.risk_label != RiskLabel.MISREPORT:
+                process_result["manual_handoff_at"] = timezone.localtime().isoformat()
         else:
             self.risk.status = RiskStatus.AUTO_PROCESS
         update_fields = ["status"]
@@ -1347,6 +1385,7 @@ class AutoProcess(RiskFlowBaseHandler):
             node.duration = process_result["duration"]
             update_fields.append("duration")
         node.save(update_fields=update_fields)
+        record_confirmation(node.pk, node.last_synced_at, str(RiskStageSyncMethod.POLL))
 
     def record_history(self, process_result: dict, **kwargs) -> None:
         # 首次执行记录完整信息
@@ -1379,6 +1418,9 @@ class AutoProcess(RiskFlowBaseHandler):
             elif node.sops_start_time is None:
                 node.sops_start_time = node.timestamp
                 update_fields.append("sops_start_time")
+            if "manual_handoff_at" in process_result and "process_result" not in update_fields:
+                node.process_result["manual_handoff_at"] = process_result["manual_handoff_at"]
+                update_fields.append("process_result")
             if update_fields:
                 node.save(update_fields=update_fields)
 
@@ -1403,7 +1445,9 @@ class AutoProcess(RiskFlowBaseHandler):
             and self.risk.risk_label == RiskLabel.MISREPORT
         )
         if flow_success or flow_finished_and_misreport:
-            CloseRisk(risk_id=self.risk.risk_id, operator=self.operator).run(description=gettext("套餐执行成功后自动关单"))
+            CloseRisk(risk_id=self.risk.risk_id, operator=self.operator).run(
+                description=gettext("套餐执行成功后自动关单"), auto_close=True
+            )
 
     def get_auto_close_risk(self, pa_config: dict = None) -> bool:
         # 优先使用参数

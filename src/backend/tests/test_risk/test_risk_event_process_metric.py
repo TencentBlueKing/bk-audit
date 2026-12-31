@@ -113,6 +113,7 @@ class RiskEventProcessMetricTests(TestCase):
         errors = {api_settings.NON_FIELD_ERRORS_KEY: ["bad"]}
         self.assertEqual(build_invalid_reason(errors), RiskEventDropReason.INVALID_EVENT.value)
 
+    @override_settings(ENABLE_PROCESS_RISK_TASK=True, ENABLE_MULTI_PROCESS_RISK=False)
     @mock.patch("core.monitor.report_metric_to_bk_monitor.delay")
     def test_new_risk_records_created(self, _delay_mock):
         self._create_running_strategy(193)
@@ -122,6 +123,7 @@ class RiskEventProcessMetricTests(TestCase):
 
         self.assertEqual(self._reported(), {("193", CREATED, ""): 1})
         self.assertEqual(Risk.objects.count(), 1)
+        self.assertIsNotNone(Risk.objects.get().dispatched_at)
 
     @mock.patch("core.monitor.report_metric_to_bk_monitor.delay")
     def test_existing_risk_records_updated(self, _delay_mock):

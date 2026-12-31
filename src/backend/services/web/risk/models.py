@@ -54,6 +54,7 @@ from services.web.risk.constants import (
     RiskDisplayStatus,
     RiskLabel,
     RiskReportStatus,
+    RiskStageSyncMethod,
     RiskStatus,
     RiskViewType,
     TicketNodeStatus,
@@ -161,6 +162,7 @@ class Risk(StrategyTagMixin, SoftDeleteModel):
     event_type = models.JSONField(EventMappingFields.EVENT_TYPE.description, null=True, blank=True, default=list)
     event_data = models.JSONField(EventMappingFields.EVENT_DATA.description, null=True, blank=True)
     event_time = models.DateTimeField(EventMappingFields.EVENT_TIME.description, db_index=True)
+    dispatched_at = models.DateTimeField(gettext_lazy("风险单进入处理流程时间"), null=True, blank=True, db_index=True)
     event_end_time = models.DateTimeField(
         EventMappingFields.EVENT_TIME.description, db_index=True, null=True, blank=True
     )
@@ -789,6 +791,10 @@ class TicketNode(models.Model):
         default="",
         db_index=True,
         help_text=gettext_lazy("任务/工单级回调鉴权 token（SOPS 回调在 URL 中携带，ITSM 回调在报文体携带）"),
+    )
+    first_confirmed_at = models.DateTimeField(gettext_lazy("首次结果确认时间"), null=True, blank=True)
+    sync_method = models.CharField(
+        gettext_lazy("同步方式"), max_length=16, choices=RiskStageSyncMethod.choices, blank=True, default=""
     )
     last_synced_at = models.DateTimeField(
         gettext_lazy("Last Synced At"),

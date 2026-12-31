@@ -16,6 +16,7 @@ We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 """
 
+from unittest.mock import patch
 from uuid import uuid4
 
 from bk_resource import resource
@@ -24,8 +25,20 @@ from django.test import TestCase
 from apps.meta.models import GlobalMetaConfig
 from services.web.risk.constants import SECURITY_PERSON_KEY
 from services.web.risk.models import ProcessApplication, Risk, RiskRule
+from services.web.risk.tasks import report_risk_stage_timings
 from services.web.scene.models import Scene
 from tests.test_risk.test_tickets.constants import PA_INFO, RISK_INFO, RULE_INFO
+
+
+def reported_stages():
+    """读取单个策略的蓝鲸上报，按阶段和同步方式索引。"""
+    with patch("core.monitor.api.bk_monitor.report_metric", return_value={"results": [True]}) as send:
+        report_risk_stage_timings()
+    send.assert_called_once()
+    return {
+        (row["dimension"]["stage"], row["dimension"]["sync_method"]): row["metrics"]
+        for row in send.call_args.args[0]["data"]
+    }
 
 
 class TicketTest(TestCase):

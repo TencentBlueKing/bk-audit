@@ -22,6 +22,7 @@ import math
 import os
 import random
 import time
+from itertools import islice
 from typing import Any, Optional
 
 from bk_resource import api
@@ -34,7 +35,7 @@ from celery.schedules import crontab
 from django.conf import settings
 from django.core.cache import cache as _cache
 from django.db import transaction
-from django.db.models import OuterRef, Q, Subquery
+from django.db.models import Exists, OuterRef, Q, Subquery
 from django.utils import timezone
 from django.utils.translation import gettext
 from django_redis.client import DefaultClient
@@ -77,6 +78,7 @@ from services.web.risk.constants import (
     AnalyseReportStatus,
     ContentQualityError,
     ItsmVersion,
+    RiskStageSyncMethod,
     RiskStatus,
     TicketNodeStatus,
 )
@@ -108,6 +110,15 @@ from services.web.risk.models import (
     Risk,
     TicketNode,
 )
+from services.web.risk.observability import (
+    RiskFlowAnomalyMetric,
+    RiskFlowBatch,
+    RiskFlowTask,
+    RiskStageTimingMetric,
+    flush_task_metrics,
+    mark_flow_outcome,
+    trace_flow_node,
+)
 from services.web.risk.report import AIProvider
 from services.web.risk.report.markdown import render_ai_markdown
 from services.web.risk.report.markdown_extract import extract_markdown_report_body
@@ -118,8 +129,19 @@ from services.web.risk.utils import (
     SOP_STATUS_WRITE_RETRY_GRACE,
     SOP_STATUS_WRITE_TERMINAL_KEEP,
     apply_sops_status_to_node,
+    get_execution_round,
     get_retry_grace_remaining,
+    parse_sops_time,
     resolve_sops_status_write_decision,
+)
+from services.web.risk.utils.stage_timings import (
+    day_start,
+    late_stage_days,
+    record_approval_result,
+    record_confirmation,
+    save_approval_times,
+    stage_candidates,
+    summary,
 )
 from services.web.strategy_v2.constants import StrategyType
 from services.web.strategy_v2.models import Strategy, StrategyRule
@@ -818,6 +840,7 @@ _AUTO_FLOW_STATUSES = (RiskStatus.NEW, RiskStatus.FOR_APPROVE, RiskStatus.AUTO_P
 
 
 @celery_app.task(
+    base=RiskFlowTask,
     queue="risk",
     time_limit=settings.DEFAULT_CACHE_LOCK_TIMEOUT,
 )
@@ -883,6 +906,7 @@ def process_one_risk(*, risk_id: str, chain_depth: int = 0, trigger_node_id: Opt
 
             # 获取失败次数
             retry_times = cache.get(key=cache_key, default=1)
+            mark_flow_outcome("failed")
             logger_celery.exception("[ProcessRiskTicket] %s Error %s %s", process_name, risk.risk_id, err)
             # 先落失败计数，再做通知等可能失败的副作用，避免通知异常导致计数不增长、无限重试
             if retry_times < settings.PROCESS_RISK_MAX_RETRY:
@@ -942,21 +966,26 @@ def process_one_risk(*, risk_id: str, chain_depth: int = 0, trigger_node_id: Opt
             logger_celery.exception("[ProcessRiskTicket] Schedule next step failed %s %s", risk_id, err)
 
 
-def _sync_approve_node_status(node: TicketNode, ticket: dict) -> None:
+def _sync_approve_node_status(node: TicketNode, ticket: dict) -> bool:
     """同步审批类节点（ForApprove）的 ITSM 工单状态到节点。"""
-    status = None
-    if node.itsm_version == ItsmVersion.V4:
-        ticket_id = str(ticket.get("id") or "")
-        if ticket_id:
-            status = get_itsm_ticket_status(ticket_id)
-    elif node.itsm_version == ItsmVersion.V3:
-        sn = ticket.get("sn")
-        if sn:
-            status = api.bk_itsm.ticket_approve_result(sn=[sn])[0]
+    try:
+        status = None
+        if node.itsm_version == ItsmVersion.V4:
+            ticket_id = str(ticket.get("id") or "")
+            if ticket_id:
+                status = get_itsm_ticket_status(ticket_id)
+        elif node.itsm_version == ItsmVersion.V3:
+            sn = ticket.get("sn")
+            if sn:
+                status = api.bk_itsm.ticket_approve_result(sn=[sn])[0]
+    except Exception:
+        mark_flow_outcome("sync_failed")
+        _record_sync_failure(node)
+        raise
 
     if status is None:
         node.status = TicketNodeStatus.FINISHED
-        return
+        return False
 
     existing_status = (node.process_result or {}).get("status") or {}
     if (
@@ -965,13 +994,54 @@ def _sync_approve_node_status(node: TicketNode, ticket: dict) -> None:
     ):
         # 终态单调保护：已结束审批不因随后一次 RUNNING 响应被降级。
         node.status = TicketNodeStatus.FINISHED
-        return
+        return False
 
     node.process_result["status"] = status
     node.status = (
         TicketNodeStatus.FINISHED
         if status["current_status"] in TicketStatus.get_finished_status()
         else TicketNodeStatus.RUNNING
+    )
+    return True
+
+
+_DETAIL_RETRY_DELAYS = (5, 15, 30)
+
+
+@celery_app.task(base=RiskFlowTask, queue="risk", time_limit=settings.DEFAULT_CACHE_LOCK_TIMEOUT)
+def fetch_approval_times(node_id: str, sn: str, current_status: str, retry: int = 0) -> None:
+    """V3 仅在首次确认时投递补查，详情暂不可用时由补查任务自行重试。"""
+    try:
+        detail = api.bk_itsm.get_ticket_info(sn=sn)
+    except Exception:  # NOCC:broad-except(外部详情查询失败时限次补查)
+        reason = "query_failed"
+        logger_celery.warning("[RiskApproval] detail query failed node_id=%s sn=%s", node_id, sn, exc_info=True)
+    else:
+        status = detail.get("current_status")
+        if detail.get("sn") != sn or (status != current_status and status in TicketStatus.get_finished_status()):
+            logger_celery.warning(
+                "[RiskApproval] detail mismatch node_id=%s sn=%s actual_sn=%s expected=%s actual=%s",
+                node_id,
+                sn,
+                detail.get("sn"),
+                current_status,
+                status,
+            )
+            mark_flow_outcome("sync_failed")
+            return
+        reason = "missing_times" if status == current_status else "status_pending"
+        if status == current_status and save_approval_times(
+            node_id, parse_sops_time(detail.get("create_at")), parse_sops_time(detail.get("end_at"))
+        ):
+            return
+
+    mark_flow_outcome("sync_failed")
+    if retry >= len(_DETAIL_RETRY_DELAYS):
+        logger_celery.error("[RiskApproval] detail retries exhausted node_id=%s sn=%s reason=%s", node_id, sn, reason)
+        return
+    fetch_approval_times.apply_async(
+        kwargs={"node_id": node_id, "sn": sn, "current_status": current_status, "retry": retry + 1},
+        countdown=_DETAIL_RETRY_DELAYS[retry],
     )
 
 
@@ -1007,6 +1077,22 @@ class _SopsSyncQueryError(Exception):
         self.task_id = task_id
         self.execution_round = execution_round
         super().__init__(str(original))
+
+
+def _sync_streak_key(node):
+    # 成功同步或重试会刷新 last_synced_at，旧失败计数随之失效。
+    return f"risk:sync_streak:{node.pk}:{node.last_synced_at}"
+
+
+def _record_sync_failure(node):
+    if node.is_test or node.status != TicketNodeStatus.RUNNING:
+        return
+    key = _sync_streak_key(node)
+    try:
+        if not cache.add(key, 1, timeout=_SYNC_ONE_FAIL_TTL):
+            cache.incr(key)
+    except Exception:  # NOCC:broad-except(监控失败不影响同步和清理)
+        logger_celery.exception("[RiskFlowAnomaly] Failed to record sync failure node_id=%s", node.pk)
 
 
 def _sync_one_fail_key(node_id: str) -> str:
@@ -1382,8 +1468,8 @@ def _handle_sync_one_failure(
         logger_celery.exception("[SyncAutoResult] Handle failure error %s", node_id)
 
 
-@celery_app.task(queue="risk", time_limit=settings.DEFAULT_CACHE_LOCK_TIMEOUT)
-def sync_one_auto_result(node_id: str):
+@celery_app.task(base=RiskFlowTask, queue="risk", time_limit=settings.DEFAULT_CACHE_LOCK_TIMEOUT)
+def sync_one_auto_result(node_id: str, sync_method: str = str(RiskStageSyncMethod.POLL)):
     """单节点状态同步：拉外部状态回写 TicketNode，节点已结束则推进风险流转。
 
     fan-out 补偿子任务与带 node_id 的直调路径（强制撤销等，task 直接调用即
@@ -1395,10 +1481,12 @@ def sync_one_auto_result(node_id: str):
     try:
         with transaction.atomic():
             node = TicketNode.objects.select_for_update().get(id=node_id)
+            trace_flow_node(node)
+            approval_synced = False
             # 审批节点
             if node.action == ForApprove.__name__:
                 ticket = node.process_result.get("ticket") or {}
-                _sync_approve_node_status(node, ticket)
+                approval_synced = _sync_approve_node_status(node, ticket)
             # 自动处理套餐节点
             elif node.action == AutoProcess.__name__:
                 task_id = node.process_result.get("task", {}).get("task_id", "")
@@ -1466,8 +1554,23 @@ def sync_one_auto_result(node_id: str):
                     node.status = TicketNodeStatus.FINISHED
             node.last_synced_at = timezone.now()
             node.save(update_fields=["process_result", "status", "duration", "sops_start_time", "last_synced_at"])
+            if (
+                node.action == AutoProcess.__name__
+                and node.status == TicketNodeStatus.FINISHED
+                and _is_sops_terminal_state((node.process_result.get("status") or {}).get("state"))
+            ):
+                record_confirmation(node.pk, node.last_synced_at, sync_method)
+            if approval_synced:
+                record_approval_result(node, sync_method)
+            if (
+                node.action == AutoProcess.__name__
+                and (node.process_result.get("status") or {}).get("state") == SOPSTaskStatus.FAILED
+            ):
+                mark_flow_outcome("execution_failed")
             cache.delete(_sync_one_fail_key(node_id))
     except _SopsSyncQueryError as query_err:
+        mark_flow_outcome("sync_failed")
+        _record_sync_failure(node)
         original_err = query_err.original
         failure_type = _classify_sops_sync_error(original_err)
         _log_sops_sync_error(node_id, query_err.task_id, original_err, failure_type)
@@ -1480,6 +1583,7 @@ def sync_one_auto_result(node_id: str):
             )
         return
     except Exception as err:  # NOCC:broad-except(本地异常只记录，不计入外部长期失败)
+        mark_flow_outcome("failed")
         logger_celery.exception("[SyncAutoResult] Local error %s %s", node_id, err)
         return
     # 回写后 delay 链式 process_one_risk：审批通过→同链建任务、套餐结束→同链关单或转人工。
@@ -1492,7 +1596,6 @@ def sync_one_auto_result(node_id: str):
         process_one_risk.delay(risk_id=node.risk_id, trigger_node_id=str(node.id))
 
 
-_CALLBACK_DETAIL_RETRY_DELAYS = (5, 15, 30)
 _RETRY_CALLBACK_GRACE_SECONDS = 30
 _RETRY_GRACE_RECHECK_PREFIX = "risk:callback:retry_grace_recheck:"
 
@@ -1502,10 +1605,7 @@ def _is_sops_terminal_state(state: Optional[str]) -> bool:
 
 
 def _get_execution_round(node: TicketNode) -> int:
-    try:
-        return max(int((node.process_result or {}).get("execution_round") or 1), 1)
-    except (TypeError, ValueError):
-        return 1
+    return get_execution_round(node.process_result)
 
 
 def _retry_grace_remaining(node: TicketNode) -> int:
@@ -1538,23 +1638,24 @@ def _apply_callback_terminal(node: TicketNode, callback_success: bool) -> None:
     node.status = TicketNodeStatus.FINISHED
     node.last_synced_at = timezone.now()
     node.save(update_fields=["process_result", "status", "last_synced_at"])
+    record_confirmation(node.pk, node.last_synced_at, str(RiskStageSyncMethod.CALLBACK))
 
 
 def _schedule_callback_detail_refresh(node_id: str, retry: int) -> None:
     """回调已推进流转后，延迟补一次任务详情；短重试，不阻塞关单/转人工。"""
 
-    if retry >= len(_CALLBACK_DETAIL_RETRY_DELAYS):
+    if retry >= len(_DETAIL_RETRY_DELAYS):
         return
     try:
         refresh_auto_process_detail.apply_async(
             kwargs={"node_id": str(node_id), "retry": retry},
-            countdown=_CALLBACK_DETAIL_RETRY_DELAYS[retry],
+            countdown=_DETAIL_RETRY_DELAYS[retry],
         )
     except Exception:  # NOCC:broad-except(补详情投递失败不影响已完成的关单/转人工)
         logger_celery.exception("[SopsTaskCallback] Schedule detail refresh failed node_id=%s", node_id)
 
 
-@celery_app.task(queue="risk", time_limit=settings.DEFAULT_CACHE_LOCK_TIMEOUT)
+@celery_app.task(base=RiskFlowTask, queue="risk", time_limit=settings.DEFAULT_CACHE_LOCK_TIMEOUT)
 def apply_sops_task_callback(node_id: str, callback_success: bool, execution_round: Optional[int] = None):
     """应用 SOPS 回调结果：首轮/成功回调落终态；重试后的失败回调先回源确认，避免旧回调污染新轮次。"""
 
@@ -1563,10 +1664,10 @@ def apply_sops_task_callback(node_id: str, callback_success: bool, execution_rou
     current_round = 1
     is_test = False
     risk_id = ""
-    finalized = False
     try:
         with transaction.atomic():
             node = TicketNode.objects.select_for_update().get(id=node_id)
+            trace_flow_node(node)
             if node.action != AutoProcess.__name__:
                 return
             current_round = _get_execution_round(node)
@@ -1588,23 +1689,25 @@ def apply_sops_task_callback(node_id: str, callback_success: bool, execution_rou
                     needs_source_check = False
             if not needs_source_check:
                 _apply_callback_terminal(node, callback_success)
-                finalized = True
                 is_test = node.is_test
                 risk_id = node.risk_id
     except Exception as err:  # NOCC:broad-except(回调落库失败交由周期补偿)
+        mark_flow_outcome("failed")
         logger_celery.exception("[SopsTaskCallback] Apply callback result error %s %s", node_id, err)
         return
     if not needs_source_check:
-        if finalized:
-            # 详情异步补全，不阻塞关单/转人工。
-            _schedule_callback_detail_refresh(node_id, 0)
-            if not is_test:
-                process_one_risk.delay(risk_id=risk_id, trigger_node_id=str(node_id))
+        if not callback_success:
+            mark_flow_outcome("execution_failed")
+        # 详情异步补全，不阻塞关单/转人工。
+        _schedule_callback_detail_refresh(node_id, 0)
+        if not is_test:
+            process_one_risk.delay(risk_id=risk_id, trigger_node_id=str(node_id))
         return
 
     try:
         status = api.bk_sops.get_task_status(task_id=task_id, bk_biz_id=settings.DEFAULT_BK_BIZ_ID)
     except Exception as err:  # NOCC:broad-except(回源失败不落失败终态，交给周期同步兜底)
+        mark_flow_outcome("sync_failed")
         logger_celery.exception(
             "[SopsTaskCallback] Source check failed node_id=%s task_id=%s err=%s",
             node_id,
@@ -1640,44 +1743,36 @@ def apply_sops_task_callback(node_id: str, callback_success: bool, execution_rou
                 )
                 return
             if state in SOPSTaskStatus.get_failed_status():
-                remaining = _retry_grace_remaining(node)
-                if remaining > 0:
-                    logger_celery.info(
-                        "[SopsTaskCallback] retry grace defer failure node_id=%s task_id=%s remaining=%s",
-                        node_id,
-                        task_id,
-                        remaining,
-                    )
-                    deferred_remaining = remaining
-                else:
-                    _apply_auto_process_status(node, status, task_id=task_id)
-                    node.status = TicketNodeStatus.FINISHED
-                    node.last_synced_at = timezone.now()
-                    node.save(
-                        update_fields=["process_result", "status", "duration", "sops_start_time", "last_synced_at"]
-                    )
-                    finalized = True
-                    is_test = node.is_test
-                    risk_id = node.risk_id
+                deferred_remaining = _retry_grace_remaining(node)
+            if deferred_remaining:
+                logger_celery.info(
+                    "[SopsTaskCallback] retry grace defer failure node_id=%s task_id=%s remaining=%s",
+                    node_id,
+                    task_id,
+                    deferred_remaining,
+                )
             else:
                 _apply_auto_process_status(node, status, task_id=task_id)
                 node.status = TicketNodeStatus.FINISHED
                 node.last_synced_at = timezone.now()
                 node.save(update_fields=["process_result", "status", "duration", "sops_start_time", "last_synced_at"])
-                finalized = True
                 is_test = node.is_test
                 risk_id = node.risk_id
+                record_confirmation(node.pk, node.last_synced_at, str(RiskStageSyncMethod.CALLBACK))
+                if state == SOPSTaskStatus.FAILED:
+                    mark_flow_outcome("execution_failed")
     except Exception as err:  # NOCC:broad-except(回源结果落库失败不写失败终态)
+        mark_flow_outcome("failed")
         logger_celery.exception("[SopsTaskCallback] Apply source result error %s %s", node_id, err)
         return
     if deferred_remaining:
         _schedule_retry_grace_recheck(node_id, current_round, deferred_remaining)
         return
-    if finalized and not is_test:
+    if not is_test:
         process_one_risk.delay(risk_id=risk_id, trigger_node_id=str(node_id))
 
 
-@celery_app.task(queue="risk", time_limit=settings.DEFAULT_CACHE_LOCK_TIMEOUT)
+@celery_app.task(base=RiskFlowTask, queue="risk", time_limit=settings.DEFAULT_CACHE_LOCK_TIMEOUT)
 def refresh_auto_process_detail(node_id: str, retry: int = 0):
     """回调后的详情补偿：只回填 status 详情/耗时/开始时间/failure_hint，不推进流转。"""
 
@@ -1685,6 +1780,7 @@ def refresh_auto_process_detail(node_id: str, retry: int = 0):
     try:
         with transaction.atomic():
             node = TicketNode.objects.select_for_update().get(id=node_id)
+            trace_flow_node(node)
             if node.action != AutoProcess.__name__:
                 return
             if node.status != TicketNodeStatus.FINISHED or not _is_sops_terminal_state(
@@ -1695,7 +1791,11 @@ def refresh_auto_process_detail(node_id: str, retry: int = 0):
             task_id = str((node.process_result or {}).get("task", {}).get("task_id", "") or "")
             if not task_id:
                 return
-            status = api.bk_sops.get_task_status(task_id=task_id, bk_biz_id=settings.DEFAULT_BK_BIZ_ID)
+            try:
+                status = api.bk_sops.get_task_status(task_id=task_id, bk_biz_id=settings.DEFAULT_BK_BIZ_ID)
+            except Exception:
+                mark_flow_outcome("sync_failed")
+                raise
             existing_status = (node.process_result or {}).get("status") or {}
             decision = resolve_sops_status_write_decision(node.process_result, existing_status, status)
             if decision == SOP_STATUS_WRITE_APPLY and status.get("state") in SOPSTaskStatus.get_finished_status():
@@ -1712,15 +1812,144 @@ def refresh_auto_process_detail(node_id: str, retry: int = 0):
                         existing_status.get("state"),
                         status.get("state"),
                     )
-                if retry + 1 < len(_CALLBACK_DETAIL_RETRY_DELAYS):
+                if retry + 1 < len(_DETAIL_RETRY_DELAYS):
                     next_retry = retry + 1
     except Exception as err:  # NOCC:broad-except(补详情失败不影响已关单/转人工)
         logger_celery.exception("[SopsTaskCallback] Refresh detail error %s %s", node_id, err)
-        if retry + 1 < len(_CALLBACK_DETAIL_RETRY_DELAYS):
+        if retry + 1 < len(_DETAIL_RETRY_DELAYS):
             _schedule_callback_detail_refresh(node_id, retry + 1)
         return
     if next_retry is not None:
         _schedule_callback_detail_refresh(node_id, next_retry)
+
+
+@periodic_task(
+    # 给跨午夜结束的任务留出回调宽限期和轮询补查时间。
+    run_every=crontab(minute=0, hour=1),
+    queue="risk",
+    time_limit=settings.DEFAULT_CACHE_LOCK_TIMEOUT,
+)
+@lock(lock_name="celery:report_risk_stage_timings")
+def report_risk_stage_timings():
+    """上报昨日统计，并重算最近补齐详情的历史日期。"""
+    if not RiskStageTimingMetric().is_configured:
+        return
+    with RiskFlowBatch("stage_timing") as batch:
+        day = timezone.localdate() - datetime.timedelta(days=1)
+        start, stop = day_start(day), day_start(day + datetime.timedelta(days=1))
+        strategies = stage_candidates(start, stop).order_by().values_list("strategy_id", flat=True).distinct()
+        for strategy_id in strategies:
+            _report_stage_day(batch, strategy_id, day)
+        for affected_day, strategy_id in late_stage_days(start, stop):
+            _report_stage_day(batch, strategy_id, affected_day)
+
+
+def _report_stage_day(batch, strategy_id, day):
+    rows = summary(strategy_id, day, day)
+    timestamp = int(timezone.now().timestamp() * 1000)
+    records = [
+        {
+            "dimension": {
+                "strategy_id": strategy_id,
+                "stat_date": day.isoformat(),
+                "stage": row["stage"],
+                "sync_method": row.get("sync_method", ""),
+            },
+            "metrics": {
+                "risk_stage_duration_count": row["count"],
+                **{f"risk_stage_duration_{p}_seconds": row[p] for p in ("p50", "p90", "p95", "p99")},
+            },
+            "timestamp": timestamp,
+        }
+        for row in rows
+        if row["count"]
+    ]
+    if not records:
+        return
+    if not batch.send(RiskStageTimingMetric(records=records), "risk_stage_duration_count", attempts=3):
+        logger_celery.error(
+            "[ReportRiskStageTimings] metric report failed, day=%s, strategy_id=%s, attempts=3",
+            day,
+            strategy_id,
+        )
+
+
+@periodic_task(
+    run_every=crontab(minute=settings.SYNC_AUTO_RESULT_PERIODIC_TASK_MINUTE),
+    queue="risk",
+    time_limit=settings.DEFAULT_CACHE_LOCK_TIMEOUT,
+)
+@lock(lock_name="celery:report_risk_flow_anomalies")
+def report_risk_flow_anomalies():
+    """独立扫描当前存量，避免同步任务只扫描 RUNNING 而漏掉已确认终态的节点。"""
+    if not RiskFlowAnomalyMetric().is_configured:
+        return
+    with RiskFlowBatch("flow_anomaly") as batch:
+        batch.send(RiskFlowAnomalyMetric(records=_flow_anomaly_records()), "risk_flow_anomaly_node_count")
+    try:
+        flush_task_metrics()
+    except Exception:  # NOCC:broad-except(任务指标上报失败不影响异常存量)
+        logger_celery.exception("[RiskFlowTask] Failed to flush task metrics")
+
+
+def _flow_anomaly_records():
+    stale_at = timezone.now() - datetime.timedelta(seconds=_CALLBACK_RECONCILE_STALE_SECONDS)
+    formal_risks = Risk.objects.filter(strategy__is_formal=True)
+    active = formal_risks.filter(status__in=[RiskStatus.FOR_APPROVE, RiskStatus.AUTO_PROCESS])
+    task_nodes = TicketNode.objects.filter(is_test=False, action__in=[ForApprove.__name__, AutoProcess.__name__])
+    running = (
+        task_nodes.filter(risk_id__in=active.values("risk_id"), status=TicketNodeStatus.RUNNING)
+        .only("risk_id", "timestamp", "last_synced_at")
+        .iterator()
+    )
+    failed, stale = [], []
+    while batch := list(islice(running, 200)):
+        failures = cache.get_many([_sync_streak_key(node) for node in batch])
+        for node in batch:
+            if failures.get(_sync_streak_key(node), 0) >= 2:
+                failed.append((node.risk_id, node.pk))
+            last_sync = node.last_synced_at.timestamp() if node.last_synced_at else node.timestamp
+            if last_sync <= stale_at.timestamp():
+                stale.append((node.risk_id, node.pk))
+
+    # 与流转任务按 timestamp、id 取最新节点的顺序一致，避免为每张风险单反复排序查找最新节点。
+    newer_nodes = task_nodes.filter(risk_id=OuterRef("risk_id")).filter(
+        Q(timestamp__gt=OuterRef("timestamp")) | Q(timestamp=OuterRef("timestamp"), id__gt=OuterRef("id"))
+    )
+    # 仅统计外部终态，排除缺失工单或任务 ID 时本地强制结束的节点。
+    pending_nodes = (
+        TicketNode.objects.filter(is_test=False, status=TicketNodeStatus.FINISHED)
+        .filter(
+            Q(
+                action=ForApprove.__name__,
+                risk_id__in=formal_risks.filter(status=RiskStatus.FOR_APPROVE).values("risk_id"),
+                process_result__status__current_status__in=TicketStatus.get_finished_status(),
+            )
+            | Q(
+                action=AutoProcess.__name__,
+                risk_id__in=formal_risks.filter(status=RiskStatus.AUTO_PROCESS).values("risk_id"),
+                process_result__status__state__in=SOPSTaskStatus.get_finished_status(),
+            )
+        )
+        .filter(~Exists(newer_nodes))
+        .order_by()
+        .values_list("risk_id", "id")
+    )
+    records = []
+    for reason, nodes in (("sync_failed", failed), ("sync_stale", stale), ("flow_pending", list(pending_nodes))):
+        for chunk in data_chunks(nodes, 100):
+            details = ", ".join(f"risk_id={risk_id} node_id={node_id}" for risk_id, node_id in chunk)
+            logger_celery.info("[RiskFlowAnomaly] reason=%s %s", reason, details)
+        records.append(
+            {
+                "dimension": {"reason": reason},
+                "metrics": {
+                    "risk_flow_anomaly_node_count": len(nodes),
+                    "risk_flow_anomaly_risk_count": len({risk_id for risk_id, _ in nodes}),
+                },
+            }
+        )
+    return records
 
 
 @periodic_task(
@@ -1746,7 +1975,7 @@ def sync_auto_result(node_id: str = None):
     """
 
     if node_id:
-        sync_one_auto_result(node_id=node_id)
+        sync_one_auto_result(node_id=node_id, sync_method=str(RiskStageSyncMethod.DIRECT))
         return
 
     # 无 node_id 时收窄候选集：只有审批/套餐节点需要跟外部系统（ITSM/SOPS）同步状态，

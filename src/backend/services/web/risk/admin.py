@@ -95,6 +95,7 @@ class RiskAdmin(admin.ModelAdmin):
         "confirmer_short",
         "operator_short",
         "event_time",
+        "dispatched_at",
         "status",
         "display_status",
         "current_operator_short",
@@ -113,6 +114,7 @@ class RiskAdmin(admin.ModelAdmin):
         "manual_synced",
         "auto_generate_report",
         "risk_level",
+        "dispatched_at",
         StrategyFilter,
     ]
     list_per_page = 50  # 减少每页数量以提升性能
@@ -224,9 +226,11 @@ class TicketNodeAdmin(admin.ModelAdmin):
         "status",
         "sops_task_id",
         "itsm_ticket_id",
+        "first_confirmed_at",
+        "sync_method",
         "last_synced_at",
     ]
-    list_filter = ["action", "status"]
+    list_filter = ["action", "status", "sync_method"]
     search_fields = ["risk_id", "sops_task_id", "itsm_ticket_id"]
 
 
