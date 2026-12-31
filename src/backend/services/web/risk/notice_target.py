@@ -223,14 +223,17 @@ def _recompute_group_members(
     - role 成员按传入 operators 展开（operators 为空时 role 展开为空，不误发）；
     - 无法解析的成员忽略。
 
-    replace_explicit_users=True（仅处理人角色）时：所有成员都视为「处理人通知对象」，
-    转单后用当前处理人 operators 替换（含显式 user 与 email，避免催单/升级仍发给转单前的旧对象）；
-    role 成员（责任人/责任人上级）随 operators 自动更新，场景类角色（场景管理员等）为固定成员不受影响。
+    replace_explicit_users=True（仅处理人角色）时：显式成员视为「处理人通知对象」。
+    - 显式 user 若仍是当前处理人之一，原样保留（维持多处理组各自的成员归属，避免被处理人全集覆盖）；
+      已转出（不在当前处理人集合）时替换为当前处理人，避免催单/升级仍发给转单前的旧对象；
+    - 显式 email 无法对应处理人 ID，随当前处理人整体替换；
+    - role 成员（责任人/责任人上级）随 operators 自动更新，场景类角色（场景管理员等）为固定成员不受影响。
     """
     template = _snapshot_template_members(snapshot)
     if not replace_explicit_users:
         return _normalize_snapshot_members(template, risk=risk, operators=operators or [])
     operator_list = list(operators or [])
+    operator_set = {item for item in operator_list if item}
     result: List[Dict[str, str]] = []
     seen = set()
     for raw in template:
@@ -245,9 +248,14 @@ def _recompute_group_members(
                     seen.add(key)
                     result.append({"type": MemberType.USER.value, "value": item})
             continue
-        # 显式 user / email 均视为处理人通知对象，转单后替换为当前处理人
-        if member["type"] in (MemberType.USER.value, MemberType.EMAIL.value):
-            if operator_list:
+        # 显式 user：仍是当前处理人则保留（维持各组归属），已转出才替换为当前处理人
+        if member["type"] == MemberType.USER.value:
+            if member["value"] in operator_set:
+                key = (MemberType.USER.value, member["value"])
+                if key not in seen:
+                    seen.add(key)
+                    result.append(member)
+            elif operator_set:
                 for item in operator_list:
                     key = (MemberType.USER.value, item)
                     if item and key not in seen:
@@ -255,6 +263,20 @@ def _recompute_group_members(
                         result.append({"type": MemberType.USER.value, "value": item})
             else:
                 # 当前处理人尚未产生（建单瞬间），保留成员，避免误清空
+                key = (member["type"], member["value"])
+                if key not in seen:
+                    seen.add(key)
+                    result.append(member)
+            continue
+        # 显式 email：无法对应处理人 ID，随当前处理人整体替换（无处理人时保留，避免误清空）
+        if member["type"] == MemberType.EMAIL.value:
+            if operator_set:
+                for item in operator_list:
+                    key = (MemberType.USER.value, item)
+                    if item and key not in seen:
+                        seen.add(key)
+                        result.append({"type": MemberType.USER.value, "value": item})
+            else:
                 key = (member["type"], member["value"])
                 if key not in seen:
                     seen.add(key)
@@ -453,10 +475,17 @@ def _resolve_role_groups(
     groups_snapshot = snapshot.get(role) or []
     resolved_operators = list(operators) if operators is not None else list(risk.current_operator or [])
     if groups_snapshot:
-        # 发送期按原始成员模板 + 最新处理人重建（role 成员展开）；显式 user 成员由
-        # sync_processor_snapshot 在转单时替换为当前处理人，此处信任快照、不再二次替换。
-        groups = _recomputed_groups(groups_snapshot, risk, resolved_operators)
-        groups = _recomputed_groups(groups_snapshot, risk, resolved_operators)
+        # 发送期按原始成员模板 + 最新处理人重建（role 成员展开）。
+        # processor 角色与 sync_processor_snapshot 保持同一口径（replace_explicit_users=True）：
+        # 混合组（显式成员 + 角色 token）转单后，显式成员随当前处理人替换，避免按 raw_members
+        # 重建时把已转出的旧处理人重新加回；渠道取自快照本身，不受成员重算影响。
+        # 其余角色（关注人 / 确认人 / 升级组）成员固定，不从处理人重建，显式成员原样保留。
+        groups = _recomputed_groups(
+            groups_snapshot,
+            risk,
+            resolved_operators,
+            replace_explicit_users=(role == "processor"),
+        )
         if resolve_members(groups, risk=risk, operators=resolved_operators):
             return groups
         # 角色成员展开为空（如处理人尚未产生）时，仍保留显式成员，避免整组被吞；
@@ -635,6 +664,20 @@ def build_notice_batches(
     return batches
 
 
+def _snapshot_processor_user_set(groups: List[dict], risk: Optional[Risk], operators: List[str]) -> set:
+    """解析处理组快照中已固化的「处理人用户集合」（user 成员取值，存量 role 按上下文展开）。
+
+    用于判断处理人是否发生实际变更：与最新 operators 比较，一致则无需重算，
+    从而在首次建单等处理人未变的场景保留各处理组的成员归属，避免被处理人全集覆盖。
+    """
+    users = set()
+    for snapshot in groups or []:
+        for member in _normalize_snapshot_members(snapshot.get("members") or [], risk=risk, operators=operators):
+            if member["type"] == MemberType.USER.value and member["value"]:
+                users.add(member["value"])
+    return users
+
+
 def sync_processor_snapshot(
     risk: Risk,
     operators: Optional[List[str]] = None,
@@ -645,12 +688,20 @@ def sync_processor_snapshot(
     基于原始成员模板（raw_members，含 role token）按最新处理人重建 members；
     显式 user 成员视为「处理人」，随 current_operator 更新，email 成员（纯通知）原样保留。
     无 processor 快照时由发送期回退 current_operator。返回是否发生变更。
+
+    仅当处理人相对快照已固化成员发生实际变更时才重算：首次建单（或幂等重入）时
+    operators 与建单固化的成员一致，直接返回，避免 replace 逻辑把处理人全集写进每个组、
+    抹掉多处理组各自的成员归属（组1=A、组2=C 被改成两组都=[A,C]）。
     """
     snapshot = risk.notice_target_snapshot or {}
     processor_groups = snapshot.get("processor") or []
     if not processor_groups:
         return False
     operators = list(operators) if operators is not None else list(risk.current_operator or [])
+    operator_set = {op for op in operators if op}
+    if _snapshot_processor_user_set(processor_groups, risk, operators) == operator_set:
+        # 处理人未发生实际变更，保留各组归属，不重算
+        return False
     updated_groups = _recomputed_groups(processor_groups, risk, operators, replace_explicit_users=True)
     if updated_groups == processor_groups:
         return False
