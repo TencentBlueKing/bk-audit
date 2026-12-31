@@ -22,6 +22,7 @@ import math
 import os
 import random
 import time
+from itertools import islice
 from typing import Any, Optional
 
 from bk_resource import api
@@ -109,7 +110,7 @@ from services.web.risk.models import (
     Risk,
     TicketNode,
 )
-from services.web.risk.observability import RiskStageTimingMetric
+from services.web.risk.observability import RiskFlowAnomalyMetric, RiskStageTimingMetric
 from services.web.risk.report import AIProvider
 from services.web.risk.report.markdown import render_ai_markdown
 from services.web.risk.report.markdown_extract import extract_markdown_report_body
@@ -956,15 +957,19 @@ def process_one_risk(*, risk_id: str, chain_depth: int = 0, trigger_node_id: Opt
 
 def _sync_approve_node_status(node: TicketNode, ticket: dict) -> bool:
     """同步审批类节点（ForApprove）的 ITSM 工单状态到节点。"""
-    status = None
-    if node.itsm_version == ItsmVersion.V4:
-        ticket_id = str(ticket.get("id") or "")
-        if ticket_id:
-            status = get_itsm_ticket_status(ticket_id)
-    elif node.itsm_version == ItsmVersion.V3:
-        sn = ticket.get("sn")
-        if sn:
-            status = api.bk_itsm.ticket_approve_result(sn=[sn])[0]
+    try:
+        status = None
+        if node.itsm_version == ItsmVersion.V4:
+            ticket_id = str(ticket.get("id") or "")
+            if ticket_id:
+                status = get_itsm_ticket_status(ticket_id)
+        elif node.itsm_version == ItsmVersion.V3:
+            sn = ticket.get("sn")
+            if sn:
+                status = api.bk_itsm.ticket_approve_result(sn=[sn])[0]
+    except Exception:
+        _record_sync_failure(node)
+        raise
 
     if status is None:
         node.status = TicketNodeStatus.FINISHED
@@ -1058,6 +1063,22 @@ class _SopsSyncQueryError(Exception):
         self.task_id = task_id
         self.execution_round = execution_round
         super().__init__(str(original))
+
+
+def _sync_streak_key(node):
+    # 成功同步或重试会刷新 last_synced_at，旧失败计数随之失效。
+    return f"risk:sync_streak:{node.pk}:{node.last_synced_at}"
+
+
+def _record_sync_failure(node):
+    if node.is_test or node.status != TicketNodeStatus.RUNNING:
+        return
+    key = _sync_streak_key(node)
+    try:
+        if not cache.add(key, 1, timeout=_SYNC_ONE_FAIL_TTL):
+            cache.incr(key)
+    except Exception:  # NOCC:broad-except(监控失败不影响同步和清理)
+        logger_celery.exception("[RiskFlowAnomaly] Failed to record sync failure node_id=%s", node.pk)
 
 
 def _sync_one_fail_key(node_id: str) -> str:
@@ -1528,6 +1549,7 @@ def sync_one_auto_result(node_id: str, sync_method: str = str(RiskStageSyncMetho
                 record_approval_result(node, sync_method)
             cache.delete(_sync_one_fail_key(node_id))
     except _SopsSyncQueryError as query_err:
+        _record_sync_failure(node)
         original_err = query_err.original
         failure_type = _classify_sops_sync_error(original_err)
         _log_sops_sync_error(node_id, query_err.task_id, original_err, failure_type)
@@ -1846,6 +1868,67 @@ def _report_stage_day(strategy_id, day):
             strategy_id,
             attempt,
         )
+
+
+@periodic_task(
+    run_every=crontab(minute=settings.SYNC_AUTO_RESULT_PERIODIC_TASK_MINUTE),
+    queue="risk",
+    time_limit=settings.DEFAULT_CACHE_LOCK_TIMEOUT,
+)
+@lock(lock_name="celery:report_risk_flow_anomalies")
+def report_risk_flow_anomalies():
+    """独立扫描当前存量，避免同步任务只扫描 RUNNING 而漏掉已确认终态的节点。"""
+    if not RiskFlowAnomalyMetric().is_configured:
+        return
+    stale_at = timezone.now() - datetime.timedelta(seconds=_CALLBACK_RECONCILE_STALE_SECONDS)
+    active = Risk.objects.filter(strategy__is_formal=True, status__in=[RiskStatus.FOR_APPROVE, RiskStatus.AUTO_PROCESS])
+    running = (
+        TicketNode.objects.filter(
+            risk_id__in=active.values("risk_id"),
+            is_test=False,
+            action__in=[ForApprove.__name__, AutoProcess.__name__],
+            status=TicketNodeStatus.RUNNING,
+        )
+        .only("risk_id", "timestamp", "last_synced_at")
+        .iterator()
+    )
+    failed, stale = [], []
+    while batch := list(islice(running, 200)):
+        failures = cache.get_many([_sync_streak_key(node) for node in batch])
+        for node in batch:
+            if failures.get(_sync_streak_key(node), 0) >= 2:
+                failed.append(node.risk_id)
+            last_sync = node.last_synced_at.timestamp() if node.last_synced_at else node.timestamp
+            if last_sync <= stale_at.timestamp():
+                stale.append(node.risk_id)
+
+    pending = _build_process_risk_candidates().filter(
+        Q(status=RiskStatus.FOR_APPROVE, latest_task_action=ForApprove.__name__)
+        | Q(status=RiskStatus.AUTO_PROCESS, latest_task_action=AutoProcess.__name__),
+        latest_task_status=TicketNodeStatus.FINISHED,
+    )
+    # 仅统计外部终态，排除缺失工单或任务 ID 时本地强制结束的节点。
+    pending_risks = (
+        TicketNode.objects.filter(
+            id__in=pending.values("latest_task_id"),
+        )
+        .filter(
+            Q(action=ForApprove.__name__, process_result__status__current_status__in=TicketStatus.get_finished_status())
+            | Q(action=AutoProcess.__name__, process_result__status__state__in=SOPSTaskStatus.get_finished_status())
+        )
+        .values_list("risk_id", flat=True)
+    )
+    records = [
+        {
+            "dimension": {"reason": reason},
+            "metrics": {
+                "risk_flow_anomaly_node_count": len(risk_ids),
+                "risk_flow_anomaly_risk_count": len(set(risk_ids)),
+            },
+        }
+        for reason, risk_ids in (("sync_failed", failed), ("sync_stale", stale), ("flow_pending", list(pending_risks)))
+    ]
+    RiskFlowAnomalyMetric(records=records).report()
 
 
 @periodic_task(

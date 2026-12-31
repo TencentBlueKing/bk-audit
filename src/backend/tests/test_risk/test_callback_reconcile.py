@@ -22,6 +22,7 @@ from services.web.risk.tasks import (
     apply_sops_task_callback,
     process_one_risk,
     refresh_auto_process_detail,
+    report_risk_flow_anomalies,
     report_risk_stage_timings,
     sync_auto_result,
     sync_one_auto_result,
@@ -175,6 +176,89 @@ class CallbackReconcileTest(TestCase):
         self.assertNotIn(approve_stale.risk_id, candidate_ids)
         self.assertNotIn(auto_fresh.risk_id, candidate_ids)
         self.assertNotIn(auto_legacy_running.risk_id, candidate_ids)
+
+    @override_settings(LOG_EXPORT_STATUS_DATA_ID=1, LOG_EXPORT_STATUS_ACCESS_TOKEN="test")
+    def test_flow_anomaly_snapshot(self):
+        now = timezone.now()
+        stale = now - datetime.timedelta(minutes=31)
+        risk = self._create_risk(RiskStatus.AUTO_PROCESS, "failed")
+        nodes = [
+            self._create_node(
+                risk,
+                "AutoProcess",
+                last_synced_at=stale,
+                process_result={"task": {"task_id": str(i)}, "status": {"state": "RUNNING"}},
+            )
+            for i in range(2)
+        ]
+        approval = self._create_risk(RiskStatus.FOR_APPROVE, "approval")
+        approval_node = self._create_node(
+            approval, "ForApprove", last_synced_at=now, process_result={"ticket": {"id": "approval"}}
+        )
+        TicketNode.objects.filter(pk=approval_node.pk).update(itsm_version="v4")
+        test_node = self._create_node(risk, "AutoProcess", last_synced_at=stale)
+        TicketNode.objects.filter(pk=test_node.pk).update(is_test=True)
+        self._create_node(
+            approval,
+            "ForApprove",
+            status=TicketNodeStatus.FINISHED,
+            timestamp=now.timestamp() - 1,
+            process_result={"status": {"current_status": "FINISHED"}},
+        )
+        pending = self._create_risk(RiskStatus.AUTO_PROCESS, "pending")
+        self._create_node(pending, "AutoProcess", last_synced_at=now)
+        self._create_node(
+            pending,
+            "AutoProcess",
+            status=TicketNodeStatus.FINISHED,
+            timestamp=now.timestamp() + 1,
+            process_result={"status": {"state": "FINISHED"}},
+        )
+        self._create_node(
+            self._create_risk(RiskStatus.AWAIT_PROCESS, "manual"),
+            "AutoProcess",
+            status=TicketNodeStatus.FINISHED,
+            process_result={"status": {"state": "FINISHED"}},
+        )
+        with (
+            mock.patch("django.utils.timezone.now", return_value=now) as clock,
+            mock.patch("services.web.risk.tasks.api.bk_sops.get_task_status", side_effect=TimeoutError) as query,
+            mock.patch("core.monitor.api.bk_monitor.report_metric", return_value={"results": [True]}) as send,
+            mock.patch("services.web.risk.tasks.get_itsm_ticket_status", side_effect=TimeoutError) as itsm,
+        ):
+            sync_one_auto_result(str(approval_node.pk))
+            for node in nodes:
+                sync_one_auto_result(str(node.pk))
+                sync_one_auto_result(str(node.pk))
+            report_risk_flow_anomalies()
+            send.assert_called_once()
+            self.assertEqual(
+                {r["dimension"]["reason"]: r["metrics"] for r in send.call_args.args[0]["data"]},
+                {
+                    "sync_failed": {"risk_flow_anomaly_node_count": 2, "risk_flow_anomaly_risk_count": 1},
+                    "sync_stale": {"risk_flow_anomaly_node_count": 2, "risk_flow_anomaly_risk_count": 1},
+                    "flow_pending": {"risk_flow_anomaly_node_count": 1, "risk_flow_anomaly_risk_count": 1},
+                },
+            )
+            sync_one_auto_result(str(approval_node.pk))
+            report_risk_flow_anomalies()
+            failures = next(
+                r["metrics"] for r in send.call_args.args[0]["data"] if r["dimension"]["reason"] == "sync_failed"
+            )
+            self.assertEqual(failures, {"risk_flow_anomaly_node_count": 3, "risk_flow_anomaly_risk_count": 2})
+            clock.return_value += datetime.timedelta(minutes=1)
+            itsm.side_effect = None
+            itsm.return_value = {"current_status": "RUNNING"}
+            sync_one_auto_result(str(approval_node.pk))
+            query.side_effect = None
+            query.return_value = {"state": "RUNNING"}
+            for node in nodes:
+                sync_one_auto_result(str(node.pk))
+            pending.status = RiskStatus.AWAIT_PROCESS
+            pending.save(update_fields=["status"])
+            report_risk_flow_anomalies()
+            self.assertEqual(len(send.call_args.args[0]["data"]), 3)
+            self.assertTrue(all(not any(r["metrics"].values()) for r in send.call_args.args[0]["data"]))
 
     def test_sync_candidates_skip_fresh_callback_nodes(self):
         now = timezone.now()

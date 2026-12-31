@@ -58,6 +58,19 @@ class RiskStageTimingMetric(Metric):
     }
 
 
+class RiskFlowAnomalyMetric(Metric):
+    """风险流转异常存量，每次扫描按原因上报节点数和去重风险单数。"""
+
+    documentation = "风险流转异常存量"
+    metric_fields = {
+        "risk_flow_anomaly_node_count": MetricField(documentation="当前异常节点数", unit="count"),
+        "risk_flow_anomaly_risk_count": MetricField(documentation="当前涉及的去重风险单数", unit="count"),
+    }
+    dimension_fields = {
+        "reason": MetricDimension(documentation="sync_failed 连续同步失败，sync_stale 长期未同步成功，flow_pending 终态已回写但风险未推进"),
+    }
+
+
 class RiskEventProcessMetric(Metric):
     """风险事件处理结果计数：按策略、处理结果、失败原因聚合。"""
 
