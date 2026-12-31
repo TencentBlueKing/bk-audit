@@ -421,6 +421,35 @@ def _es_write_alias_target(alias):
     return alias
 
 
+def _uses_doris_binding(node):
+    """迁移的 Flow 可能用空库名、空表名表示物理目标由结果表绑定提供。"""
+    config = node.get("storage_config") or {}
+    return node.get("kind") == "DorisStorageNode" and config.get("db") == "" and config.get("table") in (None, "")
+
+
+def _check_doris_binding(node, output):
+    """每次合图都核对当前绑定，不能把 Flow 中的空值当作允许改写目标。"""
+    storage = node["storage"]
+    tenant = storage["tenant"]
+    result = api.bk_base_v4.result_table_info(tenant=tenant, result_table_id=output)
+    ref, logical_id = metadata_service.result_table_identity({"tenant": tenant}, result)
+    bindings = [
+        item
+        for item in (result.get("status") or {}).get("related") or []
+        if item.get("kind") == "DorisBinding" and (item.get("spec") or {}).get("storage") == storage
+    ]
+    if logical_id != output or len(bindings) != 1:
+        raise BKBaseResourceMappingError(message="Missing or ambiguous Doris binding for Flow output")
+    binding = bindings[0]
+    spec = binding["spec"]
+    if (binding.get("status") or {}).get("phase") != "Ok" or spec.get("data") != ref:
+        raise BKBaseResourceMappingError(message="Doris binding does not confirm the Flow output")
+    config = spec.get("storage_config") or {}
+    if not config.get("db") or not config.get("table"):
+        raise BKBaseResourceMappingError(message="Incomplete Doris binding destination")
+    _assert_storage_target(spec, node)
+
+
 def _assert_storage_target(previous, desired):
     """普通改图不得切换已有物理目标，缺省字段交由锁内合并保留。"""
     if desired.get("kind") == "DorisStorageNode":
@@ -450,6 +479,11 @@ def _merged_spec(old, desired, *, preserve_storage_targets=False):
             old_identity is None or new_identity is None or old_identity == new_identity
         )
         if same_target and preserve_storage_targets:
+            if _uses_doris_binding(previous) and node.get("storage_config"):
+                _check_doris_binding(node, target[node["input"]]["output"])
+                # 只校验期望目标，保留原节点从绑定继承库表的语义。
+                node["storage_config"].pop("db", None)
+                node["storage_config"].pop("table", None)
             _assert_storage_target(previous, node)
         merged = {**deepcopy(previous), **deepcopy(node)} if same_target else deepcopy(node)
         if same_target and node.get("kind") == "BatchSqlNode":
@@ -1162,7 +1196,8 @@ def _storage_node(context, strategy, config, profile, *, existing_nodes=(), outp
         result["storage_config"] = storage_config
     else:
         result["expires"] = _expires(config["expires"])
-    _assert_storage_target(current, result)
+    if not _uses_doris_binding(current):
+        _assert_storage_target(current, result)
     return result
 
 
