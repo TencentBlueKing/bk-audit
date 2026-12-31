@@ -1605,6 +1605,7 @@ class RetryAutoProcess(RiskMeta):
             node.sync_method = ""
             node.duration = None
             process_result.pop("duration", None)
+            process_result.pop("manual_handoff_at", None)
             node.save(
                 update_fields=[
                     "status",

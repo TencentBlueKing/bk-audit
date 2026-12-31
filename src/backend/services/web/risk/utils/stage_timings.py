@@ -118,6 +118,7 @@ def flow_nodes(risk_ids):
             "timestamp",
             "first_confirmed_at",
             "process_result",
+            "extra",
             "sync_method",
             "duration",
         )
@@ -135,7 +136,7 @@ def interrupted_at_close(node, closed_at: datetime) -> bool:
     return status.get("state") not in (SOPSTaskStatus.FINISHED, SOPSTaskStatus.FAILED)
 
 
-def sops_intervals(node, closed_at):
+def sops_intervals(node, auto_closed_at):
     """只使用最新一轮的外部时间。重试时任务级开始时间仍可能是首次执行时间。"""
     result = node.process_result
     status = result.get("status") or {}
@@ -161,8 +162,8 @@ def sops_intervals(node, closed_at):
         yield StageInterval("execution", start, finish)
         if confirmed:
             yield StageInterval("sync", finish, confirmed, sync_method=node.sync_method)
-    if closed_at and confirmed:
-        yield StageInterval("wait_close", confirmed, closed_at)
+    if auto_closed_at and confirmed:
+        yield StageInterval("wait_close", confirmed, auto_closed_at)
 
 
 def approval_intervals(node):
@@ -189,12 +190,19 @@ def intervals(risk, nodes):
             interrupted = bool(closing and previous and interrupted_at_close(previous, at))
             yield StageInterval(stage, start, at, interrupted)
             if stage == "auto" and not interrupted:
-                yield from sops_intervals(previous, at if closing else None)
+                auto_closed_at = at if closing and node.extra.get("auto_close") else None
+                yield from sops_intervals(previous, auto_closed_at)
             elif stage == "approval" and not interrupted:
                 yield from approval_intervals(previous)
         if closing:
             return
         stage, start, previous = STAGES[node.action], at, node
+        if stage == "auto":
+            handoff = parse_sops_time(node.process_result.get("manual_handoff_at"))
+            if handoff:
+                yield StageInterval("auto", at, handoff)
+                yield from sops_intervals(node, None)
+                stage, start, previous = "manual_wait", handoff, None
     if start:
         yield StageInterval(stage, start, None)
         if stage == "auto":
@@ -213,6 +221,13 @@ def stage_candidates(start, stop):
         Q(timestamp__gte=start.timestamp(), timestamp__lt=stop.timestamp())
         # 外部结束可能早于首次确认，跨午夜时仍需找到对应节点。
         | Q(action__in=STAGES, timestamp__lt=stop.timestamp(), first_confirmed_at__gte=start)
+        # 终态确认和转人工可能跨天，转人工当日也可能还没有下一个节点。
+        | Q(
+            action="AutoProcess",
+            timestamp__lt=start.timestamp(),
+            process_result__manual_handoff_at__gte=start.isoformat(),
+            process_result__manual_handoff_at__lt=stop.isoformat(),
+        )
     )
     return Risk.objects.filter(
         Q(dispatched_at__gte=start, dispatched_at__lt=stop) | Q(risk_id__in=nodes.values("risk_id"))

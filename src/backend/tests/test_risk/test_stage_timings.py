@@ -240,6 +240,65 @@ class StageTimingTest(TicketTest):
                     expected["approval"] = (2, 20, 30)
                 self.assertEqual(reported, expected)
 
+    @override_settings(LOG_EXPORT_STATUS_DATA_ID=1, LOG_EXPORT_STATUS_ACCESS_TOKEN="test")
+    def test_sops_handoff_and_auto_close(self):
+        noon = timezone.localtime().replace(hour=12, minute=0, second=0, microsecond=0)
+        for state, auto_close in (("FINISHED", True), ("FINISHED", False), ("FAILED", True)):
+            start = noon.replace(hour=23, minute=59, second=46) if state == "FAILED" else noon
+            with (
+                self.subTest(state=state, auto_close=auto_close),
+                RuleContext(pa_info={"need_approve": False}, rule_info={"auto_close_risk": auto_close}),
+                RiskContext({"event_time": start}) as risk,
+                patch("django.utils.timezone.now", return_value=start) as clock,
+                patch(
+                    "services.web.risk.handlers.ticket.api.bk_sops.get_template_info",
+                    return_value={"pipeline_tree": {"constants": {}}},
+                ),
+                patch("services.web.risk.handlers.ticket.api.bk_sops.create_task", return_value={"task_id": "123"}),
+                patch("services.web.risk.handlers.ticket.api.bk_sops.start_task"),
+                patch(
+                    "services.web.risk.tasks.api.bk_sops.get_task_status", return_value={"state": "RUNNING"}
+                ) as query,
+                patch("services.web.risk.tasks.process_one_risk.delay"),
+            ):
+                args = {"risk_id": risk.pk, "operator": "admin"}
+                NewRisk(**args).run()
+                clock.return_value = start + timedelta(seconds=1)
+                AutoProcess(**args).run()
+                node = TicketNode.objects.get(risk_id=risk.pk, action="AutoProcess")
+                clock.return_value = start + timedelta(seconds=12)
+                query.return_value = {
+                    "state": state,
+                    "start_time": start.isoformat(),
+                    "finish_time": (start + timedelta(seconds=10)).isoformat(),
+                }
+                sync_one_auto_result(str(node.pk))
+                clock.return_value = start + timedelta(seconds=15)
+                AutoProcess(**args, trigger_node_id=str(node.pk)).run()
+                risk.refresh_from_db()
+                expected = {"auto": 14, "execution": 10, "sync": 2}
+                if state == "FINISHED" and auto_close:
+                    self.assertEqual(risk.status, RiskStatus.CLOSED)
+                    expected["wait_close"] = 3
+                else:
+                    self.assertEqual(risk.status, RiskStatus.AWAIT_PROCESS)
+                    handoff_day = clock.return_value.date()
+                    rows = summary(risk.strategy_id, handoff_day, handoff_day)
+                    self.assertEqual({row["stage"]: row["p95"] for row in rows if row["stage"] == "auto"}, {"auto": 14})
+                    clock.return_value += timedelta(hours=1)
+                    CloseRisk(**args).run(description="manual")
+                    expected["manual_wait"] = 3600
+                clock.return_value += timedelta(days=1)
+                reported = {
+                    stage: metrics["risk_stage_duration_p95_seconds"]
+                    for (stage, _), metrics in reported_stages().items()
+                    if stage in ("auto", "execution", "sync", "wait_close", "manual_wait")
+                }
+                if state == "FAILED":
+                    self.assertEqual(reported, {"auto": 14, "manual_wait": 3600})
+                else:
+                    self.assertEqual(reported, expected)
+
     def test_first_confirmation_and_late_details(self):
         now = timezone.now()
         with RiskContext() as risk:

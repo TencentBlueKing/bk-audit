@@ -283,7 +283,11 @@ class CallbackReconcileTest(TestCase):
                     apply_sops_task_callback(str(node.id), True)
                 else:
                     sync_auto_result(node_id=str(node.id))
-                self._create_node(risk, "CloseRisk", timestamp=(finish + datetime.timedelta(seconds=90)).timestamp())
+                close = self._create_node(
+                    risk, "CloseRisk", timestamp=(finish + datetime.timedelta(seconds=90)).timestamp()
+                )
+                close.extra = {"auto_close": True}
+                close.save(update_fields=["extra"])
             clock.return_value = start + datetime.timedelta(days=1)
             records = reported_stages()
         self.assertEqual(

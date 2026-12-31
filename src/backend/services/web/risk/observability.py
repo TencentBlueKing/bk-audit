@@ -49,7 +49,7 @@ class RiskStageTimingMetric(Metric):
         "stat_date": MetricDimension(documentation="阶段结束日期（北京时间，YYYY-MM-DD）"),
         "stage": MetricDimension(
             documentation="dispatch 派发延迟，new_risk 派发后等待，approval 审批停留，auto 自动处理停留，"
-            "execution SOPS 执行，sync 执行同步延迟，wait_close 确认后等待关单，"
+            "execution SOPS 执行，sync 执行同步延迟，wait_close 确认后等待自动关单，manual_wait 转人工后等待，"
             "approval_external ITSM 审批耗时，approval_sync 审批同步延迟"
         ),
         "sync_method": MetricDimension(documentation="同步方式：首次确认外部任务或工单结束的途径，非同步延迟阶段为空字符串"),

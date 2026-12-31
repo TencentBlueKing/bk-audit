@@ -462,6 +462,9 @@ class RiskFlowBaseHandler:
             "last_synced_at": now,
         }
         if action == AutoProcess.__name__:
+            # 建节点时套餐已结束，转人工与节点创建共用同一时间边界。
+            if "manual_handoff_at" in process_result:
+                process_result["manual_handoff_at"] = timezone.localtime(now).isoformat()
             create_params["sops_start_time"] = (
                 calc_task_start_timestamp(process_result.get("status") or {}) or create_params["timestamp"]
             )
@@ -1203,6 +1206,9 @@ class AutoProcess(RiskFlowBaseHandler):
             or (process_result["status"]["state"] in SOPSTaskStatus.get_success_status() and not auto_close_risk)
         ):
             self.risk.status = RiskStatus.AWAIT_PROCESS
+            # 终态确认后还可能等待流转任务，按实际转人工时间切分停留区间。
+            if self.risk.risk_label != RiskLabel.MISREPORT:
+                process_result["manual_handoff_at"] = timezone.localtime().isoformat()
         else:
             self.risk.status = RiskStatus.AUTO_PROCESS
         update_fields = ["status"]
@@ -1409,6 +1415,9 @@ class AutoProcess(RiskFlowBaseHandler):
             elif node.sops_start_time is None:
                 node.sops_start_time = node.timestamp
                 update_fields.append("sops_start_time")
+            if "manual_handoff_at" in process_result and "process_result" not in update_fields:
+                node.process_result["manual_handoff_at"] = process_result["manual_handoff_at"]
+                update_fields.append("process_result")
             if update_fields:
                 node.save(update_fields=update_fields)
 
@@ -1433,7 +1442,9 @@ class AutoProcess(RiskFlowBaseHandler):
             and self.risk.risk_label == RiskLabel.MISREPORT
         )
         if flow_success or flow_finished_and_misreport:
-            CloseRisk(risk_id=self.risk.risk_id, operator=self.operator).run(description=gettext("套餐执行成功后自动关单"))
+            CloseRisk(risk_id=self.risk.risk_id, operator=self.operator).run(
+                description=gettext("套餐执行成功后自动关单"), auto_close=True
+            )
 
     def get_auto_close_risk(self, pa_config: dict = None) -> bool:
         # 优先使用参数
