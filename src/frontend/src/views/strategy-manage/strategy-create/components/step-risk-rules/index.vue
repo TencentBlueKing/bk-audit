@@ -266,6 +266,7 @@
                         :check-result-map="checkResultMap"
                         :group-list="groupList"
                         :loading="isGroupLoading"
+                        :scene-id="currentSceneId"
                         @refresh="refreshGroupList" />
                     </div>
                   </div>
@@ -279,6 +280,7 @@
                         :check-result-map="checkResultMap"
                         :group-list="groupList"
                         :loading="isGroupLoading"
+                        :scene-id="currentSceneId"
                         @refresh="refreshGroupList" />
                     </div>
                   </div>
@@ -382,7 +384,6 @@
 
   import useMessage from '@/hooks/use-message';
   import useRequest from '@/hooks/use-request';
-  import { getSceneSystemParams } from '@/utils/assist/scene-system-params';
 
   import collapseIcon from '@images/collapse.svg';
   import expandIcon from '@images/expand.svg';
@@ -394,6 +395,7 @@
   import type { VariableGroup, VariableItem } from '../step-bksec/variable-groups';
 
   import {
+    getStrategyListScopeParams,
     getStrategyRouteNames,
     isPlatformStrategyRoute,
     isStrategyCloneRoute,
@@ -459,16 +461,18 @@
   const showSaveDraftButton = inject(STRATEGY_SHOW_SAVE_DRAFT_KEY, computed(() => true));
   // 审计策略才在发现规则里选处理人/关注人；全局策略这两项在分派规则维护，这里不请求通知组
   const showRuleNoticeGroups = !isPlatformStrategyRoute(route.name);
+  const currentSceneId = computed(() => {
+    const { scene_id: sceneId } = getStrategyListScopeParams(route);
+    return sceneId === undefined || sceneId === null ? '' : String(sceneId);
+  });
+  const hasCurrentSceneId = computed(() => currentSceneId.value !== '');
 
   const {
     data: checkResultMap,
+    run: fetchPermissionCheck,
   } = useRequest(IamManageService.check, {
-    defaultParams: {
-      action_ids: 'list_notice_group_v2,create_notice_group_v2',
-      resources: getSceneSystemParams().scope_id,
-    },
     defaultValue: {},
-    manual: showRuleNoticeGroups,
+    manual: false,
   });
 
   const {
@@ -477,17 +481,31 @@
     run: fetchGroupList,
   } = useRequest(NoticeManageService.fetchGroupSelectList, {
     defaultValue: [],
-    defaultParams: {
-      page_size: 1000,
-      page: 1,
-    },
-    manual: showRuleNoticeGroups,
+    manual: false,
   });
 
-  const refreshGroupList = () => {
-    groupList.value = [];
-    fetchGroupList();
+  const loadSceneNoticeGroups = () => {
+    if (!showRuleNoticeGroups || !hasCurrentSceneId.value) {
+      groupList.value = [];
+      checkResultMap.value = {};
+      return;
+    }
+    fetchGroupList({ scene_id: currentSceneId.value });
+    fetchPermissionCheck({
+      action_ids: 'list_notice_group_v2,create_notice_group_v2',
+      resources: currentSceneId.value,
+    });
   };
+
+  const refreshGroupList = () => {
+    if (!hasCurrentSceneId.value) return;
+    groupList.value = [];
+    fetchGroupList({ scene_id: currentSceneId.value });
+  };
+
+  watch(currentSceneId, () => {
+    loadSceneNoticeGroups();
+  }, { immediate: true });
 
   const strategyWayComMap: Record<string, any> = {
     rule: Customize,

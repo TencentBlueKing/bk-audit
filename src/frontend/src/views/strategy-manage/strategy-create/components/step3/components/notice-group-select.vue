@@ -32,7 +32,7 @@
           <auth-router-link
             action-id="create_notice_group_v2"
             class="create_notice_group_v2"
-            :permission="checkResultMap.create_notice_group_v2"
+            :permission="checkResultMap.create_notice_group_v2 === true"
             :resource="sceneId"
             target="_blank"
             :to="createNoticeGroupRoute">
