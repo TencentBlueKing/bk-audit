@@ -31,6 +31,7 @@ from apps.itsm.constants import TicketStatus
 from apps.sops.constants import SOPSTaskStatus
 from services.web.risk.constants import ItsmVersion, RiskStageSyncMethod
 from services.web.risk.models import Risk, TicketNode
+from services.web.risk.observability import trace_flow_node
 from services.web.risk.utils import (
     get_execution_round,
     iter_status_nodes,
@@ -88,7 +89,9 @@ def record_approval_result(node: TicketNode, method: str) -> None:
     if first and sn:
         from services.web.risk.tasks import fetch_approval_times
 
-        transaction.on_commit(lambda: fetch_approval_times.delay(str(node.pk), sn, current_status), robust=True)
+        transaction.on_commit(
+            lambda: fetch_approval_times.delay(node_id=str(node.pk), sn=sn, current_status=current_status), robust=True
+        )
 
 
 def save_approval_times(node_id, started_at: datetime | None, finished_at: datetime | None) -> bool:
@@ -97,6 +100,7 @@ def save_approval_times(node_id, started_at: datetime | None, finished_at: datet
         return False
     with transaction.atomic():
         node = TicketNode.objects.select_for_update().get(pk=node_id, action="ForApprove", is_test=False)
+        trace_flow_node(node)
         result = node.process_result
         changed = False
         for key, value in (("external_started_at", started_at), ("external_finished_at", finished_at)):

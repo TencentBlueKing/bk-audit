@@ -13,13 +13,14 @@ from django.utils import timezone
 
 from apps.sops.constants import SOPSTaskStatus
 from core.exceptions import RiskStatusInvalid
-from services.web.risk.constants import RiskStatus, TicketNodeStatus
+from services.web.risk.constants import ItsmVersion, RiskStatus, TicketNodeStatus
 from services.web.risk.handlers.ticket import AutoProcess
 from services.web.risk.models import Risk, TicketNode
 from services.web.risk.tasks import (
     _build_process_risk_candidates,
     _build_process_task_kwargs,
     apply_sops_task_callback,
+    fetch_approval_times,
     process_one_risk,
     refresh_auto_process_detail,
     report_risk_flow_anomalies,
@@ -222,6 +223,7 @@ class CallbackReconcileTest(TestCase):
         )
         with (
             mock.patch("django.utils.timezone.now", return_value=now) as clock,
+            mock.patch("services.web.risk.tasks.flush_task_metrics"),
             mock.patch("services.web.risk.tasks.api.bk_sops.get_task_status", side_effect=TimeoutError) as query,
             mock.patch("core.monitor.api.bk_monitor.report_metric", return_value={"results": [True]}) as send,
             mock.patch("services.web.risk.tasks.get_itsm_ticket_status", side_effect=TimeoutError) as itsm,
@@ -259,6 +261,80 @@ class CallbackReconcileTest(TestCase):
             report_risk_flow_anomalies()
             self.assertEqual(len(send.call_args.args[0]["data"]), 3)
             self.assertTrue(all(not any(r["metrics"].values()) for r in send.call_args.args[0]["data"]))
+
+    @override_settings(LOG_EXPORT_STATUS_DATA_ID=1, LOG_EXPORT_STATUS_ACCESS_TOKEN="test")
+    def test_task_trace_counts_queue_wait_and_overdue_separately(self):
+        risk = self._create_risk(RiskStatus.AUTO_PROCESS, "trace")
+        node = self._create_node(
+            risk,
+            "AutoProcess",
+            process_result={"task": {"task_id": "sops-1"}, "status": {"state": "RUNNING"}, "execution_round": 2},
+        )
+        with (
+            mock.patch("services.web.risk.observability.cache") as cache,
+            mock.patch("services.web.risk.observability.time") as clock,
+            mock.patch("celery.Task.apply_async") as publish,
+            mock.patch("services.web.risk.tasks.api.bk_sops.get_task_status") as query,
+            mock.patch("services.web.risk.tasks.process_one_risk.delay"),
+            mock.patch("core.monitor.api.bk_monitor.report_metric", return_value={"results": [True]}) as send,
+            self.assertLogs("celery", level="INFO") as logs,
+        ):
+            cache.make_key.return_value = f"test:flow:{node.pk}"
+            clock.perf_counter.side_effect = [0, 0.01, 1, 1.5, 2, 2.01, 3, 3.5]
+            for delay, result in ((0, TimeoutError()), (10, {"state": "FAILED"})):
+                clock.time.return_value = 100
+                sync_one_auto_result.apply_async(kwargs={"node_id": str(node.pk)}, countdown=delay)
+                headers = publish.call_args.kwargs["headers"]
+                clock.time.return_value = 103 + delay
+                query.side_effect = [result]
+                sync_one_auto_result.apply(kwargs={"node_id": str(node.pk)}, headers=headers).get()
+            report_risk_flow_anomalies()
+            records = send.call_args.args[0]["data"]
+            self.assertEqual(
+                {
+                    (r["dimension"]["schedule"], r["dimension"]["phase"], r["dimension"]["outcome"]): (
+                        r["metrics"]["risk_flow_task_count"],
+                        r["metrics"]["risk_flow_task_duration_ms"],
+                    )
+                    for r in records
+                },
+                {
+                    ("immediate", "published", "success"): (1, 10),
+                    ("immediate", "started", "success"): (1, 3000),
+                    ("immediate", "completed", "sync_failed"): (1, 500),
+                    ("delayed", "published", "success"): (1, 10),
+                    ("delayed", "started", "success"): (1, 3000),
+                    ("delayed", "completed", "execution_failed"): (1, 500),
+                },
+            )
+            self.assertTrue(
+                any(
+                    f"risk_id={risk.pk} node_id={node.pk} execution_round=2 external_id=sops-1" in line
+                    for line in logs.output
+                )
+            )
+
+    @override_settings(LOG_EXPORT_STATUS_DATA_ID=1, LOG_EXPORT_STATUS_ACCESS_TOKEN="test")
+    def test_approval_detail_trace(self):
+        risk = self._create_risk(RiskStatus.FOR_APPROVE, "approval-trace")
+        node = self._create_node(risk, "ForApprove", process_result={"ticket": {"sn": "sn1"}})
+        TicketNode.objects.filter(pk=node.pk).update(itsm_version=ItsmVersion.V3)
+        status = {"current_status": "FINISHED"}
+        detail = dict(status, sn="sn1", create_at="2026-12-01 10:00:00", end_at="2026-12-01 10:01:00")
+        with (
+            mock.patch("services.web.risk.tasks.api.bk_itsm.ticket_approve_result", return_value=[status]),
+            mock.patch("services.web.risk.tasks.api.bk_itsm.get_ticket_info", return_value=detail),
+            mock.patch("services.web.risk.tasks.process_one_risk.delay"),
+            mock.patch("services.web.risk.observability._record"),
+            mock.patch("celery.Task.apply_async") as publish,
+            self.assertLogs("celery", level="INFO") as logs,
+        ):
+            with self.captureOnCommitCallbacks(execute=True):
+                sync_one_auto_result(str(node.pk))
+            options = publish.call_args.kwargs
+            self.assertEqual(options["kwargs"]["node_id"], str(node.pk))
+            fetch_approval_times.apply(kwargs=options["kwargs"], headers=options["headers"]).get()
+            self.assertIn(f"risk_id={risk.pk} node_id={node.pk} execution_round=1 external_id=sn1", logs.output[-1])
 
     def test_sync_candidates_skip_fresh_callback_nodes(self):
         now = timezone.now()

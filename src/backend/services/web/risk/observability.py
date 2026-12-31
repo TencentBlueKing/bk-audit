@@ -15,15 +15,17 @@ limitations under the License.
 We undertake not to change the open source license (MIT license) applicable
 to the current version of the project delivered to anyone in the future.
 
-风险事件建单处理量的指标入口。
-
-``RiskHandler`` 在处理事件的各个出口把「策略、处理结果、失败原因」记入
-``RiskEventProcessCounter``，一批事件处理完后聚合上报一次 BKM 自定义指标；
-阈值与告警策略由监控平台配置，不在代码里定义。
+风险建单、流转阶段耗时、异常存量和任务追溯指标。
 """
 
+import logging
+import time
 from collections import Counter
 
+from celery import Task, current_task
+from django.conf import settings
+from django.core.cache import cache
+from django_redis import get_redis_connection
 from rest_framework.settings import api_settings
 
 from core.monitor import Metric, MetricDimension, MetricField
@@ -31,7 +33,12 @@ from services.web.risk.constants import (
     RISK_EVENT_INVALID_FIELD_PREFIX,
     RISK_EVENT_UNKNOWN_STRATEGY,
     RiskEventDropReason,
+    RiskStageSyncMethod,
 )
+from services.web.risk.utils import get_execution_round
+
+logger = logging.getLogger("celery")
+_HEADER = "risk_flow_trace"
 
 
 class RiskStageTimingMetric(Metric):
@@ -56,6 +63,179 @@ class RiskStageTimingMetric(Metric):
         ),
         "sync_method": MetricDimension(documentation="同步方式：首次确认外部任务或工单结束的途径，非同步延迟阶段为空字符串"),
     }
+
+
+class RiskFlowTaskMetric(Metric):
+    """各来源的任务投递、启动和完成量，以及各阶段的累计耗时。"""
+
+    documentation = "风险流转任务追溯"
+    metric_fields = {
+        "risk_flow_task_count": MetricField("本批次任务次数", "count"),
+        "risk_flow_task_duration_ms": MetricField("本批次累计耗时，启动阶段按计划时间计算", "ms"),
+    }
+    dimension_fields = {
+        "task": MetricDimension("任务名称"),
+        "source": MetricDimension("任务来源"),
+        "phase": MetricDimension("published 投递，started 启动，completed 完成"),
+        "schedule": MetricDimension("immediate 即时，delayed 延迟"),
+        "outcome": MetricDimension("任务阶段结果，区分查询失败和套餐执行失败"),
+    }
+
+
+def _source(task, kwargs):
+    if task == "sync_one_auto_result":
+        method = kwargs.get("sync_method", "poll")
+        return method if method in RiskStageSyncMethod.values else "unknown"
+    if task == "apply_sops_task_callback":
+        return "callback"
+    if task in ("refresh_auto_process_detail", "fetch_approval_times"):
+        return "detail"
+    parent = getattr(current_task, "name", "").rsplit(".", 1)[-1]
+    return {
+        "process_risk_ticket": "scan",
+        "process_one_risk": "chain",
+        "sync_one_auto_result": "sync",
+        "apply_sops_task_callback": "callback",
+    }.get(parent, "direct")
+
+
+def _record(trace, phase, outcome, elapsed_ms):
+    # 只在 Redis 汇总有限维度，避免逐任务投递监控消息。
+    try:
+        key = cache.make_key("risk:flow_task_metrics")
+        group = "|".join((trace["task"], trace["source"], phase, trace["schedule"], outcome))
+        with get_redis_connection("redis").pipeline() as pipe:
+            pipe.hincrby(key, group + "|count", 1)
+            pipe.hincrby(key, group + "|duration", elapsed_ms)
+            pipe.expire(key, 86400)
+            pipe.execute()
+    except Exception:  # NOCC:broad-except(监控故障不影响风险流转)
+        logger.exception("[RiskFlowTask] metric accumulation failed")
+
+
+def flush_task_metrics():
+    """原子取出各实例的累计值，下一批从零开始。"""
+    key = cache.make_key("risk:flow_task_metrics")
+    with get_redis_connection("redis").pipeline() as pipe:
+        values, _ = pipe.hgetall(key).delete(key).execute()
+    records = []
+    for field, count in values.items():
+        if not field.endswith(b"|count"):
+            continue
+        group = field[:-6]
+        task, source, phase, schedule, outcome = group.decode().split("|")
+        records.append(
+            {
+                "dimension": dict(task=task, source=source, phase=phase, schedule=schedule, outcome=outcome),
+                "metrics": {
+                    "risk_flow_task_count": int(count),
+                    "risk_flow_task_duration_ms": int(values[group + b"|duration"]),
+                },
+            }
+        )
+    if records:
+        RiskFlowTaskMetric(records=records).report()
+
+
+class RiskFlowTask(Task):
+    """用消息头传递投递时间和计划时间，直接调用不产生队列样本。"""
+
+    abstract = True
+
+    def apply_async(self, args=None, kwargs=None, **options):
+        if not settings.LOG_EXPORT_STATUS_DATA_ID or not settings.LOG_EXPORT_STATUS_ACCESS_TOKEN:
+            return super().apply_async(args=args, kwargs=kwargs, **options)
+        task = self.name.rsplit(".", 1)[-1]
+        delay = options.get("countdown") or 0
+        sent_at = time.time()
+        trace = {
+            "task": task,
+            "source": _source(task, kwargs or {}),
+            "schedule": "delayed" if delay else "immediate",
+            "due_at": sent_at + delay,
+        }
+        options["headers"] = {**(options.get("headers") or {}), _HEADER: trace}
+        started = time.perf_counter()
+        try:
+            result = super().apply_async(args=args, kwargs=kwargs, **options)
+        except Exception:
+            _record(trace, "published", "failed", round((time.perf_counter() - started) * 1000))
+            raise
+        _record(trace, "published", "success", round((time.perf_counter() - started) * 1000))
+        if task == "process_one_risk":
+            logger.info(
+                "[RiskFlowTask] published risk_id=%s node_id=%s task_id=%s source=%s",
+                (kwargs or {}).get("risk_id"),
+                (kwargs or {}).get("trigger_node_id"),
+                result.id,
+                trace["source"],
+            )
+        return result
+
+    def before_start(self, task_id, args, kwargs):
+        trace = (self.request.headers or {}).get(_HEADER)
+        if not trace:
+            return
+        self.request.flow_started = time.perf_counter()
+        self.request.flow_context = {
+            "risk_id": kwargs.get("risk_id", ""),
+            "node_id": kwargs.get("node_id") or kwargs.get("trigger_node_id") or "",
+            "round": kwargs.get("execution_round"),
+            "external_id": "",
+        }
+        self.request.flow_outcome = "success"
+        wait_ms = max(0, round((time.time() - trace["due_at"]) * 1000))
+        self.request.flow_wait_ms = wait_ms
+        _record(trace, "started", "success", wait_ms)
+
+    def after_return(self, status, retval, task_id, args, kwargs, einfo):
+        if not hasattr(self.request, "flow_started"):
+            return
+        trace = self.request.headers[_HEADER]
+        elapsed = int((time.perf_counter() - self.request.flow_started) * 1000)
+        outcome = self.request.flow_outcome
+        if status != "SUCCESS" and outcome == "success":
+            outcome = "failed"
+        _record(trace, "completed", outcome, elapsed)
+        context = self.request.flow_context
+        logger.info(
+            "[RiskFlowTask] risk_id=%s node_id=%s execution_round=%s external_id=%s task_id=%s "
+            "task=%s source=%s schedule=%s wait_ms=%s outcome=%s elapsed_ms=%s",
+            context["risk_id"],
+            context["node_id"],
+            context["round"],
+            context["external_id"],
+            task_id,
+            trace["task"],
+            trace["source"],
+            trace["schedule"],
+            self.request.flow_wait_ms,
+            outcome,
+            elapsed,
+        )
+
+
+def trace_flow_node(node):
+    """复用业务已读取的节点，避免为追溯增加查询。"""
+    request = getattr(current_task, "request", None)
+    if not hasattr(request, "flow_context"):
+        return
+    result = node.process_result or {}
+    ticket = result.get("ticket") or {}
+    if node.action not in ("ForApprove", "AutoProcess"):
+        return
+    request.flow_context.update(
+        risk_id=node.risk_id,
+        node_id=str(node.pk),
+        round=get_execution_round(result),
+        external_id=(result.get("task") or {}).get("task_id") or ticket.get("id") or ticket.get("sn") or "",
+    )
+
+
+def mark_flow_outcome(outcome):
+    request = getattr(current_task, "request", None)
+    if hasattr(request, "flow_outcome"):
+        request.flow_outcome = outcome
 
 
 class RiskFlowAnomalyMetric(Metric):

@@ -63,6 +63,7 @@ from services.web.risk.models import (
     TicketNode,
     UserType,
 )
+from services.web.risk.observability import trace_flow_node
 from services.web.risk.parser import RiskNoticeParser
 from services.web.risk.utils import (
     SOP_STATUS_WRITE_CONFLICT,
@@ -341,6 +342,7 @@ class RiskFlowBaseHandler:
                 )
                 self.next_step_required = False
                 return
+            trace_flow_node(current_history)
         self.pre_check(*args, **kwargs)
         process_result = self.process(*args, **kwargs)
         self.update_operator(process_result=process_result, *args, **kwargs)
@@ -480,6 +482,7 @@ class RiskFlowBaseHandler:
         ):
             create_params["status"] = TicketNodeStatus.FINISHED
         node = TicketNode.objects.create(**create_params)
+        trace_flow_node(node)
         if action == AutoProcess.__name__ and node.status == TicketNodeStatus.FINISHED:
             record_confirmation(node.pk, now, str(RiskStageSyncMethod.DIRECT))
         elif action == ForApprove.__name__ and node.status == TicketNodeStatus.FINISHED:
