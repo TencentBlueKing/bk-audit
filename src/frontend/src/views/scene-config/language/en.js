@@ -150,6 +150,8 @@ export default {
     请通过企业微信联系: 'Please contact via Enterprise WeChat',
     申请创建审计场景: 'to apply for creating an audit scenario',
     IEG安全助手: '(IEG Security Assistant)',
+    请联系平台管理员: 'Please contact the platform administrator',
+    平台管理员联系处理: '.',
   },
   userLanding: {
     '场景配置用于管理审计策略、报表、工具，处理规则等审计核心能力': 'Scene configuration manages audit strategies, reports, tools, rules and other core audit capabilities',
