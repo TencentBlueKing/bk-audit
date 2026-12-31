@@ -7,9 +7,16 @@
 - `BKAPP_LOG_EXPORT_STATUS_DATA_ID` 和 `BKAPP_LOG_EXPORT_STATUS_ACCESS_TOKEN` 分别为同一数据源的 ID 和访问令牌。
 - `BKAPP_BK_MONITOR_METRIC_PROXY_URL` 为指标上报代理地址。
 
-Celery Beat 每天北京时间 00:15 调度 `risk` 队列的 [report_risk_stage_timings](../services/web/risk/tasks.py#L1758)，按策略上报前一天结束的阶段。跨天阶段的完整耗时归入结束日，数据点时间戳为该日 23:59:59.999。
+Celery Beat 每天北京时间 01:00 调度 `risk` 队列的 [report_risk_stage_timings](../services/web/risk/tasks.py#L1759)，按策略上报前一天结束的阶段。跨天阶段的完整耗时归入结束日，统计日期写入 `stat_date`，数据点时间戳为实际发送时间。
 
-首次验收时，选一个昨天有风险单完成派发的策略，在 BKM 查询**昨天全天**的 `risk_stage_duration_count`，按 `strategy_id` 和 `stage=dispatch` 过滤，确认有样本，再核对同组的三个分位数。
+每次日报也会检查前一天 01:00（含）至当天 01:00（不含）之间更新的节点。若 SOPS 或 ITSM 详情补齐后能算出更早日期的耗时，任务会按策略和结束日重新汇总当天的全部有效样本。若某天日报未运行，次日任务仍只检查这个 24 小时窗口。
+
+**查询示例**。周二 01:00 上报周一的 SOPS 执行样本数为 1。周二 01:05 补齐另一条周一结束的任务详情，周三 01:00 重新上报周一的样本数为 2。
+
+- 在 BKM 选择周二 01:00 至周三补算完成后的时间范围，按 `strategy_id`、周一的 `stat_date`（`YYYY-MM-DD`）和 `stage=execution` 筛选。
+- 查看 `risk_stage_duration_count`，按上报时间取最新值 **2**。两次上报都是当天的完整统计，求和会误算为 3。P50、P90、P95 也取最新值。
+
+首次验收时，选一个昨天有风险单完成派发的策略，查询今天 01:00 以后的数据，筛选该策略的 `strategy_id`、昨天的 `stat_date` 和 `stage=dispatch`，核对样本数和三个分位数。
 
 ## 2. 指标口径
 
@@ -30,11 +37,14 @@ Celery Beat 每天北京时间 00:15 调度 `risk` 队列的 [report_risk_stage_
 | `sync` | SOPS 任务结束到审计中心首次确认结果 |
 | `wait_close` | 首次确认 SOPS 结果到关单 |
 
-[统计逻辑](../services/web/risk/utils/stage_timings.py#L179)排除测试节点、未结束或中断的区间以及起止时间缺失或倒序的样本。外部时间缺失时，仍可统计有效的阶段总停留。无有效样本的分组跳过上报。
+[统计逻辑](../services/web/risk/utils/stage_timings.py#L180)排除测试节点、未结束或中断的区间以及起止时间缺失或倒序的样本。外部时间缺失时，仍可统计有效的阶段总停留。无有效样本的分组跳过上报。
 
 ## 3. 仪表盘
 
-- **阶段趋势**。按 `strategy_id` 筛选，按 `stage` 展示每日 P95 和样本数。总停留与细分耗时有重叠，分别展示。
+看板和告警均按策略、统计日、阶段和同步方式分组，每组取最新上报值。查询时间范围需覆盖首次上报和后续补算。
+
+- **阶段趋势**。按策略筛选，按统计日和阶段展示每日 P95 和样本数。总停留与细分耗时有重叠，分别展示。
+- **V3 审批耗时缺失**。首次确认后补查工单详情。查询失败、状态滞后或时间缺失时，依次等待 5、15、30 秒重试。工单号或终态冲突时停止。按 `[RiskApproval]`、节点 ID 和工单号排查。
 - **审批瓶颈**。对比 `approval_external` 和 `approval_sync`，判断延迟主要来自审批还是结果同步。
 - **回调效果**。同一策略下筛选 `stage=sync`，按 `sync_method` 对比回调和轮询的样本数及 P50、P90、P95。
 
@@ -51,5 +61,5 @@ Celery Beat 每天北京时间 00:15 调度 `risk` 队列的 [report_risk_stage_
 
 ## 5. 排查
 
-- **查不到数据**。先核对查询日期、策略和有效样本，再检查数据源配置、Beat 调度和 `risk` Worker。上报失败最多尝试三次，仍失败时按日志关键字 `[ReportRiskStageTimings]`、日期和策略 ID 定位。
+- **查不到数据**。先核对上报时间范围、统计日期、策略和有效样本，再检查数据源配置、Beat 调度和 `risk` Worker。上报失败最多尝试三次，仍失败时按日志关键字 `[ReportRiskStageTimings]`、日期和策略 ID 定位。
 - **同步延迟升高**。先按 `sync_method` 定位。回调检查外部通知送达和消费时间，轮询检查 `sync_auto_result` 调度间隔和队列积压。对照外部结束时间与节点的 `first_confirmed_at` 核实延迟。

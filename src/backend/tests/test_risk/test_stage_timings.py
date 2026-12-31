@@ -17,7 +17,7 @@ to the current version of the project delivered to anyone in the future.
 """
 
 from datetime import timedelta
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from django.test import override_settings
 from django.utils import timezone
@@ -81,7 +81,7 @@ class StageTimingTest(TicketTest):
                 event_time=dispatch - timedelta(seconds=10),
                 dispatched_at=dispatch + timedelta(seconds=5),
             )
-            clock.return_value = midnight + timedelta(days=1, minutes=15)
+            clock.return_value = midnight + timedelta(days=1, hours=1)
             with patch(
                 "core.monitor.api.bk_monitor.report_metric",
                 side_effect=[{"results": [False]}, {"results": [True]}],
@@ -91,7 +91,8 @@ class StageTimingTest(TicketTest):
             record = send.call_args.args[0]["data"][0]
             self.assertEqual(record["dimension"]["stage"], "dispatch")
             self.assertEqual(record["dimension"]["strategy_id"], str(risk.strategy_id))
-            self.assertEqual(record["timestamp"], int((midnight + timedelta(days=1)).timestamp() * 1000) - 1)
+            self.assertEqual(record["dimension"]["stat_date"], day.isoformat())
+            self.assertEqual(record["timestamp"], int(clock.return_value.timestamp() * 1000))
             self.assertEqual(
                 record["metrics"],
                 {
@@ -257,11 +258,14 @@ class StageTimingTest(TicketTest):
         start = timezone.localtime().replace(hour=12, minute=0, second=0, microsecond=0)
         confirmed = start + timedelta(seconds=25)
         with RiskContext({"dispatched_at": start, "event_time": start, "status": RiskStatus.FOR_APPROVE}) as risk:
-            for method, overrides in (
-                ("callback", {}),
-                ("direct", {}),
-                ("poll", {"sn": "other"}),
-                ("poll", {"current_status": "FAILED"}),
+            for method, details, recovered in (
+                ("callback", [{}], True),
+                ("callback", [TimeoutError(), {}], True),
+                ("direct", [{"current_status": "RUNNING"}, {}], True),
+                ("poll", [{"end_at": None}, {"create_at": None}], True),
+                ("poll", [{"sn": "other"}], False),
+                ("poll", [{"current_status": "FAILED"}], False),
+                ("poll", [TimeoutError()] * 4, False),
             ):
                 node = self._approval_node(risk, start, ItsmVersion.V3, {"sn": method})
                 status = {"current_status": "FINISHED", "approve_result": method == "callback"}
@@ -270,25 +274,37 @@ class StageTimingTest(TicketTest):
                     "current_status": "FINISHED",
                     "update_at": (start + timedelta(seconds=24)).isoformat(),
                 }
-                if method != "direct":
-                    ticket_info.update(create_at=start.isoformat(), end_at=(start + timedelta(seconds=20)).isoformat())
-                ticket_info.update(overrides)
+                ticket_info.update(create_at=start.isoformat(), end_at=(start + timedelta(seconds=20)).isoformat())
+                responses = [dict(ticket_info, **item) if isinstance(item, dict) else item for item in details]
                 with (
                     patch("services.web.risk.tasks.api.bk_itsm.ticket_approve_result", return_value=[status]),
-                    patch("services.web.risk.tasks.api.bk_itsm.get_ticket_info", return_value=ticket_info) as fetch,
+                    patch("services.web.risk.tasks.api.bk_itsm.get_ticket_info", side_effect=responses) as fetch,
+                    patch.object(fetch_approval_times, "apply_async") as retry,
+                    patch("services.web.risk.tasks.logger_celery") as log,
                     patch("services.web.risk.tasks.fetch_approval_times.delay", side_effect=fetch_approval_times.run),
                     patch("services.web.risk.tasks.process_one_risk.delay"),
                     patch("django.utils.timezone.now", return_value=confirmed) as clock,
-                    self.captureOnCommitCallbacks(execute=True),
                 ):
-                    if method == "direct":
-                        sync_auto_result(node_id=str(node.pk))
-                    else:
-                        sync_one_auto_result(str(node.pk), sync_method=method)
-                        clock.return_value += timedelta(seconds=2)
-                        sync_one_auto_result(str(node.pk))
-                    fetch.assert_not_called()
-                fetch.assert_called_once_with(sn=method)
+                    with self.captureOnCommitCallbacks(execute=True):
+                        if method == "direct":
+                            sync_auto_result(node_id=str(node.pk))
+                        else:
+                            sync_one_auto_result(str(node.pk), sync_method=method)
+                            clock.return_value += timedelta(seconds=2)
+                            sync_one_auto_result(str(node.pk))
+                        fetch.assert_not_called()
+                    for delay in (5, 15, 30)[: len(responses) - 1]:
+                        retry.assert_called_once()
+                        self.assertEqual(retry.call_args.kwargs["countdown"], delay)
+                        clock.return_value += timedelta(seconds=delay)
+                        kwargs = retry.call_args.kwargs["kwargs"]
+                        retry.reset_mock()
+                        fetch_approval_times.run(**kwargs)
+                    retry.assert_not_called()
+                self.assertEqual(fetch.call_args_list, [call(sn=method)] * len(responses))
+                if not recovered:
+                    self.assertIn(str(node.pk), log.method_calls[-1].args)
+                    self.assertIn(method, log.method_calls[-1].args)
                 node.refresh_from_db()
                 self.assertEqual((node.first_confirmed_at, node.sync_method), (confirmed, method))
                 TicketNode.objects.create(
@@ -301,9 +317,9 @@ class StageTimingTest(TicketTest):
                         key: metrics["risk_stage_duration_p95_seconds"] for key, metrics in reported_stages().items()
                     }
                 self.assertEqual(reported[("approval", "")], 40)
-                if method == "callback":
+                if recovered:
                     self.assertEqual(reported[("approval_external", "")], 20)
-                    self.assertEqual(reported[("approval_sync", "callback")], 5)
+                    self.assertEqual(reported[("approval_sync", method)], 5)
                 else:
                     self.assertNotIn(("approval_sync", method), reported)
                     self.assertNotIn(("approval_external", ""), reported)

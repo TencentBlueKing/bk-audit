@@ -126,11 +126,12 @@ from services.web.risk.utils import (
 )
 from services.web.risk.utils.stage_timings import (
     day_start,
+    late_stage_days,
     record_approval_result,
     record_confirmation,
     save_approval_times,
     stage_candidates,
-    summarize_stages,
+    summary,
 )
 from services.web.strategy_v2.constants import StrategyType
 from services.web.strategy_v2.models import Strategy, StrategyRule
@@ -987,12 +988,42 @@ def _sync_approve_node_status(node: TicketNode, ticket: dict) -> bool:
     return True
 
 
+_DETAIL_RETRY_DELAYS = (5, 15, 30)
+
+
 @celery_app.task(queue="risk", time_limit=settings.DEFAULT_CACHE_LOCK_TIMEOUT)
-def fetch_approval_times(node_id: str, sn: str, current_status: str) -> None:
-    """按 V3 工单编号补齐审批起止时间"""
-    detail = api.bk_itsm.get_ticket_info(sn=sn)
-    if detail.get("sn") == sn and detail.get("current_status") == current_status:
-        save_approval_times(node_id, parse_sops_time(detail.get("create_at")), parse_sops_time(detail.get("end_at")))
+def fetch_approval_times(node_id: str, sn: str, current_status: str, retry: int = 0) -> None:
+    """V3 仅在首次确认时投递补查，详情暂不可用时由补查任务自行重试。"""
+    try:
+        detail = api.bk_itsm.get_ticket_info(sn=sn)
+    except Exception:  # NOCC:broad-except(外部详情查询失败时限次补查)
+        reason = "query_failed"
+        logger_celery.warning("[RiskApproval] detail query failed node_id=%s sn=%s", node_id, sn, exc_info=True)
+    else:
+        status = detail.get("current_status")
+        if detail.get("sn") != sn or (status != current_status and status in TicketStatus.get_finished_status()):
+            logger_celery.warning(
+                "[RiskApproval] detail mismatch node_id=%s sn=%s actual_sn=%s expected=%s actual=%s",
+                node_id,
+                sn,
+                detail.get("sn"),
+                current_status,
+                status,
+            )
+            return
+        reason = "missing_times" if status == current_status else "status_pending"
+        if status == current_status and save_approval_times(
+            node_id, parse_sops_time(detail.get("create_at")), parse_sops_time(detail.get("end_at"))
+        ):
+            return
+
+    if retry >= len(_DETAIL_RETRY_DELAYS):
+        logger_celery.error("[RiskApproval] detail retries exhausted node_id=%s sn=%s reason=%s", node_id, sn, reason)
+        return
+    fetch_approval_times.apply_async(
+        kwargs={"node_id": node_id, "sn": sn, "current_status": current_status, "retry": retry + 1},
+        countdown=_DETAIL_RETRY_DELAYS[retry],
+    )
 
 
 def _apply_auto_process_status(node: TicketNode, status: dict, task_id: str) -> None:
@@ -1521,7 +1552,6 @@ def sync_one_auto_result(node_id: str, sync_method: str = str(RiskStageSyncMetho
         process_one_risk.delay(risk_id=node.risk_id, trigger_node_id=str(node.id))
 
 
-_CALLBACK_DETAIL_RETRY_DELAYS = (5, 15, 30)
 _RETRY_CALLBACK_GRACE_SECONDS = 30
 _RETRY_GRACE_RECHECK_PREFIX = "risk:callback:retry_grace_recheck:"
 
@@ -1573,12 +1603,12 @@ def _apply_callback_terminal(node: TicketNode, callback_success: bool) -> None:
 def _schedule_callback_detail_refresh(node_id: str, retry: int) -> None:
     """回调已推进流转后，延迟补一次任务详情；短重试，不阻塞关单/转人工。"""
 
-    if retry >= len(_CALLBACK_DETAIL_RETRY_DELAYS):
+    if retry >= len(_DETAIL_RETRY_DELAYS):
         return
     try:
         refresh_auto_process_detail.apply_async(
             kwargs={"node_id": str(node_id), "retry": retry},
-            countdown=_CALLBACK_DETAIL_RETRY_DELAYS[retry],
+            countdown=_DETAIL_RETRY_DELAYS[retry],
         )
     except Exception:  # NOCC:broad-except(补详情投递失败不影响已完成的关单/转人工)
         logger_celery.exception("[SopsTaskCallback] Schedule detail refresh failed node_id=%s", node_id)
@@ -1744,11 +1774,11 @@ def refresh_auto_process_detail(node_id: str, retry: int = 0):
                         existing_status.get("state"),
                         status.get("state"),
                     )
-                if retry + 1 < len(_CALLBACK_DETAIL_RETRY_DELAYS):
+                if retry + 1 < len(_DETAIL_RETRY_DELAYS):
                     next_retry = retry + 1
     except Exception as err:  # NOCC:broad-except(补详情失败不影响已关单/转人工)
         logger_celery.exception("[SopsTaskCallback] Refresh detail error %s %s", node_id, err)
-        if retry + 1 < len(_CALLBACK_DETAIL_RETRY_DELAYS):
+        if retry + 1 < len(_DETAIL_RETRY_DELAYS):
             _schedule_callback_detail_refresh(node_id, retry + 1)
         return
     if next_retry is not None:
@@ -1756,58 +1786,66 @@ def refresh_auto_process_detail(node_id: str, retry: int = 0):
 
 
 @periodic_task(
-    run_every=crontab(minute=15, hour=0),
+    # 给跨午夜结束的任务留出回调宽限期和轮询补查时间。
+    run_every=crontab(minute=0, hour=1),
     queue="risk",
     time_limit=settings.DEFAULT_CACHE_LOCK_TIMEOUT,
 )
 @lock(lock_name="celery:report_risk_stage_timings")
 def report_risk_stage_timings():
-    """按策略汇总前一天完成的风险单阶段耗时并上报蓝鲸监控。"""
+    """上报昨日统计，并重算最近补齐详情的历史日期。"""
     if not RiskStageTimingMetric().is_configured:
         return
     day = timezone.localdate() - datetime.timedelta(days=1)
     start, stop = day_start(day), day_start(day + datetime.timedelta(days=1))
-    risks = stage_candidates(start, stop)
-    strategies = risks.order_by("strategy_id").values_list("strategy_id", flat=True).distinct()
+    strategies = stage_candidates(start, stop).order_by().values_list("strategy_id", flat=True).distinct()
     for strategy_id in strategies:
-        rows = summarize_stages(risks, strategy_id, start, stop)
-        records = [
-            {
-                "dimension": {
-                    "strategy_id": strategy_id,
-                    "stage": row["stage"],
-                    "sync_method": row.get("sync_method", ""),
-                },
-                "metrics": {
-                    "risk_stage_duration_count": row["count"],
-                    **{f"risk_stage_duration_{p}_seconds": row[p] for p in ("p50", "p90", "p95")},
-                },
-                "timestamp": int(stop.timestamp() * 1000) - 1,
-            }
-            for row in rows
-            if row["count"]
-        ]
-        if not records:
-            continue
-        metric = RiskStageTimingMetric(records=records)
-        for attempt in range(1, 4):
-            response = metric.report()
-            if (
-                isinstance(response, dict)
-                and response.get("results")
-                and all(
-                    item is not False and (not isinstance(item, dict) or item.get("result") is not False)
-                    for item in response["results"]
-                )
-            ):
-                break
-        else:
-            logger_celery.error(
-                "[ReportRiskStageTimings] metric report failed, day=%s, strategy_id=%s, attempts=%s",
-                day,
-                strategy_id,
-                attempt,
+        _report_stage_day(strategy_id, day)
+    for affected_day, strategy_id in late_stage_days(start, stop):
+        _report_stage_day(strategy_id, affected_day)
+
+
+def _report_stage_day(strategy_id, day):
+    rows = summary(strategy_id, day, day)
+    timestamp = int(timezone.now().timestamp() * 1000)
+    records = [
+        {
+            "dimension": {
+                "strategy_id": strategy_id,
+                "stat_date": day.isoformat(),
+                "stage": row["stage"],
+                "sync_method": row.get("sync_method", ""),
+            },
+            "metrics": {
+                "risk_stage_duration_count": row["count"],
+                **{f"risk_stage_duration_{p}_seconds": row[p] for p in ("p50", "p90", "p95")},
+            },
+            "timestamp": timestamp,
+        }
+        for row in rows
+        if row["count"]
+    ]
+    if not records:
+        return
+    metric = RiskStageTimingMetric(records=records)
+    for attempt in range(1, 4):
+        response = metric.report()
+        if (
+            isinstance(response, dict)
+            and response.get("results")
+            and all(
+                item is not False and (not isinstance(item, dict) or item.get("result") is not False)
+                for item in response["results"]
             )
+        ):
+            break
+    else:
+        logger_celery.error(
+            "[ReportRiskStageTimings] metric report failed, day=%s, strategy_id=%s, attempts=%s",
+            day,
+            strategy_id,
+            attempt,
+        )
 
 
 @periodic_task(

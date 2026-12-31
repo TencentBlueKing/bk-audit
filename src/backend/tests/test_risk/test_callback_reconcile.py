@@ -22,6 +22,7 @@ from services.web.risk.tasks import (
     apply_sops_task_callback,
     process_one_risk,
     refresh_auto_process_detail,
+    report_risk_stage_timings,
     sync_auto_result,
     sync_one_auto_result,
 )
@@ -299,6 +300,101 @@ class CallbackReconcileTest(TestCase):
                 ("wait_close", ""): (3, 88),
             },
         )
+
+    @override_settings(LOG_EXPORT_STATUS_DATA_ID=1, LOG_EXPORT_STATUS_ACCESS_TOKEN="test")
+    def test_daily_report_after_cross_midnight_poll(self):
+        midnight = timezone.localtime().replace(hour=0, minute=0, second=0, microsecond=0)
+        start = midnight - datetime.timedelta(minutes=5)
+        finish = midnight - datetime.timedelta(minutes=1)
+        risk = self._create_risk(RiskStatus.AUTO_PROCESS, "lost-callback")
+        node = self._create_node(
+            risk,
+            "AutoProcess",
+            callback_token="lost-callback",
+            timestamp=start.timestamp(),
+            last_synced_at=start,
+            process_result={"task": {"task_id": "123"}, "status": {"state": "RUNNING"}},
+        )
+        status = {"state": "FINISHED", "start_time": start.isoformat(), "finish_time": finish.isoformat()}
+        with (
+            mock.patch("django.utils.timezone.now", return_value=midnight + datetime.timedelta(minutes=15)) as clock,
+            mock.patch("services.web.risk.tasks.sync_one_auto_result.apply_async") as dispatch,
+            mock.patch("services.web.risk.tasks.api.bk_sops.get_task_status", return_value=status),
+            mock.patch("services.web.risk.tasks.process_one_risk.delay"),
+        ):
+            sync_auto_result()
+            dispatch.assert_not_called()
+            clock.return_value = midnight + datetime.timedelta(minutes=30)
+            sync_auto_result()
+            dispatch.assert_called_once()
+            self.assertEqual(dispatch.call_args.kwargs["kwargs"], {"node_id": node.pk})
+            sync_one_auto_result(**dispatch.call_args.kwargs["kwargs"])
+            for day, key, seconds in ((0, ("execution", ""), 240), (1, ("sync", "poll"), 1860)):
+                clock.return_value = midnight + datetime.timedelta(days=day, hours=1)
+                records = reported_stages()
+                self.assertEqual(set(records), {key})
+                self.assertEqual(records[key]["risk_stage_duration_count"], 1)
+                self.assertEqual(records[key]["risk_stage_duration_p95_seconds"], seconds)
+
+    @override_settings(LOG_EXPORT_STATUS_DATA_ID=1, LOG_EXPORT_STATUS_ACCESS_TOKEN="test")
+    def test_late_poll_recalculates_execution_day(self):
+        midnight = timezone.localtime().replace(hour=0, minute=0, second=0, microsecond=0)
+        finish = midnight - datetime.timedelta(minutes=1)
+        with (
+            mock.patch("django.utils.timezone.now", return_value=finish) as clock,
+            mock.patch("services.web.risk.tasks.api.bk_sops.get_task_status") as query,
+            mock.patch("services.web.risk.tasks.process_one_risk.delay"),
+            mock.patch("core.monitor.api.bk_monitor.report_metric", return_value={"results": [None]}) as send,
+        ):
+
+            def create_task(seconds):
+                start = finish - datetime.timedelta(seconds=seconds)
+                node = self._create_node(
+                    self._create_risk(RiskStatus.AUTO_PROCESS, str(seconds)),
+                    "AutoProcess",
+                    timestamp=start.timestamp(),
+                    process_result={"task": {"task_id": str(seconds)}},
+                )
+                return str(node.pk), {
+                    "state": "FINISHED",
+                    "start_time": start.isoformat(),
+                    "finish_time": finish.isoformat(),
+                }
+
+            on_time, query.return_value = create_task(30)
+            late, late_status = create_task(10)
+            sync_one_auto_result(on_time)
+            clock.return_value = midnight + datetime.timedelta(hours=1)
+            report_risk_stage_timings()
+            first = send.call_args.args[0]["data"]
+            execution = next(row for row in first if row["dimension"]["stage"] == "execution")
+            self.assertEqual(execution["metrics"]["risk_stage_duration_count"], 1)
+            clock.return_value += datetime.timedelta(minutes=5)
+            query.return_value = late_status
+            sync_one_auto_result(late)
+            clock.return_value += datetime.timedelta(days=1)
+            for _ in range(2):
+                send.reset_mock()
+                report_risk_stage_timings()
+                rows = [row for call in send.call_args_list for row in call.args[0]["data"]]
+                samples = {
+                    (row["dimension"]["stat_date"], row["dimension"]["stage"]): (
+                        row["metrics"]["risk_stage_duration_count"],
+                        row["metrics"]["risk_stage_duration_p50_seconds"],
+                    )
+                    for row in rows
+                }
+                self.assertEqual(len(rows), 3)
+                self.assertEqual({row["timestamp"] for row in rows}, {int(clock.return_value.timestamp() * 1000)})
+                self.assertEqual(
+                    samples,
+                    {
+                        (finish.date().isoformat(), "execution"): (2, 10),
+                        (finish.date().isoformat(), "sync"): (1, 0),
+                        (midnight.date().isoformat(), "sync"): (1, 3960),
+                    },
+                )
+                clock.return_value += datetime.timedelta(minutes=1)
 
     def test_sops_cross_day_without_close(self):
         midnight = timezone.localtime().replace(hour=0, minute=0, second=0, microsecond=0)

@@ -24,7 +24,7 @@ from itertools import islice
 from math import ceil
 
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import OuterRef, Q, Subquery
 from django.utils import timezone
 
 from apps.itsm.constants import TicketStatus
@@ -91,10 +91,10 @@ def record_approval_result(node: TicketNode, method: str) -> None:
         transaction.on_commit(lambda: fetch_approval_times.delay(str(node.pk), sn, current_status), robust=True)
 
 
-def save_approval_times(node_id, started_at: datetime | None, finished_at: datetime | None) -> None:
-    """补齐 ITSM 工单时间，保留已有审批结果和首次取得的时间"""
+def save_approval_times(node_id, started_at: datetime | None, finished_at: datetime | None) -> bool:
+    """保留首次取得的时间，返回起止时间是否均已补齐。"""
     if not started_at and not finished_at:
-        return
+        return False
     with transaction.atomic():
         node = TicketNode.objects.select_for_update().get(pk=node_id, action="ForApprove", is_test=False)
         result = node.process_result
@@ -104,7 +104,9 @@ def save_approval_times(node_id, started_at: datetime | None, finished_at: datet
                 result[key] = value.isoformat()
                 changed = True
         if changed:
-            node.save(update_fields=["process_result"])
+            node.last_synced_at = timezone.now()
+            node.save(update_fields=["process_result", "last_synced_at"])
+        return bool(result.get("external_started_at") and result.get("external_finished_at"))
 
 
 def flow_nodes(risk_ids):
@@ -215,6 +217,29 @@ def stage_candidates(start, stop):
     return Risk.objects.filter(
         Q(dispatched_at__gte=start, dispatched_at__lt=stop) | Q(risk_id__in=nodes.values("risk_id"))
     )
+
+
+def late_stage_days(start, stop):
+    """找出两次日报之间补齐的旧区间，按策略和结束日去重。"""
+    nodes = (
+        TicketNode.objects.filter(
+            action__in=STAGES,
+            is_test=False,
+            timestamp__lt=start.timestamp(),
+            last_synced_at__gte=start + timedelta(hours=1),
+            last_synced_at__lt=stop + timedelta(hours=1),
+        )
+        .annotate(strategy_id=Subquery(Risk.objects.filter(risk_id=OuterRef("risk_id")).values("strategy_id")))
+        .only("action", "process_result", "duration", "first_confirmed_at", "sync_method")
+        .order_by()
+    )
+    affected = set()
+    for node in nodes.iterator():
+        rows = sops_intervals(node, None) if node.action == "AutoProcess" else approval_intervals(node)
+        for row in rows:
+            if node.strategy_id is not None and row.duration_seconds is not None and row.ended_at < start:
+                affected.add((timezone.localdate(row.ended_at), node.strategy_id))
+    return affected
 
 
 def summary(strategy_id: int, start_date: date, end_date: date):

@@ -46,6 +46,7 @@ class RiskStageTimingMetric(Metric):
     }
     dimension_fields = {
         "strategy_id": MetricDimension(documentation="产生风险单的策略 ID"),
+        "stat_date": MetricDimension(documentation="阶段结束日期（北京时间，YYYY-MM-DD）"),
         "stage": MetricDimension(
             documentation="dispatch 派发延迟，new_risk 派发后等待，approval 审批停留，auto 自动处理停留，"
             "execution SOPS 执行，sync 执行同步延迟，wait_close 确认后等待关单，"
