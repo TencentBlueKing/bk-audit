@@ -16,6 +16,50 @@ def ref(kind, name):
 
 
 class PhysicalStorageConversionTests(SimpleTestCase):
+    def test_migrated_doris_node_with_empty_target_uses_output_binding(self):
+        old, desired = graph_fixture.WholeFlowGraphTests().graph()
+        saved = old["nodes"][2]
+        saved["storage_config"].update(db="", table=None)
+        with mock.patch.object(storage, "resolve_storage_cluster", return_value=saved["storage"]):
+            node = flow._storage_node(
+                {"tenant": "tenant_a"},
+                SimpleNamespace(namespace="audit", strategy_id=7),
+                {"node_type": "doris", "cluster": "legacy", "expires": "7d", "physical_table_name": "audit.events"},
+                {},
+                existing_nodes=old["nodes"],
+                output_rt_id="1_output",
+            )
+        desired["nodes"][2]["storage_config"] = node["storage_config"]
+        rt = ref("ResultTable", "output")
+        binding = {
+            "kind": "DorisBinding",
+            "status": {"phase": "Ok"},
+            "spec": {"data": rt, "storage": saved["storage"], "storage_config": {"db": "audit", "table": "events"}},
+        }
+        info = {"metadata": rt, "spec": {"bizId": 1}, "status": {"related": [binding]}}
+        with mock.patch.object(flow.api.bk_base_v4, "result_table_info", return_value=info) as get_info:
+            merged = flow._merged_spec(old, desired, preserve_storage_targets=True)
+            get_info.assert_called_once_with(tenant="tenant_a", result_table_id="1_output")
+            config = merged["nodes"][2]["storage_config"]
+            self.assertEqual((config["db"], config["table"], config["flush_timeout"]), ("", None, 60))
+            self.assertEqual(merged["nodes"][1]["config"]["sql"], "new")
+
+            # 锁内重读时，实际绑定可能已经变化。
+            binding["spec"]["storage_config"]["table"] = "other"
+            with self.assertRaises(BKBaseResourceMappingError):
+                flow._merged_spec(old, desired, preserve_storage_targets=True)
+            binding["spec"]["storage_config"]["table"] = "events"
+            for related in (
+                [],
+                [binding, binding],
+                [dict(binding, status={"phase": "Pending"})],
+                [dict(binding, spec=dict(binding["spec"], data=ref("ResultTable", "other")))],
+                [dict(binding, spec=dict(binding["spec"], storage=ref("Doris", "other")))],
+            ):
+                info["status"]["related"] = related
+                with self.subTest(related=related), self.assertRaises(BKBaseResourceMappingError):
+                    flow._merged_spec(old, desired, preserve_storage_targets=True)
+
     def test_existing_flow_destination_conflicts_fail_before_a_rebuild_can_retarget_it(self):
         for node_type, kind, cluster_kind, previous, requested in (
             (
