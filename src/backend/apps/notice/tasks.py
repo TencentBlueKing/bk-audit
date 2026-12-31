@@ -66,19 +66,41 @@ def send_notice_from_db():
 
 
 @celery_app.task(bind=True, queue="notice", max_retries=3)
-def send_notice_batch(self, log_ids=None, context=None, bucket_id=None):
-    """新链路通知批量发送：立即/重试均走模板渲染与渠道发送链路。"""
-    retries = getattr(self.request, "retries", 0)
-    try:
-        return process_notice_batch(
-            log_ids=log_ids,
-            context=context,
-            retry_attempt=retries,
-            max_retries=self.max_retries,
-            bucket_id=bucket_id,
-        )
-    except RetryableNoticeBatchError as error:
-        raise self.retry(exc=error, countdown=min(60, 2**retries)) from error
+def send_notice_batch(self, log_ids=None, context=None, bucket_id=None, retry_attempt=0):
+    """新链路通知批量发送：每条日志独立发送与重试，避免同批失败互相消耗重试额度。"""
+    if isinstance(log_ids, (int, str)):
+        log_ids = [log_ids]
+    log_ids = list(log_ids or [])
+    results = []
+    retry_log_ids = []
+    for log_id in log_ids:
+        try:
+            results.extend(
+                process_notice_batch(
+                    log_ids=[log_id],
+                    context=context,
+                    retry_attempt=retry_attempt,
+                    max_retries=self.max_retries,
+                    bucket_id=bucket_id,
+                )
+                or []
+            )
+        except RetryableNoticeBatchError:
+            retry_log_ids.append(log_id)
+    if retry_log_ids and retry_attempt < self.max_retries:
+        countdown = min(60, 2**retry_attempt)
+        retry_bucket_id = bucket_id if len(log_ids) == 1 else None
+        for log_id in retry_log_ids:
+            send_notice_batch.apply_async(
+                kwargs={
+                    "log_ids": [log_id],
+                    "context": context,
+                    "bucket_id": retry_bucket_id,
+                    "retry_attempt": retry_attempt + 1,
+                },
+                countdown=countdown,
+            )
+    return results
 
 
 @periodic_task(queue="notice", run_every=(crontab(minute="*")))

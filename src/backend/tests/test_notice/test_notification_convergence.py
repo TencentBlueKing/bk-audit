@@ -365,6 +365,37 @@ class ConvergenceSettlementTests(SimpleTestCase):
         with mock.patch("apps.notice.send_service.NoticeConvergenceBucket.objects", manager):
             self.assertIsNone(settle_convergence_bucket(1))
 
+    def test_settle_bucket_enqueue_failure_resets_active_for_retry(self):
+        bucket = self._bucket(status=ConvergeBucketStatus.ACTIVE.value)
+        manager = mock.MagicMock()
+        manager.filter.return_value.update.return_value = 1
+        filter_after = mock.MagicMock()
+        filter_after.first.return_value = bucket
+        manager.filter.side_effect = [manager.filter.return_value, filter_after]
+        with (
+            mock.patch("apps.notice.send_service.NoticeConvergenceBucket.objects", manager),
+            mock.patch("apps.notice.send_service._bucket_source_logs", return_value=[self._source()]),
+            mock.patch(
+                "apps.notice.send_service._dispatch_bucket_output",
+                side_effect=send_service.NoticeBucketEnqueueError("broker down"),
+            ),
+            mock.patch("apps.notice.send_service._mark_bucket_failed") as mark_failed,
+            mock.patch("apps.notice.send_service._reset_bucket_for_retry") as reset,
+        ):
+            self.assertIsNone(settle_convergence_bucket(1))
+        mark_failed.assert_not_called()
+        reset.assert_called_once_with(1)
+
+        output = SimpleNamespace(id=305, schedule_result=None, schedule_at=None)
+        with (
+            mock.patch("apps.notice.send_service._find_bucket_output_log", return_value=output),
+            mock.patch("apps.notice.send_service.build_convergence_context", return_value={"convergence": {}}),
+            mock.patch("apps.notice.send_service.NoticeConvergenceBucket.objects"),
+            mock.patch("apps.notice.send_service._enqueue_notice_batch", side_effect=RuntimeError("broker down")),
+        ):
+            with self.assertRaises(send_service.NoticeBucketEnqueueError):
+                send_service._dispatch_bucket_output(self._bucket(), [self._source()])
+
     def test_recover_bucket_reuses_output_or_deletes_success(self):
         bucket = self._bucket()
         source = self._source()

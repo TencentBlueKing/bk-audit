@@ -71,6 +71,27 @@ def _mask_error(error: Exception, secrets: List[str] = None) -> str:
     return message
 
 
+def _extract_response_failure(response: Any) -> tuple:
+    """从 CMSI 部分成功响应中提取失败接收人与失败数量；无失败明细时返回空。"""
+    if not isinstance(response, dict):
+        return [], 0
+    data = response.get("data")
+    if not isinstance(data, dict):
+        return [], 0
+    raw_failed = data.get("failed")
+    failed_receivers = list(raw_failed) if isinstance(raw_failed, list) else []
+    failed_count = 0
+    summary = data.get("summary")
+    if isinstance(summary, dict):
+        try:
+            failed_count = int(summary.get("failed") or 0)
+        except (TypeError, ValueError):
+            failed_count = 0
+    if failed_count <= 0 and failed_receivers:
+        failed_count = len(failed_receivers)
+    return failed_receivers, failed_count
+
+
 def _call_api(
     api_func: Callable,
     params: Dict[str, Any],
@@ -80,6 +101,24 @@ def _call_api(
     """调用外部发送接口并统一转换结果。"""
     try:
         response = api_func(**params)
+        failed_receivers, failed_count = _extract_response_failure(response)
+        if failed_receivers or failed_count > 0:
+            message = f"部分接收人发送失败: failed={failed_receivers or failed_count}"
+            return ChannelSendResult(
+                success=False,
+                retryable=bool(failed_receivers),
+                failed_receivers=failed_receivers,
+                debug_info=[
+                    response,
+                    {
+                        "error": message,
+                        "error_type": "PartialSendFailure",
+                        "failed_receivers": failed_receivers,
+                        "failed_count": failed_count,
+                    },
+                ],
+                error=message,
+            )
         return ChannelSendResult(success=True, debug_info=[response])
     except Exception as error:  # NOCC:broad-except(外部发送异常需转为任务结果)
         message = _mask_error(error, secrets)
@@ -241,6 +280,7 @@ def _send_mail(receivers: List[str], title: str, body: str) -> ChannelSendResult
     failed = []
     retryable_flags = []
     errors = []
+    has_failure = False
     if internal:
         result = _call_api(
             api.bk_cmsi.send_mail,
@@ -249,11 +289,13 @@ def _send_mail(receivers: List[str], title: str, body: str) -> ChannelSendResult
         )
         debug_info.extend(result.debug_info)
         if not result.success:
+            has_failure = True
             failed.extend(result.failed_receivers)
             retryable_flags.append(result.retryable)
             errors.append(result.error)
     if external:
         if not is_external_email_enabled():
+            has_failure = True
             failed.extend(external)
             retryable_flags.append(False)
             errors.append("外部邮箱通知未启用")
@@ -275,11 +317,12 @@ def _send_mail(receivers: List[str], title: str, body: str) -> ChannelSendResult
             )
             debug_info.extend(result.debug_info)
             if not result.success:
+                has_failure = True
                 failed.extend(result.failed_receivers)
                 retryable_flags.append(result.retryable)
                 errors.append(result.error)
     return ChannelSendResult(
-        success=not failed,
+        success=not has_failure,
         retryable=bool(retryable_flags) and all(retryable_flags),
         failed_receivers=failed,
         debug_info=debug_info,

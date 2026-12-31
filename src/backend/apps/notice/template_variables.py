@@ -266,8 +266,11 @@ def collect_strategy_event_variables(strategy) -> set:
             if not isinstance(field, dict):
                 continue
             field_name = field.get("field_name")
-            if isinstance(field_name, str) and field_name.strip():
-                extra_variables.add(build_event_variable_token(field_name))
+            if not isinstance(field_name, str) or not field_name.strip():
+                continue
+            if config_key == "event_evidence_field_configs" and not EVENT_FIELD_IDENTIFIER_RE.match(field_name.strip()):
+                continue
+            extra_variables.add(build_event_variable_token(field_name))
     return extra_variables
 
 
@@ -302,6 +305,7 @@ def collect_event_aggregate_variable_definitions(
     """为可聚合的事件字段生成报告同款聚合变量定义。"""
     from apps.notice.event_aggregation import (
         AGGREGATE_SAMPLE_VALUES,
+        SOURCE_EVENT_DATA,
         build_event_aggregate_token,
         parse_aggregatable_event_field_token,
     )
@@ -317,8 +321,9 @@ def collect_event_aggregate_variable_definitions(
             token, {"label": field_name, "description": "", "sample": ""}
         )
         field_label = field_definition.get("label") or field_name
+        source = SOURCE_EVENT_DATA if token.startswith("event_data[") else None
         for function in AggregationFunction:
-            aggregate_token = build_event_aggregate_token(function.value, field_name)
+            aggregate_token = build_event_aggregate_token(function.value, field_name, source=source)
             definitions[aggregate_token] = {
                 "label": f"{function.label}:{field_label}",
                 "description": f"对关联事件字段 {field_name} 做{function.label}",
@@ -339,12 +344,19 @@ def collect_event_field_variable_definitions(strategy=None, event_fields: Option
                 field_name = field.get("field_name")
                 if not isinstance(field_name, str) or not field_name.strip():
                     continue
+                if config_key == "event_evidence_field_configs" and not EVENT_FIELD_IDENTIFIER_RE.match(
+                    field_name.strip()
+                ):
+                    continue
                 token = build_event_variable_token(field_name)
-                definitions[token] = {
-                    "label": str(field.get("display_name") or field_name),
-                    "description": str(field.get("description") or ""),
-                    "sample": "",
-                }
+                definitions.setdefault(
+                    token,
+                    {
+                        "label": str(field.get("display_name") or field_name),
+                        "description": str(field.get("description") or ""),
+                        "sample": "",
+                    },
+                )
     for field_name in event_fields or []:
         if not isinstance(field_name, str) or not field_name.strip():
             continue

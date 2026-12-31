@@ -317,6 +317,34 @@ class NoticeEventAggregationTests(SimpleTestCase):
         convergence = get_notification_template_variables("convergence", event_fields=["username"])
         self.assertFalse(any("(" in item["token"] for item in convergence))
 
+    def test_variable_list_skips_unsupported_evidence_field_and_keeps_data_source_on_collision(self):
+        from apps.notice.event_aggregation import _resolve_event_field_source
+        from apps.notice.template_variables import collect_strategy_event_variables
+
+        strategy = SimpleNamespace(
+            event_data_field_configs=[{"field_name": "trace-id"}],
+            event_evidence_field_configs=[{"field_name": "trace-id"}, {"field_name": "evidence-only"}],
+        )
+        tokens = {item["token"] for item in get_notification_template_variables("risk_process", strategy=strategy)}
+        self.assertIn('first(event_data["trace-id"])', tokens)
+        self.assertNotIn('first(event_data["evidence-only"])', tokens)
+        self.assertNotIn('event_data["evidence-only"]', tokens)
+        allowed = collect_strategy_event_variables(strategy)
+        invalid = validate_template(
+            "risk_process",
+            "rtx",
+            "",
+            '{{ first(event_data["evidence-only"]) }}',
+            extra_allowed_variables=allowed,
+        )
+        self.assertTrue(invalid["errors"])
+        risk = SimpleNamespace(
+            strategy=strategy,
+            event_data={"trace-id": "data"},
+            event_evidence={"trace-id": "evidence"},
+        )
+        self.assertEqual(_resolve_event_field_source(risk, "trace-id", "event_data"), "event_data")
+
     def test_rewrite_keeps_filters(self):
         rewritten = rewrite_event_aggregate_expressions("{{ list_distinct(event.username) | default('无') }}")
         expected_key = aggregate_context_key("list_distinct", "username")

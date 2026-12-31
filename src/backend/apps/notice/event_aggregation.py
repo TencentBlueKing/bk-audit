@@ -170,6 +170,107 @@ def _strategy_field_names(strategy, config_key: str) -> set:
     return names
 
 
+def _strategy_event_field_types(strategy) -> Dict[str, Dict[str, str]]:
+    """汇总策略中已配置的事件字段类型，供聚合函数兼容性校验使用。"""
+    types = {SOURCE_EVENT_DATA: {}, SOURCE_EVENT_EVIDENCE: {}}
+    if strategy is None:
+        return types
+
+    configs = strategy.get("configs") if isinstance(strategy, dict) else getattr(strategy, "configs", None)
+    select_types = {}
+    if isinstance(configs, dict):
+        for field in configs.get("select") or []:
+            if not isinstance(field, dict) or not field.get("field_type"):
+                continue
+            for key in ("field_name", "display_name"):
+                name = field.get(key)
+                if isinstance(name, str) and name.strip():
+                    select_types[name.strip()] = field["field_type"]
+
+    for source, config_key in (
+        (SOURCE_EVENT_DATA, "event_data_field_configs"),
+        (SOURCE_EVENT_EVIDENCE, "event_evidence_field_configs"),
+    ):
+        fields = strategy.get(config_key) if isinstance(strategy, dict) else getattr(strategy, config_key, None)
+        for field in fields or []:
+            if not isinstance(field, dict):
+                continue
+            field_type = field.get("field_type")
+            if not field_type:
+                field_type = select_types.get(field.get("field_name")) or select_types.get(field.get("display_name"))
+            if not field_type:
+                continue
+            for key in ("field_name", "display_name"):
+                name = field.get(key)
+                if isinstance(name, str) and name.strip():
+                    types[source][name.strip()] = field_type
+    return types
+
+
+def _normalize_event_field_type(field_type) -> str:
+    if field_type is None:
+        return FieldType.STRING.value
+    if hasattr(field_type, "value"):
+        field_type = field_type.value
+    normalized = str(field_type).strip().lower()
+    return normalized or FieldType.STRING.value
+
+
+def _resolve_event_field_type(
+    field_name: str,
+    declared_source: str,
+    strategy=None,
+    risk=None,
+) -> str:
+    if risk is not None:
+        strategy = strategy or getattr(risk, "strategy", None)
+        source = _resolve_event_field_source(risk, field_name, declared_source)
+    elif declared_source == SOURCE_EVENT:
+        if field_name in NOTICE_EVENT_COLUMN_FIELDS:
+            source = SOURCE_EVENT
+        else:
+            types = _strategy_event_field_types(strategy)
+            if field_name in types[SOURCE_EVENT_DATA]:
+                source = SOURCE_EVENT_DATA
+            elif field_name in types[SOURCE_EVENT_EVIDENCE]:
+                source = SOURCE_EVENT_EVIDENCE
+            else:
+                source = SOURCE_EVENT_DATA
+    else:
+        source = declared_source
+
+    if source == SOURCE_EVENT:
+        column = NOTICE_EVENT_COLUMN_FIELDS.get(field_name)
+        if column is not None:
+            return _normalize_event_field_type(column[1])
+
+    field_type = _strategy_event_field_types(strategy).get(source, {}).get(field_name)
+    return _normalize_event_field_type(field_type)
+
+
+def validate_event_aggregate_types(tokens: Iterable[str], strategy=None, risk=None) -> List[str]:
+    """校验聚合函数与字段类型是否兼容；无策略/风险上下文时仅校验已知基础事件字段。"""
+    errors = []
+    for token in tokens:
+        parsed = parse_event_aggregate_token(token)
+        if not parsed:
+            continue
+        function_name, field_name, declared_source = parsed
+        if (
+            strategy is None
+            and risk is None
+            and not (declared_source == SOURCE_EVENT and field_name in NOTICE_EVENT_COLUMN_FIELDS)
+        ):
+            continue
+        field_type = _resolve_event_field_type(field_name, declared_source, strategy=strategy, risk=risk)
+        supported_types = {
+            _normalize_event_field_type(item) for item in AggregationFunction.get_supported_field_types(function_name)
+        }
+        if supported_types and field_type not in supported_types:
+            errors.append(f"聚合变量 {token} 的字段类型 {field_type} 不支持 {function_name} 函数")
+    return errors
+
+
 def _resolve_event_field_source(risk, field_name: str, declared_source: str) -> str:
     """确定聚合字段来源：括号写法固定钻 event_data，点号写法再区分基础列、扩展数据和证据。"""
     if declared_source == SOURCE_EVENT_DATA:
@@ -322,6 +423,13 @@ def resolve_event_aggregate_values(tokens: Iterable[str], risk_id: Optional[str]
     risk = Risk.objects.select_related("strategy").filter(risk_id=risk_id).first()
     if risk is None:
         raise RuntimeError("事件聚合查询失败: 风险不存在")
+    type_errors = validate_event_aggregate_types(
+        [build_event_aggregate_token(*item) for item in parsed_tokens],
+        strategy=getattr(risk, "strategy", None),
+        risk=risk,
+    )
+    if type_errors:
+        raise RuntimeError("；".join(type_errors))
     provider = EventProvider(str(risk_id))
     provider._risk = risk
     watermark = _event_agg_watermark(risk)

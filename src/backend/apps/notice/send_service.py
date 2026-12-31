@@ -74,6 +74,10 @@ class RetryableNoticeBatchError(Exception):
         return self.message
 
 
+class NoticeBucketEnqueueError(Exception):
+    """收敛摘要输出投递入队失败，可回退桶状态等待下次补投。"""
+
+
 def build_notice_context(log: NoticeLogV2) -> dict:
     """构建通知模板渲染上下文。"""
     if log.converge_status == ConvergeStatus.SUMMARY.value:
@@ -260,6 +264,17 @@ def _mark_bucket_failed(bucket_id: Any) -> None:
         return
     NoticeConvergenceBucket.objects.filter(id=bucket_id).update(
         status=ConvergeBucketStatus.FAILED.value,
+        active_key=None,
+        updated_at=timezone.now(),
+    )
+
+
+def _reset_bucket_for_retry(bucket_id: Any) -> None:
+    """投递入队失败时回退为活跃桶，等待下轮结算复用原输出行重新入队。"""
+    if not bucket_id:
+        return
+    NoticeConvergenceBucket.objects.filter(id=bucket_id).update(
+        status=ConvergeBucketStatus.ACTIVE.value,
         active_key=None,
         updated_at=timezone.now(),
     )
@@ -890,7 +905,10 @@ def _dispatch_bucket_output(bucket: NoticeConvergenceBucket, source_logs: List[N
         _mark_bucket_failed(bucket.id)
         return output.id
     NoticeConvergenceBucket.objects.filter(id=bucket.id).update(updated_at=timezone.now())
-    _enqueue_notice_batch([output.id], context=summary_context, bucket_id=bucket.id)
+    try:
+        _enqueue_notice_batch([output.id], context=summary_context, bucket_id=bucket.id)
+    except Exception as error:  # NOCC:broad-except(入队失败需保留桶可恢复，不能标终态失败)
+        raise NoticeBucketEnqueueError(str(error)) from error
     return output.id
 
 
@@ -911,6 +929,10 @@ def settle_convergence_bucket(bucket_id: Any) -> Optional[int]:
     try:
         source_logs = _bucket_source_logs(bucket)
         return _dispatch_bucket_output(bucket, source_logs)
+    except NoticeBucketEnqueueError:
+        logger.exception("[NoticeConvergence] enqueue bucket output failed bucket_id=%s", bucket_id)
+        _reset_bucket_for_retry(bucket_id)
+        return None
     except Exception:  # NOCC:broad-except(结算失败需标记桶 failed 保留补偿)
         logger.exception("[NoticeConvergence] settle bucket failed bucket_id=%s", bucket_id)
         _mark_bucket_failed(bucket_id)
@@ -934,6 +956,10 @@ def recover_convergence_bucket(bucket: NoticeConvergenceBucket) -> Optional[int]
             _mark_bucket_failed(bucket.id)
             return None
         return _dispatch_bucket_output(bucket, source_logs)
+    except NoticeBucketEnqueueError:
+        logger.exception("[NoticeConvergence] enqueue bucket output failed bucket_id=%s", bucket.id)
+        _reset_bucket_for_retry(bucket.id)
+        return None
     except Exception:  # NOCC:broad-except(恢复失败需标记桶 failed 保留补偿)
         logger.exception("[NoticeConvergence] recover bucket failed bucket_id=%s", bucket.id)
         _mark_bucket_failed(bucket.id)

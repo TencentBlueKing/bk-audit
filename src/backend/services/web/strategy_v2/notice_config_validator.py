@@ -137,6 +137,7 @@ def validate_deadline_config(config: Dict[str, Any]) -> None:
 def validate_notice_template_config(
     config: Dict[str, Any],
     extra_allowed_variables: Optional[set] = None,
+    strategy_data: Optional[Dict[str, Any]] = None,
 ) -> None:
     """校验策略模板配置；mode=custom 需完整四渠道快照并复用 A 侧模板校验（变量白名单/Jinja 语法/邮件主题）。"""
     if not config:
@@ -163,6 +164,7 @@ def validate_notice_template_config(
                 item.get("title", ""),
                 item.get("body", ""),
                 extra_allowed_variables=extra_allowed_variables,
+                strategy_data=strategy_data,
             )
 
 
@@ -171,6 +173,7 @@ def validate_custom_template(
     title: str,
     body: str,
     extra_allowed_variables: Optional[set] = None,
+    strategy_data: Optional[Dict[str, Any]] = None,
 ) -> None:
     """复用 A 侧模板引擎校验自定义模板（变量白名单、Jinja 语法、邮件主题必填）。"""
     from apps.notice.constants import TemplateType
@@ -183,6 +186,7 @@ def validate_custom_template(
             title,
             body,
             extra_allowed_variables=extra_allowed_variables,
+            strategy=strategy_data,
         )
     except TemplateValidationError as error:
         raise NoticeConfigError("；".join(error.errors)) from None
@@ -197,12 +201,14 @@ def validate_custom_template(
 def validate_rule_notice_configs(
     rule_data: Dict[str, Any],
     extra_allowed_variables: Optional[set] = None,
+    strategy_data: Optional[Dict[str, Any]] = None,
 ) -> None:
     """校验单条规则的两个通知配置字段。"""
     validate_deadline_config(rule_data.get("deadline_config") or {})
     validate_notice_template_config(
         rule_data.get("notice_template_config") or {},
         extra_allowed_variables=extra_allowed_variables,
+        strategy_data=strategy_data,
     )
 
 
@@ -215,6 +221,6 @@ def validate_all_notice_configs(
 
     extra_allowed_variables = collect_strategy_event_variables(strategy_data)
     for rule in rules or []:
-        validate_rule_notice_configs(rule, extra_allowed_variables=extra_allowed_variables)
+        validate_rule_notice_configs(rule, extra_allowed_variables=extra_allowed_variables, strategy_data=strategy_data)
     for rule in dispatch_rules or []:
-        validate_rule_notice_configs(rule, extra_allowed_variables=extra_allowed_variables)
+        validate_rule_notice_configs(rule, extra_allowed_variables=extra_allowed_variables, strategy_data=strategy_data)
