@@ -120,8 +120,22 @@ class StageTimingTest(TicketTest):
             self.assertIn(
                 f"[ReportRiskStageTimings] metric report failed, day={now.date()}, "
                 f"strategy_id={risk.strategy_id}, attempts=3",
-                logs.records[-1].getMessage(),
+                logs.records[0].getMessage(),
             )
+            self.assertIn("groups=1, accepted=0, report=failed", logs.output[-1])
+
+    @override_settings(LOG_EXPORT_STATUS_DATA_ID=1, LOG_EXPORT_STATUS_ACCESS_TOKEN="test")
+    def test_empty_and_interrupted_daily_scan(self):
+        with patch("core.monitor.api.bk_monitor.report_metric") as send, self.assertLogs("celery") as logs:
+            report_risk_stage_timings()
+            self.assertIn("samples=0, groups=0, accepted=0, report=skipped", logs.output[-1])
+            with patch("services.web.risk.tasks.stage_candidates", side_effect=RuntimeError), self.assertRaises(
+                RuntimeError
+            ):
+                report_risk_stage_timings()
+            self.assertIn("scan interrupted, batch=stage_timing", logs.output[-1])
+            self.assertIsNotNone(logs.records[-1].exc_info)
+            send.assert_not_called()
 
     def test_confirmation_and_strategy_samples(self):
         now = timezone.localtime().replace(hour=12, minute=0, second=0, microsecond=0)

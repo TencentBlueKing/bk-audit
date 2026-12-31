@@ -41,6 +41,58 @@ logger = logging.getLogger("celery")
 _HEADER = "risk_flow_trace"
 
 
+def _accepted(response):
+    # 蓝鲸成功响应的 data 可以为空，此时代理返回 {"results": [None]}。
+    return (
+        isinstance(response, dict)
+        and response.get("results")
+        and all(
+            item is not False and (not isinstance(item, dict) or item.get("result") is not False)
+            for item in response["results"]
+        )
+    )
+
+
+class RiskFlowBatch:
+    """按任务记录扫描结果和接口确认的分组数，重试只计一次。"""
+
+    def __init__(self, name):
+        self.name = name
+        self.expected = self.reported = 0
+        self.samples = 0
+
+    def __enter__(self):
+        return self
+
+    def send(self, metric, count_field, attempts=1):
+        self.expected += len(metric.records)
+        self.samples += sum(row["metrics"][count_field] for row in metric.records)
+        for _ in range(attempts):
+            if _accepted(metric.report()):
+                self.reported += len(metric.records)
+                return True
+        return False
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        task_id = getattr(getattr(current_task, "request", None), "id", None)
+        if exc_type is not None:
+            logger.exception("[RiskFlowBatch] scan interrupted, batch=%s, task_id=%s", self.name, task_id)
+            return
+        result = "accepted" if self.expected else "skipped"
+        if self.expected != self.reported:
+            result = "failed"
+        logger.log(
+            logging.ERROR if result == "failed" else logging.INFO,
+            "[RiskFlowBatch] scan complete, batch=%s, task_id=%s, samples=%s, groups=%s, accepted=%s, report=%s",
+            self.name,
+            task_id,
+            self.samples,
+            self.expected,
+            self.reported,
+            result,
+        )
+
+
 class RiskStageTimingMetric(Metric):
     """风险单阶段耗时统计：按策略、阶段聚合，只有同步延迟按同步方式分组。"""
 
@@ -114,6 +166,13 @@ def _record(trace, phase, outcome, elapsed_ms):
 
 
 def flush_task_metrics():
+    with RiskFlowBatch("flow_task") as batch:
+        records = _collect_task_metrics()
+        if records:
+            batch.send(RiskFlowTaskMetric(records=records), "risk_flow_task_count")
+
+
+def _collect_task_metrics():
     """原子取出各实例的累计值，下一批从零开始。"""
     key = cache.make_key("risk:flow_task_metrics")
     with get_redis_connection("redis").pipeline() as pipe:
@@ -133,8 +192,7 @@ def flush_task_metrics():
                 },
             }
         )
-    if records:
-        RiskFlowTaskMetric(records=records).report()
+    return records
 
 
 class RiskFlowTask(Task):

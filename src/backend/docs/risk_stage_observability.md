@@ -7,7 +7,7 @@
 - `BKAPP_LOG_EXPORT_STATUS_DATA_ID` 和 `BKAPP_LOG_EXPORT_STATUS_ACCESS_TOKEN` 分别为同一数据源的 ID 和访问令牌。
 - `BKAPP_BK_MONITOR_METRIC_PROXY_URL` 为指标上报代理地址。
 
-Celery Beat 每天北京时间 01:00 调度 `risk` 队列的 [report_risk_stage_timings](../services/web/risk/tasks.py#L1800)，按策略上报前一天结束的阶段。跨天阶段的完整耗时归入结束日，统计日期写入 `stat_date`，数据点时间戳为实际发送时间。
+Celery Beat 每天北京时间 01:00 调度 `risk` 队列的 [report_risk_stage_timings](../services/web/risk/tasks.py#L1808)，按策略上报前一天结束的阶段。跨天阶段的完整耗时归入结束日，统计日期写入 `stat_date`，数据点时间戳为实际发送时间。
 
 每次日报也会检查前一天 01:00（含）至当天 01:00（不含）之间更新的节点。若 SOPS 或 ITSM 详情补齐后能算出更早日期的耗时，任务会按策略和结束日重新汇总当天的全部有效样本。若某天日报未运行，次日任务仍只检查这个 24 小时窗口。
 
@@ -44,7 +44,7 @@ Celery Beat 每天北京时间 01:00 调度 `risk` 队列的 [report_risk_stage_
 
 ### 当前异常存量
 
-[异常扫描任务](../services/web/risk/tasks.py#L1868)默认每 10 分钟上报一次，使用与同步任务相同的调度间隔。只统计正式策略中处于审批或自动处理的风险单，排除测试节点。
+[异常扫描任务](../services/web/risk/tasks.py#L1858)默认每 10 分钟上报一次，使用与同步任务相同的调度间隔。只统计正式策略中处于审批或自动处理的风险单，排除测试节点。
 
 按 `reason` 查看 `risk_flow_anomaly_node_count`（节点数）和 `risk_flow_anomaly_risk_count`（去重风险单数）。同一风险单的两个异常节点计为 2 个节点、1 张风险单。
 
@@ -54,15 +54,27 @@ Celery Beat 每天北京时间 01:00 调度 `risk` 队列的 [report_risk_stage_
 
 各类异常可能重叠，分别查看最新值。扫描完成后没有异常时上报 0，缺少上报时不能判定已恢复。
 
+例如，收到“套餐已完成但风险未关闭”告警后，在本次扫描的时间范围内搜索 Worker 日志 `[RiskFlowAnomaly] reason=flow_pending`。每条日志最多列出 100 对 `risk_id` 和 `node_id`。用这两个 ID 搜索 `[RiskFlowTask]`，查看执行轮次和任务耗时。同一节点持续异常时，每次扫描都会记录。
+
 ### 任务投递与执行
 
-[任务追溯](../services/web/risk/observability.py#L140)覆盖风险推进、状态同步、SOPS 回调和两类详情补查。各实例把计数和耗时汇总到共享 Redis，随异常扫描批量上报。直接调用不产生队列样本。上报前会取出并清空本批计数，上报失败时该批数据不会自动补发。
+[任务追溯](../services/web/risk/observability.py#L198)覆盖风险推进、状态同步、SOPS 回调和两类详情补查。各实例把计数和耗时汇总到共享 Redis，随异常扫描批量上报。直接调用不产生队列样本。上报前会取出并清空本批计数，上报失败时该批数据不会自动补发。
 
 按 `task`、`source`、`phase`、`schedule` 和 `outcome` 分组。对同一组的 `risk_flow_task_count` 求和得到次数，累计 `risk_flow_task_duration_ms` 除以次数得到平均耗时。每个阶段按实际发生时间统计，跨批次任务的投递和完成可能落在不同批次。
 
 - `published` 记录投递次数和投递耗时。`started` 记录启动次数和等待时间。即时任务从投递时算起，延迟任务只计超过计划启动时间的部分。
 - `completed` 记录完成次数和执行耗时。`sync_failed` 表示查询失败，`execution_failed` 表示已确认套餐执行失败。
 - 排查时按风险单号搜索 `[RiskFlowTask]`，用 `node_id`、`execution_round`、`task_id` 和 `external_id` 关联节点、执行轮次、Celery 任务和外部任务或工单。没有节点的任务只记录已知标识。
+
+### 缺报识别
+
+按调度时间搜索 Worker 的 [`[RiskFlowBatch]` 日志](../services/web/risk/observability.py#L56)，用 `task_id` 关联同一次执行。按 `batch` 筛选阶段耗时（`stage_timing`）、异常存量（`flow_anomaly`）或任务追溯（`flow_task`）。
+
+- **正常空批次**。日志包含 `scan complete` 和 `samples=0`。阶段耗时和任务追溯跳过发送（`report=skipped`），异常存量仍发送三组零值。
+- **扫描中断**。搜索 `scan interrupted` 并查看异常堆栈。若缺少本轮日志，检查 Beat 调度、队列积压和 Worker 退出记录。
+- **上报失败**。搜索 `report=failed`，对比生成的分组数 `groups` 和接口确认的分组数 `accepted`。若 `report=accepted` 但蓝鲸查不到数据，核对查询时间、维度和数据源。
+
+例如，判断“套餐已完成但风险未推进”是否恢复时，查看本轮 `reason=flow_pending` 的风险单数。只有扫描完整且蓝鲸查到本轮明确的零值才能判定恢复。缺失数据保留为空。
 
 ## 3. 仪表盘
 
@@ -73,7 +85,7 @@ Celery Beat 每天北京时间 01:00 调度 `risk` 队列的 [report_risk_stage_
 - **审批瓶颈**。对比 `approval_external` 和 `approval_sync`，判断延迟主要来自审批还是结果同步。
 - **回调效果**。同一策略下筛选 `stage=sync`，按 `sync_method` 对比回调和轮询的样本数及 P50、P90、P95、P99。
 
-直接展示[已上报的每日分位数](../services/web/risk/observability.py#L44)。各阶段 P95 相加无法得到整单 P95，对每日 P95 再取分位数也无法得到多日原始样本的分位数。
+直接展示[已上报的每日分位数](../services/web/risk/observability.py#L96)。各阶段 P95 相加无法得到整单 P95，对每日 P95 再取分位数也无法得到多日原始样本的分位数。
 
 ## 4. 告警示例
 

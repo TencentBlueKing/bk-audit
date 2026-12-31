@@ -208,7 +208,7 @@ class CallbackReconcileTest(TestCase):
         )
         pending = self._create_risk(RiskStatus.AUTO_PROCESS, "pending")
         self._create_node(pending, "AutoProcess", last_synced_at=now)
-        self._create_node(
+        pending_node = self._create_node(
             pending,
             "AutoProcess",
             status=TicketNodeStatus.FINISHED,
@@ -232,7 +232,15 @@ class CallbackReconcileTest(TestCase):
             for node in nodes:
                 sync_one_auto_result(str(node.pk))
                 sync_one_auto_result(str(node.pk))
-            report_risk_flow_anomalies()
+            with self.assertLogs("celery") as logs:
+                report_risk_flow_anomalies()
+            details = [line for line in logs.output if "[RiskFlowAnomaly]" in line]
+            self.assertEqual(len(details), 3)
+            self.assertIn(f"reason=flow_pending risk_id={pending.pk} node_id={pending_node.pk}", details[-1])
+            for reason in ("sync_failed", "sync_stale"):
+                line = next(line for line in details if f"reason={reason}" in line)
+                for node in nodes:
+                    self.assertIn(f"risk_id={risk.pk} node_id={node.pk}", line)
             send.assert_called_once()
             self.assertEqual(
                 {r["dimension"]["reason"]: r["metrics"] for r in send.call_args.args[0]["data"]},
@@ -258,9 +266,37 @@ class CallbackReconcileTest(TestCase):
                 sync_one_auto_result(str(node.pk))
             pending.status = RiskStatus.AWAIT_PROCESS
             pending.save(update_fields=["status"])
-            report_risk_flow_anomalies()
+            with self.assertLogs("celery") as logs:
+                report_risk_flow_anomalies()
+            self.assertIn("samples=0, groups=3, accepted=3, report=accepted", logs.output[-1])
+            self.assertNotIn("[RiskFlowAnomaly]", "".join(logs.output))
             self.assertEqual(len(send.call_args.args[0]["data"]), 3)
             self.assertTrue(all(not any(r["metrics"].values()) for r in send.call_args.args[0]["data"]))
+            send.return_value = {"results": [{"result": False}]}
+            with self.assertLogs("celery", level="ERROR") as logs:
+                report_risk_flow_anomalies()
+            self.assertIn("groups=3, accepted=0, report=failed", logs.output[-1])
+
+    @override_settings(LOG_EXPORT_STATUS_DATA_ID=1, LOG_EXPORT_STATUS_ACCESS_TOKEN="test")
+    def test_anomaly_log_splits_large_groups(self):
+        risk = self._create_risk(RiskStatus.AUTO_PROCESS, "stale")
+        stale = timezone.now() - datetime.timedelta(minutes=31)
+        TicketNode.objects.bulk_create(
+            [
+                TicketNode(
+                    risk_id=risk.pk, action="AutoProcess", timestamp=stale.timestamp(), status=TicketNodeStatus.RUNNING
+                )
+                for _ in range(101)
+            ]
+        )
+        with (
+            mock.patch("services.web.risk.tasks.flush_task_metrics"),
+            mock.patch("core.monitor.api.bk_monitor.report_metric", return_value={"results": [True]}),
+            self.assertLogs("celery") as logs,
+        ):
+            report_risk_flow_anomalies()
+        sizes = [line.count("node_id=") for line in logs.output if "[RiskFlowAnomaly] reason=sync_stale" in line]
+        self.assertEqual(sizes, [100, 1])
 
     @override_settings(LOG_EXPORT_STATUS_DATA_ID=1, LOG_EXPORT_STATUS_ACCESS_TOKEN="test")
     def test_task_trace_counts_queue_wait_and_overdue_separately(self):
@@ -290,6 +326,10 @@ class CallbackReconcileTest(TestCase):
                 sync_one_auto_result.apply(kwargs={"node_id": str(node.pk)}, headers=headers).get()
             report_risk_flow_anomalies()
             records = send.call_args.args[0]["data"]
+            self.assertIn("samples=6, groups=6, accepted=6, report=accepted", logs.output[-1])
+            report_risk_flow_anomalies()
+            self.assertIn("scan complete, batch=flow_task", logs.output[-1])
+            self.assertIn("samples=0, groups=0, accepted=0, report=skipped", logs.output[-1])
             self.assertEqual(
                 {
                     (r["dimension"]["schedule"], r["dimension"]["phase"], r["dimension"]["outcome"]): (

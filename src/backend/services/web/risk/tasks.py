@@ -112,6 +112,7 @@ from services.web.risk.models import (
 )
 from services.web.risk.observability import (
     RiskFlowAnomalyMetric,
+    RiskFlowBatch,
     RiskFlowTask,
     RiskStageTimingMetric,
     flush_task_metrics,
@@ -1833,16 +1834,17 @@ def report_risk_stage_timings():
     """上报昨日统计，并重算最近补齐详情的历史日期。"""
     if not RiskStageTimingMetric().is_configured:
         return
-    day = timezone.localdate() - datetime.timedelta(days=1)
-    start, stop = day_start(day), day_start(day + datetime.timedelta(days=1))
-    strategies = stage_candidates(start, stop).order_by().values_list("strategy_id", flat=True).distinct()
-    for strategy_id in strategies:
-        _report_stage_day(strategy_id, day)
-    for affected_day, strategy_id in late_stage_days(start, stop):
-        _report_stage_day(strategy_id, affected_day)
+    with RiskFlowBatch("stage_timing") as batch:
+        day = timezone.localdate() - datetime.timedelta(days=1)
+        start, stop = day_start(day), day_start(day + datetime.timedelta(days=1))
+        strategies = stage_candidates(start, stop).order_by().values_list("strategy_id", flat=True).distinct()
+        for strategy_id in strategies:
+            _report_stage_day(batch, strategy_id, day)
+        for affected_day, strategy_id in late_stage_days(start, stop):
+            _report_stage_day(batch, strategy_id, affected_day)
 
 
-def _report_stage_day(strategy_id, day):
+def _report_stage_day(batch, strategy_id, day):
     rows = summary(strategy_id, day, day)
     timestamp = int(timezone.now().timestamp() * 1000)
     records = [
@@ -1864,24 +1866,11 @@ def _report_stage_day(strategy_id, day):
     ]
     if not records:
         return
-    metric = RiskStageTimingMetric(records=records)
-    for attempt in range(1, 4):
-        response = metric.report()
-        if (
-            isinstance(response, dict)
-            and response.get("results")
-            and all(
-                item is not False and (not isinstance(item, dict) or item.get("result") is not False)
-                for item in response["results"]
-            )
-        ):
-            break
-    else:
+    if not batch.send(RiskStageTimingMetric(records=records), "risk_stage_duration_count", attempts=3):
         logger_celery.error(
-            "[ReportRiskStageTimings] metric report failed, day=%s, strategy_id=%s, attempts=%s",
+            "[ReportRiskStageTimings] metric report failed, day=%s, strategy_id=%s, attempts=3",
             day,
             strategy_id,
-            attempt,
         )
 
 
@@ -1895,6 +1884,15 @@ def report_risk_flow_anomalies():
     """独立扫描当前存量，避免同步任务只扫描 RUNNING 而漏掉已确认终态的节点。"""
     if not RiskFlowAnomalyMetric().is_configured:
         return
+    with RiskFlowBatch("flow_anomaly") as batch:
+        batch.send(RiskFlowAnomalyMetric(records=_flow_anomaly_records()), "risk_flow_anomaly_node_count")
+    try:
+        flush_task_metrics()
+    except Exception:  # NOCC:broad-except(任务指标上报失败不影响异常存量)
+        logger_celery.exception("[RiskFlowTask] Failed to flush task metrics")
+
+
+def _flow_anomaly_records():
     stale_at = timezone.now() - datetime.timedelta(seconds=_CALLBACK_RECONCILE_STALE_SECONDS)
     active = Risk.objects.filter(strategy__is_formal=True, status__in=[RiskStatus.FOR_APPROVE, RiskStatus.AUTO_PROCESS])
     running = (
@@ -1912,10 +1910,10 @@ def report_risk_flow_anomalies():
         failures = cache.get_many([_sync_streak_key(node) for node in batch])
         for node in batch:
             if failures.get(_sync_streak_key(node), 0) >= 2:
-                failed.append(node.risk_id)
+                failed.append((node.risk_id, node.pk))
             last_sync = node.last_synced_at.timestamp() if node.last_synced_at else node.timestamp
             if last_sync <= stale_at.timestamp():
-                stale.append(node.risk_id)
+                stale.append((node.risk_id, node.pk))
 
     pending = _build_process_risk_candidates().filter(
         Q(status=RiskStatus.FOR_APPROVE, latest_task_action=ForApprove.__name__)
@@ -1923,7 +1921,7 @@ def report_risk_flow_anomalies():
         latest_task_status=TicketNodeStatus.FINISHED,
     )
     # 仅统计外部终态，排除缺失工单或任务 ID 时本地强制结束的节点。
-    pending_risks = (
+    pending_nodes = (
         TicketNode.objects.filter(
             id__in=pending.values("latest_task_id"),
         )
@@ -1931,23 +1929,23 @@ def report_risk_flow_anomalies():
             Q(action=ForApprove.__name__, process_result__status__current_status__in=TicketStatus.get_finished_status())
             | Q(action=AutoProcess.__name__, process_result__status__state__in=SOPSTaskStatus.get_finished_status())
         )
-        .values_list("risk_id", flat=True)
+        .values_list("risk_id", "id")
     )
-    records = [
-        {
-            "dimension": {"reason": reason},
-            "metrics": {
-                "risk_flow_anomaly_node_count": len(risk_ids),
-                "risk_flow_anomaly_risk_count": len(set(risk_ids)),
-            },
-        }
-        for reason, risk_ids in (("sync_failed", failed), ("sync_stale", stale), ("flow_pending", list(pending_risks)))
-    ]
-    RiskFlowAnomalyMetric(records=records).report()
-    try:
-        flush_task_metrics()
-    except Exception:  # NOCC:broad-except(任务指标上报失败不影响异常存量)
-        logger_celery.exception("[RiskFlowTask] Failed to flush task metrics")
+    records = []
+    for reason, nodes in (("sync_failed", failed), ("sync_stale", stale), ("flow_pending", list(pending_nodes))):
+        for chunk in data_chunks(nodes, 100):
+            details = ", ".join(f"risk_id={risk_id} node_id={node_id}" for risk_id, node_id in chunk)
+            logger_celery.info("[RiskFlowAnomaly] reason=%s %s", reason, details)
+        records.append(
+            {
+                "dimension": {"reason": reason},
+                "metrics": {
+                    "risk_flow_anomaly_node_count": len(nodes),
+                    "risk_flow_anomaly_risk_count": len({risk_id for risk_id, _ in nodes}),
+                },
+            }
+        )
+    return records
 
 
 @periodic_task(
