@@ -1113,6 +1113,7 @@ class NoticeLifecycleTests(SimpleTestCase):
         from services.web.risk.handlers.ticket import RiskFlowBaseHandler
 
         handler.sync_notice_lifecycle = RiskFlowBaseHandler.sync_notice_lifecycle.__get__(handler)
+        handler._emit_notice_event = RiskFlowBaseHandler._emit_notice_event.__get__(handler)
         handler._resolve_notice_operators = RiskFlowBaseHandler._resolve_notice_operators.__get__(handler)
         handler.get_notice_roles = RiskFlowBaseHandler.get_notice_roles.__get__(handler)
         handler.get_notice_event_type = RiskFlowBaseHandler.get_notice_event_type.__get__(handler)
@@ -1213,17 +1214,41 @@ class NoticeLifecycleTests(SimpleTestCase):
             self._make_handler("NewRisk", self._risk(status="for_approve", current_operator=[])), emitted=False
         )
 
-    def test_auto_process_landing_await_process_emits_risk_process(self):
-        # 套餐失败/成功不自动关单转待处理：补发风险处理通知，source_id 用本次流转节点做幂等
-        risk = self._risk(status="await_deal", current_operator=["bob"], last_history=SimpleNamespace(id=88))
-        emit = self._assert_lifecycle_emit(
-            self._make_handler("AutoProcess", risk), emitted=True, event_type="risk_process"
+    def test_auto_process_does_not_emit_risk_process_from_sync_lifecycle(self):
+        # AutoProcess 的待处理通知在 post_process 中发出，需排在 package_failed 之后
+        self._assert_lifecycle_emit(
+            self._make_handler("AutoProcess", self._risk(status="await_deal", current_operator=["bob"])), emitted=False
         )
-        self.assertEqual(emit.call_args.kwargs["source_id"], "88")
         # 套餐执行中（状态刷新轮询）：不发
         self._assert_lifecycle_emit(
             self._make_handler("AutoProcess", self._risk(status="auto_process", current_operator=[])), emitted=False
         )
+
+    def test_auto_process_failure_emits_package_failed_before_risk_process(self):
+        from services.web.risk.handlers.ticket import AutoProcess
+
+        risk = self._risk(
+            status="await_deal",
+            current_operator=["bob"],
+            last_history=SimpleNamespace(id=88),
+            risk_label="normal",
+        )
+        calls = []
+        handler = type(
+            "AutoProcess",
+            (),
+            {
+                "risk": risk,
+                "operator": "admin",
+                "rule": SimpleNamespace(auto_close_risk=False),
+                "get_auto_close_risk": lambda self, pa_config=None: False,
+                "_enters_await_process": lambda self: True,
+                "_emit_package_failed": lambda self: calls.append("package_failed"),
+                "_emit_notice_event": lambda self, event_type: calls.append(event_type),
+            },
+        )()
+        AutoProcess.post_process(handler, {"status": {"state": "FAILED"}})
+        self.assertEqual(calls, ["package_failed", "risk_process"])
 
     def test_for_approve_emits_only_on_reject(self):
         # 审批通过流转自动处理 / 审批中轮询：不发

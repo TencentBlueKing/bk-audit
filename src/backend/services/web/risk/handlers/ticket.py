@@ -377,16 +377,8 @@ class RiskFlowBaseHandler:
         - confirm：仅确认人；
         - overdue / escalate：仅处理人 / 升级组。
         """
-        from apps.notice.send_service import emit_notice_event
-        from services.web.risk.deadline import (
-            get_current_cycle_no,
-            start_deadline,
-            stop_deadline,
-        )
-        from services.web.risk.notice_target import (
-            build_notice_batches,
-            sync_processor_snapshot,
-        )
+        from services.web.risk.deadline import start_deadline, stop_deadline
+        from services.web.risk.notice_target import sync_processor_snapshot
 
         try:
             if self.risk.status == RiskStatus.AWAIT_PROCESS:
@@ -409,6 +401,18 @@ class RiskFlowBaseHandler:
             event_type = self.get_notice_event_type()
             if not event_type:
                 return
+            self._emit_notice_event(event_type)
+        except Exception as err:  # NOCC:broad-except(通知失败不阻断风险流转)
+            logger.exception("[NoticeLifecycle] risk_id=%s err=%s", self.risk.risk_id, err)
+
+    def _emit_notice_event(self, event_type: str) -> None:
+        """按事件类型构造批次并投递通知；异常不阻断主流程。"""
+        from apps.notice.send_service import emit_notice_event
+        from services.web.risk.deadline import get_current_cycle_no
+        from services.web.risk.notice_target import build_notice_batches
+
+        try:
+            notify_operators = self._resolve_notice_operators()
             roles = self.get_notice_roles(event_type)
             batches = build_notice_batches(self.risk, roles, operators=notify_operators, scene_id=self.risk.scene_id)
             if not batches:
@@ -422,7 +426,9 @@ class RiskFlowBaseHandler:
                 source_id=self.get_notice_source_id(),
             )
         except Exception as err:  # NOCC:broad-except(通知失败不阻断风险流转)
-            logger.exception("[NoticeLifecycle] risk_id=%s err=%s", self.risk.risk_id, err)
+            logger.exception(
+                "[NoticeLifecycle] emit failed risk_id=%s event_type=%s err=%s", self.risk.risk_id, event_type, err
+            )
 
     def _resolve_notice_operators(self) -> List[str]:
         """
@@ -459,9 +465,9 @@ class RiskFlowBaseHandler:
                 # 由 AutoProcess/ForApprove 在实际转待处理（失败/拒绝）时补发。
                 return None
             return EventType.RISK_PROCESS.value
-        if name in ("ForApprove", "AutoProcess", "OperateFailed"):
-            # 审批拒绝、套餐失败（或成功不自动关单）、流转异常均落点待处理，需补发风险处理通知；
-            # 审批轮询中、套餐执行中不发（OperateFailed 落点恒为待处理）。
+        if name in ("ForApprove", "OperateFailed"):
+            # 审批拒绝或流转异常落点待处理，补发风险处理通知；审批轮询中不发。
+            # 套餐失败/成功不自动关单的待处理通知由 AutoProcess.post_process 在 package_failed 后发出。
             # 落点待处理后同一节点被重复推进的幂等风险由 risk_process 幂等键（含本次节点 ID）兜底。
             if not self._enters_await_process():
                 return None
@@ -1526,6 +1532,9 @@ class AutoProcess(RiskFlowBaseHandler):
         # 落入结束态分支被误发失败提醒。
         if process_result["status"]["state"] in SOPSTaskStatus.get_failed_status():
             self._emit_package_failed()
+        # 套餐失败或成功但未自动关单，落点为待处理时补发风险处理通知；失败场景必须先发 package_failed。
+        if self._enters_await_process():
+            self._emit_notice_event(EventType.RISK_PROCESS.value)
 
     def _emit_package_failed(self) -> None:
         """新链路：处理套餐执行失败触发 package_failed 通知。"""
