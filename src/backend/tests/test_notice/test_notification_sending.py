@@ -124,9 +124,14 @@ class SendServiceTests(SimpleTestCase):
         defaults.update(overrides)
         return SimpleNamespace(**defaults)
 
-    def _batch_logs(self, log):
+    _NO_FRESH = object()
+
+    def _batch_logs(self, log, fresh=_NO_FRESH):
         fake_qs = mock.MagicMock()
         fake_qs.exclude.return_value.order_by.return_value = [log]
+        # 抢占成功后 process_notice_batch 会按 id 重读最新行；默认返回同一对象（无并发变更），
+        # 传 _NO_FRESH 模拟重读时行已被其他任务结算（first 返回 None）
+        fake_qs.first.return_value = log if fresh is self._NO_FRESH else fresh
         return mock.patch("apps.notice.send_service.NoticeLogV2.objects.filter", return_value=fake_qs)
 
     def test_send_notice_log_renders_and_test_row_uses_stored_content(self):
@@ -186,6 +191,33 @@ class SendServiceTests(SimpleTestCase):
         self.assertTrue(log.schedule_result)
         self.assertIsNotNone(log.schedule_at)
         delete_bucket.assert_called_once_with(88)
+
+    def test_process_batch_uses_fresh_receivers_after_claim(self):
+        # 抢占竞态：补偿任务先加载 [A,B]；正常任务已把 A 发送成功并 mark_notice_retry
+        # 把 DB 行收窄为 [B] 后释放抢占。补偿任务抢占成功，必须用重读到的 [B] 发送，A 不得重复收。
+        stale = self._fake_log(receivers=["alice", "bob"])
+        fresh = self._fake_log(receivers=["bob"])
+        with self._batch_logs(stale, fresh=fresh), mock.patch(
+            "apps.notice.send_service.send_notice_log",
+            return_value=(ChannelSendResult(success=True, debug_info=[{"ok": True}]), "t", "c"),
+        ) as send_log, mock.patch("apps.notice.send_service._try_claim_notice_log", return_value=True):
+            result = process_notice_batch([1])
+        self.assertTrue(result[0]["success"])
+        # 发送使用重读后的新行，且成功状态回写在新行上
+        self.assertIs(send_log.call_args.args[0], fresh)
+        self.assertIsNone(stale.schedule_at)
+        self.assertIsNotNone(fresh.schedule_at)
+        self.assertTrue(fresh.schedule_result)
+
+    def test_process_batch_skips_log_settled_before_reread(self):
+        # 抢占成功前该行已被其他任务结算（schedule_at 已写）：重读不到待发行则跳过，不重复发送
+        stale = self._fake_log(receivers=["alice", "bob"])
+        with self._batch_logs(stale, fresh=None), mock.patch(
+            "apps.notice.send_service.send_notice_log"
+        ) as send_log, mock.patch("apps.notice.send_service._try_claim_notice_log", return_value=True):
+            result = process_notice_batch([1])
+        self.assertEqual(result, [])
+        send_log.assert_not_called()
 
     def test_process_batch_final_failure_reports_event_and_marks_bucket_failed(self):
         log = self._fake_log()

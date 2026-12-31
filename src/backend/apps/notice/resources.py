@@ -384,19 +384,10 @@ class UpdateNoticeGroup(NoticeMeta):
         notice_group = get_object_or_404(NoticeGroup, group_id=validated_request_data.pop("group_id"))
         notice_group_origin_data = mask_sensitive_data(NoticeGroupInfoSerializer(notice_group).data)
         if "wecom_groups" in validated_request_data:
-            existing_bot_keys = {
-                item.get("chat_id"): item.get("bot_key")
-                for item in (notice_group.wecom_groups or [])
-                if isinstance(item, dict) and item.get("chat_id")
-            }
-            merged_wecom_groups = []
-            for item in validated_request_data["wecom_groups"]:
-                item = dict(item)
-                if not item.get("bot_key"):
-                    old_bot_key = existing_bot_keys.get(item.get("chat_id"))
-                    if old_bot_key:
-                        item["bot_key"] = old_bot_key
-                merged_wecom_groups.append(item)
+            # bot_key 语义与测试发送一致：空表示使用官方默认机器人，非空表示使用自有机器人。
+            # bot_key 明文回显，编辑保留原绑定即回传现有值，不按 chat_id 补回旧 Key
+            # （补回会把「自有切回默认」静默还原，导致测试发送与正式发送使用不同机器人）。
+            merged_wecom_groups = [dict(item) for item in validated_request_data["wecom_groups"]]
             _ensure_wecom_group_bot_keys(merged_wecom_groups)
             validate_wecom_group_unique(merged_wecom_groups)
             validated_request_data["wecom_groups"] = merged_wecom_groups
