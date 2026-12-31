@@ -634,7 +634,7 @@
   .error-text {
     flex-basis: 100%;
     margin: 0;
-    color: var(--audit-danger-02);
+    color: var(--bk-theme-color-danger-2);
   }
 </style>
 <style lang="postcss">

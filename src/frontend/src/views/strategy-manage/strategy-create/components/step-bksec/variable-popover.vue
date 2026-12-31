@@ -101,11 +101,14 @@
           v-if="showSampleColumn"
           class="bksec-var-sample"
           :data-testid="sampleOn(item) ? 'bksec-variable-sample' : undefined">
-          <show-tooltips-text
+          <json-field-preview
             v-if="sampleOn(item)"
-            :data="displayItemSample(item)"
-            :line="1"
-            placement="top" />
+            :click-tip="t('点击可查看完整内容')"
+            expand-nested
+            preview-mode="tree"
+            :text="displayItemSample(item)"
+            :tooltip-max-width="350"
+            @visible-change="handleSamplePreviewChange(selectionKey(item), $event)" />
         </span>
         <span class="bksec-var-insert">{{ t('引用') }}</span>
       </div>
@@ -120,6 +123,7 @@
 
   import useRequest from '@hooks/use-request';
 
+  import JsonFieldPreview from '@/components/json-field-preview/index.vue';
   import ShowTooltipsText from '@/components/show-tooltips-text/index.vue';
 
   import {
@@ -150,6 +154,8 @@
   }
   interface Emits {
     (e: 'insert', value: string): void;
+    /** JSON 示例弹层开关。弹层挂在 body，外层弹窗需在其打开时停用点击外部关闭 */
+    (e: 'sample-preview-change', visible: boolean): void;
   }
 
   const props = withDefaults(defineProps<Props>(), {
@@ -177,6 +183,7 @@
   const activeKey = ref<VariableGroup['key']>('risk');
   const aggregateSelections = ref<Record<string, string>>({});
   const aggregatePopoverOptions = { boundary: 'parent' };
+  const previewingSampleKey = ref('');
 
   const {
     data: aggregationLists,
@@ -261,6 +268,12 @@
       return displaySample(selectedNoticeAggregation(item)?.sample ?? item.sample);
     }
     return displaySample(item.sample);
+  };
+  // 直接切换到另一条示例时，旧弹层的关闭事件可能晚到，只处理当前这条
+  const handleSamplePreviewChange = (key: string, visible: boolean) => {
+    if (!visible && previewingSampleKey.value !== key) return;
+    previewingSampleKey.value = visible ? key : '';
+    emit('sample-preview-change', visible);
   };
   const resolveInsert = (item: VariableItem) => {
     if (!aggregateOn(item)) return item.insertText;
