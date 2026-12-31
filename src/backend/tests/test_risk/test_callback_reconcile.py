@@ -278,6 +278,41 @@ class CallbackReconcileTest(TestCase):
             self.assertIn("groups=3, accepted=0, report=failed", logs.output[-1])
 
     @override_settings(LOG_EXPORT_STATUS_DATA_ID=1, LOG_EXPORT_STATUS_ACCESS_TOKEN="test")
+    def test_flow_pending_only_counts_latest_formal_node(self):
+        now = timezone.now().timestamp()
+        approval = self._create_risk(RiskStatus.FOR_APPROVE, "tied-approval")
+        approvals = [
+            self._create_node(
+                approval,
+                "ForApprove",
+                timestamp=now,
+                status=TicketNodeStatus.FINISHED,
+                process_result={"status": {"current_status": "FINISHED"}},
+            )
+            for _ in range(2)
+        ]
+        test_node = self._create_node(approval, "AutoProcess", timestamp=now + 1)
+        TicketNode.objects.filter(pk=test_node.pk).update(is_test=True)
+        retry = self._create_risk(RiskStatus.AUTO_PROCESS, "retry")
+        self._create_node(
+            retry,
+            "AutoProcess",
+            timestamp=now,
+            status=TicketNodeStatus.FINISHED,
+            process_result={"status": {"state": "FAILED"}},
+        )
+        self._create_node(retry, "AutoProcess", timestamp=now + 1, process_result={"execution_round": 2})
+        with (
+            mock.patch("services.web.risk.tasks.flush_task_metrics"),
+            mock.patch("core.monitor.api.bk_monitor.report_metric", return_value={"results": [True]}) as send,
+            self.assertLogs("celery") as logs,
+        ):
+            report_risk_flow_anomalies()
+        pending = next(row for row in send.call_args.args[0]["data"] if row["dimension"]["reason"] == "flow_pending")
+        self.assertEqual(pending["metrics"], {"risk_flow_anomaly_node_count": 1, "risk_flow_anomaly_risk_count": 1})
+        self.assertIn(f"risk_id={approval.pk} node_id={max(node.pk for node in approvals)}", "\n".join(logs.output))
+
+    @override_settings(LOG_EXPORT_STATUS_DATA_ID=1, LOG_EXPORT_STATUS_ACCESS_TOKEN="test")
     def test_anomaly_log_splits_large_groups(self):
         risk = self._create_risk(RiskStatus.AUTO_PROCESS, "stale")
         stale = timezone.now() - datetime.timedelta(minutes=31)

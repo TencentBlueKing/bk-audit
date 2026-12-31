@@ -35,7 +35,7 @@ from celery.schedules import crontab
 from django.conf import settings
 from django.core.cache import cache as _cache
 from django.db import transaction
-from django.db.models import OuterRef, Q, Subquery
+from django.db.models import Exists, OuterRef, Q, Subquery
 from django.utils import timezone
 from django.utils.translation import gettext
 from django_redis.client import DefaultClient
@@ -1894,14 +1894,11 @@ def report_risk_flow_anomalies():
 
 def _flow_anomaly_records():
     stale_at = timezone.now() - datetime.timedelta(seconds=_CALLBACK_RECONCILE_STALE_SECONDS)
-    active = Risk.objects.filter(strategy__is_formal=True, status__in=[RiskStatus.FOR_APPROVE, RiskStatus.AUTO_PROCESS])
+    formal_risks = Risk.objects.filter(strategy__is_formal=True)
+    active = formal_risks.filter(status__in=[RiskStatus.FOR_APPROVE, RiskStatus.AUTO_PROCESS])
+    task_nodes = TicketNode.objects.filter(is_test=False, action__in=[ForApprove.__name__, AutoProcess.__name__])
     running = (
-        TicketNode.objects.filter(
-            risk_id__in=active.values("risk_id"),
-            is_test=False,
-            action__in=[ForApprove.__name__, AutoProcess.__name__],
-            status=TicketNodeStatus.RUNNING,
-        )
+        task_nodes.filter(risk_id__in=active.values("risk_id"), status=TicketNodeStatus.RUNNING)
         .only("risk_id", "timestamp", "last_synced_at")
         .iterator()
     )
@@ -1915,20 +1912,27 @@ def _flow_anomaly_records():
             if last_sync <= stale_at.timestamp():
                 stale.append((node.risk_id, node.pk))
 
-    pending = _build_process_risk_candidates().filter(
-        Q(status=RiskStatus.FOR_APPROVE, latest_task_action=ForApprove.__name__)
-        | Q(status=RiskStatus.AUTO_PROCESS, latest_task_action=AutoProcess.__name__),
-        latest_task_status=TicketNodeStatus.FINISHED,
+    # 与流转任务按 timestamp、id 取最新节点的顺序一致，避免为每张风险单反复排序查找最新节点。
+    newer_nodes = task_nodes.filter(risk_id=OuterRef("risk_id")).filter(
+        Q(timestamp__gt=OuterRef("timestamp")) | Q(timestamp=OuterRef("timestamp"), id__gt=OuterRef("id"))
     )
     # 仅统计外部终态，排除缺失工单或任务 ID 时本地强制结束的节点。
     pending_nodes = (
-        TicketNode.objects.filter(
-            id__in=pending.values("latest_task_id"),
-        )
+        TicketNode.objects.filter(is_test=False, status=TicketNodeStatus.FINISHED)
         .filter(
-            Q(action=ForApprove.__name__, process_result__status__current_status__in=TicketStatus.get_finished_status())
-            | Q(action=AutoProcess.__name__, process_result__status__state__in=SOPSTaskStatus.get_finished_status())
+            Q(
+                action=ForApprove.__name__,
+                risk_id__in=formal_risks.filter(status=RiskStatus.FOR_APPROVE).values("risk_id"),
+                process_result__status__current_status__in=TicketStatus.get_finished_status(),
+            )
+            | Q(
+                action=AutoProcess.__name__,
+                risk_id__in=formal_risks.filter(status=RiskStatus.AUTO_PROCESS).values("risk_id"),
+                process_result__status__state__in=SOPSTaskStatus.get_finished_status(),
+            )
         )
+        .filter(~Exists(newer_nodes))
+        .order_by()
         .values_list("risk_id", "id")
     )
     records = []
