@@ -260,6 +260,7 @@
         <notification-template
           v-if="templateVisible"
           ref="templateRef"
+          :builtin-templates="platformTemplates"
           channel-tabs
           :cite-basic-event-fields="citeBasicEventFields"
           :cite-other-event-fields="citeOtherEventFields"
@@ -270,12 +271,11 @@
           notice-type="risk_handle"
           :preview-ready="templatesReady"
           :scene-id="citeSceneId || sceneId"
-          :show-restore-default="isCustom"
+          :show-restore-default="platformTemplatesLoaded"
           :strategy-id="strategyId"
           @request-preview="templateMode = 'preview'"
-          @restore-default="openRestoreConfirm"
           @update:dirty="templateDirty = $event"
-          @update:model-value="saveCustomTemplates" />
+          @update:model-value="saveTemplates" />
       </div>
     </audit-sideslider>
   </div>
@@ -286,11 +286,10 @@
 
   import NotificationService from '@service/notification';
 
-  import { openAuditConfirm } from '@utils/assist/audit-confirm';
-
   import {
     cloneTemplates,
     createBuiltinTemplates,
+    noticeChannels,
     type NoticeTemplateMap,
   } from '@/components/notification-template/catalog';
   import { templatesFromApi } from '@/components/notification-template/protocol-map';
@@ -377,10 +376,12 @@
   } | null>(null);
   const platformTemplates = ref(createBuiltinTemplates());
   const templatesReady = ref(false);
+  const platformTemplatesLoaded = ref(false);
   onMounted(async () => {
     try {
       const list = await NotificationService.fetchTemplates();
       platformTemplates.value = templatesFromApi(list);
+      platformTemplatesLoaded.value = true;
     } catch {
       platformTemplates.value = createBuiltinTemplates();
     } finally {
@@ -518,33 +519,21 @@
     templateVisible.value = true;
   };
 
-  const saveCustomTemplates = (templates: NoticeTemplateMap) => {
+  const isSameAsPlatform = (templates: NoticeTemplateMap) => (
+    platformTemplatesLoaded.value && noticeChannels.every(({ id }) => {
+      const current = templates.risk_handle[id];
+      const platform = platformTemplates.value.risk_handle[id];
+      return current.subject === platform.subject && current.body === platform.body;
+    })
+  );
+
+  // 全部通知方式与平台一致时存为 default，规则才会继续跟随平台模板更新
+  const saveTemplates = (templates: NoticeTemplateMap) => {
+    const isDefault = isSameAsPlatform(templates);
     emits('update:modelValue', {
       ...props.modelValue,
-      templateMode: 'custom',
-      noticeTemplates: cloneTemplates(templates),
-    });
-  };
-
-  const restorePlatformDefault = () => {
-    templateMode.value = 'preview';
-    emits('update:modelValue', {
-      ...props.modelValue,
-      templateMode: 'default',
-      noticeTemplates: undefined,
-    });
-  };
-
-  const openRestoreConfirm = () => {
-    openAuditConfirm({
-      kind: 'danger',
-      title: t('确认恢复平台默认模板？'),
-      description: t('恢复后，当前规则保存的自定义内容将被删除，并重新继承平台默认模板。'),
-      confirmText: t('恢复平台默认'),
-      cancelText: t('继续编辑'),
-      onConfirm() {
-        restorePlatformDefault();
-      },
+      templateMode: isDefault ? 'default' : 'custom',
+      noticeTemplates: isDefault ? undefined : cloneTemplates(templates),
     });
   };
 

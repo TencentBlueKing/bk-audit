@@ -97,17 +97,22 @@
 </template>
 
 <script lang="ts" setup>
-  import { computed, ref, watch } from 'vue';
+  import { computed, onBeforeUnmount, ref, watch } from 'vue';
 
   import ShowTooltipsText from '@components/show-tooltips-text/index.vue';
   import useMessage from '@hooks/use-message';
 
   import {
+    expandNestedJson,
     getJsonCompactPreview,
     getJsonHighlightHtml,
     getJsonPrettyText,
     tryParseJsonObject,
   } from './utils';
+
+  interface Emits {
+    (e: 'visible-change', visible: boolean): void;
+  }
 
   const props = withDefaults(defineProps<{
     /** 原始值（对象优先） */
@@ -122,6 +127,8 @@
      * - tree：vue-json-viewer 树（与 API 工具调试一致）
      */
     previewMode?: 'highlight' | 'tree';
+    /** 是否展开字符串里的 JSON，开启后复制的也是展开后的内容 */
+    expandNested?: boolean;
     tooltipMaxWidth?: string | number;
     tooltipMaxHeight?: string;
     tooltipContentClass?: string;
@@ -130,19 +137,23 @@
     text: '',
     clickTip: '',
     previewMode: 'highlight',
+    expandNested: false,
     tooltipMaxWidth: 480,
     tooltipMaxHeight: '400px',
     tooltipContentClass: 'show-tooltips-text-popup',
   });
+  const emit = defineEmits<Emits>();
 
   const { messageSuccess, messageError } = useMessage();
   const popoverVisible = ref(false);
 
   let ignorePopoverClickOutside = false;
 
-  const jsonObject = computed(() => (
-    tryParseJsonObject(props.value) || tryParseJsonObject(props.text)
-  ));
+  const jsonObject = computed(() => {
+    const parsed = tryParseJsonObject(props.value) || tryParseJsonObject(props.text);
+    if (!parsed || !props.expandNested) return parsed;
+    return expandNestedJson(parsed) as Record<string, unknown>;
+  });
 
   const previewText = computed(() => {
     if (!jsonObject.value) return '';
@@ -174,6 +185,11 @@
 
   watch(jsonObject, () => {
     closePopover();
+  });
+
+  watch(popoverVisible, visible => emit('visible-change', visible));
+  onBeforeUnmount(() => {
+    if (popoverVisible.value) emit('visible-change', false);
   });
 
   // mousedown 早于 document 捕获阶段的 clickoutside，先标记避免同一次点击误关
@@ -311,19 +327,15 @@
   /* z-index 需高于 bk-dialog，事件详情等弹窗内也能正常浮出 */
   .json-field-preview-popover {
     z-index: 100050 !important;
+  }
 
-    .bk-pop2-content,
-    .bk-popover-content {
-      width: max-content;
-      max-width: 600px;
-      padding: 0;
-      overflow: hidden;
-      background: var(--bk-theme-surface-default);
-      border: 1px solid var(--bk-theme-border-default);
-      border-radius: var(--bk-theme-message-radius);
-      box-shadow: 0 4px 16px rgb(0 0 0 / 12%);
-      box-sizing: border-box;
-    }
+  /* ext-cls 与 bk-pop2-content 在同一元素上，不能写成后代选择器 */
+  .bk-popover.bk-pop2-content.json-field-preview-popover[data-theme^='light'] {
+    padding: 0;
+    background: var(--bk-theme-surface-default);
+    border: 1px solid var(--bk-theme-border-default);
+    border-radius: var(--bk-theme-overlay-radius);
+    box-shadow: var(--bk-theme-shadow-popover);
   }
 
   .json-field-preview-panel {

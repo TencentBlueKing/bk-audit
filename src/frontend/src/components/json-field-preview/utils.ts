@@ -47,6 +47,38 @@ export const tryParseJsonObject = (value: unknown): Record<string, unknown> | nu
   }
 };
 
+/** 解析内容为 JSON 对象或数组的字符串，其余原样返回 */
+const parseJsonContainerText = (text: string): unknown => {
+  const trimmed = text.trim();
+  const isContainer = (trimmed.startsWith('{') && trimmed.endsWith('}'))
+    || (trimmed.startsWith('[') && trimmed.endsWith(']'));
+  if (!isContainer) return text;
+  try {
+    let hasUnsafeInteger = false;
+    const parsed = JSON.parse(trimmed, (_key, item) => {
+      if (Number.isInteger(item) && !Number.isSafeInteger(item)) hasUnsafeInteger = true;
+      return item;
+    });
+    // 超出安全范围的整数解析后会失真，保留原字符串
+    return hasUnsafeInteger ? text : parsed;
+  } catch {
+    return text;
+  }
+};
+
+/** 逐层展开字符串里的 JSON 对象或数组，不修改入参 */
+export const expandNestedJson = (value: unknown): unknown => {
+  if (typeof value === 'string') {
+    const parsed = parseJsonContainerText(value);
+    return typeof parsed === 'string' ? parsed : expandNestedJson(parsed);
+  }
+  if (Array.isArray(value)) return value.map(expandNestedJson);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, expandNestedJson(item)]));
+  }
+  return value;
+};
+
 /**
  * 表格预览：按常规紧凑 JSON 字符串展示完整字段，
  * 超长由单元格 CSS ellipsis 按列宽裁剪为「...」。

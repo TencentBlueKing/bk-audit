@@ -335,19 +335,9 @@
     return list;
   };
   const wecomChatIds = (group: NoticeGroupsModel) => {
-    const items = (group.wecom_groups || []).filter(item => item.chat_id);
-    if (!items.length) {
-      return '--';
-    }
-    return items.map((item) => {
-      if (item.use_default_bot_key === true) {
-        return `${item.chat_id}（${t('默认机器人')}）`;
-      }
-      if (item.use_default_bot_key === false) {
-        return `${item.chat_id}（${t('自定义机器人')}）`;
-      }
-      return item.chat_id;
-    }).join(', ');
+    // 同一个群可同时绑定多个机器人，展示时按群 ID 去重
+    const ids = new Set((group.wecom_groups || []).map(item => item.chat_id).filter(Boolean));
+    return ids.size ? [...ids].join(', ') : '--';
   };
   const noticeChannelIds = (group: NoticeGroupsModel) => {
     const ids = (group.notice_config || []).map(item => item.msg_type);

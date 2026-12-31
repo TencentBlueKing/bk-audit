@@ -96,6 +96,7 @@
             <bk-input
               v-if="mode === 'edit'"
               v-model="buffer.subject"
+              :class="{ 'is-error': subjectMissing }"
               @change="markDirty" />
             <div
               v-else
@@ -112,6 +113,7 @@
               'is-editor': mode === 'edit' && usesRichToolbar,
               'is-editing': mode === 'edit',
               'is-full': editorFull,
+              'is-error': editorError && !subjectMissing,
             }">
             <div
               v-if="mode === 'edit' && usesRichToolbar"
@@ -152,6 +154,7 @@
                 <bk-popover
                   :arrow="false"
                   class="cite-popover"
+                  :disable-outside-click="citeSamplePreviewing"
                   ext-cls="notice-var-popover"
                   placement="bottom-end"
                   theme="light"
@@ -174,7 +177,8 @@
                       :search-placeholder="t('搜索字段名或字段中文名')"
                       single-line
                       :width="citePopoverWidth"
-                      @insert="insertFromPopover" />
+                      @insert="insertFromPopover"
+                      @sample-preview-change="citeSamplePreviewing = $event" />
                   </template>
                 </bk-popover>
                 <button
@@ -193,6 +197,7 @@
               <bk-popover
                 :arrow="false"
                 class="cite-popover"
+                :disable-outside-click="citeSamplePreviewing"
                 ext-cls="notice-var-popover"
                 placement="bottom-end"
                 theme="light"
@@ -215,7 +220,8 @@
                     :search-placeholder="t('搜索字段名或字段中文名')"
                     single-line
                     :width="citePopoverWidth"
-                    @insert="insertFromPopover" />
+                    @insert="insertFromPopover"
+                    @sample-preview-change="citeSamplePreviewing = $event" />
                 </template>
               </bk-popover>
             </div>
@@ -256,13 +262,14 @@
               v-for="(part, index) in sourceParts"
               :key="index"><span :class="{ variable: part.variable }">{{ part.text }}</span></template></pre>
             <p
-              v-if="(mode !== 'edit' || channel === 'voice') && counterText"
+              v-if="counterText"
               class="counter"
-              :class="{ 'is-warn': voiceOverLimit }">
+              :class="{ 'is-warn': voiceOverLimit, 'is-error': wecomOverLimit }">
               {{ counterText }}
             </p>
             <p
               v-if="editorError"
+              ref="errorRef"
               class="error-text"
               data-testid="notice-template-error"
               role="alert">
@@ -395,7 +402,7 @@
                 {{ t('请选择其他风险单') }}
               </p>
               <bk-button
-                v-else
+                v-else-if="!previewErrorFromContent"
                 class="preview-retry"
                 :loading="previewPending"
                 text
@@ -755,6 +762,7 @@
     channelTabs?: boolean;
     /** 当前策略还没有风险时，预览区只展示空态，不出现策略选择 */
     previewEmpty?: boolean;
+    /** 策略侧滑：平台模板加载成功后才允许恢复平台默认 */
     showRestoreDefault?: boolean;
     citeRiskFields?: NoticeCiteField[];
     citeBasicEventFields?: NoticeCiteField[];
@@ -773,7 +781,6 @@
     (event: 'update:dirty', value: boolean): void;
     (event: 'request-edit'): void;
     (event: 'request-preview'): void;
-    (event: 'restore-default'): void;
     (event: 'saved'): void;
   }
 
@@ -843,6 +850,11 @@
   const errorText = ref('');
   const saveError = ref('');
   const editorError = computed(() => errorText.value || saveError.value);
+  const subjectMissing = computed(() => errorText.value === t('邮件主题不能为空'));
+  const errorRef = ref<HTMLElement>();
+  const revealError = () => {
+    nextTick(() => errorRef.value?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
+  };
   const saving = ref(false);
   const editorFull = ref(false);
   const bodyRef = ref<HTMLTextAreaElement>();
@@ -890,6 +902,8 @@
   const previewLoading = ref(true);
   const previewPending = ref(false);
   const previewError = ref('');
+  // 模板内容导致的预览失败重试无效，改内容后会自动预览
+  const previewErrorFromContent = ref(false);
   let previewSeq = 0;
   let previewTimer: number | undefined;
   const testSendTip = computed(() => {
@@ -911,7 +925,7 @@
     || buffer.body !== builtinContent.value.body
   ));
   const showRestoreAction = computed(() => (
-    props.mode === 'edit' && (props.channelTabs ? props.showRestoreDefault : differsFromBuiltin.value)
+    props.mode === 'edit' && differsFromBuiltin.value && (!props.channelTabs || props.showRestoreDefault)
   ));
   const highlightParts = (text: string) => {
     const parts: Array<{ text: string; variable: boolean }> = [];
@@ -954,6 +968,8 @@
     }));
   const citePopoverWidth = computed(() => 600);
   const citePopoverOpen = ref(false);
+  // JSON 示例弹层打开时，点击外部只收起该弹层
+  const citeSamplePreviewing = ref(false);
   let citePopoverObserver: MutationObserver | null = null;
   const stopCitePopoverWatch = () => {
     citePopoverObserver?.disconnect();
@@ -1214,7 +1230,29 @@
   });
   const voiceDuration = computed(() => voiceSeconds(toSpeechText(renderedBody.value)));
   const voiceOverLimit = computed(() => channel.value === 'voice' && voiceDuration.value > 20);
+  const wecomMaxLength = 2048;
+  const wecomLocalLength = (body: string) => (
+    textLength(renderTemplate(body, selectedSampleValues.value, allowed.value))
+  );
+  const wecomLength = computed(() => {
+    if (channel.value !== 'wecom') {
+      return 0;
+    }
+    if (previewFromApi.value) {
+      return textLength(renderedBody.value);
+    }
+    // 本地校验超限时不会请求预览，用本地渲染结果继续显示字数
+    if (props.mode === 'edit' && templateVariables.value.length) {
+      const length = wecomLocalLength(buffer.body);
+      return length > wecomMaxLength ? length : 0;
+    }
+    return 0;
+  });
+  const wecomOverLimit = computed(() => wecomLength.value > wecomMaxLength);
   const counterText = computed(() => {
+    if (wecomOverLimit.value) {
+      return t('示例渲染 {length} / 2048 字符', { length: wecomLength.value });
+    }
     if (!previewFromApi.value) {
       return '';
     }
@@ -1226,7 +1264,7 @@
       return t('示例播报约 {seconds} 秒', { seconds: voiceDuration.value });
     }
     if (channel.value === 'wecom') {
-      return t('示例渲染 {length} / 2048 字符', { length: textLength(renderedBody.value) });
+      return t('示例渲染 {length} / 2048 字符', { length: wecomLength.value });
     }
     return '';
   });
@@ -1434,8 +1472,7 @@
       return t('邮件主题不能为空');
     }
     if (channel.value === 'wecom') {
-      const length = textLength(renderTemplate(body, selectedSampleValues.value, allowed.value));
-      if (length > 2048) {
+      if (wecomLocalLength(body) > wecomMaxLength) {
         return t('企业微信正文超过 2048 字符');
       }
     }
@@ -1493,6 +1530,10 @@
       }
       templateVariables.value = [];
     }
+    // 切换风险单时预览先于变量列表返回，可能按旧列表误报
+    if (props.mode === 'edit' && previewError.value && previewErrorFromContent.value) {
+      loadPreview(true);
+    }
   };
 
   const requestErrorMessage = (error: unknown, fallback: string) => (
@@ -1510,14 +1551,15 @@
         ...previewContext(),
       });
       if (data?.errors?.length) {
-        return { error: data.errors.join('；'), result: null };
+        return { error: data.errors.join('；'), result: null, fromContent: true };
       }
       return {
         error: '',
         result: { title: data?.title || '', body: data?.body || '' },
+        fromContent: false,
       };
     } catch (error) {
-      return { error: requestErrorMessage(error, t('预览加载失败')), result: null };
+      return { error: requestErrorMessage(error, t('预览加载失败')), result: null, fromContent: false };
     }
   };
 
@@ -1528,8 +1570,13 @@
     return previewSeq;
   };
 
-  const applyPreview = (error: string, result: { title: string; body: string } | null) => {
+  const applyPreview = (
+    error: string,
+    result: { title: string; body: string } | null,
+    fromContent: boolean,
+  ) => {
     previewError.value = error;
+    previewErrorFromContent.value = fromContent;
     previewFromApi.value = result;
     previewLoading.value = false;
     previewPending.value = false;
@@ -1551,7 +1598,7 @@
     if (props.mode === 'edit') {
       const localError = templateVariables.value.length ? contentError(content) : '';
       if (localError) {
-        applyPreview(localError, null);
+        applyPreview(localError, null, true);
         return localError;
       }
     }
@@ -1561,9 +1608,9 @@
       previewLoading.value = true;
     }
     previewPending.value = true;
-    const { error, result } = await requestPreview(content);
+    const { error, result, fromContent } = await requestPreview(content);
     if (seq === previewSeq) {
-      applyPreview(error, result);
+      applyPreview(error, result, fromContent);
     }
     return error;
   };
@@ -1586,6 +1633,7 @@
     }
     saveError.value = '';
     if (!validate()) {
+      revealError();
       return;
     }
     const { noticeType } = props;
@@ -1635,6 +1683,7 @@
         }
         if (error) {
           errorText.value = error;
+          revealError();
           return;
         }
         messageSuccess(t('已写入当前策略，提交策略后生效'));
@@ -1648,6 +1697,7 @@
     } catch (error) {
       if (!isStale()) {
         saveError.value = requestErrorMessage(error, t('保存失败'));
+        revealError();
       }
     } finally {
       saving.value = false;
@@ -1674,15 +1724,13 @@
   };
 
   const handleRestoreClick = () => {
-    if (props.channelTabs) {
-      emit('restore-default');
-      return;
-    }
     openAuditConfirm({
       kind: 'danger',
-      title: t('确认恢复内置文案？'),
-      description: t('恢复后，当前通知类型和渠道的编辑内容将替换为内置文案。'),
-      confirmText: t('恢复内置文案'),
+      title: props.channelTabs ? t('确认恢复平台默认模板？') : t('确认恢复内置文案？'),
+      description: props.channelTabs
+        ? t('当前通知方式的编辑内容将替换为平台默认模板，保存后生效，其他通知方式不受影响。')
+        : t('恢复后，当前通知类型和渠道的编辑内容将替换为内置文案。'),
+      confirmText: restoreLabel.value,
       cancelText: t('继续编辑'),
       onConfirm() {
         restoreBuiltinCopy();
@@ -1947,7 +1995,6 @@
   .is-channel-tabs .preview-card,
   .is-channel-tabs .mail-preview,
   .is-channel-tabs .sms-preview,
-  .is-channel-tabs .voice-preview,
   .is-channel-tabs .preview-empty {
     flex: 1;
   }
@@ -2256,6 +2303,11 @@
     border-radius: var(--bk-theme-radius-8);
   }
 
+  .source-box.is-error,
+  .mail-subject .bk-input.is-error {
+    border-color: var(--bk-theme-color-danger-2);
+  }
+
   .source-box.is-full {
     position: fixed;
     top: 0;
@@ -2435,13 +2487,18 @@
     color: var(--bk-theme-status-warn-text);
   }
 
+  .counter.is-error {
+    color: var(--bk-theme-color-danger-2);
+  }
+
   .error-text {
     font-size: var(--bk-theme-font-size-sm);
     line-height: var(--bk-theme-line-height-sm);
-    color: var(--audit-danger-02);
+    color: var(--bk-theme-color-danger-2);
     overflow-wrap: anywhere;
   }
 
+  .source-box.is-editor .counter,
   .source-box.is-editor .error-text {
     padding: 0 var(--bk-theme-space-16) var(--bk-theme-space-12);
   }
@@ -3057,10 +3114,9 @@
 
   .voice-preview {
     display: flex;
-    flex: 1;
     flex-direction: column;
+    flex-shrink: 0;
     gap: var(--bk-theme-space-12);
-    min-height: 280px;
     padding: var(--bk-theme-space-16);
     overflow: visible;
     color: var(--bk-theme-color-neutral-11);
