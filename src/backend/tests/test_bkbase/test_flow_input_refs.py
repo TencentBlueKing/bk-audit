@@ -183,6 +183,17 @@ class FlowInputRefTests(FastTransactionTestCase):
         self.post.assert_not_called()
         self.put.assert_not_called()
 
+    @override_settings(BKBASE_UDF_BUILD_ORIGIN_DATA_FUNC="event_udf")
+    def test_removed_input_column_is_rejected_before_flow_write(self):
+        self.bind_snapshot()
+        self.metadata.return_value[0]["fields"] = [{"field_name": "current_id"}]
+        self.strategy.sql = (
+            "SELECT event_udf('id', CONCAT_WS('', CAST(src.legacy_id AS STRING))) AS event_data FROM 1_input src"
+        )
+        self.assert_rejected_before_output_or_remote_writes()
+        self.metadata.return_value[0]["fields"].append({"field_name": "legacy_id"})
+        self.assertEqual(self.build()["nodes"][1]["config"]["sql"], self.strategy.sql)
+
     def test_missing_ref_is_resolved_from_formal_logical_id_without_local_binding(self):
         with mock.patch.object(
             flow.api.bk_base_v4,

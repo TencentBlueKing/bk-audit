@@ -11,6 +11,7 @@ from django.db.models import Q
 
 from services.web.bkbase import flow, flow_operation
 from services.web.bkbase.common import resource_lock, resource_params
+from services.web.bkbase.flow_sql import validate_rule_sql
 from services.web.strategy_v2.constants import (
     RuleAuditConfigType,
     StrategyStatusChoices,
@@ -243,6 +244,7 @@ def _verify_remote(context, row):
     candidates = [node for node in nodes if node.get("output") == row["output_rt_id"]]
     if len(candidates) != 1 or candidates[0]["kind"] not in SQL_NODE_KINDS:
         raise ValueError("正式Flow无法按原输出RT唯一识别SQL计算节点")
+    validate_rule_sql(candidates[0])
 
 
 def preview_mapping(context, row):
