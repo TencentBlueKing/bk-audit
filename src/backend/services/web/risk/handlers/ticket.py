@@ -1544,7 +1544,11 @@ class AutoProcess(RiskFlowBaseHandler):
         from services.web.risk.notice_target import build_notice_batches
 
         try:
-            batches = build_notice_batches(self.risk, "processor", scene_id=self.risk.scene_id)
+            batches = build_notice_batches(
+                self.risk,
+                ["processor", "follower"],
+                scene_id=self.risk.scene_id,
+            )
             if not batches:
                 return
             emit_notice_event(

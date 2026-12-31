@@ -1535,6 +1535,22 @@ class NoticeLifecycleTests(SimpleTestCase):
         AutoProcess.post_process(handler, {"status": {"state": "FAILED"}})
         self.assertEqual(calls, ["package_failed", "risk_process"])
 
+    def test_package_failed_uses_processor_and_follower_roles(self):
+        from services.web.risk.handlers.ticket import AutoProcess
+
+        risk = SimpleNamespace(risk_id="risk-1", scene_id=47, last_history=SimpleNamespace(id=88))
+        handler = SimpleNamespace(risk=risk)
+        batches = [{"channel": "mail", "batch_key": "processor:mail", "receivers": ["a"], "original_receivers": []}]
+        with mock.patch(
+            "services.web.risk.notice_target.build_notice_batches", return_value=batches
+        ) as build_batches, mock.patch("apps.notice.send_service.emit_notice_event") as emit, mock.patch(
+            "services.web.risk.deadline.get_current_cycle_no", return_value=1
+        ):
+            AutoProcess._emit_package_failed(handler)
+        build_batches.assert_called_once_with(risk, ["processor", "follower"], scene_id=47)
+        self.assertEqual(emit.call_args.kwargs["event_type"], "package_failed")
+        self.assertEqual(emit.call_args.kwargs["source_id"], 88)
+
     def test_for_approve_emits_only_on_reject(self):
         # 审批通过流转自动处理 / 审批中轮询：不发
         self._assert_lifecycle_emit(
