@@ -206,17 +206,7 @@
                 {{ t('需要创建新的业务场景？') }}
               </div>
               <div class="create-desc">
-                {{ t('请通过企业微信联系') }}
-                <span
-                  class="contact-link"
-                  @click="contactHelper">
-                  <img
-                    alt=""
-                    class="qw-icon"
-                    :src="qwIcon">
-                  iegsec_helper（{{ t('IEG安全助手') }}）
-                </span>
-                {{ t('申请创建审计场景') }}
+                <platform-admin-contact />
               </div>
             </div>
           </template>
@@ -248,14 +238,7 @@
                 {{ t('怎么申请场景权限?') }}
               </div>
               <p class="permission-desc">
-                {{ t('请通过企业微信联系') }}
-                <span @click="contactHelper">
-                  <img
-                    class="qw-icon"
-                    :src="qwIcon">
-                  iegsc_helper（{{ t('IEG安全助手') }}）
-                </span>
-                {{ t('申请创建审计场景') }}
+                <platform-admin-contact />
               </p>
             </div>
           </template>
@@ -318,11 +301,12 @@
   import ConfigModel from '@model/root/config';
   import type ScenePermissionApplicationModel from '@model/scene/scene-permission-application';
 
+  import PlatformAdminContact from '@components/platform-admin-contact/index.vue';
+
   import useMessage from '@hooks/use-message';
   import useRequest from '@hooks/use-request';
 
   import landingImg from '@/images/landing.png?inline';
-  import qwIcon from '@/images/qw.svg';
 
   type ApplyStatus = 'idle' | 'applying' | 'rejected' | 'passed';
 
@@ -670,9 +654,6 @@
     window.open(configData.value.third_doc_url.scene_iwiki_url, '_blank');
   };
 
-  const contactHelper = () => {
-    window.open(`wxwork://message?uin=${configData.value.iegsec_helper}`, '_blank');
-  };
 </script>
 
 <style scoped lang="postcss">
@@ -1072,18 +1053,6 @@
   font-size: 15px;
   line-height: 1.75;
   color: var(--bk-theme-text-default);
-
-  span {color: var(--bk-theme-color-brand-2);
-    white-space: nowrap;
-    cursor: pointer;
-
-    .qw-icon {
-      display: inline-block;
-      width: 18px;
-      height: 18px;
-      vertical-align: text-bottom;
-    }
-  }
 }
 
 .create-section {
@@ -1102,17 +1071,5 @@
   font-size: 13px;
   line-height: 1.65;
   color: var(--bk-theme-text-default);
-
-  .contact-link {color: var(--bk-theme-color-brand-2);
-    white-space: nowrap;
-    cursor: pointer;
-
-    .qw-icon {
-      display: inline-block;
-      width: 17px;
-      height: 17px;
-      vertical-align: text-bottom;
-    }
-  }
 }
 </style>

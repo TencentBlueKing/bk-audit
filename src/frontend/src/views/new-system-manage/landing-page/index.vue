@@ -59,14 +59,7 @@
               {{ t('更多接入问题咨询？') }}
             </div>
             <p class="permission-desc">
-              {{ t('请通过企业微信联系') }}
-              <span @click="contactHelper">
-                <img
-                  class="qw-icon"
-                  src="@/images/qw.svg">
-                iegsc_helper {{ t('IEG安全助手') }}
-              </span>
-              {{ t('咨询接入系统问题') }}
+              <platform-admin-contact />
             </p>
           </div>
         </div>
@@ -207,6 +200,8 @@
   import { useI18n } from 'vue-i18n';
   import { useRouter } from 'vue-router';
 
+  import PlatformAdminContact from '@components/platform-admin-contact/index.vue';
+
   import MetaManageService from '@service/meta-manage';
   import RootManageService from '@service/root-manage';
 
@@ -335,10 +330,6 @@
 
   const handleLearnMore = () => {
     window.open(configData.value.third_doc_url.scene_iwiki_url, '_blank');
-  };
-
-  const contactHelper = () => {
-    window.open(`wxwork://message?uin=${configData.value.iegsec_helper}`, '_blank');
   };
 
   const handleAccessNewSystem = () => {
@@ -486,18 +477,6 @@
   font-size: 15px;
   line-height: 1.75;
   color: var(--bk-theme-text-default);
-
-  span {color: var(--bk-theme-color-brand-2);
-    white-space: nowrap;
-    cursor: pointer;
-
-    .qw-icon {
-      display: inline-block;
-      width: 18px;
-      height: 18px;
-      vertical-align: text-bottom;
-    }
-  }
 }
 
 .divider-section {

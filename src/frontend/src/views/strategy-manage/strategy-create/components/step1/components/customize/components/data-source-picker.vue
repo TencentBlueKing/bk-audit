@@ -73,11 +73,7 @@
             {{ t('暂无数据源') }}
           </div>
           <div class="dsp-empty-desc">
-            <span>{{ t('请在企微联系') }}</span>
-            <span
-              class="dsp-empty-contact"
-              @click.stop="contactHelper">iegsec_helper</span>
-            <span>{{ t('数据源空态联系后缀') }}</span>
+            <platform-admin-contact />
           </div>
         </div>
 
@@ -224,15 +220,10 @@
   } from 'vue';
   import { useI18n } from 'vue-i18n';
 
+  import PlatformAdminContact from '@components/platform-admin-contact/index.vue';
   import ShowTooltipsText from '@components/show-tooltips-text/index.vue';
 
-  import RootManageService from '@service/root-manage';
-
-  import ConfigModel from '@model/root/config';
-
   import emptySvg from '@images/empty.svg?inline';
-
-  import useRequest from '@/hooks/use-request';
 
   interface PickerNode {
     label: string;
@@ -299,17 +290,6 @@
   });
   const emit = defineEmits<Emits>();
   const { t } = useI18n();
-
-  const {
-    data: configData,
-  } = useRequest(RootManageService.config, {
-    defaultValue: new ConfigModel(),
-    manual: true,
-  });
-
-  const contactHelper = () => {
-    window.open(`wxwork://message?uin=${configData.value.iegsec_helper}`, '_blank');
-  };
 
   const rootRef = ref<HTMLElement>();
   const panelRef = ref<HTMLElement>();
@@ -1063,12 +1043,6 @@
   font-size: 12px;
   line-height: 20px;
   color: var(--bk-theme-text-weak);
-}
-
-.dsp-empty-contact {
-  margin: 0 var(--bk-theme-space-4);
-  color: var(--bk-theme-color-brand-2);
-  cursor: pointer;
 }
 
 .dsp-tabs {

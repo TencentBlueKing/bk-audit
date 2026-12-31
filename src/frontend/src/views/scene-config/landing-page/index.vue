@@ -58,14 +58,7 @@
               {{ t('怎么申请场景权限?') }}
             </div>
             <p class="permission-desc">
-              {{ t('请通过企业微信联系') }}
-              <span @click="contactHelper">
-                <img
-                  class="qw-icon"
-                  src="@/images/qw.svg">
-                <span class="helper-text">iegsc_helper {{ t('IEG安全助手') }}</span>
-              </span>
-              {{ t('申请创建审计场景') }}
+              <platform-admin-contact />
             </p>
           </div>
         </div>
@@ -83,6 +76,8 @@
 
   import ConfigModel from '@model/root/config';
 
+  import PlatformAdminContact from '@components/platform-admin-contact/index.vue';
+
   import useRequest from '@hooks/use-request';
 
   import landingImg from '@/images/landing.png?inline';
@@ -99,10 +94,6 @@
 
   const handleOpenWiki = () => {
     window.open(configData.value.third_doc_url.scene_iwiki_url, '_blank');
-  };
-
-  const contactHelper = () => {
-    window.open(`wxwork://message?uin=${configData.value.iegsec_helper}`, '_blank');
   };
 
   onMounted(() => {
@@ -246,24 +237,6 @@
   line-height: 1.7;
   color: var(--bk-theme-text-default);
 
-  span {
-    display: inline-flex;color: var(--bk-theme-color-brand-2);
-    vertical-align: middle;
-    cursor: pointer;
-    align-items: center;
-    gap: var(--bk-theme-space-4);
-  }
-
-  .qw-icon {
-    width: 18px;
-    height: 18px;
-    margin-top: -var(--bk-theme-space-4);
-  }
-
-  .helper-text {
-    margin-top: -var(--bk-theme-space-4);
-    vertical-align: middle;
-  }
 }
 
 
