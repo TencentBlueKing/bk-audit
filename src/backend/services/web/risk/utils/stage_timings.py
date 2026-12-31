@@ -40,7 +40,7 @@ from services.web.risk.utils import (
 )
 
 STAGES = {"ForApprove": "approval", "AutoProcess": "auto"}
-FLOW_ACTIONS = ("ForApprove", "AutoProcess", "CloseRisk")
+FLOW_ACTIONS = ("ForApprove", "AutoProcess", "CloseRisk", "ReOpen")
 
 
 @dataclass
@@ -205,7 +205,14 @@ def intervals(risk, nodes):
             elif stage == "approval" and not interrupted:
                 yield from approval_intervals(previous)
         if closing:
-            return
+            # 关单只结束当前一轮，关闭期间不计时，直到明确重开。
+            stage, start, previous = None, None, None
+            continue
+        if node.action == "ReOpen":
+            stage, start, previous = "manual_wait", at, None
+            continue
+        if stage is None:
+            continue
         stage, start, previous = STAGES[node.action], at, node
         if stage == "auto":
             for previous_round in node.process_result.get("retry_history") or []:

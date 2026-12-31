@@ -31,6 +31,7 @@ from services.web.risk.handlers.ticket import (
     CustomProcess,
     ForApprove,
     NewRisk,
+    ReOpen,
     RiskExperienceRecord,
     TransOperator,
 )
@@ -348,6 +349,62 @@ class StageTimingTest(TicketTest):
                     self.assertEqual(reported, {"auto": 14, "manual_wait": 3600})
                 else:
                     self.assertEqual(reported, expected)
+
+    @override_settings(LOG_EXPORT_STATUS_DATA_ID=1, LOG_EXPORT_STATUS_ACCESS_TOKEN="test")
+    def test_reopen_and_run_package_again(self):
+        start = timezone.localtime().replace(hour=9, minute=0, second=0, microsecond=0)
+        reopened = start + timedelta(hours=5)
+        execution = reopened + timedelta(minutes=5)
+        with (
+            RuleContext(pa_info={"need_approve": False}, rule_info={"auto_close_risk": True}) as (pa, _),
+            RiskContext({"event_time": start - timedelta(seconds=5)}) as risk,
+            patch("django.utils.timezone.now", return_value=start) as clock,
+            patch(
+                "services.web.risk.handlers.ticket.api.bk_sops.get_template_info",
+                return_value={"pipeline_tree": {"constants": {}}},
+            ),
+            patch("services.web.risk.handlers.ticket.api.bk_sops.create_task", return_value={"task_id": "reopened"}),
+            patch("services.web.risk.handlers.ticket.api.bk_sops.start_task"),
+            patch("services.web.risk.tasks.api.bk_sops.get_task_status", return_value={"state": "RUNNING"}) as query,
+            patch("services.web.risk.tasks.process_one_risk.delay"),
+        ):
+            args = {"risk_id": risk.pk, "operator": "admin"}
+            NewRisk(**args).run()
+            clock.return_value = start + timedelta(minutes=10)
+            CloseRisk(**args).run(description="first close")
+            clock.return_value = reopened
+            ReOpen(**args).run(new_operators=["admin"])
+            clock.return_value = execution
+            AutoProcess(**args).run(pa_config={"pa_id": pa.id, "pa_params": {}, "auto_close_risk": True})
+            node = TicketNode.objects.get(risk_id=risk.pk, action="AutoProcess")
+            query.return_value = {
+                "state": "FINISHED",
+                "start_time": execution.isoformat(),
+                "finish_time": (execution + timedelta(seconds=10)).isoformat(),
+            }
+            clock.return_value = execution + timedelta(seconds=12)
+            sync_one_auto_result(str(node.pk))
+            clock.return_value = execution + timedelta(seconds=15)
+            AutoProcess(**args, trigger_node_id=str(node.pk)).run()
+            risk.refresh_from_db()
+            self.assertEqual(risk.status, RiskStatus.CLOSED)
+            clock.return_value = start + timedelta(days=1)
+            records = reported_stages()
+            self.assertEqual(
+                {
+                    key: (row["risk_stage_duration_count"], row["risk_stage_duration_p95_seconds"])
+                    for key, row in records.items()
+                },
+                {
+                    ("dispatch", ""): (1, 5),
+                    ("new_risk", ""): (1, 600),
+                    ("manual_wait", ""): (1, 300),
+                    ("auto", ""): (1, 15),
+                    ("execution", ""): (1, 10),
+                    ("sync", "poll"): (1, 2),
+                    ("wait_close", ""): (1, 3),
+                },
+            )
 
     def test_retry_history_on_intermediate_day(self):
         middle = timezone.localtime().replace(hour=10, minute=0, second=0, microsecond=0)
