@@ -64,6 +64,7 @@ from services.web.bkbase.exceptions import (
     BKBaseOperationSuperseded,
     BKBaseResourceMappingError,
 )
+from services.web.bkbase.flow_sql import validate_rule_sql
 from services.web.databus.models import CollectorConfig, CollectorPlugin, Snapshot
 from services.web.strategy_v2.constants import StrategyStatusChoices, StrategyType
 from services.web.strategy_v2.models import Strategy
@@ -177,6 +178,7 @@ def build_rule_flow(strategy, *, rt_metadata, binding_map):
         node["name"] = node_name("src", rt_id)
         nodes.append(node)
     sql = deepcopy(binding_map["sql_node"])
+    validate_rule_sql(sql, metadata=rt_metadata)
     sql.update(
         name=node_name("sql", strategy.strategy_id),
         inputs=[n["name"] for n in nodes],
