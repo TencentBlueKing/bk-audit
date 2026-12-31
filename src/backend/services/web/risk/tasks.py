@@ -1818,7 +1818,7 @@ def _report_stage_day(strategy_id, day):
             },
             "metrics": {
                 "risk_stage_duration_count": row["count"],
-                **{f"risk_stage_duration_{p}_seconds": row[p] for p in ("p50", "p90", "p95")},
+                **{f"risk_stage_duration_{p}_seconds": row[p] for p in ("p50", "p90", "p95", "p99")},
             },
             "timestamp": timestamp,
         }

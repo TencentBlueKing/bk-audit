@@ -302,6 +302,7 @@ class CallbackReconcileTest(TestCase):
                 ("sync", "poll"): (1, 60),
                 ("sync", "direct"): (1, 4),
                 ("wait_close", ""): (3, 88),
+                ("auto_close", ""): (3, 90),
             },
         )
 
@@ -399,6 +400,45 @@ class CallbackReconcileTest(TestCase):
                     },
                 )
                 clock.return_value += datetime.timedelta(minutes=1)
+
+    @override_settings(LOG_EXPORT_STATUS_DATA_ID=1, LOG_EXPORT_STATUS_ACCESS_TOKEN="test")
+    def test_late_detail_recalculates_auto_close_day(self):
+        midnight = timezone.localtime().replace(hour=0, minute=0, second=0, microsecond=0)
+        start = midnight - datetime.timedelta(minutes=2)
+        finish = midnight - datetime.timedelta(seconds=20)
+        risk = self._create_risk(RiskStatus.CLOSED, "late-auto-close")
+        node = self._create_node(
+            risk, "AutoProcess", timestamp=start.timestamp(), process_result={"task": {"task_id": "123"}}
+        )
+        close = self._create_node(risk, "CloseRisk", timestamp=midnight.timestamp() + 10)
+        close.extra = {"auto_close": True}
+        close.save(update_fields=["extra"])
+        detail = {"state": "FINISHED", "start_time": start.isoformat(), "finish_time": finish.isoformat()}
+        with (
+            mock.patch("django.utils.timezone.now", return_value=midnight - datetime.timedelta(seconds=10)) as clock,
+            mock.patch("services.web.risk.tasks.process_one_risk.delay"),
+            mock.patch("services.web.risk.tasks.refresh_auto_process_detail.apply_async"),
+            mock.patch("services.web.risk.tasks.api.bk_sops.get_task_status", return_value=detail),
+            mock.patch("core.monitor.api.bk_monitor.report_metric", return_value={"results": [None]}) as send,
+        ):
+            apply_sops_task_callback(str(node.pk), True, 1)
+            clock.return_value = midnight + datetime.timedelta(days=1, hours=1)
+            report_risk_stage_timings()
+            self.assertNotIn("auto_close", [row["dimension"]["stage"] for row in send.call_args.args[0]["data"]])
+            clock.return_value += datetime.timedelta(minutes=5)
+            refresh_auto_process_detail(str(node.pk))
+            clock.return_value += datetime.timedelta(days=1)
+            send.reset_mock()
+            report_risk_stage_timings()
+            self.assertEqual(
+                [
+                    (r["dimension"]["stat_date"], r["metrics"]["risk_stage_duration_p95_seconds"])
+                    for call in send.call_args_list
+                    for r in call.args[0]["data"]
+                    if r["dimension"]["stage"] == "auto_close"
+                ],
+                [(midnight.date().isoformat(), 30)],
+            )
 
     def test_sops_cross_day_without_close(self):
         midnight = timezone.localtime().replace(hour=0, minute=0, second=0, microsecond=0)

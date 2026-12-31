@@ -102,6 +102,7 @@ class StageTimingTest(TicketTest):
                     "risk_stage_duration_p50_seconds": 15,
                     "risk_stage_duration_p90_seconds": 15,
                     "risk_stage_duration_p95_seconds": 15,
+                    "risk_stage_duration_p99_seconds": 15,
                 },
             )
 
@@ -132,7 +133,7 @@ class StageTimingTest(TicketTest):
             ), patch("services.web.risk.tasks.process_one_risk.delay"):
                 ConfirmRisk(risk_id=risk.pk, operator="admin").run(username="admin")
             self.assertEqual(summary(risk.strategy_id, day, day)[0]["p95"], 60)
-            for seconds in (10, 20, 30, -1, 90, 120):
+            for seconds in (10, 20, 30, *range(31, 45), -1, 90, 120):
                 Risk.objects.create(
                     risk_id=str(seconds),
                     raw_event_id=str(seconds),
@@ -150,11 +151,11 @@ class StageTimingTest(TicketTest):
             )
             self.assertEqual(
                 summary(risk.strategy_id, day, day),
-                [{"stage": "dispatch", "count": 6, "p50": 30, "p90": 120, "p95": 120}],
+                [{"stage": "dispatch", "count": 20, "p50": 37, "p90": 60, "p95": 90, "p99": 120}],
             )
             self.assertEqual(
                 summary(risk.strategy_id, day + timedelta(days=1), day + timedelta(days=1)),
-                [{"stage": "dispatch", "count": 0, "p50": None, "p90": None, "p95": None}],
+                [{"stage": "dispatch", "count": 0, "p50": None, "p90": None, "p95": None, "p99": None}],
             )
 
     def test_direct_close_across_midnight(self):
@@ -177,8 +178,8 @@ class StageTimingTest(TicketTest):
             self.assertEqual(
                 rows,
                 [
-                    {"stage": "dispatch", "count": 0, "p50": None, "p90": None, "p95": None},
-                    {"stage": "new_risk", "count": 1, "p50": 120, "p90": 120, "p95": 120},
+                    {"stage": "dispatch", "count": 0, "p50": None, "p90": None, "p95": None, "p99": None},
+                    {"stage": "new_risk", "count": 1, "p50": 120, "p90": 120, "p95": 120, "p99": 120},
                 ],
             )
 
@@ -287,6 +288,7 @@ class StageTimingTest(TicketTest):
                 if state == "FINISHED" and auto_close:
                     self.assertEqual(risk.status, RiskStatus.CLOSED)
                     expected["wait_close"] = 3
+                    expected["auto_close"] = 5
                 else:
                     self.assertEqual(risk.status, RiskStatus.AWAIT_PROCESS)
                     handoff_day = clock.return_value.date()
@@ -330,7 +332,7 @@ class StageTimingTest(TicketTest):
                         AutoProcess(**args, trigger_node_id=str(node.pk)).run()
                         risk.refresh_from_db()
                         self.assertEqual(risk.status, RiskStatus.CLOSED)
-                        expected.update(auto=15, wait_close=3)
+                        expected.update(auto=15, wait_close=3, auto_close=5)
                         rows = summary(risk.strategy_id, handoff_day, resumed.date())
                         self.assertEqual(
                             [(row["count"], row["p50"], row["p95"]) for row in rows if row["stage"] == "auto"],
@@ -339,14 +341,15 @@ class StageTimingTest(TicketTest):
                     else:
                         CloseRisk(**args).run(description="manual")
                     expected["manual_wait"] = 3600
+                    expected["wait_handoff"] = 3
                 clock.return_value += timedelta(days=1)
                 reported = {
                     stage: metrics["risk_stage_duration_p95_seconds"]
                     for (stage, _), metrics in reported_stages().items()
-                    if stage in ("auto", "execution", "sync", "wait_close", "manual_wait")
+                    if stage in ("auto", "execution", "sync", "wait_close", "auto_close", "wait_handoff", "manual_wait")
                 }
                 if state == "FAILED" and not retry:
-                    self.assertEqual(reported, {"auto": 14, "manual_wait": 3600})
+                    self.assertEqual(reported, {"auto": 14, "manual_wait": 3600, "wait_handoff": 3})
                 else:
                     self.assertEqual(reported, expected)
 
@@ -403,6 +406,7 @@ class StageTimingTest(TicketTest):
                     ("execution", ""): (1, 10),
                     ("sync", "poll"): (1, 2),
                     ("wait_close", ""): (1, 3),
+                    ("auto_close", ""): (1, 5),
                 },
             )
 

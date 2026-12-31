@@ -14,16 +14,16 @@ Celery Beat 每天北京时间 01:00 调度 `risk` 队列的 [report_risk_stage_
 **查询示例**。周二 01:00 上报周一的 SOPS 执行样本数为 1。周二 01:05 补齐另一条周一结束的任务详情，周三 01:00 重新上报周一的样本数为 2。
 
 - 在 BKM 选择周二 01:00 至周三补算完成后的时间范围，按 `strategy_id`、周一的 `stat_date`（`YYYY-MM-DD`）和 `stage=execution` 筛选。
-- 查看 `risk_stage_duration_count`，按上报时间取最新值 **2**。两次上报都是当天的完整统计，求和会误算为 3。P50、P90、P95 也取最新值。
+- 查看 `risk_stage_duration_count`，按上报时间取最新值 **2**。两次上报都是当天的完整统计，求和会误算为 3。P50、P90、P95、P99 也取最新值。
 
-首次验收时，选一个昨天有风险单完成派发的策略，查询今天 01:00 以后的数据，筛选该策略的 `strategy_id`、昨天的 `stat_date` 和 `stage=dispatch`，核对样本数和三个分位数。
+首次验收时，选一个昨天有风险单完成派发的策略，查询今天 01:00 以后的数据，筛选该策略的 `strategy_id`、昨天的 `stat_date` 和 `stage=dispatch`，核对样本数和四个分位数。
 
 ## 2. 指标口径
 
 每个策略、阶段分别统计有效样本。同步延迟再按首次确认方式 `sync_method` 分组，取值为 `callback`（回调）、`poll`（轮询）、`direct`（主动查询）或 `unknown`（未知）。其他阶段该维度为空字符串。
 
 - `risk_stage_duration_count` 是有效时间段的数量。同一张单先后两次独立审批计为两个样本。
-- `risk_stage_duration_p50_seconds`、`risk_stage_duration_p90_seconds`、`risk_stage_duration_p95_seconds` 分别是 P50、P90、P95，单位为秒。应用按耗时升序排列，取样本数乘以对应百分比后向上取整的那一项。
+- `risk_stage_duration_p50_seconds`、`risk_stage_duration_p90_seconds`、`risk_stage_duration_p95_seconds`、`risk_stage_duration_p99_seconds` 分别是 P50、P90、P95、P99，单位为秒。应用按耗时升序排列，取样本数乘以对应百分比后向上取整的那一项。
 
 | `stage` | 统计区间 |
 | --- | --- |
@@ -36,6 +36,8 @@ Celery Beat 每天北京时间 01:00 调度 `risk` 队列的 [report_risk_stage_
 | `execution` | SOPS 实际执行，重试只取最新一轮 |
 | `sync` | SOPS 任务结束到审计中心首次确认结果 |
 | `wait_close` | 首次确认 SOPS 结果到自动关单 |
+| `auto_close` | SOPS 实际结束到自动关单，包含同步延迟和确认后等待 |
+| `wait_handoff` | 首次确认 SOPS 结果到风险单实际转人工 |
 | `manual_wait` | 套餐结束转人工或风险单重开，到重试、下一有效流转节点或人工关单 |
 
 [统计逻辑](../services/web/risk/utils/stage_timings.py#L191)排除测试节点、未结束或中断的区间以及起止时间缺失或倒序的样本。外部时间缺失时，仍可统计有效的阶段总停留。无有效样本的分组跳过上报。风险单重开后继续统计，关闭期间不计时，首次派发只计一次。
@@ -44,10 +46,10 @@ Celery Beat 每天北京时间 01:00 调度 `risk` 队列的 [report_risk_stage_
 
 看板和告警均按策略、统计日、阶段和同步方式分组，每组取最新上报值。查询时间范围需覆盖首次上报和后续补算。
 
-- **阶段趋势**。按策略筛选，按统计日和阶段展示每日 P95 和样本数。总停留与细分耗时有重叠，分别展示。
+- **阶段趋势**。按策略筛选，按统计日和阶段展示每日 P95、P99 和样本数。总停留与细分耗时有重叠，分别展示。
 - **V3 审批耗时缺失**。首次确认后补查工单详情。查询失败、状态滞后或时间缺失时，依次等待 5、15、30 秒重试。工单号或终态冲突时停止。按 `[RiskApproval]`、节点 ID 和工单号排查。
 - **审批瓶颈**。对比 `approval_external` 和 `approval_sync`，判断延迟主要来自审批还是结果同步。
-- **回调效果**。同一策略下筛选 `stage=sync`，按 `sync_method` 对比回调和轮询的样本数及 P50、P90、P95。
+- **回调效果**。同一策略下筛选 `stage=sync`，按 `sync_method` 对比回调和轮询的样本数及 P50、P90、P95、P99。
 
 直接展示[已上报的每日分位数](../services/web/risk/observability.py#L37)。各阶段 P95 相加无法得到整单 P95，对每日 P95 再取分位数也无法得到多日原始样本的分位数。
 

@@ -37,12 +37,13 @@ from services.web.risk.constants import (
 class RiskStageTimingMetric(Metric):
     """风险单阶段耗时统计：按策略、阶段聚合，只有同步延迟按同步方式分组。"""
 
-    documentation = "风险单阶段耗时分布（有效样本数 / P50 / P90 / P95）"
+    documentation = "风险单阶段耗时分布（有效样本数 / P50 / P90 / P95 / P99）"
     metric_fields = {
         "risk_stage_duration_count": MetricField(documentation="统计期间内该阶段起止时间有效的样本数，每段计一次", unit="count"),
         "risk_stage_duration_p50_seconds": MetricField(documentation="该阶段耗时的第 50 百分位数（P50）", unit="s"),
         "risk_stage_duration_p90_seconds": MetricField(documentation="该阶段耗时的第 90 百分位数（P90）", unit="s"),
         "risk_stage_duration_p95_seconds": MetricField(documentation="该阶段耗时的第 95 百分位数（P95）", unit="s"),
+        "risk_stage_duration_p99_seconds": MetricField(documentation="该阶段耗时的第 99 百分位数（P99）", unit="s"),
     }
     dimension_fields = {
         "strategy_id": MetricDimension(documentation="产生风险单的策略 ID"),
@@ -50,6 +51,7 @@ class RiskStageTimingMetric(Metric):
         "stage": MetricDimension(
             documentation="dispatch 派发延迟，new_risk 派发后等待，approval 审批停留，auto 自动处理停留，"
             "execution SOPS 执行，sync 执行同步延迟，wait_close 确认后等待自动关单，manual_wait 转人工或重开后等待，"
+            "auto_close SOPS 结束到自动关单，wait_handoff 确认后等待转人工，"
             "approval_external ITSM 审批耗时，approval_sync 审批同步延迟"
         ),
         "sync_method": MetricDimension(documentation="同步方式：首次确认外部任务或工单结束的途径，非同步延迟阶段为空字符串"),

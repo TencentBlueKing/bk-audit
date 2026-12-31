@@ -24,7 +24,7 @@ from itertools import islice
 from math import ceil
 
 from django.db import transaction
-from django.db.models import OuterRef, Q, Subquery
+from django.db.models import Case, OuterRef, Q, Subquery, When
 from django.utils import timezone
 
 from apps.itsm.constants import TicketStatus
@@ -172,6 +172,8 @@ def sops_intervals(node, auto_closed_at):
         yield StageInterval("execution", start, finish)
         if confirmed:
             yield StageInterval("sync", finish, confirmed, sync_method=node.sync_method)
+        if auto_closed_at:
+            yield StageInterval("auto_close", finish, auto_closed_at)
     if auto_closed_at and confirmed:
         yield StageInterval("wait_close", confirmed, auto_closed_at)
 
@@ -221,12 +223,14 @@ def intervals(risk, nodes):
                     continue
                 resumed = datetime.fromtimestamp(previous_round["resumed_at"], tz=dt_timezone.utc)
                 yield StageInterval("auto", start, handoff)
+                yield StageInterval("wait_handoff", parse_sops_time(previous_round.get("first_confirmed_at")), handoff)
                 yield StageInterval("manual_wait", handoff, resumed)
                 start = resumed
             handoff = parse_sops_time(node.process_result.get("manual_handoff_at"))
             if handoff:
                 yield StageInterval("auto", start, handoff)
                 yield from sops_intervals(node, None)
+                yield StageInterval("wait_handoff", node.first_confirmed_at, handoff)
                 stage, start, previous = "manual_wait", handoff, None
     if start:
         yield StageInterval(stage, start, None)
@@ -267,6 +271,13 @@ def stage_candidates(start, stop):
 
 def late_stage_days(start, stop):
     """找出两次日报之间补齐的旧区间，按策略和结束日去重。"""
+    # 详情迟到时，自动关单可能与执行、确认分属不同日期。只看紧接套餐的流转节点。
+    next_node = (
+        TicketNode.objects.filter(risk_id=OuterRef("risk_id"), action__in=FLOW_ACTIONS, is_test=False)
+        .filter(Q(timestamp__gt=OuterRef("timestamp")) | Q(timestamp=OuterRef("timestamp"), id__gt=OuterRef("id")))
+        .order_by("timestamp", "id")
+        .annotate(closed_at=Case(When(action="CloseRisk", extra__auto_close=True, then="timestamp")))
+    )
     nodes = (
         TicketNode.objects.filter(
             action__in=STAGES,
@@ -275,13 +286,17 @@ def late_stage_days(start, stop):
             last_synced_at__gte=start + timedelta(hours=1),
             last_synced_at__lt=stop + timedelta(hours=1),
         )
-        .annotate(strategy_id=Subquery(Risk.objects.filter(risk_id=OuterRef("risk_id")).values("strategy_id")))
+        .annotate(
+            strategy_id=Subquery(Risk.objects.filter(risk_id=OuterRef("risk_id")).values("strategy_id")),
+            auto_closed_at=Subquery(next_node.values("closed_at")[:1]),
+        )
         .only("action", "process_result", "duration", "first_confirmed_at", "sync_method")
         .order_by()
     )
     affected = set()
     for node in nodes.iterator():
-        rows = sops_intervals(node, None) if node.action == "AutoProcess" else approval_intervals(node)
+        closed_at = datetime.fromtimestamp(node.auto_closed_at, tz=dt_timezone.utc) if node.auto_closed_at else None
+        rows = sops_intervals(node, closed_at) if node.action == "AutoProcess" else approval_intervals(node)
         for row in rows:
             if node.strategy_id is not None and row.duration_seconds is not None and row.ended_at < start:
                 affected.add((timezone.localdate(row.ended_at), node.strategy_id))
@@ -318,7 +333,7 @@ def summarize_stages(risks, strategy_id: int, start: datetime, stop: datetime):
                 "stage": stage,
                 **({"sync_method": method} if method else {}),
                 "count": count,
-                **{f"p{p}": values[ceil(count * p / 100) - 1] if count else None for p in (50, 90, 95)},
+                **{f"p{p}": values[ceil(count * p / 100) - 1] if count else None for p in (50, 90, 95, 99)},
             }
         )
     return result
