@@ -36,9 +36,9 @@ Celery Beat 每天北京时间 01:00 调度 `risk` 队列的 [report_risk_stage_
 | `execution` | SOPS 实际执行，重试只取最新一轮 |
 | `sync` | SOPS 任务结束到审计中心首次确认结果 |
 | `wait_close` | 首次确认 SOPS 结果到自动关单 |
-| `manual_wait` | 套餐结束转人工到下一有效流转节点或人工关单 |
+| `manual_wait` | 套餐结束转人工到重试、下一有效流转节点或人工关单 |
 
-[统计逻辑](../services/web/risk/utils/stage_timings.py#L181)排除测试节点、未结束或中断的区间以及起止时间缺失或倒序的样本。外部时间缺失时，仍可统计有效的阶段总停留。无有效样本的分组跳过上报。
+[统计逻辑](../services/web/risk/utils/stage_timings.py#L191)排除测试节点、未结束或中断的区间以及起止时间缺失或倒序的样本。外部时间缺失时，仍可统计有效的阶段总停留。无有效样本的分组跳过上报。
 
 ## 3. 仪表盘
 

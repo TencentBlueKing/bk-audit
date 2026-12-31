@@ -145,14 +145,24 @@ def sops_intervals(node, auto_closed_at):
     confirmed = node.first_confirmed_at
     finish = parse_sops_time(resolve_task_finish_raw(status))
     if get_execution_round(result) > 1:
-        retry_at = result.get("last_retry_at")
-        starts = [
-            start
-            for child in iter_status_nodes(status)
-            if (start := parse_sops_time(child.get("start_time"))) and retry_at and start.timestamp() >= retry_at
-        ]
+        # 旧记录只有保护期起点。新记录按本轮实际重试的节点筛选，避免混入上一轮。
+        retry_times = result.get("retry_started_at_by_node")
+        retry_at = min(retry_times.values()) if retry_times else result.get("last_retry_at")
+        starts = []
+        for child in iter_status_nodes(status):
+            requested_at = retry_times.get(str(child.get("id"))) if retry_times else retry_at
+            if not requested_at:
+                continue
+            child_start = parse_sops_time(child.get("start_time"))
+            if not child_start:
+                continue
+            # SOPS 只返回秒时，不能用本地请求的毫秒部分排除同一秒启动的节点。
+            if not child_start.microsecond:
+                requested_at = int(requested_at)
+            if child_start.timestamp() >= requested_at:
+                starts.append(child_start)
         start = min(starts, default=None)
-        if not retry_at or (finish and finish.timestamp() < retry_at):
+        if not retry_at or (finish and finish.timestamp() < int(retry_at)):
             finish = None
     else:
         start = parse_sops_time(resolve_task_start_raw(status))
@@ -198,9 +208,17 @@ def intervals(risk, nodes):
             return
         stage, start, previous = STAGES[node.action], at, node
         if stage == "auto":
+            for previous_round in node.process_result.get("retry_history") or []:
+                handoff = parse_sops_time(previous_round.get("manual_handoff_at"))
+                if not handoff:
+                    continue
+                resumed = datetime.fromtimestamp(previous_round["resumed_at"], tz=dt_timezone.utc)
+                yield StageInterval("auto", start, handoff)
+                yield StageInterval("manual_wait", handoff, resumed)
+                start = resumed
             handoff = parse_sops_time(node.process_result.get("manual_handoff_at"))
             if handoff:
-                yield StageInterval("auto", at, handoff)
+                yield StageInterval("auto", start, handoff)
                 yield from sops_intervals(node, None)
                 stage, start, previous = "manual_wait", handoff, None
     if start:
@@ -221,6 +239,12 @@ def stage_candidates(start, stop):
         Q(timestamp__gte=start.timestamp(), timestamp__lt=stop.timestamp())
         # 外部结束可能早于首次确认，跨午夜时仍需找到对应节点。
         | Q(action__in=STAGES, timestamp__lt=stop.timestamp(), first_confirmed_at__gte=start)
+        # 最新重试可能晚于窗口，早期轮次的转人工和恢复时间仍可能落在窗口内。
+        | Q(
+            action="AutoProcess",
+            timestamp__lt=start.timestamp(),
+            process_result__last_retry_at__gte=start.timestamp(),
+        )
         # 终态确认和转人工可能跨天，转人工当日也可能还没有下一个节点。
         | Q(
             action="AutoProcess",

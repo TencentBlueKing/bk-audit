@@ -1578,12 +1578,16 @@ class RetryAutoProcess(RiskMeta):
             process_result["retried_node_ids"] = sorted(retried_before | retried_node_ids)
             # 对每个失败的节点（含子流程内嵌套的失败节点），获取节点输入并重试：
             # 外部重试动作在风险单锁内发起，随后立即本地登记为运行中（复审 P1 并发约束）
+            # 每轮只保留本次重试的节点，按各自的请求发起时间识别本轮执行。
+            retry_started_at = {}
+            process_result["retry_started_at_by_node"] = retry_started_at
             for item in iter_status_nodes(status):
                 if item["state"] != SOPSTaskStatus.FAILED:
                     continue
                 io_data = api.bk_sops.get_node_data(
                     task_id=task_id, bk_biz_id=settings.DEFAULT_BK_BIZ_ID, node_id=item["id"]
                 )
+                retry_started_at[str(item["id"])] = timezone.now().timestamp()
                 api.bk_sops.operate_node(
                     task_id=task_id,
                     bk_biz_id=settings.DEFAULT_BK_BIZ_ID,
@@ -1601,11 +1605,18 @@ class RetryAutoProcess(RiskMeta):
             process_result["status"] = status
             process_result["status"]["state"] = SOPSTaskStatus.RUNNING
             node.process_result = process_result
-            node.first_confirmed_at = None
             node.sync_method = ""
             node.duration = None
             process_result.pop("duration", None)
-            process_result.pop("manual_handoff_at", None)
+            handoff = process_result.pop("manual_handoff_at", None)
+            if handoff:
+                # 重试复用原节点，保留转人工到本次首次重试请求之间的等待。
+                retry_history[-1].update(
+                    manual_handoff_at=handoff,
+                    resumed_at=min(retry_started_at.values()),
+                    first_confirmed_at=node.first_confirmed_at.isoformat() if node.first_confirmed_at else None,
+                )
+            node.first_confirmed_at = None
             node.save(
                 update_fields=[
                     "status",

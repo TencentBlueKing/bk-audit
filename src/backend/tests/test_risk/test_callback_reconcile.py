@@ -685,19 +685,26 @@ class CallbackReconcileTest(TestCase):
     def test_retry_post_query_success_triggers_flow(self):
         risk = self._create_risk(RiskStatus.AUTO_PROCESS, "retry-post-query-finished")
         node = self._create_node(risk, "AutoProcess", callback_token="retry-token3", last_synced_at=timezone.now())
+        start = timezone.localtime().replace(hour=12, minute=0, second=0, microsecond=0)
+        previous_start = start - datetime.timedelta(hours=1)
         failed_status = {
             "state": SOPSTaskStatus.FAILED.value,
-            "children": {"node1": {"id": "node1", "state": SOPSTaskStatus.FAILED.value}},
+            "children": {
+                "node1": {
+                    "id": "node1",
+                    "state": SOPSTaskStatus.FAILED.value,
+                    "start_time": previous_start.isoformat(),
+                },
+            },
         }
         node.process_result = {"task": {"task_id": "task-retry3"}, "status": failed_status}
         node.first_confirmed_at = timezone.now() - datetime.timedelta(hours=1)
         node.sync_method = "callback"
         node.save(update_fields=["process_result", "first_confirmed_at", "sync_method"])
-        start = timezone.localtime().replace(hour=12, minute=0, second=0, microsecond=0)
         finish = start + datetime.timedelta(seconds=10)
         latest = {
             "state": "FINISHED",
-            "start_time": (start - datetime.timedelta(hours=1)).isoformat(),
+            "start_time": previous_start.isoformat(),
             "finish_time": finish.isoformat(),
             "children": {"node1": {"id": "node1", "state": "FINISHED", "start_time": start.isoformat()}},
         }
@@ -709,8 +716,11 @@ class CallbackReconcileTest(TestCase):
                 clock.return_value = finish + datetime.timedelta(seconds=2)
             return status
 
+        def operate_node(**kwargs):
+            clock.return_value = start + datetime.timedelta(milliseconds=500)
+
         with (
-            mock.patch("django.utils.timezone.now", return_value=start) as clock,
+            mock.patch("django.utils.timezone.now", return_value=start + datetime.timedelta(milliseconds=100)) as clock,
             mock.patch(
                 "services.web.risk.resources.risk.api.bk_sops.get_task_status",
                 side_effect=query,
@@ -719,7 +729,7 @@ class CallbackReconcileTest(TestCase):
                 "services.web.risk.resources.risk.api.bk_sops.get_node_data",
                 mock.Mock(return_value={"inputs": {}}),
             ),
-            mock.patch("services.web.risk.resources.risk.api.bk_sops.operate_node"),
+            mock.patch("services.web.risk.resources.risk.api.bk_sops.operate_node", side_effect=operate_node),
             mock.patch("services.web.risk.resources.risk.sync_auto_result.apply_async"),
             mock.patch(
                 "services.web.risk.resources.risk.get_request_username",
@@ -733,6 +743,7 @@ class CallbackReconcileTest(TestCase):
         self.assertEqual(node.status, TicketNodeStatus.FINISHED)
         self.assertEqual(node.process_result["status"]["state"], SOPSTaskStatus.FINISHED.value)
         self.assertEqual(node.sync_method, "direct")
+        self.assertEqual(node.process_result["last_retry_at"], start.timestamp() + 0.5)
         rows = summary(self.strategy.strategy_id, start.date(), start.date())
         self.assertEqual({row["stage"]: row["p95"] for row in rows if row["count"]}, {"execution": 10, "sync": 2})
         mock_process.assert_called_once_with(risk_id=risk.risk_id, trigger_node_id=str(node.id))

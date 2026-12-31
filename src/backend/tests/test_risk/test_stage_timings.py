@@ -19,6 +19,7 @@ to the current version of the project delivered to anyone in the future.
 from datetime import timedelta
 from unittest.mock import call, patch
 
+from bk_resource import resource
 from django.test import override_settings
 from django.utils import timezone
 
@@ -243,10 +244,15 @@ class StageTimingTest(TicketTest):
     @override_settings(LOG_EXPORT_STATUS_DATA_ID=1, LOG_EXPORT_STATUS_ACCESS_TOKEN="test")
     def test_sops_handoff_and_auto_close(self):
         noon = timezone.localtime().replace(hour=12, minute=0, second=0, microsecond=0)
-        for state, auto_close in (("FINISHED", True), ("FINISHED", False), ("FAILED", True)):
+        for state, auto_close, retry in (
+            ("FINISHED", True, False),
+            ("FINISHED", False, False),
+            ("FAILED", True, False),
+            ("FAILED", True, True),
+        ):
             start = noon.replace(hour=23, minute=59, second=46) if state == "FAILED" else noon
             with (
-                self.subTest(state=state, auto_close=auto_close),
+                self.subTest(state=state, auto_close=auto_close, retry=retry),
                 RuleContext(pa_info={"need_approve": False}, rule_info={"auto_close_risk": auto_close}),
                 RiskContext({"event_time": start}) as risk,
                 patch("django.utils.timezone.now", return_value=start) as clock,
@@ -286,7 +292,51 @@ class StageTimingTest(TicketTest):
                     rows = summary(risk.strategy_id, handoff_day, handoff_day)
                     self.assertEqual({row["stage"]: row["p95"] for row in rows if row["stage"] == "auto"}, {"auto": 14})
                     clock.return_value += timedelta(hours=1)
-                    CloseRisk(**args).run(description="manual")
+                    if retry:
+                        resumed = clock.return_value
+                        query.return_value["children"] = {"step": {"id": "step", "state": "FAILED"}}
+                        success = {
+                            "state": "FINISHED",
+                            "finish_time": (resumed + timedelta(seconds=10)).isoformat(),
+                            "children": {
+                                "step": {"id": "step", "state": "FINISHED", "start_time": resumed.isoformat()}
+                            },
+                        }
+
+                        def retry_result(**kwargs):
+                            if clock.return_value == resumed:
+                                return query.return_value
+                            clock.return_value = resumed + timedelta(seconds=12)
+                            return success
+
+                        def operate_node(**kwargs):
+                            clock.return_value += timedelta(milliseconds=500)
+
+                        query.side_effect = retry_result
+                        with (
+                            patch(
+                                "services.web.risk.resources.risk.api.bk_sops.get_node_data",
+                                return_value={"inputs": {}},
+                            ),
+                            patch(
+                                "services.web.risk.resources.risk.api.bk_sops.operate_node", side_effect=operate_node
+                            ),
+                            patch("services.web.risk.resources.risk.get_request_username", return_value="admin"),
+                            patch("services.web.risk.resources.risk.sync_auto_result.apply_async"),
+                        ):
+                            resource.risk.retry_auto_process.perform_request({"risk_id": risk.pk, "node_id": node.pk})
+                        clock.return_value = resumed + timedelta(seconds=15)
+                        AutoProcess(**args, trigger_node_id=str(node.pk)).run()
+                        risk.refresh_from_db()
+                        self.assertEqual(risk.status, RiskStatus.CLOSED)
+                        expected.update(auto=15, wait_close=3)
+                        rows = summary(risk.strategy_id, handoff_day, resumed.date())
+                        self.assertEqual(
+                            [(row["count"], row["p50"], row["p95"]) for row in rows if row["stage"] == "auto"],
+                            [(2, 14, 15)],
+                        )
+                    else:
+                        CloseRisk(**args).run(description="manual")
                     expected["manual_wait"] = 3600
                 clock.return_value += timedelta(days=1)
                 reported = {
@@ -294,10 +344,30 @@ class StageTimingTest(TicketTest):
                     for (stage, _), metrics in reported_stages().items()
                     if stage in ("auto", "execution", "sync", "wait_close", "manual_wait")
                 }
-                if state == "FAILED":
+                if state == "FAILED" and not retry:
                     self.assertEqual(reported, {"auto": 14, "manual_wait": 3600})
                 else:
                     self.assertEqual(reported, expected)
+
+    def test_retry_history_on_intermediate_day(self):
+        middle = timezone.localtime().replace(hour=10, minute=0, second=0, microsecond=0)
+        start, last = middle - timedelta(days=1), middle + timedelta(days=1)
+        with RiskContext({"dispatched_at": start, "event_time": start}) as risk:
+            TicketNode.objects.create(
+                risk_id=risk.pk,
+                action="AutoProcess",
+                timestamp=start.timestamp(),
+                process_result={
+                    "last_retry_at": last.timestamp(),
+                    "retry_history": [
+                        {"manual_handoff_at": at.isoformat(), "resumed_at": (at + timedelta(days=1)).timestamp()}
+                        for at in (start, middle)
+                    ],
+                    "status": {"state": "RUNNING"},
+                },
+            )
+            rows = summary(risk.strategy_id, middle.date(), middle.date())
+            self.assertEqual({r["stage"]: r["count"] for r in rows if r["count"]}, {"manual_wait": 1, "auto": 1})
 
     def test_first_confirmation_and_late_details(self):
         now = timezone.now()
