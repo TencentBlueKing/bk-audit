@@ -34,7 +34,7 @@ from celery.schedules import crontab
 from django.conf import settings
 from django.core.cache import cache as _cache
 from django.db import transaction
-from django.db.models import OuterRef, Q, Subquery
+from django.db.models import F, OuterRef, Q, Subquery
 from django.utils import timezone
 from django.utils.translation import gettext
 from django_redis.client import DefaultClient
@@ -46,7 +46,9 @@ from apps.exceptions import MetaConfigNotExistException
 from apps.itsm.constants import TicketStatus
 from apps.meta.constants import ConfigLevelChoices
 from apps.meta.models import GlobalMetaConfig
+from apps.notice.constants import DeadlineStatus, EventType
 from apps.notice.handlers import ErrorMsgHandler
+from apps.notice.send_service import emit_notice_event
 from apps.sops.constants import SOPSTaskOperation, SOPSTaskStatus
 from core.lock import CacheLock, lock
 from core.observability import (
@@ -80,6 +82,7 @@ from services.web.risk.constants import (
     RiskStatus,
     TicketNodeStatus,
 )
+from services.web.risk.deadline import _add_interval
 from services.web.risk.exceptions import (
     AnalyseReportTitleGenerationError,
     ReportConfigError,
@@ -106,8 +109,10 @@ from services.web.risk.models import (
     AnalyseReportExtraInfo,
     ManualEvent,
     Risk,
+    RiskDeadlineInstance,
     TicketNode,
 )
+from services.web.risk.notice_target import build_notice_batches
 from services.web.risk.report import AIProvider
 from services.web.risk.report.markdown import render_ai_markdown
 from services.web.risk.report.markdown_extract import extract_markdown_report_body
@@ -2228,3 +2233,165 @@ def expire_risk_whitelists():
     from services.web.risk.whitelist.service import expire_whitelists
 
     expire_whitelists()
+
+
+DISPATCH_INSTANCE_BATCH_SIZE = 200
+
+
+def _due_deadline_instances(now: datetime.datetime):
+    """返回到期且需处理的活跃时限实例查询集。
+
+    到期条件（在 SQL 层下推，避免先取前 N 条再判断导致漏扫）：
+    - 催单到期：next_reminder_at <= now 且未达催单次数上限（不限次或已发次数小于上限）；
+    - 升级到期：escalation_at <= now 且尚未发送（escalation_sent_at 为空）。
+    """
+    reminder_due = Q(next_reminder_at__lte=now) & (
+        Q(reminder_max_count__isnull=True) | Q(reminder_sent_count__lt=F("reminder_max_count"))
+    )
+    escalation_due = Q(escalation_at__lte=now) & Q(escalation_sent_at__isnull=True)
+    return RiskDeadlineInstance.objects.filter(
+        status=DeadlineStatus.ACTIVE.value,
+    ).filter(reminder_due | escalation_due)
+
+
+def _iter_due_deadline_instance_ids(now: datetime.datetime):
+    """按 ID 游标分批遍历到期实例，避免固定取前 N 条导致后面的到期实例漏扫。"""
+    last_id = 0
+    while True:
+        ids = list(
+            _due_deadline_instances(now)
+            .filter(id__gt=last_id)
+            .order_by("id")
+            .values_list("id", flat=True)[:DISPATCH_INSTANCE_BATCH_SIZE]
+        )
+        if not ids:
+            return
+        for instance_id in ids:
+            yield instance_id
+        last_id = ids[-1]
+
+
+def _build_escalation_batches(risk: Risk, instance: RiskDeadlineInstance, scene_id: int) -> list:
+    """构建升级通知批次：优先走 notice_target_snapshot.escalation；无快照时按升级组现查并固化。"""
+    from services.web.risk.notice_target import build_group_snapshot, get_groups_by_ids
+
+    batches = build_notice_batches(risk, "escalation", scene_id=scene_id)
+    if batches:
+        return batches
+    group_id = instance.escalation_user_group_id
+    if not group_id:
+        return []
+    groups = get_groups_by_ids([group_id])
+    group = groups[0] if groups else None
+    if group is None:
+        return []
+    # 存量风险无 escalation 快照：即时固化（保留组配置的渠道与原始模板）并落库，避免每次重建
+    snapshot = dict(risk.notice_target_snapshot or {})
+    operators = list(getattr(risk, "operator", None) or [])
+    snapshot["escalation"] = [build_group_snapshot(group, risk=risk, operators=operators)]
+    risk.notice_target_snapshot = snapshot
+    risk.save(update_fields=["notice_target_snapshot"])
+    return build_notice_batches(risk, "escalation", scene_id=scene_id)
+
+
+def _dispatch_one_instance(instance_id: int, now: datetime.datetime) -> None:
+    """处理单个到期时限实例：事务内加行锁并隔离单实例异常，失败不推进发送计数。"""
+    with transaction.atomic():
+        instance = (
+            RiskDeadlineInstance.objects.select_for_update()
+            .filter(id=instance_id, status=DeadlineStatus.ACTIVE.value)
+            .first()
+        )
+        if instance is None:
+            return
+        risk = Risk.objects.filter(risk_id=instance.risk_id).first()
+        if risk is None or risk.is_deleted:
+            return
+        scene_id = risk.scene_id or 0
+
+        # 催单：到期后按间隔重复，受次数上限约束；只有成功投递（或无需通知）才推进计数
+        if instance.next_reminder_at and now >= instance.next_reminder_at:
+            max_count = instance.reminder_max_count
+            if max_count is None or instance.reminder_sent_count < max_count:
+                batches = build_notice_batches(risk, "processor", scene_id=scene_id)
+                if batches:
+                    try:
+                        emit_notice_event(
+                            event_type=EventType.OVERDUE.value,
+                            risk_id=risk.risk_id,
+                            scene_id=scene_id,
+                            cycle_no=instance.cycle_no,
+                            batches=batches,
+                            reminder_seq=instance.reminder_sent_count + 1,
+                        )
+                    except Exception as err:  # NOCC:broad-except(发送/入队失败不推进计数，下轮重试)
+                        logger_celery.exception(
+                            "[RiskDeadline] reminder emit failed risk_id=%s cycle=%s err=%s",
+                            risk.risk_id,
+                            instance.cycle_no,
+                            err,
+                        )
+                    else:
+                        instance.reminder_sent_count += 1
+                        reminder = instance.reminder_interval or {}
+                        if reminder.get("interval") and reminder.get("unit"):
+                            instance.next_reminder_at = _add_interval(now, reminder["interval"], reminder["unit"])
+                        else:
+                            instance.next_reminder_at = None
+                        instance.save(update_fields=["reminder_sent_count", "next_reminder_at"])
+                else:
+                    # 无可用批次（如无收件人）同样推进计数，避免每分钟重复扫描
+                    instance.reminder_sent_count += 1
+                    reminder = instance.reminder_interval or {}
+                    if reminder.get("interval") and reminder.get("unit"):
+                        instance.next_reminder_at = _add_interval(now, reminder["interval"], reminder["unit"])
+                    else:
+                        instance.next_reminder_at = None
+                    instance.save(update_fields=["reminder_sent_count", "next_reminder_at"])
+
+        # 升级：到期+延迟，只发一次
+        if (
+            instance.escalation_at
+            and instance.escalation_sent_at is None
+            and now >= instance.escalation_at
+            and instance.escalation_user_group_id
+        ):
+            batches = _build_escalation_batches(risk, instance, scene_id)
+            if batches:
+                try:
+                    emit_notice_event(
+                        event_type=EventType.ESCALATE.value,
+                        risk_id=risk.risk_id,
+                        scene_id=scene_id,
+                        cycle_no=instance.cycle_no,
+                        batches=batches,
+                    )
+                except Exception as err:  # NOCC:broad-except(发送/入队失败不标记已升级，下轮重试)
+                    logger_celery.exception(
+                        "[RiskDeadline] escalation emit failed risk_id=%s cycle=%s err=%s",
+                        risk.risk_id,
+                        instance.cycle_no,
+                        err,
+                    )
+                else:
+                    instance.escalation_sent_at = now
+                    instance.save(update_fields=["escalation_sent_at"])
+            else:
+                instance.escalation_sent_at = now
+                instance.save(update_fields=["escalation_sent_at"])
+
+
+@periodic_task(queue="notice", run_every=(crontab(minute="*")))
+@lock(lock_name="celery:risk_deadline_dispatch")
+def dispatch_risk_deadline_notices():
+    """时间驱动：扫描到期催单/升级，构造批次并投递 A 的发送入口。
+
+    先按到期条件在 SQL 层过滤，再按 ID 游标分批遍历，避免固定取前 N 条导致后面的
+    到期实例漏扫。逐个实例在独立事务内加行锁处理，单条失败不影响其他实例。
+    """
+    now = timezone.now()
+    for instance_id in _iter_due_deadline_instance_ids(now):
+        try:
+            _dispatch_one_instance(instance_id, now)
+        except Exception as err:  # NOCC:broad-except(单实例失败隔离，不影响其他实例)
+            logger_celery.exception("[RiskDeadline] dispatch instance failed id=%s err=%s", instance_id, err)

@@ -61,6 +61,12 @@ BK_MONITOR_METRIC_PROXY_URL = settings.BK_MONITOR_METRIC_PROXY_URL
 # CMSI
 BK_CMSI_API_URL = settings.BK_CMSI_API_URL or get_endpoint(settings.CMSI_ESB_NAME, APIProvider.ESB, stage="prod")
 
+# TOF 外部邮箱：默认按 TOF 接口路径拼接，支持 BKAPP_TOF_API_URL 完整地址覆盖。
+BK_COMPONENT_BASE_URL = (getattr(settings, "BK_COMPONENT_API_URL", "") or "").rstrip("/")
+BK_TOF_API_URL = settings.BK_TOF_API_URL or (
+    f"{BK_COMPONENT_BASE_URL}/component/compapi/tof" if BK_COMPONENT_BASE_URL else ""
+)
+
 # Watermark
 WATERMARK_API_URL = get_endpoint(settings.DEVSECOPS_APIGW_NAME, APIProvider.APIGW)
 

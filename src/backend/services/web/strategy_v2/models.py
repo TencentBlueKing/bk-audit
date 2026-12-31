@@ -448,6 +448,18 @@ class StrategyRule(SoftDeleteModel):
         blank=True,
         help_text=gettext_lazy("关注人通知组 ID 列表（场景策略使用）"),
     )
+    deadline_config = models.JSONField(
+        gettext_lazy("时限配置"),
+        default=dict,
+        blank=True,
+        help_text=gettext_lazy("时限配置（enabled / duration / reminder / escalation），空 = 时限不启用"),
+    )
+    notice_template_config = models.JSONField(
+        gettext_lazy("通知模板配置"),
+        default=dict,
+        blank=True,
+        help_text=gettext_lazy("策略自定义模板（mode: default|custom + 四渠道快照），空 = 跟随平台默认"),
+    )
 
     class Meta:
         verbose_name = gettext_lazy("Strategy Rule")
@@ -525,6 +537,18 @@ class DispatchRule(SoftDeleteModel):
         gettext_lazy("Is Default"),
         default=False,
         help_text=gettext_lazy("是否为默认兜底规则"),
+    )
+    deadline_config = models.JSONField(
+        gettext_lazy("时限配置"),
+        default=dict,
+        blank=True,
+        help_text=gettext_lazy("时限配置（enabled / duration / reminder / escalation），空 = 时限不启用"),
+    )
+    notice_template_config = models.JSONField(
+        gettext_lazy("通知模板配置"),
+        default=dict,
+        blank=True,
+        help_text=gettext_lazy("策略自定义模板（mode: default|custom + 四渠道快照），空 = 跟随平台默认"),
     )
 
     class Meta:
