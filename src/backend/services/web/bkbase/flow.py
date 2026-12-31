@@ -447,7 +447,9 @@ def _check_doris_binding(node, output):
     config = spec.get("storage_config") or {}
     if not config.get("db") or not config.get("table"):
         raise BKBaseResourceMappingError(message="Incomplete Doris binding destination")
-    _assert_storage_target(spec, node)
+    # 重启快照可能同样继承库表。仍校验绑定，但空占位值不代表要切换目标。
+    if not _uses_doris_binding(node):
+        _assert_storage_target(spec, node)
 
 
 def _assert_storage_target(previous, desired):

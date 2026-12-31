@@ -44,6 +44,11 @@ class PhysicalStorageConversionTests(SimpleTestCase):
             self.assertEqual((config["db"], config["table"], config["flush_timeout"]), ("", None, 60))
             self.assertEqual(merged["nodes"][1]["config"]["sql"], "new")
 
+            # 切换消费位置时，待发布快照沿用原节点的空库表占位值。
+            snapshot = {**old, "operation_config": {"start_position": "from_head"}}
+            restarted = flow._merged_spec(old, snapshot, preserve_storage_targets=True)
+            self.assertEqual(restarted["nodes"][2]["storage_config"], saved["storage_config"])
+
             # 锁内重读时，实际绑定可能已经变化。
             binding["spec"]["storage_config"]["table"] = "other"
             with self.assertRaises(BKBaseResourceMappingError):
