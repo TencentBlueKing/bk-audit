@@ -43,6 +43,8 @@ class ChannelSendResult:
     failed_receivers: List[Any] = field(default_factory=list)
     debug_info: List[Any] = field(default_factory=list)
     error: str = ""
+    final_failed_receivers: List[Any] = field(default_factory=list)
+    final_error: str = ""
 
 
 def _is_retryable_error(error: Exception) -> bool:
@@ -273,12 +275,13 @@ def _send_wecom_group(receivers: List[Any], body: str) -> ChannelSendResult:
 
 
 def _send_mail(receivers: List[str], title: str, body: str) -> ChannelSendResult:
-    """按内部/外部邮箱拆分发送邮件。"""
+    """按内部/外部邮箱拆分发送邮件，临时失败与最终失败分别记录。"""
     internal = [item for item in receivers if "@" not in str(item)]
     external = [item for item in receivers if "@" in str(item)]
     debug_info = []
-    failed = []
-    retryable_flags = []
+    retryable_failed = []
+    final_failed = []
+    final_errors = []
     errors = []
     has_failure = False
     if internal:
@@ -290,14 +293,17 @@ def _send_mail(receivers: List[str], title: str, body: str) -> ChannelSendResult
         debug_info.extend(result.debug_info)
         if not result.success:
             has_failure = True
-            failed.extend(result.failed_receivers)
-            retryable_flags.append(result.retryable)
             errors.append(result.error)
+            if result.retryable and result.failed_receivers:
+                retryable_failed.extend(result.failed_receivers)
+            else:
+                final_failed.extend(result.failed_receivers)
+                final_errors.append(result.error)
     if external:
         if not is_external_email_enabled():
             has_failure = True
-            failed.extend(external)
-            retryable_flags.append(False)
+            final_failed.extend(external)
+            final_errors.append("外部邮箱通知未启用")
             errors.append("外部邮箱通知未启用")
             debug_info.append({"error": "外部邮箱通知未启用", "receivers": external})
         else:
@@ -318,15 +324,29 @@ def _send_mail(receivers: List[str], title: str, body: str) -> ChannelSendResult
             debug_info.extend(result.debug_info)
             if not result.success:
                 has_failure = True
-                failed.extend(result.failed_receivers)
-                retryable_flags.append(result.retryable)
                 errors.append(result.error)
+                if result.retryable and result.failed_receivers:
+                    retryable_failed.extend(result.failed_receivers)
+                else:
+                    final_failed.extend(result.failed_receivers)
+                    final_errors.append(result.error)
+    if final_errors:
+        debug_info.append(
+            {
+                "error": "; ".join(final_errors),
+                "error_type": "FinalPartialFailure",
+                "failed_receivers": final_failed,
+            }
+        )
+    retryable = bool(retryable_failed)
     return ChannelSendResult(
         success=not has_failure,
-        retryable=bool(retryable_flags) and all(retryable_flags),
-        failed_receivers=failed,
+        retryable=retryable,
+        failed_receivers=retryable_failed if retryable else final_failed,
         debug_info=debug_info,
         error="; ".join(errors),
+        final_failed_receivers=final_failed,
+        final_error="; ".join(final_errors),
     )
 
 

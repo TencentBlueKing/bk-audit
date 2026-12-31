@@ -252,6 +252,31 @@ def report_notice_send_failed_event(log: NoticeLogV2, result: ChannelSendResult)
         logger.exception("[NoticeSendFailed] report monitor event failed log_id=%s", getattr(log, "id", None))
 
 
+def _find_final_partial_failure(raw_debug: Any) -> Optional[dict]:
+    """从既有调试信息中找回此前已确认的最终失败部分，避免重试成功后丢失。"""
+    if not raw_debug:
+        return None
+    try:
+        debug_info = json.loads(raw_debug)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return None
+    if not isinstance(debug_info, list):
+        return None
+    for item in reversed(debug_info):
+        if isinstance(item, dict) and item.get("error_type") == "FinalPartialFailure":
+            return item
+    return None
+
+
+def _ensure_final_partial_debug(debug_info: Any, marker: Optional[dict]) -> list:
+    items = list(debug_info or [])
+    if marker is None:
+        return items
+    if any(isinstance(item, dict) and item.get("error_type") == "FinalPartialFailure" for item in items):
+        return items
+    return [marker, *items]
+
+
 def _delete_bucket(bucket_id: Any) -> None:
     """删除已完成的收敛桶。"""
     if bucket_id:
@@ -314,6 +339,18 @@ def process_notice_batch(
                 error=str(error),
             )
             title, body = log.title or "", log.content or ""
+        preserved_final_failure = _find_final_partial_failure(log.debug_info)
+        if preserved_final_failure:
+            result.debug_info = _ensure_final_partial_debug(result.debug_info, preserved_final_failure)
+            if result.success:
+                # 重试只覆盖了可重试部分；此前永久失败的部分仍需保留为最终失败
+                result = ChannelSendResult(
+                    success=False,
+                    retryable=False,
+                    failed_receivers=list(preserved_final_failure.get("failed_receivers") or []),
+                    debug_info=result.debug_info,
+                    error=str(preserved_final_failure.get("error") or "部分接收人最终发送失败"),
+                )
         if result.success:
             mark_notice_success(log, title, body, result)
             results.append({"log_id": log.id, "success": True})

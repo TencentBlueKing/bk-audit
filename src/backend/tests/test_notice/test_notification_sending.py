@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 import datetime
+import json
 from types import SimpleNamespace
 from unittest import mock
 
@@ -75,6 +76,22 @@ class ChannelSenderTests(SimpleTestCase):
         self.assertFalse(result.success)
         self.assertFalse(result.retryable)
         self.assertEqual(result.failed_receivers, ["user@example.com"])
+
+    def test_mail_mixed_final_and_retryable_failures_keep_both_parts(self):
+        with mock.patch(
+            "apps.notice.channel_senders.api.bk_cmsi.send_mail", side_effect=ValueError("bad internal")
+        ), mock.patch(
+            "apps.notice.channel_senders.api.bk_tof.send_mail", side_effect=TimeoutError("tof timeout")
+        ), mock.patch(
+            "apps.notice.channel_senders.is_external_email_enabled", return_value=True
+        ):
+            result = send_channel_batch("mail", ["alice", "user@example.com"], "title", "body")
+        self.assertFalse(result.success)
+        self.assertTrue(result.retryable)
+        self.assertEqual(result.failed_receivers, ["user@example.com"])
+        self.assertEqual(result.final_failed_receivers, ["alice"])
+        self.assertIn("bad internal", result.final_error)
+        self.assertTrue(any(item.get("error_type") == "FinalPartialFailure" for item in result.debug_info))
 
     def test_wecom_group_registers_once_sends_markdown_and_limits_bytes(self):
         target = {"group_id": 1, "chat_id": "chat-1", "bot_key": "robot-key"}
@@ -202,6 +219,26 @@ class SendServiceTests(SimpleTestCase):
         self.assertFalse(log.schedule_result)
         report.assert_called_once()
         mark_failed.assert_called_once_with(88)
+
+    def test_process_batch_keeps_previous_final_failure_after_retry_success(self):
+        marker = [
+            {
+                "error": "bad internal",
+                "error_type": "FinalPartialFailure",
+                "failed_receivers": ["alice"],
+            }
+        ]
+        log = self._fake_log(debug_info=json.dumps(marker, ensure_ascii=False))
+        with self._batch_logs(log), mock.patch(
+            "apps.notice.send_service.send_notice_log",
+            return_value=(ChannelSendResult(success=True, debug_info=[{"ok": True}]), "t", "c"),
+        ), mock.patch("apps.notice.send_service.report_notice_send_failed_event") as report, mock.patch(
+            "apps.notice.send_service._try_claim_notice_log", return_value=True
+        ):
+            result = process_notice_batch([1], retry_attempt=1, max_retries=3)
+        self.assertFalse(result[0]["success"])
+        self.assertFalse(log.schedule_result)
+        report.assert_called_once()
 
     def test_failure_event_skips_test_rows_and_reports_formal_rows(self):
         result = ChannelSendResult(success=False, error="failed", debug_info=[{"error_type": "TimeoutError"}])
