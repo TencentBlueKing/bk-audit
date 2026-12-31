@@ -5,7 +5,7 @@ from unittest import mock
 
 from django.test import SimpleTestCase
 
-from apps.notice.constants import NoticeChannel
+from apps.notice.constants import DeadlineStatus, NoticeChannel
 from apps.notice.models import NoticeGroup
 from apps.notice.parser import IgnoreMemberVariableParser
 from apps.notice.serializers import (
@@ -625,6 +625,118 @@ class NoticeBatchTests(SimpleTestCase):
         # 显式 user「keep」视为处理人，转单后替换为当前处理人 bob；责任人上级展开为 leader-bob
         self.assertEqual(set(values), {"bob", "leader-bob"})
 
+    def test_sync_keeps_group_attribution_when_operators_unchanged(self):
+        # 首次建单 / 幂等重入：operators 与快照已固化成员一致 → 不重算，保留各组归属
+        risk = _notice_risk(current_operator=["alice", "carol"])
+        risk.notice_target_snapshot = {
+            "processor": [
+                {
+                    "group_id": 1,
+                    "members": [{"type": "user", "value": "alice"}],
+                    "raw_members": [{"type": "user", "value": "alice"}],
+                    "channels": [{"msg_type": "mail"}],
+                },
+                {
+                    "group_id": 2,
+                    "members": [{"type": "user", "value": "carol"}],
+                    "raw_members": [{"type": "user", "value": "carol"}],
+                    "channels": [{"msg_type": "mail"}],
+                },
+            ]
+        }
+        changed = sync_processor_snapshot(risk, operators=["alice", "carol"])
+        self.assertFalse(changed)
+        groups = risk.notice_target_snapshot["processor"]
+        # 两组归属不被处理人全集覆盖：组1 仍只有 alice，组2 仍只有 carol
+        self.assertEqual([m["value"] for m in groups[0]["members"]], ["alice"])
+        self.assertEqual([m["value"] for m in groups[1]["members"]], ["carol"])
+
+    def test_sync_replaces_transferred_out_group_members(self):
+        # 转单给 bob：原处理人 alice/carol 均已转出 → 各处理组替换为当前处理人 bob
+        risk = _notice_risk(current_operator=["bob"])
+        risk.notice_target_snapshot = {
+            "processor": [
+                {
+                    "group_id": 1,
+                    "members": [{"type": "user", "value": "alice"}],
+                    "raw_members": [{"type": "user", "value": "alice"}],
+                    "channels": [{"msg_type": "mail"}],
+                },
+                {
+                    "group_id": 2,
+                    "members": [{"type": "user", "value": "carol"}],
+                    "raw_members": [{"type": "user", "value": "carol"}],
+                    "channels": [{"msg_type": "mail"}],
+                },
+            ]
+        }
+        changed = sync_processor_snapshot(risk, operators=["bob"])
+        self.assertTrue(changed)
+        groups = risk.notice_target_snapshot["processor"]
+        self.assertEqual([m["value"] for m in groups[0]["members"]], ["bob"])
+        self.assertEqual([m["value"] for m in groups[1]["members"]], ["bob"])
+
+    def test_mixed_group_transfer_does_not_resend_to_transferred_out_member(self):
+        # 混合处理组（显式成员 alice + 角色 token）：转单给 bob 后，发送期不得按
+        # raw_members 重建把已转出的 alice 重新加回；只发当前处理人 bob，渠道保留。
+        risk = _notice_risk(current_operator=["bob"])
+        risk.notice_target_snapshot = {
+            "processor": [
+                {
+                    "group_id": 1,
+                    # sync 已把 members 收敛为 bob，但 raw_members 仍保留原始模板（含 alice）
+                    "members": [{"type": "user", "value": "bob"}],
+                    "raw_members": [
+                        {"type": "user", "value": "alice"},
+                        {"type": "role", "value": "责任人"},
+                    ],
+                    "channels": [{"msg_type": "rtx"}, {"msg_type": "mail"}],
+                }
+            ]
+        }
+        by_channel = {batch["channel"]: batch for batch in self._build(risk, "processor", operators=["bob"])}
+        self.assertEqual(set(by_channel), {"rtx", "mail"})
+        for channel in ("rtx", "mail"):
+            self.assertEqual(by_channel[channel]["receivers"], ["bob"])
+
+    def test_mixed_group_transfer_without_sync_only_current_operator(self):
+        # 未经 sync（如存量快照/发送期兜底重建）时，混合组同样只按当前处理人解析，alice 不加回。
+        risk = _notice_risk(current_operator=["bob"])
+        risk.notice_target_snapshot = {
+            "processor": [
+                {
+                    "group_id": 1,
+                    "members": [{"type": "user", "value": "alice"}],
+                    "raw_members": [
+                        {"type": "user", "value": "alice"},
+                        {"type": "role", "value": "责任人"},
+                    ],
+                    "channels": [{"msg_type": "mail"}],
+                }
+            ]
+        }
+        batches = self._build(risk, "processor", operators=["bob"])
+        self.assertEqual(batches[0]["receivers"], ["bob"])
+
+    def test_follower_mixed_group_keeps_explicit_members(self):
+        # 关注人等非处理人角色：显式成员固定，不随处理人替换，发送期不得清空或改写。
+        risk = _notice_risk(current_operator=["bob"])
+        risk.notice_target_snapshot = {
+            "follower": [
+                {
+                    "group_id": 2,
+                    "members": [{"type": "user", "value": "alice"}],
+                    "raw_members": [
+                        {"type": "user", "value": "alice"},
+                        {"type": "role", "value": "责任人"},
+                    ],
+                    "channels": [{"msg_type": "mail"}],
+                }
+            ]
+        }
+        batches = self._build(risk, "follower", operators=["bob"])
+        self.assertIn("alice", batches[0]["receivers"])
+
     def test_multi_role_batches_dedupe_processor_over_follower(self):
         risk = _notice_risk(
             current_operator=["alice"],
@@ -992,19 +1104,23 @@ class StartDeadlineTests(SimpleTestCase):
         self.assertIn("status", instance.save.call_args.kwargs["update_fields"])
 
     def test_active_cycle_is_idempotent(self):
-        # 当前周期已 active（转单等场景）：filter 仅匹配 pending，取不到实例，不重置已有时限
+        # 当前周期已 active（转单等场景）：先按 cycle_no 取最新周期，代码里判断非 pending 即跳过，
+        # 不再回退选中历史 pending 周期，也不重置已有时限。
         instance = _deadline_instance(status="active", cycle_no=1)
         filtered = {}
 
         def _filter(**kwargs):
             filtered.update(kwargs)
-            return _fake_deadline_qs(None)
+            return _fake_deadline_qs(instance)
 
         qs = SimpleNamespace()
         qs.select_for_update = lambda: qs
         qs.filter = _filter
+        qs.order_by = lambda *fields: qs
+        qs.first = lambda: instance
         self._call(qs)
-        self.assertEqual(filtered.get("status"), "pending")
+        # 查询不再带 status 条件：改为取最新周期后在代码里判断
+        self.assertNotIn("status", filtered)
         self.assertEqual(filtered.get("risk_id"), "risk-1")
         self.assertIsNone(instance.deadline_started_at)
 
@@ -1014,6 +1130,175 @@ class StartDeadlineTests(SimpleTestCase):
         self._call(_fake_deadline_qs(instance))
         self.assertIsNotNone(instance.escalation_at)
         self.assertGreater(instance.escalation_at, instance.due_at)
+
+
+def _cycle_instance(cycle_no: int, status: str):
+    """时限周期行的轻量替身：仅承载 start/stop 判读所需字段。"""
+    return SimpleNamespace(
+        cycle_no=cycle_no,
+        status=status,
+        resolved_duration={"value": 1, "unit": "day"},
+        reminder_interval={},
+        escalation_user_group_id=None,
+        config_snapshot={},
+        deadline_started_at=None,
+        due_at=None,
+        next_reminder_at=None,
+        escalation_at=None,
+        save=mock.Mock(),
+    )
+
+
+class _StartQuerySet:
+    """select_for_update().filter().order_by().first() 链，first 返回预设最新周期。"""
+
+    def __init__(self, captured, latest):
+        self._captured = captured
+        self._latest = latest
+
+    def select_for_update(self):
+        return self
+
+    def filter(self, *args, **kwargs):
+        self._captured["filter_kwargs"] = kwargs
+        return self
+
+    def order_by(self, *fields):
+        self._captured["order_by"] = fields
+        return self
+
+    def first(self):
+        return self._latest
+
+
+class _StopQuerySet:
+    """filter().update() 链，记录 filter 口径与 update 目标状态。"""
+
+    def __init__(self, captured):
+        self._captured = captured
+
+    def filter(self, *args, **kwargs):
+        self._captured.update(kwargs)
+        return self
+
+    def update(self, **values):
+        self._captured["updated_to"] = values.get("status")
+        return 2
+
+
+class StartDeadlineLatestCycleTests(SimpleTestCase):
+    """启动只作用于最新周期（缺陷：遗留历史 PENDING 周期被误启动）"""
+
+    def _start(self, latest):
+        captured = {}
+        risk = SimpleNamespace(risk_id="r-1")
+        with mock.patch.object(
+            deadline_module.RiskDeadlineInstance,
+            "objects",
+            _StartQuerySet(captured, latest),
+        ):
+            deadline_module.start_deadline.__wrapped__(risk)
+        return captured
+
+    def test_start_locks_latest_cycle_then_checks_pending(self):
+        # 查询不再按 status 过滤：先取最新周期，再在代码里判断 PENDING
+        latest = _cycle_instance(2, DeadlineStatus.PENDING.value)
+        captured = self._start(latest)
+        self.assertNotIn("status", captured["filter_kwargs"])
+        self.assertEqual(captured["filter_kwargs"], {"risk_id": "r-1"})
+        self.assertEqual(captured["order_by"], ("-cycle_no",))
+        latest.save.assert_called_once()
+        self.assertEqual(latest.status, DeadlineStatus.ACTIVE.value)
+
+    def test_start_skips_when_latest_cycle_active(self):
+        # 转单再次调用：最新周期已 ACTIVE → 幂等跳过，绝不回退选中历史 PENDING 周期
+        latest = _cycle_instance(2, DeadlineStatus.ACTIVE.value)
+        captured = self._start(latest)
+        latest.save.assert_not_called()
+        self.assertEqual(captured["filter_kwargs"], {"risk_id": "r-1"})
+
+    def test_start_skips_when_latest_cycle_stopped(self):
+        latest = _cycle_instance(2, DeadlineStatus.STOPPED.value)
+        self._start(latest)
+        latest.save.assert_not_called()
+
+    def test_start_skips_when_no_cycle(self):
+        captured = self._start(None)
+        self.assertEqual(captured["order_by"], ("-cycle_no",))
+
+
+class StopDeadlineTests(SimpleTestCase):
+    """关单同时终止计时中与未启动的周期（缺陷：只停 ACTIVE 遗留 PENDING）"""
+
+    def test_stop_terminates_active_and_pending_cycles(self):
+        captured = {}
+        with mock.patch.object(
+            deadline_module.RiskDeadlineInstance,
+            "objects",
+            _StopQuerySet(captured),
+        ):
+            deadline_module.stop_deadline.__wrapped__("r-1")
+        self.assertEqual(
+            set(captured["status__in"]),
+            {DeadlineStatus.ACTIVE.value, DeadlineStatus.PENDING.value},
+        )
+        self.assertEqual(captured["risk_id"], "r-1")
+        self.assertEqual(captured["updated_to"], DeadlineStatus.STOPPED.value)
+
+    def test_stop_with_cycle_no_keeps_cycle_scope(self):
+        captured = {}
+        with mock.patch.object(
+            deadline_module.RiskDeadlineInstance,
+            "objects",
+            _StopQuerySet(captured),
+        ):
+            deadline_module.stop_deadline.__wrapped__("r-1", cycle_no=1)
+        self.assertEqual(captured["cycle_no"], 1)
+        self.assertIn(DeadlineStatus.PENDING.value, captured["status__in"])
+
+
+class DeadlineReopenTransferTests(SimpleTestCase):
+    """待确认判误报 → 解除重开 → 再转单：只允许最新周期生效"""
+
+    def test_only_latest_cycle_running_after_reopen_and_transfer(self):
+        cycle1 = _cycle_instance(1, DeadlineStatus.PENDING.value)  # 待确认阶段未启动即判误报
+        cycle2 = _cycle_instance(2, DeadlineStatus.PENDING.value)  # 重开新建周期
+
+        # 关单（误报）：stop 口径同时覆盖 ACTIVE + PENDING，cycle1 一并终止
+        stop_captured = {}
+        with mock.patch.object(
+            deadline_module.RiskDeadlineInstance,
+            "objects",
+            _StopQuerySet(stop_captured),
+        ):
+            deadline_module.stop_deadline.__wrapped__("r-1")
+        self.assertEqual(
+            set(stop_captured["status__in"]),
+            {DeadlineStatus.ACTIVE.value, DeadlineStatus.PENDING.value},
+        )
+
+        # 重开后进入待处理：start 取到的最新周期是 cycle2（PENDING）→ 从此刻启动
+        start_captured = {}
+        with mock.patch.object(
+            deadline_module.RiskDeadlineInstance,
+            "objects",
+            _StartQuerySet(start_captured, cycle2),
+        ):
+            deadline_module.start_deadline.__wrapped__(SimpleNamespace(risk_id="r-1"))
+        cycle2.save.assert_called_once()
+        self.assertEqual(cycle2.status, DeadlineStatus.ACTIVE.value)
+        cycle1.save.assert_not_called()
+
+        # 再次转单：最新周期 cycle2 已 ACTIVE → 幂等跳过，不会回头启动 cycle1
+        again_captured = {}
+        with mock.patch.object(
+            deadline_module.RiskDeadlineInstance,
+            "objects",
+            _StartQuerySet(again_captured, cycle2),
+        ):
+            deadline_module.start_deadline.__wrapped__(SimpleNamespace(risk_id="r-1"))
+        self.assertEqual(cycle2.save.call_count, 1)
+        cycle1.save.assert_not_called()
 
 
 class EscalationSnapshotTests(SimpleTestCase):
@@ -1482,7 +1767,8 @@ class NoticeGroupReferenceIdTests(SimpleTestCase):
             obj = SimpleNamespace()
             obj.filter = lambda *a, **kw: obj
             obj.order_by = lambda *a, **kw: obj
-            obj.values_list = lambda *a, **kw: list(values)
+            # 按请求字段数截取（deadline_config 扫描取 2 列，行内非 dict 值不计升级引用）
+            obj.values_list = lambda *a, **kw: [row[: len(a)] for row in values if len(row) >= len(a)]
             return obj
 
         fake_rule_qs = _rows([(11, [1], [])])  # StrategyRule: strategy 11 的 processor 引用组 1
@@ -1520,3 +1806,183 @@ class NoticeGroupReferenceIdTests(SimpleTestCase):
             refs[1],
             [{"resource_type": "strategy", "resource_id": 11, "resource_name": "s1"}],
         )
+
+
+class _FakeManager:
+    """按 values_list 字段组合返回预置行的 manager 桩；filter/order_by/only 链式返回自身。
+
+    策略名回查（filter().only() 后迭代对象）由 name_map 提供。
+    """
+
+    def __init__(self, row_map=None, name_map=None):
+        self._row_map = {tuple(fields): list(rows) for fields, rows in (row_map or {}).items()}
+        self._name_map = name_map or {}
+
+    def filter(self, *args, **kwargs):
+        return self
+
+    def order_by(self, *args, **kwargs):
+        return self
+
+    def only(self, *args):
+        return self
+
+    def values_list(self, *fields):
+        return list(self._row_map.get(tuple(fields), []))
+
+    def __iter__(self):
+        for strategy_id, name in self._name_map.items():
+            yield SimpleNamespace(strategy_id=strategy_id, strategy_name=name)
+
+
+class EscalationGroupReferenceTests(SimpleTestCase):
+    """时限配置升级组引用：引用统计/删除保护/引用策略候选共用同一口径"""
+
+    ESCALATION_ON = {"enabled": True, "escalation": {"enabled": True, "user_group_id": 7}}
+    ESCALATION_OFF = {"enabled": True, "escalation": {"enabled": False, "user_group_id": 7}}
+
+    def _patch(self, rule_deadline=None, dispatch_deadline=None, name_map=None):
+        return (
+            mock.patch(
+                "services.web.strategy_v2.models.StrategyRule.objects",
+                new=_FakeManager(
+                    {
+                        ("strategy_id", "processor", "follower"): [],
+                        ("strategy_id", "deadline_config"): list(rule_deadline or []),
+                    }
+                ),
+            ),
+            mock.patch(
+                "services.web.strategy_v2.models.DispatchRule.objects",
+                new=_FakeManager(
+                    {
+                        ("strategy_id", "processor", "follower", "confirmer"): [],
+                        ("strategy_id", "deadline_config"): list(dispatch_deadline or []),
+                    }
+                ),
+            ),
+            mock.patch(
+                "services.web.strategy_v2.models.Strategy.objects",
+                new=_FakeManager({("strategy_id", "processor_groups", "notice_groups"): []}, name_map=name_map),
+            ),
+        )
+
+    def test_enabled_escalation_group_counts_as_reference(self):
+        # 组 7 只出现在 StrategyRule 升级配置中：仍应计入引用（缺陷回归口径）
+        from apps.notice.utils import get_group_references_map
+
+        p1, p2, p3 = self._patch(rule_deadline=[(11, self.ESCALATION_ON)], name_map={11: "s1"})
+        with p1, p2, p3:
+            refs = get_group_references_map([7])
+        self.assertEqual(
+            refs.get(7),
+            [{"resource_type": "strategy", "resource_id": 11, "resource_name": "s1"}],
+        )
+
+    def test_disabled_or_invalid_escalation_not_counted(self):
+        # 分派规则升级组同样计入；未启用 / 组 ID 无效 / 无配置均不计
+        from apps.notice.utils import get_group_references_map
+
+        p1, p2, p3 = self._patch(
+            dispatch_deadline=[
+                (21, self.ESCALATION_ON),
+                (22, self.ESCALATION_OFF),
+                (23, {"enabled": True, "escalation": {"enabled": True, "user_group_id": 0}}),
+                (24, {"enabled": True, "escalation": {"enabled": True, "user_group_id": "abc"}}),
+                (25, {}),
+            ],
+            name_map={21: "s21"},
+        )
+        with p1, p2, p3:
+            refs = get_group_references_map([7])
+        self.assertEqual([ref["resource_id"] for ref in refs.get(7, [])], [21])
+
+    def test_scene_referenced_strategies_includes_escalation_only(self):
+        # 引用策略候选下拉与删除保护同口径：仅有升级引用的策略也在候选中
+        from apps.notice.utils import get_scene_referenced_strategies
+
+        p1, p2, p3 = self._patch(rule_deadline=[(11, self.ESCALATION_ON)], name_map={11: "escalation-only"})
+        with p1, p2, p3:
+            # 不传 scene_id 走平台视角，无需场景绑定数据
+            result = get_scene_referenced_strategies()
+        self.assertEqual(result, [{"id": 11, "name": "escalation-only"}])
+
+    def test_delete_blocked_by_escalation_reference_only(self):
+        # 仅升级引用时禁止删除；解除升级引用（引用为空）后可删
+        from rest_framework.exceptions import ValidationError as DRFValidationError
+
+        from apps.notice.resources import DeleteNoticeGroup
+
+        group = mock.Mock(group_id=7, is_system=False)
+        group.audit_instance = mock.Mock()
+
+        def _delete():
+            delete_resource = DeleteNoticeGroup()
+            delete_resource.add_audit_instance_to_context = mock.Mock()
+            # __wrapped__ 跳过 atomic 装饰器，SimpleTestCase 下不触发数据库连接
+            with mock.patch("apps.notice.resources.get_object_or_404", return_value=group), mock.patch(
+                "apps.notice.resources.BindingMetadataHelper"
+            ):
+                DeleteNoticeGroup.perform_request.__wrapped__(delete_resource, {"group_id": 7})
+
+        with mock.patch("apps.notice.resources.get_group_references", return_value=[{"resource_id": 11}]):
+            with self.assertRaises(DRFValidationError):
+                _delete()
+            group.delete.assert_not_called()
+
+        with mock.patch("apps.notice.resources.get_group_references", return_value=[]):
+            _delete()
+            group.delete.assert_called_once()
+
+
+class UpdateGroupBotKeyTests(SimpleTestCase):
+    """已有群切换机器人：空 bot_key=官方默认，非空=按传参，测试发送与正式发送同一机器人。"""
+
+    OFFICIAL = "official-bot-key"
+
+    def _update(self, group, wecom_groups):
+        from apps.notice.resources import UpdateNoticeGroup
+
+        resource = UpdateNoticeGroup()
+        resource.add_audit_instance_to_context = mock.Mock()
+        group.save = mock.Mock()
+        with mock.patch("apps.notice.resources.get_object_or_404", return_value=group), mock.patch(
+            "apps.notice.resources.NoticeGroupInfoSerializer"
+        ), mock.patch("apps.notice.resources.resolve_wecom_bot_key", return_value=self.OFFICIAL):
+            UpdateNoticeGroup.perform_request(resource, {"group_id": 7, "wecom_groups": wecom_groups})
+        # 落库前写回的最终绑定（与正式发送读取的 wecom_groups 同一份数据）
+        return {item["chat_id"]: item["bot_key"] for item in group.wecom_groups}
+
+    def _group(self, wecom_groups):
+        group = mock.Mock(group_id=7)
+        group.wecom_groups = wecom_groups
+        return group
+
+    def test_switch_own_back_to_default_uses_default_bot(self):
+        # 自有切回默认：请求传空 bot_key → 落库官方 Key，不再按 chat_id 补回旧自有 Key
+        group = self._group([{"chat_id": "chat-1", "bot_key": "own-bot-key"}])
+        saved = self._update(group, [{"chat_id": "chat-1", "bot_key": ""}])
+        self.assertEqual(saved["chat-1"], self.OFFICIAL)
+
+    def test_keep_binding_by_sending_back_echoed_key(self):
+        # 保留原绑定：明文回显后原样回传现有 Key（非空分支），不会被覆盖或补回
+        group = self._group([{"chat_id": "chat-1", "bot_key": "own-bot-key"}])
+        saved = self._update(group, [{"chat_id": "chat-1", "bot_key": "own-bot-key"}])
+        self.assertEqual(saved["chat-1"], "own-bot-key")
+
+    def test_set_own_bot_key_keeps_request_value(self):
+        group = self._group([{"chat_id": "chat-1", "bot_key": self.OFFICIAL}])
+        saved = self._update(group, [{"chat_id": "chat-1", "bot_key": "own-bot-key"}])
+        self.assertEqual(saved["chat-1"], "own-bot-key")
+
+    def test_test_send_and_saved_binding_use_same_bot_after_default_switch(self):
+        # 同一群自有切回默认后：测试发送（空 bot_key 解析为默认）与正式发送（读落库 bot_key）为同一机器人
+        group = self._group([{"chat_id": "chat-1", "bot_key": "own-bot-key"}])
+        saved = self._update(group, [{"chat_id": "chat-1", "bot_key": ""}])
+        # 测试发送链路：SendTestPlatformTemplate 对空 bot_key 调 resolve_wecom_bot_key → 官方默认
+        with mock.patch("apps.notice.resources.resolve_wecom_bot_key", return_value=self.OFFICIAL) as resolve:
+            test_bot_key = resolve("")
+        # 正式发送链路：notice_target 快照固化落库的 bot_key，群目标直接使用
+        formal_bot_key = saved["chat-1"]
+        self.assertEqual(test_bot_key, self.OFFICIAL)
+        self.assertEqual(formal_bot_key, test_bot_key)

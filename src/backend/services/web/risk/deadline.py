@@ -314,16 +314,15 @@ def create_deadline_instance(
 def start_deadline(risk: Risk, started_at: Optional[datetime.datetime] = None) -> None:
     """进入待处理开始计时。
 
-    对当前最新周期生效：重开创建的新周期同样从 PENDING 启动；
-    已 ACTIVE 的周期幂等跳过，因此转单等再次调用不会重置已有计时。
+    只对「最新周期」生效：先按 cycle_no 锁定最新周期再判断是否 PENDING，
+    避免关单只停 ACTIVE 而遗留历史 PENDING 周期时，重开后再转单误启动旧周期，
+    导致新旧两套催单/升级同时生效。最新周期已 ACTIVE 时幂等跳过（转单不重置计时），
+    已 STOPPED 或不存在时不启动；重开创建的新周期（PENDING）从此刻开始计时。
     """
     instance = (
-        RiskDeadlineInstance.objects.select_for_update()
-        .filter(risk_id=risk.risk_id, status=DeadlineStatus.PENDING.value)
-        .order_by("-cycle_no")
-        .first()
+        RiskDeadlineInstance.objects.select_for_update().filter(risk_id=risk.risk_id).order_by("-cycle_no").first()
     )
-    if instance is None:
+    if instance is None or instance.status != DeadlineStatus.PENDING.value:
         return
     started_at = started_at or timezone.now()
     duration = _parse_duration(instance.resolved_duration, DEFAULT_DURATION)
@@ -351,8 +350,14 @@ def start_deadline(risk: Risk, started_at: Optional[datetime.datetime] = None) -
 
 @transaction.atomic
 def stop_deadline(risk_id: str, cycle_no: Optional[int] = None) -> None:
-    """关单/误报/白名单/自动关单必须停计时。"""
-    queryset = RiskDeadlineInstance.objects.filter(status=DeadlineStatus.ACTIVE.value)
+    """关单/误报/白名单/自动关单必须停计时。
+
+    同时终止计时中（ACTIVE）与未启动（PENDING）的周期：只停 ACTIVE 会遗留历史
+    PENDING 周期，重开后再进待处理可能被误启动，出现多周期并存计时。
+    """
+    queryset = RiskDeadlineInstance.objects.filter(
+        status__in=[DeadlineStatus.ACTIVE.value, DeadlineStatus.PENDING.value]
+    )
     if cycle_no is not None:
         queryset = queryset.filter(cycle_no=cycle_no)
     else:

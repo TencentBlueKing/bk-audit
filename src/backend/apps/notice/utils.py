@@ -159,8 +159,44 @@ def _collect_group_strategy_refs(group_ids: set, rows, json_field_count: int) ->
     return refs
 
 
+def _escalation_group_id(config: Any) -> Optional[int]:
+    """从时限配置提取启用升级的用户组 ID，未启用或无效返回 None。
+
+    口径与 services/web/risk/deadline.py::_resolve_escalation 一致：
+    escalation.enabled 为真且 user_group_id 为正整数才算生效的升级组。
+    """
+    escalation = config.get("escalation") if isinstance(config, dict) else None
+    if not isinstance(escalation, dict) or not escalation.get("enabled"):
+        return None
+    group_id = escalation.get("user_group_id")
+    if group_id is None or isinstance(group_id, bool):
+        return None
+    try:
+        parsed = int(group_id)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed > 0 else None
+
+
+def _collect_escalation_group_refs(group_ids: set, rows) -> Dict[int, set]:
+    """按行把「启用升级且引用关注组」的策略归集。
+
+    rows 为 (strategy_id, deadline_config) 的可迭代；返回 {group_id: set(strategy_id)}。
+    """
+    refs = defaultdict(set)
+    for strategy_id, config in rows:
+        gid = _escalation_group_id(config)
+        if gid is not None and gid in group_ids:
+            refs[gid].add(strategy_id)
+    return refs
+
+
 def get_group_references_map(group_ids) -> Dict[int, List[Dict[str, Any]]]:
-    """批量查询一批用户组各自被策略规则/分派规则/策略引用的策略清单"""
+    """批量查询一批用户组各自被策略规则/分派规则/策略引用的策略清单
+
+    引用口径与删除保护共用，覆盖策略规则/分派规则的人员字段、策略主字段，
+    以及两者时限配置中启用的升级组（deadline_config.escalation.user_group_id）。
+    """
     from services.web.strategy_v2.models import DispatchRule, Strategy, StrategyRule
 
     group_ids = {int(gid) for gid in group_ids}
@@ -190,6 +226,12 @@ def get_group_references_map(group_ids) -> Dict[int, List[Dict[str, Any]]]:
     )
     for gid, sids in _collect_group_strategy_refs(group_ids, strategy_rows, 2).items():
         refs[gid].update(sids)
+
+    # 升级组只存在于时限配置 JSON 内，人员字段扫描不到，需按 enabled 的 escalation 单独归集
+    for model in (StrategyRule, DispatchRule):
+        deadline_rows = model.objects.filter(is_deleted=False).order_by().values_list("strategy_id", "deadline_config")
+        for gid, sids in _collect_escalation_group_refs(group_ids, deadline_rows).items():
+            refs[gid].update(sids)
 
     # 收集所有被引用的 strategy_id，一次查策略名
     all_strategy_ids = set().union(*refs.values()) if refs else set()
@@ -272,6 +314,11 @@ def get_scene_referenced_strategies(scene_id: Optional[int] = None) -> List[Dict
     _scan(_scope(StrategyRule.objects).values_list("strategy_id", "processor", "follower"), 2)
     _scan(_scope(DispatchRule.objects).values_list("strategy_id", "processor", "follower", "confirmer"), 3)
     _scan(_scope(Strategy.objects).values_list("strategy_id", "processor_groups", "notice_groups"), 2)
+    # 升级组引用与删除保护口径保持一致：仅启用升级且组 ID 有效才算引用
+    for model in (StrategyRule, DispatchRule):
+        for strategy_id, config in _scope(model.objects).values_list("strategy_id", "deadline_config"):
+            if _escalation_group_id(config) is not None:
+                referenced.add(strategy_id)
 
     if not referenced:
         return []

@@ -329,6 +329,13 @@ def process_notice_batch(
         # 原子抢占：claim_at 为空或超时的行才可处理；被正常任务/补偿任务占用则跳过，避免重复发送。
         if not _try_claim_notice_log(log):
             continue
+        # 抢占成功后重新读取该行最新状态：批量加载与本行抢占之间，其他任务可能已完成部分
+        # 接收人并经 mark_notice_retry 收窄 receivers（如 [A,B]→[B]）后释放抢占，
+        # 沿用先前加载的旧对象会把已成功的接收人再次发出。
+        fresh = NoticeLogV2.objects.filter(id=log.id, schedule_at__isnull=True).first()
+        if fresh is None:
+            continue
+        log = fresh
         try:
             result, title, body = send_notice_log(log, context=context)
         except Exception as error:  # NOCC:broad-except(单条发送异常需落失败结果，不吞消息)
