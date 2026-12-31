@@ -195,12 +195,13 @@
         <p>
           <span>1. </span>
           <strong>{{ t('添加机器人：') }}</strong>
-          {{ t('在目标企微群中，点击右上角「...」→「消息推送」→「添加」，搜索并添加「蓝鲸审计中心消息通知」机器人。如果使用自己的机器人，需要替换机器人 Key（见第 2 步）') }}
+          {{ t('在目标企微群中，点击右上角「...」→「消息推送」→「添加」，搜索并添加「蓝鲸审计中心消息通知」机器人。如果使用自己的机器人，需要在「机器人类型」中选择「自有」并填写机器人 Key（见第 2 步）') }}
         </p>
         <p>
           <span>2. </span>
           <strong>{{ t('获取机器人 Key（仅在使用自己的机器人时需要）：') }}</strong>
-          {{ t('在群内 @你的机器人，随便发送一条消息，然后点击消息上的机器人名称，就能看到它的 Webhook 地址。URL 中 key= 后面的内容就是机器人 Key。把下方「机器人 Key」的默认值替换成这个 Key 即可') }}
+          {{ t('在群内 @你的机器人，随便发送一条消息，然后点击消息上的机器人名称，就能看到它的 Webhook 地址。'
+            + 'URL 中 key= 后面的内容就是机器人 Key。在下方「机器人类型」中选择「自有」，并将这个 Key 填入「机器人 Key」') }}
         </p>
         <p>
           <span>3. </span>
@@ -210,10 +211,11 @@
         <p>
           <span>4. </span>
           <strong>{{ t('填写群 ID：') }}</strong>
-          {{ t('将群 ID 填入下方输入框，多个群 ID 用逗号分隔。一个机器人 Key 对应一个群 ID 选项；需要使用多个机器人时，点击「添加」') }}
+          {{ t('将群 ID 填入下方输入框，多个群 ID 用逗号分隔。每行对应一种机器人类型和一个机器人 Key；需要使用多个机器人时，点击「添加」') }}
         </p>
       </div>
       <div class="bind-labels">
+        <span>{{ t('机器人类型') }}</span>
         <span>{{ t('机器人 Key') }}</span>
         <span>{{ t('群 ID') }}</span>
         <span class="bind-actions" />
@@ -222,10 +224,23 @@
         v-for="(row, index) in bindDraft"
         :key="index"
         class="bind-row">
+        <bk-select
+          v-model="row.botType"
+          class="bind-bot-type"
+          :clearable="false"
+          @change="(value: string) => handleBotTypeChange(index, value as WecomBotType)">
+          <bk-option
+            v-for="option in botTypeOptions"
+            :key="option.value"
+            :label="option.label"
+            :value="option.value" />
+        </bk-select>
         <bk-input
           v-model="row.key"
-          type="password"
-          :placeholder="t('不填则使用默认机器人')" />
+          :disabled="row.botType === 'default'"
+          :placeholder="row.botType === 'default'
+            ? t('使用蓝鲸机器人无需填写机器人 Key')
+            : t('请输入机器人 Key')" />
         <bk-input
           v-model="row.groupIds"
           :placeholder="t('多个群 ID 用逗号分隔')" />
@@ -279,10 +294,7 @@
   import NoticeManageService from '@service/notice-group';
 
   import NoticeGroupsModel from '@model/notice/notice-group';
-  import {
-    BOT_KEY_MASK,
-    noticeMemberValues,
-  } from '@model/notice/notice-protocol';
+  import { noticeMemberValues } from '@model/notice/notice-protocol';
 
   import useMessage from '@hooks/use-message';
   import useRequest from '@hooks/use-request';
@@ -307,10 +319,11 @@
     show(id?: number): void;
     showClone(id: number): void;
   }
+  type WecomBotType = 'custom' | 'default';
   interface WecomRow {
+    botType: WecomBotType;
     key: string;
     groupIds: string;
-    requireKey?: boolean;
   }
   const MAIL_CHANNEL_IDS = ['mail', 'email'];
   const emits = defineEmits<Emits>();
@@ -340,9 +353,19 @@
   const hydrating = ref(false);
   const awaitingDetail = ref(false);
   const cloneAfterLoad = ref(false);
-  const wecomRows = ref<WecomRow[]>([{ key: '', groupIds: '' }]);
+  const botTypeOptions = computed<Array<{ value: WecomBotType; label: string }>>(() => [
+    { value: 'custom', label: t('自有') },
+    { value: 'default', label: t('蓝鲸') },
+  ]);
+  const emptyWecomRow = (): WecomRow => ({ botType: 'default', key: '', groupIds: '' });
+  const handleBotTypeChange = (index: number, botType: WecomBotType) => {
+    if (botType === 'default') {
+      bindDraft.value[index].key = '';
+    }
+  };
+  const wecomRows = ref<WecomRow[]>([emptyWecomRow()]);
   const bindVisible = ref(false);
-  const bindDraft = ref<WecomRow[]>([{ key: '', groupIds: '' }]);
+  const bindDraft = ref<WecomRow[]>([emptyWecomRow()]);
   const bindError = ref('');
   const rules = computed(() => ({
     group_member: [
@@ -449,7 +472,7 @@
       formData.value.group_member = noticeMemberValues(data.group_member);
       formData.value.notice_config = filerNoticeWay(data.notice_config);
       formData.value.description = data.description;
-      wecomRows.value = toWecomRows(data.wecom_groups || [], cloneAfterLoad.value);
+      wecomRows.value = toWecomRows(data.wecom_groups || []);
       applyMemberChannelConstraint();
       cloneAfterLoad.value = false;
     },
@@ -548,49 +571,36 @@
     ids: validWecomRows().flatMap(row => splitGroupIds(row.groupIds)).join(', '),
   }));
 
-  const emptyWecomRow = (): WecomRow => ({ key: '', groupIds: '' });
   const toWecomRows = (
     groups: Array<{ chat_id?: string; bot_key?: string; use_default_bot_key?: boolean }>,
-    cloned: boolean,
   ) => {
     if (!groups.length) {
       return [emptyWecomRow()];
     }
-    const grouped = new Map<string, { key: string; ids: string[]; requireKey: boolean }>();
+    const grouped = new Map<string, { botType: WecomBotType; key: string; ids: string[] }>();
     groups.forEach((item) => {
       const isDefault = item.use_default_bot_key === true;
-      let key = '';
-      let requireKey = false;
-      if (!isDefault) {
-        if (cloned && item.bot_key === BOT_KEY_MASK) {
-          requireKey = true;
-        } else {
-          key = item.bot_key || '';
-        }
-      }
-      const groupKey = `${isDefault ? 'default' : 'custom'}:${requireKey ? 'masked' : key}`;
-      const current = grouped.get(groupKey) || { key, ids: [], requireKey };
+      const botType: WecomBotType = isDefault ? 'default' : 'custom';
+      const key = isDefault ? '' : (item.bot_key || '');
+      const groupKey = `${botType}:${key}`;
+      const current = grouped.get(groupKey) || { botType, key, ids: [] };
       if (item.chat_id) {
         current.ids.push(item.chat_id);
       }
       grouped.set(groupKey, current);
     });
     return [...grouped.values()].map(item => ({
+      botType: item.botType,
       key: item.key,
       groupIds: item.ids.join(', '),
-      requireKey: item.requireKey,
     }));
   };
-  const toWecomGroups = (isUpdate: boolean) => validWecomRows().flatMap(row => splitGroupIds(row.groupIds).map((chatId) => {
+  const toWecomGroups = () => validWecomRows().flatMap(row => splitGroupIds(row.groupIds).map((chatId) => {
     const item: { mode: 'bind'; chat_id: string; bot_key?: string } = {
       mode: 'bind',
       chat_id: chatId,
+      bot_key: row.botType === 'default' ? '' : row.key,
     };
-    if (row.key && row.key !== BOT_KEY_MASK) {
-      item.bot_key = row.key;
-    } else if (!isUpdate) {
-      item.bot_key = '';
-    }
     return item;
   }));
   const resetForm = () => {
@@ -618,7 +628,7 @@
     }
     bindError.value = '';
     bindDraft.value = (wecomRows.value.length ? wecomRows.value : [emptyWecomRow()])
-      .map(row => ({ key: row.key, groupIds: row.groupIds, requireKey: row.requireKey }));
+      .map(row => ({ botType: row.botType, key: row.key, groupIds: row.groupIds }));
     bindVisible.value = true;
   };
   const addBindRow = (index: number) => {
@@ -633,23 +643,34 @@
   };
   const confirmBind = () => {
     const rows = bindDraft.value.map(row => ({
-      key: row.key.trim(),
+      botType: row.botType,
+      key: row.botType === 'default' ? '' : row.key.trim(),
       groupIds: row.groupIds.trim(),
-      requireKey: row.requireKey,
     }));
     const meaningful = rows.filter(row => row.key || row.groupIds);
-    if (!meaningful.length || meaningful.some(row => !splitGroupIds(row.groupIds).length)) {
+    if (!meaningful.length) {
+      if (boundCount.value) {
+        wecomRows.value = [emptyWecomRow()];
+        bindError.value = '';
+        bindVisible.value = false;
+        return;
+      }
       bindError.value = t('请输入群 ID');
       return;
     }
-    if (meaningful.some(row => row.requireKey && !row.key)) {
+    if (meaningful.some(row => !splitGroupIds(row.groupIds).length)) {
+      bindError.value = t('请输入群 ID');
+      return;
+    }
+    if (meaningful.some(row => row.botType === 'custom' && !row.key)) {
       bindError.value = t('请输入机器人 Key');
       return;
     }
     const seen = new Map<string, Set<string>>();
     const duplicated = meaningful.some((row) => {
-      const ids = seen.get(row.key) || new Set<string>();
-      seen.set(row.key, ids);
+      const groupKey = `${row.botType}:${row.key}`;
+      const ids = seen.get(groupKey) || new Set<string>();
+      seen.set(groupKey, ids);
       return splitGroupIds(row.groupIds).some((id) => {
         if (ids.has(id)) {
           return true;
@@ -659,7 +680,7 @@
       });
     });
     if (duplicated) {
-      bindError.value = t('同一机器人 Key 下群 ID 不能重复');
+      bindError.value = t('同一机器人下群 ID 不能重复');
       return;
     }
     wecomRows.value = meaningful;
@@ -785,12 +806,8 @@
       const saveGroup = isEditMode.value ? updateGroup : addGroup;
       const members = formData.value.group_member || [];
       const wecomGroups = wecomEnabled.value && !isEmailOnlyGroup.value
-        ? toWecomGroups(isEditMode.value)
+        ? toWecomGroups()
         : [];
-      if (wecomGroups.length && validWecomRows().some(row => row.requireKey && !row.key.trim())) {
-        messageError(t('请输入机器人 Key'));
-        return;
-      }
       let noticeConfig = personalChannelIds()
         .filter(id => formData.value.notice_config[id])
         .map(msgTypeId => ({ msg_type: msgTypeId }));
@@ -1020,8 +1037,9 @@
 
 .bind-labels,
 .bind-row {
-  display: flex;
-  gap: var(--bk-theme-space-16);
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr) minmax(0, 1fr) 44px;
+  gap: var(--bk-theme-space-12);
   align-items: center;
 }
 
@@ -1036,10 +1054,8 @@
   margin-bottom: var(--bk-theme-space-8);
 }
 
-.bind-labels > span:not(.bind-actions),
-.bind-row :deep(.bk-input) {
-  flex: 1;
-  min-width: 0;
+.bind-bot-type {
+  width: 100%;
 }
 
 .bind-footer {

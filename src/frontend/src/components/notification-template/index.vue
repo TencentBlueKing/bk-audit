@@ -129,9 +129,21 @@
                     :src="toolIcon(item.icon)"
                     :style="item.id === 'redo' ? { transform: 'scaleX(-1)' } : undefined">
                 </button>
+                <template v-if="channel === 'mail'">
+                  <span class="tool-split" />
+                  <button
+                    v-for="item in alignTools"
+                    :key="item.id"
+                    type="button"
+                    @click="applyFormat(item.id)">
+                    <img
+                      alt=""
+                      :src="toolIcon(item.icon)">
+                  </button>
+                </template>
                 <span class="tool-split" />
                 <button
-                  v-for="item in alignTools"
+                  v-for="item in blockTools"
                   :key="item.id"
                   type="button"
                   @click="applyFormat(item.id)">
@@ -654,11 +666,28 @@
         </bk-form-item>
         <template v-else-if="channel === 'wecom'">
           <bk-form-item
+            :label="t('机器人类型')">
+            <bk-select
+              v-model="testForm.botType"
+              class="test-bot-type"
+              :clearable="false"
+              @change="handleTestBotTypeChange">
+              <bk-option
+                v-for="option in botTypeOptions"
+                :key="option.value"
+                :label="option.label"
+                :value="option.value" />
+            </bk-select>
+          </bk-form-item>
+          <bk-form-item
             :label="t('机器人 Key')"
             property="robotKey">
             <bk-input
               v-model="testForm.robotKey"
-              :placeholder="t('不填则使用默认机器人')"
+              :disabled="testForm.botType === 'default'"
+              :placeholder="testForm.botType === 'default'
+                ? t('使用蓝鲸机器人无需填写机器人 Key')
+                : t('请输入机器人 Key')"
               :with-validate="false" />
           </bk-form-item>
           <bk-form-item
@@ -811,9 +840,21 @@
   const channel = ref<NoticeChannel>('wecom');
   const testVisible = ref(false);
   const testSending = ref(false);
+  type WecomBotType = 'custom' | 'default';
   const sendMethod = ref<'wecom' | 'group'>('wecom');
+  const botTypeOptions = computed<Array<{ value: WecomBotType; label: string }>>(() => [
+    { value: 'custom', label: t('自有') },
+    { value: 'default', label: t('蓝鲸') },
+  ]);
+  const handleTestBotTypeChange = (botType: WecomBotType) => {
+    if (botType === 'default') {
+      testForm.robotKey = '';
+    }
+    nextTick(() => testFormRef.value?.clearValidate());
+  };
   const testForm = reactive({
     receivers: [] as string[],
+    botType: 'default' as WecomBotType,
     robotKey: '',
     groupIds: '',
   });
@@ -838,6 +879,11 @@
     }, {
       validator: (value: string[]) => channel.value !== 'mail' || externalEmailEnabled.value || !hasEmailReceiver(value),
       message: t('外部邮箱通知未启用'),
+      trigger: 'change',
+    }],
+    robotKey: [{
+      validator: (value: string) => testForm.botType !== 'custom' || !!value.trim(),
+      message: t('请输入机器人 Key'),
       trigger: 'change',
     }],
     groupIds: [{
@@ -875,6 +921,8 @@
     { id: 'align-left', icon: 'align-left.svg' },
     { id: 'align-center', icon: 'align-center.svg' },
     { id: 'align-right', icon: 'align-right.svg' },
+  ];
+  const blockTools = [
     { id: 'quote', icon: 'quote.svg' },
     { id: 'list-ol', icon: 'list-ol.svg' },
     { id: 'list-ul', icon: 'list-ul.svg' },
@@ -886,6 +934,9 @@
   ];
   const history = ref<string[]>([]);
   const future = ref<string[]>([]);
+  // 撤销栈基准：记录上一次已提交到 history 的文本，用于把手动输入合并后压栈
+  let lastHistoryBody = '';
+  let inputHistoryTimer: number | undefined;
   const channelIcons: Record<NoticeChannel, string> = {
     wecom: 'weixin.svg',
     mail: 'mail.svg',
@@ -1021,6 +1072,7 @@
   };
   const handleCitePopoverHidden = () => {
     citePopoverOpen.value = false;
+    citeSamplePreviewing.value = false;
     stopCitePopoverWatch();
   };
   const citeAggregationPreset = computed(() => 'notice');
@@ -1269,12 +1321,45 @@
     return '';
   });
 
+  const pushHistory = (before: string, after: string) => {
+    if (before === after) return;
+    history.value.push(before);
+    if (history.value.length > 50) {
+      history.value.shift();
+    }
+    future.value = [];
+  };
+  // 手动输入按 500ms 防抖合并为一条撤销记录，避免每敲一个字都进栈
+  const flushInputHistory = () => {
+    if (inputHistoryTimer !== undefined) {
+      window.clearTimeout(inputHistoryTimer);
+      inputHistoryTimer = undefined;
+      pushHistory(lastHistoryBody, buffer.body);
+      lastHistoryBody = buffer.body;
+    }
+  };
+  const syncHistoryBase = () => {
+    if (inputHistoryTimer !== undefined) {
+      window.clearTimeout(inputHistoryTimer);
+      inputHistoryTimer = undefined;
+    }
+    lastHistoryBody = buffer.body;
+    history.value = [];
+    future.value = [];
+  };
+  const commitEdit = (next: string) => {
+    flushInputHistory();
+    pushHistory(lastHistoryBody, next);
+    lastHistoryBody = next;
+  };
+
   const copyCommitted = () => {
     buffer.subject = committed.value.subject;
     buffer.body = committed.value.body;
     dirty.value = false;
     errorText.value = '';
     saveError.value = '';
+    syncHistoryBase();
     emit('update:dirty', false);
   };
 
@@ -1308,6 +1393,14 @@
   const handleBodyInput = () => {
     markDirty();
     resizeBodyInput();
+    if (inputHistoryTimer !== undefined) {
+      window.clearTimeout(inputHistoryTimer);
+    }
+    inputHistoryTimer = window.setTimeout(() => {
+      inputHistoryTimer = undefined;
+      pushHistory(lastHistoryBody, buffer.body);
+      lastHistoryBody = buffer.body;
+    }, 500);
   };
 
   const confirmIfDirty = async () => {
@@ -1351,16 +1444,8 @@
     }
   };
 
-  const remember = () => {
-    history.value.push(buffer.body);
-    if (history.value.length > 50) {
-      history.value.shift();
-    }
-    future.value = [];
-  };
-
   const writeBody = (next: string, cursor: number) => {
-    remember();
+    commitEdit(next);
     buffer.body = next;
     markDirty();
     requestAnimationFrame(() => {
@@ -1391,69 +1476,67 @@
     );
   };
 
+  // 邮件正文是 HTML、企业微信是 Markdown 子集，工具栏按渠道输出对应标记
+  const mailFormatPairs: Record<string, [string, string]> = {
+    bold: ['<strong>', '</strong>'],
+    heading: ['<h2>', '</h2>'],
+    italic: ['<em>', '</em>'],
+    strike: ['<s>', '</s>'],
+    underline: ['<u>', '</u>'],
+    color: ['<font color="warning">', '</font>'],
+    'align-left': ['<p align="left">', '</p>'],
+    'align-center': ['<p align="center">', '</p>'],
+    'align-right': ['<p align="right">', '</p>'],
+    quote: ['<blockquote>', '</blockquote>'],
+    'list-ul': ['<ul><li>', '</li></ul>'],
+    'list-ol': ['<ol><li>', '</li></ol>'],
+    link: ['<a href="url">', '</a>'],
+    code: ['<code>', '</code>'],
+    image: ['<img src="', '">'],
+  };
+  const wecomFormatPairs: Record<string, [string, string]> = {
+    bold: ['**', '**'],
+    heading: ['**', '**'],
+    italic: ['*', '*'],
+    strike: ['~~', '~~'],
+    underline: ['<u>', '</u>'],
+    color: ['<font color="warning">', '</font>'],
+    quote: ['\n> ', ''],
+    'list-ul': ['\n- ', ''],
+    'list-ol': ['\n1. ', ''],
+    link: ['[', '](url)'],
+    code: ['`', '`'],
+    image: ['![](', ')'],
+  };
   const applyFormat = (id: string) => {
     if (id === 'undo') {
+      flushInputHistory();
       const previous = history.value.pop();
       if (previous === undefined) {
         return;
       }
       future.value.push(buffer.body);
       buffer.body = previous;
+      lastHistoryBody = previous;
       markDirty();
       return;
     }
     if (id === 'redo') {
+      flushInputHistory();
       const next = future.value.pop();
       if (next === undefined) {
         return;
       }
       history.value.push(buffer.body);
       buffer.body = next;
+      lastHistoryBody = next;
       markDirty();
       return;
     }
-    if (id === 'bold' || id === 'heading') {
-      wrapSelection('**');
-      return;
-    }
-    if (id === 'italic') {
-      wrapSelection('*');
-      return;
-    }
-    if (id === 'strike') {
-      wrapSelection('~~');
-      return;
-    }
-    if (id === 'underline') {
-      wrapSelection('<u>', '</u>');
-      return;
-    }
-    if (id === 'color') {
-      wrapSelection('<font color="warning">', '</font>');
-      return;
-    }
-    if (id === 'quote') {
-      wrapSelection('\n> ', '');
-      return;
-    }
-    if (id === 'list-ul') {
-      wrapSelection('\n- ', '');
-      return;
-    }
-    if (id === 'list-ol') {
-      wrapSelection('\n1. ', '');
-      return;
-    }
-    if (id === 'link') {
-      wrapSelection('[', '](url)');
-      return;
-    }
-    if (id === 'code') {
-      wrapSelection('`');
-      return;
-    }
-    if (id === 'image') {
-      wrapSelection('![](', ')');
+    const pairs = channel.value === 'mail' ? mailFormatPairs : wecomFormatPairs;
+    const pair = pairs[id];
+    if (pair) {
+      wrapSelection(pair[0], pair[1]);
     }
   };
 
@@ -1715,6 +1798,7 @@
   const restoreBuiltinCopy = () => {
     const builtin = builtinContent.value;
     buffer.subject = builtin.subject;
+    commitEdit(builtin.body);
     buffer.body = builtin.body;
     const unchanged = buffer.subject === committed.value.subject && buffer.body === committed.value.body;
     dirty.value = !unchanged;
@@ -1760,6 +1844,7 @@
     }
     sendMethod.value = 'wecom';
     testForm.receivers = [];
+    testForm.botType = 'default';
     testForm.robotKey = '';
     testForm.groupIds = '';
     testVisible.value = true;
@@ -1784,7 +1869,7 @@
       return;
     }
     const content = props.mode === 'edit' ? buffer : committed.value;
-    const botKey = testForm.robotKey.trim();
+    const botKey = testForm.botType === 'default' ? '' : testForm.robotKey.trim();
     testSending.value = true;
     try {
       const result = await NotificationService.testSend({
@@ -1802,12 +1887,14 @@
         ...sampleParams(),
         ...previewContext(),
       });
-      testVisible.value = false;
       if (result?.success === false) {
         messageError(result.message || t('测试发送失败'));
         return;
       }
+      testVisible.value = false;
       messageSuccess(result?.message || t('测试发送成功'));
+    } catch (error) {
+      messageError(requestErrorMessage(error, t('测试发送失败')));
     } finally {
       testSending.value = false;
     }
@@ -1904,6 +1991,7 @@
   });
   onBeforeUnmount(() => {
     cancelPreview();
+    flushInputHistory();
     window.clearTimeout(searchTimer);
     window.removeEventListener('resize', keepCitePopoverInSlider);
     sampleSelectObserver.disconnect();
@@ -3206,6 +3294,10 @@
 
   .test-methods > span {
     margin-left: var(--bk-theme-space-24);
+  }
+
+  .test-bot-type {
+    width: 100%;
   }
 
   .receiver-field {

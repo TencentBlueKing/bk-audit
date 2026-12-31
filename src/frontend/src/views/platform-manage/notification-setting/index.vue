@@ -12,6 +12,7 @@
         <basic-setting
           :proxy="proxy"
           :rules="rules"
+          :save-rules="updateRules"
           :updater="settingsUpdater"
           @restore-leave-flag="syncLeaveFlag"
           @update:proxy="updateProxy"
@@ -54,6 +55,8 @@
 
   import NotificationService from '@service/notification';
 
+  import useMessage from '@hooks/use-message';
+
   import { changeConfirm } from '@utils/assist';
 
   import NotificationTemplate from '@/components/notification-template/index.vue';
@@ -75,6 +78,7 @@
   } from './basic-setting.vue';
 
   const { t } = useI18n();
+  const { messageError } = useMessage();
   const route = useRoute();
   const router = useRouter();
   const activeTab = ref(route.query.tab === 'template' ? 'template' : 'basic');
@@ -192,11 +196,17 @@
     }
   };
 
-  const updateRules = async (value: ConvergenceRule[]) => {
-    const data = await NotificationService.saveSettings({
-      convergence_rules: toApiConvergenceRules(value),
-    });
-    applySettings(data);
+  const updateRules = async (value: ConvergenceRule[]): Promise<boolean> => {
+    try {
+      const data = await NotificationService.saveSettings({
+        convergence_rules: toApiConvergenceRules(value),
+      });
+      applySettings(data);
+      return true;
+    } catch (error) {
+      messageError((error as { message?: string } | null)?.message || t('保存失败'));
+      return false;
+    }
   };
   const updateProxy = (value: ProxyMap) => {
     proxy.value = value;

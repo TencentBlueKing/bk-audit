@@ -266,6 +266,7 @@
     rules: ConvergenceRule[];
     proxy: ProxyMap;
     updater?: string;
+    saveRules?: (value: ConvergenceRule[]) => Promise<boolean>;
   }
   interface Emits {
     (event: 'update:rules', value: ConvergenceRule[]): void;
@@ -278,7 +279,7 @@
   const { t } = useI18n();
   // 管理层通知代收暂不展示，逻辑保留。
   const showManagementProxy = false;
-  const { messageError } = useMessage();
+  const { messageSuccess, messageError } = useMessage();
   const ruleVisible = ref(false);
   const formRef = ref<{
     validate: () => Promise<unknown>;
@@ -372,6 +373,14 @@
     return hit?.name || '';
   };
 
+  const persistRules = async (next: ConvergenceRule[]) => {
+    if (!props.saveRules) {
+      emit('update:rules', next);
+      return true;
+    }
+    return props.saveRules(next);
+  };
+
   const saveRule = async () => {
     try {
       await formRef.value?.validate();
@@ -399,16 +408,22 @@
     } else {
       next.push(payload);
     }
-    emit('update:rules', next);
+    const saved = await persistRules(next);
+    if (!saved) {
+      return;
+    }
+    messageSuccess(editingId.value ? t('编辑成功') : t('新增成功'));
     ruleVisible.value = false;
   };
 
-  const removeRule = (id: string) => {
-    emit('update:rules', props.rules.filter(item => item.id !== id));
-    return Promise.resolve();
+  const removeRule = async (id: string) => {
+    const next = props.rules.filter(item => item.id !== id);
+    if (await persistRules(next)) {
+      messageSuccess(t('删除成功'));
+    }
   };
 
-  const setRuleEnabled = (rule: ConvergenceRule, enabled: boolean) => {
+  const setRuleEnabled = async (rule: ConvergenceRule, enabled: boolean) => {
     if (enabled === rule.enabled) {
       return;
     }
@@ -417,13 +432,13 @@
       messageError(t('不能启用，通知类型与「{name}」冲突', { name: conflict }));
       return;
     }
-    emit('update:rules', props.rules.map(item => (item.id === rule.id ? { ...item, enabled } : item)));
+    const next = props.rules.map(item => (item.id === rule.id ? { ...item, enabled } : item));
+    if (await persistRules(next)) {
+      messageSuccess(enabled ? t('已启用收敛规则') : t('已停用收敛规则'));
+    }
   };
 
-  const toggleRuleEnabled = (rule: ConvergenceRule) => {
-    setRuleEnabled(rule, !rule.enabled);
-    return Promise.resolve();
-  };
+  const toggleRuleEnabled = (rule: ConvergenceRule) => setRuleEnabled(rule, !rule.enabled);
 
   const cloneProxy = () => JSON.parse(JSON.stringify(props.proxy)) as ProxyMap;
 
