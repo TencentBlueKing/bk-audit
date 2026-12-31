@@ -300,7 +300,9 @@ def _variable_group(token: str) -> str:
 
 
 def collect_event_aggregate_variable_definitions(
-    field_tokens: Optional[set] = None, field_definitions: Optional[dict] = None
+    field_tokens: Optional[set] = None,
+    field_definitions: Optional[dict] = None,
+    strategy=None,
 ) -> dict:
     """为可聚合的事件字段生成报告同款聚合变量定义。"""
     from apps.notice.event_aggregation import (
@@ -308,6 +310,7 @@ def collect_event_aggregate_variable_definitions(
         SOURCE_EVENT_DATA,
         build_event_aggregate_token,
         parse_aggregatable_event_field_token,
+        validate_event_aggregate_types,
     )
     from services.web.risk.constants import AggregationFunction
 
@@ -324,6 +327,8 @@ def collect_event_aggregate_variable_definitions(
         source = SOURCE_EVENT_DATA if token.startswith("event_data[") else None
         for function in AggregationFunction:
             aggregate_token = build_event_aggregate_token(function.value, field_name, source=source)
+            if validate_event_aggregate_types([aggregate_token], strategy=strategy):
+                continue
             definitions[aggregate_token] = {
                 "label": f"{function.label}:{field_label}",
                 "description": f"对关联事件字段 {field_name} 做{function.label}",
@@ -411,7 +416,7 @@ def get_notification_template_variables(
     extra_definitions = collect_event_field_variable_definitions(strategy=strategy, event_fields=event_fields)
     allowed = get_allowed_variables(template_type, extra_variables=set(extra_definitions))
     aggregate_definitions = collect_event_aggregate_variable_definitions(
-        field_tokens=allowed, field_definitions=extra_definitions
+        field_tokens=allowed, field_definitions=extra_definitions, strategy=strategy
     )
     extra_definitions.update(aggregate_definitions)
     allowed.update(aggregate_definitions)

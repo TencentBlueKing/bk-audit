@@ -25,6 +25,7 @@ from apps.notice.template_variables import (
     DEFAULT_SAMPLE_CONTEXT,
     get_notification_template_variables,
 )
+from core.sql.constants import FieldType
 from services.web.risk.constants import EVENT_QUERY_FAILED
 from services.web.strategy_v2.notice_config_validator import (
     NoticeConfigError,
@@ -218,6 +219,35 @@ class NoticeEventAggregationTests(SimpleTestCase):
         self.assertEqual(field_config.raw_name, "event_evidence")
         self.assertEqual(field_config.keys, ["ev"])
 
+    def test_numeric_evidence_field_uses_configured_type_in_aggregate_sql(self):
+        strategy = SimpleNamespace(
+            event_data_field_configs=[],
+            event_evidence_field_configs=[{"field_name": "amount", "field_type": "long"}],
+        )
+        with mock.patch("services.web.risk.models.Risk") as risk_model, mock.patch(
+            "services.web.risk.handlers.event_provider_sql.RiskEventAggregateSqlBuilder"
+        ) as builder_cls, mock.patch(
+            "services.web.bkbase.query.query_sync",
+            return_value={"list": [{"amount": 10}]},
+        ), mock.patch(
+            "services.web.risk.report.providers.EventProvider.get"
+        ) as event_data_get:
+            self._mock_risk(risk_model, self._fake_risk(strategy=strategy, event_evidence={"amount": "10"}))
+            builder_cls.return_value.build_aggregate_sql.return_value = "SELECT 1"
+            rendered = render_template(
+                "risk_process",
+                "rtx",
+                "",
+                "{{ max(event.amount) }}",
+                {"event": {"amount": "10"}},
+                risk_id="risk-1",
+            )
+        self.assertEqual(rendered["body"], "10")
+        event_data_get.assert_not_called()
+        field_config = builder_cls.return_value.build_aggregate_sql.call_args[0][0][0]
+        self.assertEqual(field_config.raw_name, "event_evidence")
+        self.assertEqual(field_config.field_type, FieldType.LONG)
+
     def test_bracket_aggregate_keeps_event_data_when_name_collides_with_base_field(self):
         with mock.patch("services.web.risk.models.Risk") as risk_model, mock.patch(
             "services.web.risk.handlers.event_provider_sql.RiskEventAggregateSqlBuilder"
@@ -311,8 +341,17 @@ class NoticeEventAggregationTests(SimpleTestCase):
         self.assertIn("event.username", tokens)
         self.assertIn("list_distinct(event.username)", tokens)
         self.assertIn("count(event.raw_event_id)", tokens)
+        self.assertNotIn("sum(event.raw_event_id)", tokens)
         self.assertIn('list_distinct(event_data["user-name"])', tokens)
         self.assertNotIn("count(event.event_data)", tokens)
+        numeric_strategy = SimpleNamespace(
+            event_data_field_configs=[{"field_name": "amount", "field_type": "long"}],
+            event_evidence_field_configs=[],
+        )
+        numeric_tokens = {
+            item["token"] for item in get_notification_template_variables("risk_process", strategy=numeric_strategy)
+        }
+        self.assertIn("sum(event.amount)", numeric_tokens)
         self.assertTrue(all(item["group"] == "event" for item in variables if "(" in item["token"]))
         convergence = get_notification_template_variables("convergence", event_fields=["username"])
         self.assertFalse(any("(" in item["token"] for item in convergence))

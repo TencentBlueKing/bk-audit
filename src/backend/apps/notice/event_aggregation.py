@@ -376,10 +376,20 @@ def _query_notice_event_aggregate(risk, function_name: str, field_name: str, sou
         )
     else:
         json_column = "event_evidence" if source == SOURCE_EVENT_EVIDENCE else "event_data"
+        resolved_type = _resolve_event_field_type(
+            field_name,
+            source,
+            strategy=getattr(risk, "strategy", None),
+            risk=risk,
+        )
+        try:
+            field_type = FieldType(resolved_type)
+        except ValueError:
+            field_type = FieldType.STRING
         field_config = EventFieldConfig(
             raw_name=json_column,
             display_name=field_name,
-            field_type=FieldType.STRING,
+            field_type=field_type,
             keys=[field_name],
             aggregate=sql_aggregate,
         )
